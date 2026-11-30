@@ -34,8 +34,11 @@
    short-lived ACCESS token from `exchange.path` (relative to options.base);
    the access token is what every request carries, and a response status in
    `exchange.statuses` (401) buys another and retries the same request once.
-   Test mode buys nothing and answers with the deterministic
-   `"test-" ++ exchange.response`.
+   The purchase goes through the client's base transport, beneath every
+   wrapper, so the GET-only guard holds and its refusal is the operation's
+   error; it is bounded at 30 seconds and follows no redirect unless
+   `exchange.redirect` is 'same-origin'. Test mode buys nothing and answers
+   with the deterministic `"test-" ++ exchange.response`.
 
    Concurrency is far simpler than go's: SIO is single-threaded, so the
    mutex, the shared in-flight resolution and the shared purchase collapse
@@ -76,34 +79,26 @@ structure Exchange where
   response : String
   statuses : Array Float
   retries : Nat
+  redirect : String
 
-/-- One token-exchange round-trip: method, url, JSON body -> (status, body).
+/-- The purchase's own bound, in seconds: the timeout feature's wrapper is
+    above it. -/
+def EXCHANGE_TIMEOUT : Float := 30.0
 
-    THE SEAM A TEST REPLACES. lean's options cannot hold a closure, so the
-    `system.fetch` override every dynamically typed port honours for the
-    exchange is a module-level slot here instead; `none` means the raw
-    transport below. -/
-abbrev ExchangeFetch := String → String → String → IO (Nat × String)
+def REDIRECT_MAX : Nat := 5
 
-initialize exchangeFetchRef : IO.Ref (Option ExchangeFetch) ← IO.mkRef none
-
-/-- The token-exchange transport of last resort: a curl shell-out, local to
-    this feature. Deliberately NOT SdkRuntime.curlFetch (SdkFeatures imports
-    this module and SdkRuntime imports SdkFeatures, so that is a cycle) and
-    deliberately NOT the SDK transport: the transport is what this feature
-    wraps, so sending the token request back through it would recurse on the
-    first expiry, and would route the exchange through the test mock, which
-    knows nothing about it. Same shape as go's rawExchangeFetch. -/
-def rawExchangeFetch : ExchangeFetch := fun method url body => do
-  let out ← IO.Process.output {
-    cmd := "curl",
-    args := #["-s", "-w", "\n%{http_code}", "--max-time", "30", "-X", method,
-              "-H", "content-type: application/json", "-d", body, url] }
-  if out.exitCode != 0 then
-    throw (IO.userError s!"secrets: token exchange transport failed ({out.exitCode}): {out.stderr}")
-  let lines := out.stdout.splitOn "\n"
-  let status := ((lines.getLastD "0").toNat?).getD 0
-  pure (status, String.intercalate "\n" lines.dropLast)
+/-- A 307 or 308 that stays on the exchange's own origin: where to ask
+    again. A 301, 302 or 303 would drop the token from the request. -/
+def moved (url cur : String) (res : Value) : SIO (Option String) := do
+  let st := match (← gp res "status") with
+    | .num n => n
+    | _ => 0.0
+  if st != 307.0 && st != 308.0 then return none
+  let loc := SdkUtility.vs (← headerCI (← gp res "headers") "location")
+  if loc == "" then return none
+  let next := resolveLink loc cur
+  let full := if hasScheme next then next else originOf cur ++ next
+  return (if urlOrigin full == urlOrigin url then some full else none)
 
 -- ---------------------------------------------------------------------------
 -- option readers
@@ -186,10 +181,8 @@ def specOfValue (v : Value) : SIO Sekreto.ProviderSpec := do
     library's own message here, the way go does. -/
 def NOTAPROVIDER : String := "sekreto: not a provider or a provider spec: "
 
-/-- The refusal a transport wrapper answers with: no response, an error the
-    pipeline raises with sekreto's own message. -/
-def refuse (msg : String) : SIO (Value × Option Value) := do
-  pure (.noval, some (← SdkUtility.mkErr "secrets_refused" msg))
+/-- The error a refusal carries, with sekreto's own message. -/
+def refusal (msg : String) : SIO Value := SdkUtility.mkErr "secrets_refused" msg
 
 /-- Rewrite THIS request's authorization header from the resolved credential:
     the same construction and the same `auth: null` suppression prepareAuth
@@ -247,9 +240,9 @@ def secretsFeature : SIO Feature := do
   let bucket (client : Value) : SIO Value :=
     trackBucket client "secrets" (newMap #[("purchases", .num 0.0)])
 
-  let buy (client : Value) : SIO (Except String String) := do
+  let buy (client : Value) : SIO (Except Value String) := do
     match ← exchangeR.get with
-    | none => pure (.error "secrets: exchange is not active")
+    | none => pure (.error (← refusal "secrets: exchange is not active"))
     | some x =>
       -- TEST MODE BUYS NOTHING: no request leaves the process, and the
       -- suite needs no token endpoint. A deterministic, obviously-fake
@@ -257,47 +250,63 @@ def secretsFeature : SIO Feature := do
       if (← gpS client "mode") != "live" then
         let token := "test-" ++ x.response
         credR.set token
-        SdkUtility.cleanAddOptions (← gp client "options") (.str token)
+        SdkUtility.cleanAddClient client (.str token)
         bumpNum (← bucket client) "purchases" 1.0
         return .ok token
       let refresh ← refreshR.get
       if refresh == "" then
-        return .error ("secrets: no refresh token: the provider chain has no '" ++
-          (← nameR.get) ++ "', and feature.secrets.exchange.refresh is unset")
+        return .error (← refusal ("secrets: no refresh token: the provider chain has no '" ++
+          (← nameR.get) ++ "', and feature.secrets.exchange.refresh is unset"))
       let options ← gp client "options"
       let config ← gp client "config"
       let userBase ← gpS options "base"
       let base ← if userBase != "" then pure userBase
                  else gpS (← gp config "options") "base"
       let url := trimEndSlashes base ++ "/" ++ trimStartSlashes x.path
-      -- The body is SERIALISED, never concatenated: a refresh token carrying
-      -- a quote or a backslash must arrive as that literal value. Compact
-      -- (jsonify's default is a 2-space pretty print).
-      let body ← jsonify (← newMap #[(x.request, .str refresh)])
-        (← newMap #[("indent", .num 0.0)])
-      let fetch := (← exchangeFetchRef.get).getD rawExchangeFetch
+      let send ← getBaseFetcher client
+      let sendctx ← newMap #[("client", client)]
+      -- The body is a map the transport serialises, never concatenated: a
+      -- refresh token carrying a quote or a backslash arrives as that value.
+      let fetchdef ← newMap #[("method", .str x.method),
+        ("headers", ← newMap #[("content-type", .str "application/json")]),
+        ("body", ← newMap #[(x.request, .str refresh)]),
+        -- Never followed by the client: a redirect would carry the refresh
+        -- token on.
+        ("redirect", .str "manual"),
+        ("timeout", .num EXCHANGE_TIMEOUT)]
       bumpNum (← bucket client) "purchases" 1.0
-      let answered ← try (do pure (Except.ok (← fetch x.method url body)))
-        catch e => pure (Except.error (Sekreto.why e))
-      match answered with
-      | .error msg => return .error msg
-      | .ok (status, text) =>
-        if status < 200 || status >= 300 then
-          return .error ("secrets: token exchange failed: " ++ toString status ++ " from " ++ url)
-        let parsed ← try (do pure (some (← SdkJson.jsonRead text))) catch _ => pure none
-        let token ← match parsed with
-          | some json => gpS json x.response
-          | none => pure ""
-        if token == "" then
-          return .error ("secrets: token exchange returned no '" ++ x.response ++
-            "' field from " ++ url)
-        credR.set token
-        SdkUtility.cleanAddOptions (← gp client "options") (.str token)
-        return .ok token
+      let mut out ← send sendctx url fetchdef
+      -- By option alone, and only while the exchange stays on its own origin.
+      let mut cur := url
+      if x.redirect == "same-origin" then
+        for _ in [0:REDIRECT_MAX] do
+          if out.2.isSome then break
+          match (← moved url cur out.1) with
+          | none => break
+          | some next =>
+            cur := next
+            out ← send sendctx cur fetchdef
+      if let some e := out.2 then return .error e
+      let status := match (← gp out.1 "status") with
+        | .num n => n
+        | _ => 0.0
+      if status < 200.0 || status >= 300.0 then
+        return .error (← refusal ("secrets: token exchange failed: " ++ numToString status ++
+          " from " ++ url))
+      let parsed ← match (← gp out.1 "body") with
+        | .str t => try SdkJson.jsonRead t catch _ => pure .noval
+        | other => pure other
+      let token ← gpS parsed x.response
+      if token == "" then
+        return .error (← refusal ("secrets: token exchange returned no '" ++ x.response ++
+          "' field from " ++ url))
+      credR.set token
+      SdkUtility.cleanAddClient client (.str token)
+      return .ok token
 
-  -- One resolution. A provider ERROR answers `some message` and the
+  -- One resolution. A provider ERROR answers `some error` and the
   -- transport refuses with it; a MISS answers `none` and the op proceeds.
-  let resolve (client : Value) : SIO (Option String) := do
+  let resolve (client : Value) : SIO (Option Value) := do
     if (← cacheR.get) && (← settledR.get) then return none
     match ← sekR.get with
     | none => return none
@@ -306,12 +315,12 @@ def secretsFeature : SIO Feature := do
       let found : Except String (Option String) ← try (do pure (Except.ok (← sek.tryget name)))
         catch e => pure (Except.error (Sekreto.why e))
       match found with
-      | .error msg => return some msg
+      | .error msg => return some (← refusal msg)
       | .ok found =>
         -- Every value this feature resolves or buys is a secret the SDK
         -- handles: registered so no diagnostic can carry it.
         if let some f := found then
-          SdkUtility.cleanAddOptions (← gp client "options") (.str f)
+          SdkUtility.cleanAddClient client (.str f)
         match ← exchangeR.get with
         | none =>
           -- An UNCACHED miss after an earlier hit is a revocation: the
@@ -336,7 +345,7 @@ def secretsFeature : SIO Feature := do
           | .ok _ =>
             settledR.set true
             return none
-          | .error msg => return some msg
+          | .error e => return some e
 
   -- Buy a token and try the request again when the API says the current
   -- one is spent. The retry rewrites the authorization header IN PLACE.
@@ -379,11 +388,11 @@ def secretsFeature : SIO Feature := do
   let transport (ctx : Value) (u : String) (f : Value) (inner : Fetcher)
       : SIO (Value × Option Value) := do
     match ← initerrR.get with
-    | some msg => refuse msg
+    | some msg => pure (.noval, some (← refusal msg))
     | none =>
       let client ← clientOf ctx
       match ← resolve client with
-      | some msg => refuse msg
+      | some e => pure (.noval, some e)
       | none =>
         let cred ← credR.get
         if cred != "" then reauth ctx f cred
@@ -414,7 +423,9 @@ def secretsFeature : SIO Feature := do
                request := ← optStr xopts "request" "refresh_token",
                response := ← optStr xopts "response" "access_token",
                statuses := ← optNumList xopts "statuses" #[401.0],
-               retries := (← optInt xopts "retries" 1).toNat })
+               retries := (← optInt xopts "retries" 1).toNat,
+               redirect := if (← gpS xopts "redirect") == "same-origin" then "same-origin"
+                 else "refuse" })
 
            -- The explicit credential, when set, is the FIRST store in the
            -- chain. WHICH option that is depends on the exchange: without
@@ -424,7 +435,7 @@ def secretsFeature : SIO Feature := do
            let explicit ← if xactive then gpS xopts "refresh" else gpS options "apikey"
            let mut specs : List Sekreto.ProviderSpec := []
            if explicit != "" then
-             SdkUtility.cleanAddOptions options (.str explicit)
+             SdkUtility.cleanAddClient client (.str explicit)
              match Sekreto.envkey name with
              | .ok key =>
                specs := specs ++ [{ kind := "memory", name := "options", values := [(key, explicit)] }]

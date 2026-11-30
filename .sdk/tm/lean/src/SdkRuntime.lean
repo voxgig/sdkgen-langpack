@@ -201,11 +201,35 @@ def readBody (headers : Value) (body : String) : SIO Value := do
     SdkJson.jsonRead body
   else pure (.str body)
 
+/-- What `VOXGIG_GETONLY_GUARD` reads, for a test: lean cannot set its own
+    environment, so `some` stands in for it. -/
+initialize getOnlyOverride : IO.Ref (Option String) ← IO.mkRef none
+
+/-- A GET-only live run refuses any other method before it is sent. The
+    error names the path alone: the query can carry a credential. -/
+def getOnlyRefusal (url method : String) : SIO (Option Value) := do
+  let override ← getOnlyOverride.get
+  let env ← IO.getEnv "VOXGIG_GETONLY_GUARD"
+  let guard := match override with
+    | some v => some v
+    | none => env
+  let m := if method == "" then "GET" else method.toUpper
+  if guard != some "TRUE" || m == "GET" then return none
+  let rest := match url.splitOn "://" with
+    | _ :: after :: more => String.ofList (("://".intercalate (after :: more)).toList.dropWhile
+        (fun c => c != '/' && c != '?' && c != '#'))
+    | _ => url
+  let path := String.ofList (rest.toList.takeWhile (fun c => c != '?' && c != '#'))
+  return some (← SdkUtility.mkErr "fetch_getonly_block"
+    ("[GET-ONLY GUARD] blocked " ++ m ++ " " ++ (if path == "" then "/" else path)))
+
 /-- The base transport: curl for a live client. `timeout` and `proxy` are
     the fetchdef fields the timeout and proxy features set. A failed curl is
     a transport error, not a thrown exception, so retry sees it. -/
 def liveFetcher : SdkFeature.Fetcher := fun ctx url fetchdef => do
   let method := asStr (← gp fetchdef "method")
+  if let some refusal := (← getOnlyRefusal url method) then
+    return (.noval, some refusal)
   let bodyStr ← SdkUtility.bodyText (← gp ctx "point") (← gp fetchdef "body")
   let headers ← sentHeaders fetchdef
   let timeout := match (← gp fetchdef "timeout") with | .num n => n | _ => 0.0
@@ -290,8 +314,27 @@ def mockOp (client : Value) (entityName opName : String)
       for k in (← keysof dataV) do
         let _ ← setprop cur (.str k) (← gp dataV k)
       pure cur
-    | _ => emptyMap
+    | _ => pure .noval
   | _ => emptyMap
+
+/-- The parameters an operation's route requires, by name. -/
+def requiredParams (ctx : Value) : SIO (Array String) := do
+  let mut out : Array String := #[]
+  for kind in #["params", "query"] do
+    for a in (← listItemsOf (← gp (← gp (← gp ctx "point") "args") kind)) do
+      if (← gp a "reqd") == .bool true then out := out.push (← gpS a "name")
+  pure out
+
+/-- A record an update or patch may change: the one its id names, under each
+    parameter its route requires as the request data gives it, so a call
+    under another parent finds nothing rather than another record. -/
+def routedRecord (ctx row : Value) : SIO Bool := do
+  if !(SdkUtility.isMapV row) then return false
+  let dataV ← gp ctx "reqdata"
+  for k in (← requiredParams ctx) do
+    let want ← gp dataV k
+    if k != "id" && !(isNv want) && !((← gp row k) == want) then return false
+  pure true
 
 /-- The key a list's response transform
     ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record
@@ -327,27 +370,51 @@ def mockEnvelope (ctx : Value) (data : Value) : SIO Value := do
         else (inner.splitOn ".").foldrM (fun seg acc => newMap #[(seg, acc)]) data
       else pure data
 
-/-- The base transport in test mode: answer from the seeded store. -/
+/-- The base transport in test mode: answer from the seeded store. An update
+    or patch that finds no record under its route answers 404. -/
 def testFetcher : SdkFeature.Fetcher := fun ctx _url _fetchdef => do
   let client ← gp ctx "client"
   let entityName ← gpS (← gp ctx "op") "entity"
   let opName ← gpS (← gp ctx "op") "name"
   let matchV ← gp ctx "reqmatch"
   let dataV ← gp ctx "reqdata"
+  if opName == "update" || opName == "patch" then
+    let store ← gp client "store"
+    let entmap ← gp store entityName
+    let wid0 ← gpS dataV "id"
+    let wid ← if wid0 != "" then pure wid0 else gpS matchV "id"
+    if !(← routedRecord ctx (← gp entmap wid)) then
+      let resp ← newMap #[("status", .num 404.0), ("statusText", .str "Not found"),
+                          ("headers", ← emptyMap)]
+      return (resp, none)
   let out ← mockOp client entityName opName matchV dataV
   let payload ← mockEnvelope ctx out
   let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
                       ("body", payload), ("headers", ← emptyMap)]
   pure (resp, none)
 
-/-- Merge config.feature and options.feature into the client's feature options. -/
+/-- Each feature's options: the model's `config.feature.<name>.options`
+    beneath the caller's, key by key, for a feature the caller names or its
+    model switches on. A key the caller sets replaces the default whole, so a
+    list is never merged. -/
 def resolveFeatureOpts (client : Value) : SIO Value := do
   let config ← gp client "config"
   let options ← gp client "options"
-  let cf ← (match (← gp config "feature") with | .map i => pure (Value.map i) | _ => emptyMap)
-  let of0 ← (match (← gp options "feature") with | .map i => pure (Value.map i) | _ => emptyMap)
-  let merged ← merge (← newList #[cf, of0])
-  let fo ← (match merged with | .map i => pure (Value.map i) | _ => emptyMap)
+  let cf ← SdkUtility.asMap (← gp config "feature")
+  let given ← SdkUtility.asMap (← gp options "feature")
+  let fo ← emptyMap
+  for name in (← keysof given) do
+    SdkUtility.sp fo name (← gp given name)
+  for name in (← keysof cf) do
+    let dflt ← gp (← gp cf name) "options"
+    let mine ← gp given name
+    let usable := SdkUtility.isMapV dflt &&
+      (SdkUtility.isMapV mine || (isNv mine && (← gp dflt "active") == .bool true))
+    if usable then
+      let merged ← clone dflt
+      for (k, v) in (← mapEntriesOf mine) do
+        SdkUtility.sp merged k v
+      SdkUtility.sp fo name merged
   SdkUtility.sp client "featureopts" fo
   pure fo
 
@@ -365,6 +432,7 @@ def resolveFeatureOpts (client : Value) : SIO Value := do
 def initFeaturesWith (client : Value) (baseF : SdkFeature.Fetcher) : SIO Unit := do
   let fo ← resolveFeatureOpts client
   SdkFeature.setFetcher client baseF
+  SdkFeature.setBaseFetcher client baseF
   let ctx ← newMap #[("client", client)]
   let mut ids : Array Value := #[]
   for name in SdkFeatures.featureNames do
@@ -406,6 +474,8 @@ def failOp (client ctx : Value) (errv : Value) : SIO Value := do
   SdkUtility.doneExplain ctx
   let explain ← gp ctrl "explain"
   if SdkUtility.isMapV explain then SdkUtility.sp explain "err" e
+  -- Once per operation: runOp fires it for an error that escaped the stages.
+  SdkUtility.sp ctx "unexpected" (.bool true)
   SdkFeature.dispatch client "PreUnexpected" ctx
   match (← getpropRaw ctrl "throw") with
   | .bool false => gp result "resdata"
@@ -429,7 +499,9 @@ def hookOut (out : Value) (key : String) (make : SIO Value) : SIO Value := do
   let v ← gp out key
   if isNv v then make else pure v
 
-def runOpStages (client : Value) (entityName opName : String)
+/-- The operation's context, over the caller's own control map: `ctrl.err`
+    is where a non-throwing failure is read. -/
+def opContext (client : Value) (entityName opName : String)
     (matchV dataV callopts : Value) : SIO Value := do
   let options ← gp client "options"
   let config  ← gp client "config"
@@ -437,14 +509,17 @@ def runOpStages (client : Value) (entityName opName : String)
   let op ← SdkUtility.operator (← newMap #[("entity", .str entityName), ("name", .str opName),
                                             ("input", .str (SdkUtility.opInputOf opName)),
                                             ("points", ← gp opcfg "points")])
-  -- The caller's own map: `ctrl.err` is where a non-throwing failure is read.
   let ctrl ← SdkUtility.asMap callopts
   let reqmatch ← SdkUtility.asMap matchV
   let reqdata ← SdkUtility.asMap dataV
-  let ctx ← SdkUtility.makeContext (← newMap #[
+  SdkUtility.makeContext (← newMap #[
     ("client", client), ("options", options), ("config", config),
     ("opname", .str opName), ("op", op), ("ctrl", ctrl), ("out", ← emptyMap),
     ("reqmatch", reqmatch), ("reqdata", reqdata), ("match", reqmatch), ("data", reqdata)])
+
+def runOpStages (client ctx : Value) (predone : IO.Ref Bool) : SIO Value := do
+  let opName ← SdkUtility.opnameOf ctx
+  let ctrl ← gp ctx "ctrl"
   let _ ← SdkUtility.makeResult ctx
   let out ← gp ctx "out"
   let explain ← gp ctrl "explain"
@@ -496,21 +571,44 @@ def runOpStages (client : Value) (entityName opName : String)
   let result ← gp ctx "result"
   if SdkUtility.isMapV explain then SdkUtility.sp explain "result" result
 
+  predone.set true
   SdkFeature.dispatch client "PreDone" ctx
   SdkUtility.doneExplain ctx
   if SdkUtility.truthy (← gp result "ok") then gp result "resdata"
   else failOp client ctx .noval
 
 /-- An error a hook threw never passed through makeError, so its message and
-    the explain record are cleaned on the way out; failOp's are clean already. -/
+    the explain record are cleaned on the way out, and it fires
+    PreUnexpected; failOp's are clean already and have fired it. PreDone runs
+    on every exit, as a `finally` does: a refusal, a failed step or a throw
+    leaves before it, so it runs late, after PreUnexpected. What a late
+    PreDone throws replaces the error on its way out, cleaned, and is dropped
+    under `throw: false`. -/
 def runOp (client : Value) (entityName opName : String)
     (matchV dataV callopts : Value) : SIO Value := do
-  try
-    runOpStages client entityName opName matchV dataV callopts
-  catch e =>
-    let ctx ← newMap #[("options", ← gp client "options"), ("ctrl", callopts)]
+  let ctx ← opContext client entityName opName matchV dataV callopts
+  let ctrl ← gp ctx "ctrl"
+  let predone ← IO.mkRef false
+  let cleaned (e : IO.Error) : SIO IO.Error := do
     SdkUtility.doneExplain ctx
-    throw (IO.userError (SdkUtility.vs (← SdkUtility.clean ctx (.str (toString e)))))
+    pure (IO.userError (SdkUtility.vs (← SdkUtility.clean ctx (.str (toString e)))))
+  let outcome ← try (do pure (Except.ok (← runOpStages client ctx predone)))
+    catch e => do
+      let err ← cleaned e
+      if !(SdkUtility.truthy (← gp ctx "unexpected")) then
+        SdkUtility.sp ctx "unexpected" (.bool true)
+        SdkUtility.sp ctrl "err" (← SdkUtility.mkErr "unexpected" (toString err))
+        try SdkFeature.dispatch client "PreUnexpected" ctx catch _ => pure ()
+      pure (Except.error err)
+  if !(← predone.get) then
+    try SdkFeature.dispatch client "PreDone" ctx
+    catch e =>
+      match (← getpropRaw ctrl "throw") with
+      | .bool false => pure ()
+      | _ => throw (← cleaned e)
+  match outcome with
+  | .ok v => pure v
+  | .error e => throw e
 
 -- Entity operation wrappers.
 def opList   (c : Value) (e : String) (m co : Value) : SIO Value := do runOp c e "list"   m (← emptyMap) co
@@ -524,12 +622,13 @@ def opRemove (c : Value) (e : String) (m co : Value) : SIO Value := do runOp c e
     the model's config.options, then the caller's), as every other target
     does before its first operation. -/
 def mkClientBase (options config : Value) (mode : String) : SIO Value := do
-  let opts ← SdkUtility.makeOptions config options
+  let (opts, cleancfg) ← SdkUtility.makeOptionsCfg config options
   let active (v : Value) : SIO Bool := do pure ((← gp v "active") == .bool true)
   let testmode := mode == "test" || (← active (← gp opts "test")) ||
     (← active (← gp (← gp opts "feature") "test"))
   SdkUtility.resolveServer config opts testmode
-  newMap #[("options", opts), ("config", config), ("mode", .str mode)]
+  -- The registry sits beside the options: they are handed to callers.
+  newMap #[("options", opts), ("cleancfg", cleancfg), ("config", config), ("mode", .str mode)]
 
 /-- Build a client Value from options + config JSON strings. -/
 def mkClient (optionsJson configJson : String) : SIO Value := do

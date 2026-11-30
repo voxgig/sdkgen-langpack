@@ -32,11 +32,6 @@ def vs := SdkUtility.vs
 def isNov := SdkUtility.isNov
 def truthy := SdkUtility.truthy
 
-def statusOf (v : Value) : Float :=
-  match v with
-  | .map _ => 0.0
-  | _ => 0.0
-
 def numOf (v : Value) (d : Float) : Float :=
   match v with
   | .num n => n
@@ -49,6 +44,14 @@ def appendTo (parent : Value) (key : String) (v : Value) : SIO Unit := do
     let items ← listItems i
     sp parent key (← newList (items.push v))
   | _ => sp parent key (← newList #[v])
+
+/-- Append, keeping the newest `max`. -/
+def appendCapped (parent : Value) (key : String) (v : Value) (max : Nat) : SIO Unit := do
+  let items ← (match (← gp parent key) with
+    | .list i => listItems i
+    | _ => pure #[])
+  let all := items.push v
+  sp parent key (← newList (if all.size > max then all.extract (all.size - max) all.size else all))
 
 -- ---------------------------------------------------------------------------
 -- base / log
@@ -74,15 +77,30 @@ def logFeature : SIO Feature := do
 -- retry
 -- ---------------------------------------------------------------------------
 
+def RETRY_STATUSES : Array Float := #[408.0, 425.0, 429.0, 500.0, 502.0, 503.0, 504.0]
+
+/-- RFC 9110 Retry-After as delay-seconds, in milliseconds. lean has no wall
+    clock, so an HTTP-date is `none` here and the computed backoff applies. -/
+def retryAfterMs (value : String) : Option Float :=
+  let blank (c : Char) : Bool := c == ' ' || c == '\t'
+  let s := String.ofList ((value.toList.dropWhile blank).reverse.dropWhile blank).reverse
+  if s != "" && s.all Char.isDigit then some (s.toNat!.toFloat * 1000.0) else none
+
+def retryAfterOf (res : Value) : SIO (Option Float) := do
+  match (← headerCI (← gp res "headers") "retry-after") with
+  | .str s => pure (retryAfterMs s)
+  | .num n => pure (retryAfterMs (numToString n))
+  | _ => pure none
+
 def retryFeature : SIO Feature := do
   let optsR ← IO.mkRef (← emptyMap)
-  let retryable (res : Value) (err : Option Value) (statuses : Array Float) : Bool :=
-    match err with
-    | some _ => true
-    | none =>
-      match res with
-      | .noval => true
-      | _ => false
+  -- A transport error and a missing response are retryable, and so is any
+  -- status in `statuses`.
+  let retryable (out : Value × Option Value) (statuses : Array Float) : SIO Bool := do
+    match out.2, out.1 with
+    | some _, _ => pure true
+    | none, .noval => pure true
+    | none, res => pure (statuses.contains (numOf (← gp res "status") (-1.0)))
   pure { name := "retry"
        , init := fun ctx opts => do
            let om ← toOptsMap opts
@@ -96,18 +114,21 @@ def retryFeature : SIO Feature := do
                let minDelay ← optNum o "minDelay" 50.0
                let maxDelay ← optNum o "maxDelay" 2000.0
                let factor ← optNum o "factor" 2.0
+               let statuses ← optNums o "statuses" RETRY_STATUSES
                let mut attempt := 0
                let mut out ← inner c u f
                while attempt < retries do
-                 let statusV ← gp out.1 "status"
-                 let st := numOf statusV 0.0
-                 let bad := (out.2.isSome) || st >= 500.0 || st == 429.0 || st == 408.0
-                 if !bad then break
-                 let mut delay := minDelay
-                 for _ in [0:attempt] do delay := delay * factor
-                 sleepMs (if delay > maxDelay then maxDelay else delay)
+                 if !(← retryable out statuses) then break
+                 -- A server-provided Retry-After wins over the computed backoff.
+                 let wait ← match (← retryAfterOf out.1) with
+                   | some ra => pure (if ra > maxDelay then maxDelay else ra)
+                   | none => do
+                     let mut delay := minDelay
+                     for _ in [0:attempt] do delay := delay * factor
+                     pure (if delay > maxDelay then maxDelay else delay)
                  let b ← trackCtx c "retry" (newMap #[("attempts", .num 0.0)])
                  bumpNum b "attempts" 1.0
+                 sleepMs wait
                  out ← inner c u f
                  attempt := attempt + 1
                pure out }
@@ -148,88 +169,227 @@ def timeoutFeature : SIO Feature := do
 
 def ratelimitFeature : SIO Feature := do
   let optsR ← IO.mkRef (← emptyMap)
-  let tokensR ← IO.mkRef (0.0 : Float)
-  let lastR ← IO.mkRef (0.0 : Float)
+  -- The tokens left and when they were counted, updated as one.
+  let bucketR ← IO.mkRef ((0.0 : Float), (0.0 : Float))
+  let rateOf (o : Value) : SIO Float := do
+    let r ← optNum o "rate" 5.0
+    pure (if r == 0.0 then 5.0 else r)
   pure { name := "ratelimit"
        , init := fun ctx opts => do
            let om ← toOptsMap opts
            optsR.set om
            if (← optActive opts) then do
-             let rate ← optNum om "rate" 5.0
-             let burst ← optNum om "burst" rate
-             tokensR.set burst
-             lastR.set (← nowMs)
+             let burst ← optNum om "burst" (← rateOf om)
+             bucketR.set (burst, ← nowMs)
              let client ← clientOf ctx
              let inner ← getFetcher client
              setFetcher client fun c u f => do
                let o ← optsR.get
-               let r ← optNum o "rate" 5.0
+               let r ← rateOf o
                let b ← optNum o "burst" r
                let now ← nowMs
-               let elapsed := now - (← lastR.get)
-               lastR.set now
-               let tk0 := (← tokensR.get) + (elapsed / 1000.0) * r
-               let tk := if tk0 > b then b else tk0
-               if tk >= 1.0 then tokensR.set (tk - 1.0)
-               else do
-                 let waitMs := ((1.0 - tk) / r) * 1000.0
+               -- The token is taken before the wait: a negative count is the
+               -- calls already queued, so overlapping calls pace in turn.
+               let left ← bucketR.modifyGet fun (tk, last) =>
+                 let full := tk + ((now - last) / 1000.0) * r
+                 let tk' := (if full > b then b else full) - 1.0
+                 (tk', (tk', now))
+               if left < 0.0 then do
+                 let waitMs := Float.ceil ((-left / r) * 1000.0)
                  let bucket ← trackCtx c "ratelimit"
                    (newMap #[("throttled", .num 0.0), ("waitMs", .num 0.0)])
                  bumpNum bucket "throttled" 1.0
                  bumpNum bucket "waitMs" waitMs
                  sleepMs waitMs
-                 lastR.set (← nowMs)
-                 tokensR.set 0.0
                inner c u f }
 
 -- ---------------------------------------------------------------------------
 -- cache
 -- ---------------------------------------------------------------------------
 
+/-- One stored response: what it answers, until when, and the path a write
+    drops it under. -/
+structure CacheEntry where
+  key : String
+  expiry : Float
+  scope : String
+  snapshot : Value
+
+def rotl (x b : UInt64) : UInt64 := (x <<< b) ||| (x >>> (64 - b))
+
+def le64 (bs : ByteArray) (off : Nat) : UInt64 := Id.run do
+  let mut out : UInt64 := 0
+  for i in [0:8] do
+    out := out ||| (bs[off + i]!.toUInt64 <<< (8 * i).toUInt64)
+  return out
+
+structure SipState where
+  v0 : UInt64
+  v1 : UInt64
+  v2 : UInt64
+  v3 : UInt64
+
+def sipRound (s : SipState) : SipState :=
+  let v0 := s.v0 + s.v1
+  let v1 := rotl s.v1 13 ^^^ v0
+  let v0 := rotl v0 32
+  let v2 := s.v2 + s.v3
+  let v3 := rotl s.v3 16 ^^^ v2
+  let v0 := v0 + v3
+  let v3 := rotl v3 21 ^^^ v0
+  let v2 := v2 + v1
+  let v1 := rotl v1 17 ^^^ v2
+  let v2 := rotl v2 32
+  { v0, v1, v2, v3 }
+
+/-- SipHash-2-4 of `data` under a 16-byte key, as the SipHash paper defines
+    it. lean's core has no HMAC: under a random per-client key this separates
+    header sets within one store without holding a header value. It is not a
+    cryptographic commitment. -/
+def siphash24 (key data : ByteArray) : UInt64 := Id.run do
+  let k0 := le64 key 0
+  let k1 := le64 key 8
+  let mut s : SipState := { v0 := 0x736f6d6570736575 ^^^ k0, v1 := 0x646f72616e646f6d ^^^ k1,
+                            v2 := 0x6c7967656e657261 ^^^ k0, v3 := 0x7465646279746573 ^^^ k1 }
+  let len := data.size
+  let full := len - len % 8
+  for i in [0:full:8] do
+    let m := le64 data i
+    s := sipRound (sipRound { s with v3 := s.v3 ^^^ m })
+    s := { s with v0 := s.v0 ^^^ m }
+  let mut b : UInt64 := (len.toUInt64 &&& 0xff) <<< 56
+  for j in [0:len % 8] do
+    b := b ||| (data[full + j]!.toUInt64 <<< (8 * j).toUInt64)
+  s := sipRound (sipRound { s with v3 := s.v3 ^^^ b })
+  s := { s with v0 := s.v0 ^^^ b, v2 := s.v2 ^^^ 0xff }
+  for _ in [0:4] do s := sipRound s
+  return s.v0 ^^^ s.v1 ^^^ s.v2 ^^^ s.v3
+
+def hex64 (x : UInt64) : String :=
+  let s := String.ofList (Nat.toDigits 16 x.toNat)
+  String.ofList (List.replicate (16 - s.length) '0') ++ s
+
+/-- The request headers, names lower-cased and pairs sorted, under the
+    client's key. -/
+def headerDigest (key : ByteArray) (headers : Value) : SIO String := do
+  let mut pairs : Array (String × String) := #[]
+  if SdkUtility.isMapV headers then
+    for k in (← keysof headers) do
+      let v ← gp headers k
+      if !(isNullish v) then pairs := pairs.push (lower k, ← jsString v)
+  let sorted := pairs.qsort (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))
+  let text := String.join (sorted.toList.map (fun p => p.1 ++ ":" ++ p.2 ++ "\n"))
+  pure (hex64 (siphash24 key text.toUTF8))
+
+def maxAgeOf (d : String) : Option Float := Id.run do
+  if !(d.startsWith "max-age") then return none
+  match (d.toList.drop 7).dropWhile (fun c => c == ' ' || c == '\t') with
+  | '=' :: v =>
+    let v1 := v.dropWhile (fun c => c == ' ' || c == '\t')
+    let v2 := if v1.head? == some '"' then v1.drop 1 else v1
+    let digits := v2.takeWhile Char.isDigit
+    let tail := v2.drop digits.length
+    if !digits.isEmpty && (tail.isEmpty || tail == ['"']) then
+      return some (String.ofList digits).toNat!.toFloat
+    return none
+  | _ => return none
+
+/-- The configured ttl, capped by the response's Cache-Control; zero when the
+    response may not be stored. -/
+def cacheLifetime (headers : Value) (ttl : Float) : SIO Float := do
+  let control := lower (vs (← headerCI headers "cache-control"))
+  let mut life := ttl
+  for part in control.splitOn "," do
+    let d := String.ofList ((part.toList.dropWhile Char.isWhitespace).reverse.dropWhile
+      Char.isWhitespace).reverse
+    if d == "no-store" || d == "private" || d == "no-cache" then return 0.0
+    if let some secs := maxAgeOf d then
+      if secs * 1000.0 < life then life := secs * 1000.0
+  return life
+
+def urlScope (url : String) : String :=
+  String.ofList ((url.toList.takeWhile (fun c => c != '?' && c != '#')).reverse.dropWhile
+    (· == '/')).reverse
+
+partial def findSub (cs pat : List Char) (i : Nat := 0) : Option Nat :=
+  if pat.isPrefixOf cs then some i
+  else match cs with
+    | [] => none
+    | _ :: t => findSub t pat (i + 1)
+
+def urlParent (scope : String) : String := Id.run do
+  let cs := scope.toList
+  let afterScheme := (findSub cs [':', '/', '/']).map (· + 3)
+  let rootAt := afterScheme.bind (fun p => ((cs.drop p).findIdx? (· == '/')).map (p + ·))
+  if afterScheme.isSome && rootAt.isNone then return scope
+  let root := rootAt.getD 0
+  let cut := match cs.reverse.findIdx? (· == '/') with
+    | some k => cs.length - 1 - k
+    | none => 0
+  return String.ofList (cs.take (if cut < root then root else cut))
+
+def scopeUnder (scope pfx : String) : Bool :=
+  scope == pfx || scope.startsWith (pfx ++ "/")
+
+/-- A write drops its own path, what lies under it and its parent listing. -/
+def cacheInvalidate (url : String) (store : Array CacheEntry) : Array CacheEntry :=
+  let path := urlScope url
+  let collection := urlParent path
+  store.filter (fun e => !(scopeUnder e.scope path || e.scope == collection))
+
+/-- Room for one more entry, the oldest going first. -/
+def cacheEvict (max : Nat) (store : Array CacheEntry) : Array CacheEntry :=
+  if max == 0 then #[]
+  else if store.size >= max then store.extract (store.size - max + 1) store.size
+  else store
+
 def cacheFeature : SIO Feature := do
   let optsR ← IO.mkRef (← emptyMap)
-  let storeR ← IO.mkRef (← emptyMap)
+  let storeR ← IO.mkRef (#[] : Array CacheEntry)
+  let secretR ← IO.mkRef ByteArray.empty
+  let track (c : Value) (kind : String) : SIO Unit := do
+    let b ← trackCtx c "cache"
+      (newMap #[("hit", .num 0.0), ("miss", .num 0.0), ("bypass", .num 0.0)])
+    bumpNum b kind 1.0
   pure { name := "cache"
        , init := fun ctx opts => do
            let om ← toOptsMap opts
            optsR.set om
            if (← optActive opts) then do
-             storeR.set (← emptyMap)
+             storeR.set #[]
+             secretR.set (← IO.getRandomBytes 16)
              let client ← clientOf ctx
              let inner ← getFetcher client
              setFetcher client fun c u f => do
                let o ← optsR.get
-               let meth := upper (← gpS f "method")
-               let methods ← optStrList o "methods" #["GET"]
-               if !(methods.map upper).contains (if meth == "" then "GET" else meth) then
-                 inner c u f
+               let m0 := upper (← gpS f "method")
+               let meth := if m0 == "" then "GET" else m0
+               let methods := (← optStrList o "methods" #["GET"]).map upper
+               if !(methods.contains meth) then
+                 if meth == "GET" || meth == "HEAD" then inner c u f
+                 else
+                   try inner c u f
+                   finally storeR.modify (cacheInvalidate u)
                else do
-                 let key := meth ++ " " ++ u
-                 let store ← storeR.get
+                 let key := meth ++ " " ++ u ++ " " ++ (← headerDigest (← secretR.get) (← gp f "headers"))
                  let now ← nowMs
-                 let hit ← gp store key
-                 let fresh := match hit with
-                   | .map _ => true
-                   | _ => false
-                 let expiry := numOf (← gp hit "expiry") 0.0
-                 if fresh && expiry > now then do
-                   let b ← trackCtx c "cache"
-                     (newMap #[("hit", .num 0.0), ("miss", .num 0.0), ("bypass", .num 0.0)])
-                   bumpNum b "hit" 1.0
-                   pure ((← gp hit "snapshot"), none)
-                 else do
+                 match (← storeR.get).find? (fun e => e.key == key && e.expiry > now) with
+                 | some e => do
+                   track c "hit"
+                   pure (← clone e.snapshot, none)
+                 | none => do
                    let out ← inner c u f
                    let st := numOf (← gp out.1 "status") 0.0
-                   let ok := out.2.isNone && st >= 200.0 && st < 300.0
-                   let b ← trackCtx c "cache"
-                     (newMap #[("hit", .num 0.0), ("miss", .num 0.0), ("bypass", .num 0.0)])
-                   if ok then do
-                     let ttl ← optNum o "ttl" 5000.0
+                   if out.2.isNone && st >= 200.0 && st < 300.0 then do
                      let snap ← clone out.1
-                     let entry ← newMap #[("expiry", .num (now + ttl)), ("snapshot", snap)]
-                     sp store key entry
-                     bumpNum b "miss" 1.0
-                   else bumpNum b "bypass" 1.0
+                     let ttl ← cacheLifetime (← gp snap "headers") (← optNum o "ttl" 5000.0)
+                     if ttl <= 0.0 then track c "bypass"
+                     else do
+                       let mx := (← optInt o "max" 256).toNat
+                       storeR.modify fun s => (cacheEvict mx (s.filter (·.key != key))).push
+                         { key := key, expiry := now + ttl, scope := urlScope u, snapshot := snap }
+                       track c "miss"
+                   else track c "bypass"
                    pure out }
 
 -- ---------------------------------------------------------------------------
@@ -274,28 +434,38 @@ def rbacFeature : SIO Feature := do
            if stage == "PrePoint" then do
              let o ← optsR.get
              let opname ← SdkUtility.opnameOf ctx
-             let perms ← optStrList o "perms" #[]
+             let entity ← gpS (← gp ctx "op") "entity"
+             let granted ← optStrList o "permissions" #[]
              let rules ← gp o "rules"
-             let required ← gpS rules opname
+             -- The rule for '<entity>.<op>', else '<op>', else '*'.
+             let mut required : Option String := none
+             for k in #[entity ++ "." ++ opname, opname, "*"] do
+               if required.isNone then
+                 let r ← gp rules k
+                 if !(isNullish r) then required := some (← jsString r)
              let deny := truthy (← gp o "deny")
-             let needed := if required != "" then required else (if deny then "<default-deny>" else "")
-             let allowed := needed == "" || perms.contains needed
-             let b ← trackCtx ctx "rbac"
-               (newMap #[("allowed", .num 0.0), ("denied", .num 0.0), ("last", .noval)])
-             bumpNum b (if allowed then "allowed" else "denied") 1.0
-             sp b "last" (.str needed)
-             if !allowed then do
-               let e ← SdkUtility.mkErr "rbac_denied"
-                 ("Permission \"" ++ needed ++ "\" required for operation \"" ++ opname ++ "\"")
-               let out ← SdkUtility.gpMap ctx "out"
-               sp out "point" e }
+             let needed := match required with
+               | some r => some r
+               | none => if deny then some "<default-deny>" else none
+             if let some req := needed then
+               let allowed := required.isSome && (granted.contains "*" || granted.contains req)
+               let b ← trackCtx ctx "rbac"
+                 (newMap #[("allowed", .num 0.0), ("denied", .num 0.0), ("last", .noval)])
+               bumpNum b (if allowed then "allowed" else "denied") 1.0
+               sp b "last" (← newMap #[("required", .str req), ("allowed", .bool allowed),
+                                       ("op", .str opname)])
+               if !allowed then do
+                 let e ← SdkUtility.mkErr "rbac_denied"
+                   ("Permission \"" ++ req ++ "\" required for operation \"" ++
+                     (if opname == "" then "?" else opname) ++ "\"")
+                 let out ← SdkUtility.gpMap ctx "out"
+                 sp out "point" e }
 
 -- ---------------------------------------------------------------------------
 -- metrics
 -- ---------------------------------------------------------------------------
 
 def metricsFeature : SIO Feature := do
-  let startR ← IO.mkRef (0.0 : Float)
   pure { name := "metrics"
        , hook := fun stage ctx => do
            let mk : SIO Value := do
@@ -303,38 +473,45 @@ def metricsFeature : SIO Feature := do
                                 ("totalMs", .num 0.0), ("maxMs", .num 0.0)]
              let ops ← emptyMap
              newMap #[("total", tot), ("ops", ops)]
-           if stage == "PreRequest" then startR.set (← nowMs)
-           else if stage == "PreDone" then do
-             let m ← trackCtx ctx "metrics" mk
-             let dur := (← nowMs) - (← startR.get)
-             let total ← gp m "total"
-             let res ← gp ctx "result"
-             let ok := truthy (← gp res "ok")
-             bumpNum total "count" 1.0
-             bumpNum total (if ok then "ok" else "err") 1.0
-             bumpNum total "totalMs" dur
-             if dur > numOf (← gp total "maxMs") 0.0 then sp total "maxMs" (.num dur)
-             let opname ← SdkUtility.opnameOf ctx
-             let ops ← gp m "ops"
-             let key := (← gpS (← gp ctx "op") "entity") ++ "." ++ opname
-             let opb ← (match (← gp ops key) with
-               | .map i => pure (Value.map i)
-               | _ => do
-                 let b ← newMap #[("count", .num 0.0), ("ok", .num 0.0), ("err", .num 0.0),
-                                  ("totalMs", .num 0.0), ("maxMs", .num 0.0)]
-                 sp ops key b
-                 pure b)
-             bumpNum opb "count" 1.0
-             bumpNum opb (if ok then "ok" else "err") 1.0
-             bumpNum opb "totalMs" dur }
+           let bump (b : Value) (ok : Bool) (dur : Float) : SIO Unit := do
+             bumpNum b "count" 1.0
+             bumpNum b (if ok then "ok" else "err") 1.0
+             bumpNum b "totalMs" dur
+             if dur > numOf (← gp b "maxMs") 0.0 then sp b "maxMs" (.num dur)
+           if stage == "PrePoint" then SdkUtility.sp ctx "metrics_start" (.num (← nowMs))
+           else if stage == "PreDone" || stage == "PreUnexpected" then do
+             -- Once per call: whichever of the two runs first records it.
+             match (← gp ctx "metrics_start") with
+             | .num start => do
+               SdkUtility.dp ctx "metrics_start"
+               let m ← trackCtx ctx "metrics" mk
+               let elapsed := (← nowMs) - start
+               let dur := if elapsed > 0.0 then elapsed else 0.0
+               let ok := stage == "PreDone" && truthy (← gp (← gp ctx "result") "ok")
+               bump (← gp m "total") ok dur
+               let opname ← SdkUtility.opnameOf ctx
+               let entity ← gpS (← gp ctx "op") "entity"
+               let ops ← gp m "ops"
+               let key := (if entity == "" then "_" else entity) ++ "." ++
+                 (if opname == "" then "_" else opname)
+               let opb ← (match (← gp ops key) with
+                 | .map i => pure (Value.map i)
+                 | _ => do
+                   let b ← newMap #[("count", .num 0.0), ("ok", .num 0.0), ("err", .num 0.0),
+                                    ("totalMs", .num 0.0), ("maxMs", .num 0.0)]
+                   sp ops key b
+                   pure b)
+               bump opb ok dur
+             | _ => pure () }
 
 -- ---------------------------------------------------------------------------
 -- telemetry (spans)
 -- ---------------------------------------------------------------------------
 
 def telemetryFeature : SIO Feature := do
-  let spanR ← IO.mkRef (Value.noval)
+  let optsR ← IO.mkRef (← emptyMap)
   pure { name := "telemetry"
+       , init := fun _ opts => do optsR.set (← toOptsMap opts)
        , hook := fun stage ctx => do
            let mk : SIO Value := do
              let sp0 ← emptyList
@@ -342,18 +519,31 @@ def telemetryFeature : SIO Feature := do
            if stage == "PrePoint" then do
              let t ← trackCtx ctx "telemetry" mk
              let opname ← SdkUtility.opnameOf ctx
-             let sid ← genId
-             let s ← newMap #[("id", .str ("s" ++ sid)), ("name", .str opname),
+             let entity ← gpS (← gp ctx "op") "entity"
+             let s ← newMap #[("traceId", .str (← w3cId 16)), ("spanId", .str (← w3cId 8)),
+                              ("name", .str ((if entity == "" then "_" else entity) ++ "." ++
+                                (if opname == "" then "_" else opname))),
                               ("start", .num (← nowMs)), ("ok", .bool false)]
-             spanR.set s
+             SdkUtility.sp ctx "telemetry_span" s
              bumpNum t "active" 1.0
+           else if stage == "PreRequest" then do
+             let s ← gp ctx "telemetry_span"
+             let specV ← gp ctx "spec"
+             if SdkUtility.isMapV s && SdkUtility.isMapV specV then do
+               let h ← gp (← optsR.get) "headers"
+               let hdrs ← SdkUtility.gpMap specV "headers"
+               let tid ← gpS s "traceId"
+               let sid ← gpS s "spanId"
+               sp hdrs (← optStr h "trace" "X-Trace-Id") (.str tid)
+               sp hdrs (← optStr h "span" "X-Span-Id") (.str sid)
+               sp hdrs (← optStr h "parent" "traceparent") (.str ("00-" ++ tid ++ "-" ++ sid ++ "-01"))
            else if stage == "PreDone" || stage == "PreUnexpected" then do
              -- Closed once per operation: the span leaves into the bucket as
              -- a cleaned copy when it is complete, not while it is open.
-             let s ← spanR.get
+             let s ← gp ctx "telemetry_span"
              match s with
              | .map _ => do
-               spanR.set .noval
+               SdkUtility.dp ctx "telemetry_span"
                let t ← trackCtx ctx "telemetry" mk
                let endMs ← nowMs
                sp s "end" (.num endMs)
@@ -372,7 +562,6 @@ def telemetryFeature : SIO Feature := do
 
 def debugFeature : SIO Feature := do
   let optsR ← IO.mkRef (← emptyMap)
-  let entryR ← IO.mkRef (Value.noval)
   pure { name := "debug"
        , init := fun _ opts => do optsR.set (← toOptsMap opts)
        , hook := fun stage ctx => do
@@ -396,15 +585,15 @@ def debugFeature : SIO Feature := do
              let e ← newMap #[("op", .str opname), ("start", .num (← nowMs)),
                               ("url", url), ("headers", ← SdkUtility.clean ctx safe),
                               ("ok", .bool false)]
-             entryR.set e
+             SdkUtility.sp ctx "debug_entry" e
            else if stage == "PreDone" || stage == "PreUnexpected" then do
              -- The whole entry leaves through the buffer once it is finished:
              -- the url and the error message can carry a query credential the
              -- header mask never saw.
-             let e ← entryR.get
+             let e ← gp ctx "debug_entry"
              match e with
              | .map _ => do
-               entryR.set .noval
+               SdkUtility.dp ctx "debug_entry"
                let d ← trackCtx ctx "debug" mk
                let endMs ← nowMs
                sp e "durationMs" (.num (endMs - numOf (← gp e "start") 0.0))
@@ -413,7 +602,8 @@ def debugFeature : SIO Feature := do
                sp e "status" (← gp res "status")
                if stage == "PreUnexpected" then
                  sp e "error" (← gp (← gp (← gp ctx "ctrl") "err") "message")
-               appendTo d "entries" (← SdkUtility.clean ctx e)
+               appendCapped d "entries" (← SdkUtility.clean ctx e)
+                 (← optInt (← optsR.get) "max" 100).toNat
              | _ => pure () }
 
 -- ---------------------------------------------------------------------------
@@ -421,8 +611,11 @@ def debugFeature : SIO Feature := do
 -- ---------------------------------------------------------------------------
 
 def auditFeature : SIO Feature := do
+  let optsR ← IO.mkRef (← emptyMap)
   pure { name := "audit"
+       , init := fun _ opts => do optsR.set (← toOptsMap opts)
        , hook := fun stage ctx => do
+           -- PreDone runs once on every exit, so it records each call once.
            if stage == "PreDone" then do
              let a ← trackCtx ctx "audit" (do let rs ← emptyList; newMap #[("records", rs)])
              let opname ← SdkUtility.opnameOf ctx
@@ -431,7 +624,8 @@ def auditFeature : SIO Feature := do
                                  ("entity", ← gp (← gp ctx "op") "entity"),
                                  ("ok", .bool (truthy (← gp res "ok"))),
                                  ("at", .num (← nowMs))]
-             appendTo a "records" (← SdkUtility.clean ctx rec0) }
+             appendCapped a "records" (← SdkUtility.clean ctx rec0)
+               (← optInt (← optsR.get) "max" 1000).toNat }
 
 -- ---------------------------------------------------------------------------
 -- clienttrack (request/session identity headers)
@@ -470,40 +664,199 @@ def clienttrackFeature : SIO Feature := do
 -- paging / streaming
 -- ---------------------------------------------------------------------------
 
+def pagingNum (v : Value) : Value :=
+  match v with
+  | .noval | .null => .noval
+  | _ => let n := jsNumber v; if n.isNaN then .noval else .num n
+
+/-- The target of a Link header's `rel="next"` entry. -/
+partial def linkNext (cs : List Char) : Option String :=
+  match cs.dropWhile (· != '<') with
+  | [] => none
+  | _ :: after =>
+    let inner := after.takeWhile (· != '>')
+    match after.drop inner.length with
+    | '>' :: tail =>
+      let ok := match tail.dropWhile Char.isWhitespace with
+        | ';' :: t2 =>
+          let low := (String.ofList (t2.dropWhile Char.isWhitespace)).toLower
+          low.startsWith "rel=next" || low.startsWith "rel=\"next"
+        | _ => false
+      if ok && !inner.isEmpty then some (String.ofList inner) else linkNext after
+    | _ => none
+
+/-- Under the `next` option's default, a URL or an absolute path is a link
+    and anything else a cursor; `cursor` and `url` pin the reading. -/
+def pagingIsLink (mode : String) (v : Value) : Bool :=
+  match v with
+  | .str s => mode == "url" || (mode != "cursor" && (urlOrigin s != "" || s.startsWith "/"))
+  | _ => false
+
+def unescapeQuery (t : String) : String :=
+  (SdkUtility.percentDecode (t.map (fun c => if c == '+' then ' ' else c))).getD t
+
+/-- The request goes to the link's path and query, on the SDK's own origin,
+    keeping the credential's query parameters. -/
+def pagingFollow (spec : Value) (next : String) : SIO Unit := do
+  let (lpath, lquery) := splitQuery (beforeHash (String.ofList (next.toList.drop (originOf next).length)))
+  let query ← emptyMap
+  for pair in (lquery.getD "").splitOn "&" do
+    if pair != "" then
+      match pair.splitOn "=" with
+      | k :: rest => sp query (unescapeQuery k) (.str (unescapeQuery ("=".intercalate rest)))
+      | [] => pure ()
+  let oldq ← gp spec "query"
+  for k in (← listItemsOf (← gp spec "authquery")) do
+    sp query (vs k) (← gp oldq (vs k))
+  sp spec "base" (.str (originOf (← gpS spec "base")))
+  sp spec "prefix" (.str "")
+  sp spec "path" (.str lpath)
+  sp spec "suffix" (.str "")
+  sp spec "query" query
+
+/-- Relay pagination: the cursor is the `after` variable and the page size
+    the `first` variable, each bound only where the operation declares it. -/
+def pagingGraphql (o spec point paging : Value) : SIO Unit := do
+  let body ← gp spec "body"
+  if !(SdkUtility.isMapV body) then return
+  let vars ← SdkUtility.gpMap body "variables"
+  let afterVar ← optStr o "afterVar" "after"
+  let firstVar ← optStr o "firstVar" "first"
+  let declared ← (← listItemsOf (← gp (← gp point "graphql") "vars")).mapM (fun v => gpS v "name")
+  let cur ← gp paging "cursor"
+  if !(isNullish cur) && declared.contains afterVar then sp vars afterVar cur
+  let lim ← gp o "limit"
+  if !(isNullish lim) && isNullish (← gp vars firstVar) && declared.contains firstVar then
+    sp vars firstVar lim
+
+/-- What the response says of the next page: headers, a relay page info at
+    the path the model records, and the body's own fields. -/
+def pagingRecord (o ctx result : Value) : SIO Value := do
+  let headers ← gp result "headers"
+  let body ← gp result "body"
+  let paging ← newMap #[("page", pagingNum (← headerCI headers "x-page")),
+                        ("totalCount", pagingNum (← headerCI headers "x-total-count")),
+                        ("nextPage", pagingNum (← headerCI headers "x-next-page")),
+                        ("hasMore", .bool false)]
+  if let .str l := (← headerCI headers "link") then
+    if let some nx := linkNext l.toList then sp paging "next" (.str nx)
+  -- Set when the response states hasMore outright, rather than leaving it to
+  -- be inferred from the presence of a cursor.
+  let mut explicitMore := false
+  let page ← gp (← gp (← gp ctx "point") "graphql") "page"
+  if SdkUtility.isMapV page && SdkUtility.isMapV body then
+    let connpath ← gpS page "connpath"
+    let conn ← if connpath == "" then pure body else do
+      let sub ← getpath body (.str connpath)
+      pure (if isNullish sub then body else sub)
+    let cpath ← gpS page "cursor"
+    if cpath != "" then
+      let cursor ← getpath conn (.str cpath)
+      if !(isNullish cursor) then sp paging "cursor" cursor
+    let mpath ← gpS page "more"
+    if mpath != "" then
+      if let .bool m := (← getpath conn (.str mpath)) then
+        sp paging "hasMore" (.bool m)
+        explicitMore := true
+  if SdkUtility.isMapV body then
+    let bn ← gp body "next"
+    if !(isNullish bn) then
+      if pagingIsLink (← optStr o "next" "auto") bn then
+        if isNullish (← gp paging "next") then sp paging "next" bn
+      else sp paging "cursor" bn
+    for k in #["next_cursor", "cursor", "nextCursor"] do
+      let v ← gp body k
+      if !(isNullish v) then sp paging "cursor" v
+    if isNullish (← gp paging "nextPage") then
+      let bnp ← gp body "nextPage"
+      let np ← if isNullish bnp then gp body "next_page" else pure bnp
+      match np with
+      | .num _ | .str _ => sp paging "nextPage" np
+      | _ => pure ()
+    for k in #["has_more", "hasMore"] do
+      if let .bool m := (← gp body k) then
+        sp paging "hasMore" (.bool m)
+        explicitMore := true
+  -- A link to another origin is recorded, never followed, and ends the walk.
+  let spec ← gp ctx "spec"
+  let base ← if SdkUtility.isMapV spec then gpS spec "base" else gpS (← gp ctx "options") "base"
+  if let .str nx := (← gp paging "next") then
+    let resolved := resolveLink nx (← gpS spec "url")
+    if linkForeign resolved base then
+      sp paging "foreign" (.str resolved)
+      SdkUtility.dp paging "next"
+    else sp paging "next" (.str resolved)
+  -- Cursor presence only INFERS another page; a server that states the
+  -- answer outright is believed, or a final page carrying an end cursor
+  -- would send the caller back forever.
+  if !explicitMore then
+    let more := truthy (← gp paging "hasMore") || !(isNullish (← gp paging "next")) ||
+      !(isNullish (← gp paging "cursor")) || !(isNullish (← gp paging "nextPage"))
+    sp paging "hasMore" (.bool more)
+  if !(isNullish (← gp paging "foreign")) && isNullish (← gp paging "cursor") &&
+      isNullish (← gp paging "nextPage") then
+    sp paging "hasMore" (.bool false)
+  pure paging
+
 def pagingFeature : SIO Feature := do
   let optsR ← IO.mkRef (← emptyMap)
+  let mkBucket : SIO Value := newMap #[("pages", .num 0.0), ("items", .num 0.0)]
+  let isList (o ctx : Value) : SIO Bool := do
+    pure ((← optStrList o "ops" #["list"]).contains (← SdkUtility.opnameOf ctx))
   pure { name := "paging"
        , init := fun _ opts => do optsR.set (← toOptsMap opts)
        , hook := fun stage ctx => do
+           let o ← optsR.get
+           if !(← isList o ctx) then return
            -- After makeSpec, whose prepareQuery would replace the query map.
            if stage == "PreRequest" then do
-             let o ← optsR.get
-             let opname ← SdkUtility.opnameOf ctx
-             if opname == "list" then do
-               let sizeKey ← optStr o "sizeParam" "limit"
-               let pageKey ← optStr o "pageParam" "page"
-               let sizeV ← gp o "size"
-               let specV ← gp ctx "spec"
-               match specV with
-               | .map _ => do
-                 let q ← SdkUtility.gpMap specV "query"
-                 if !(isNov sizeV) then sp q sizeKey sizeV
-                 let pageV ← gp o "page"
-                 if !(isNov pageV) then sp q pageKey pageV
-                 let b ← trackCtx ctx "paging"
-                   (newMap #[("pages", .num 0.0), ("items", .num 0.0)])
-                 bumpNum b "pages" 1.0
-               | _ => pure ()
+             let spec ← gp ctx "spec"
+             if !(SdkUtility.isMapV spec) then return
+             let q ← SdkUtility.gpMap spec "query"
+             let paging ← gp (← gp ctx "ctrl") "paging"
+             let point ← gp ctx "point"
+             if (← gpS point "kind") == "graphql" then
+               pagingGraphql o spec point paging
+             else
+               let cur ← gp paging "cursor"
+               let base ← gpS spec "base"
+               let follow := match (← gp paging "next") with
+                 | .str s => if linkForeign s base then none else some s
+                 | _ => none
+               if !(isNullish cur) then sp q (← optStr o "cursorParam" "cursor") cur
+               else if let some link := follow then pagingFollow spec link
+               else
+                 let pageParam ← optStr o "pageParam" "page"
+                 if isNullish (← gp q pageParam) then
+                   -- A record written back by PreResult holds the page just
+                   -- fetched as `page` and the one to fetch as `nextPage`.
+                   let np ← gp paging "nextPage"
+                   let pg ← gp paging "page"
+                   let start : Value := match (← gp o "startPage") with
+                     | .num n => if n == 0.0 then .num 1.0 else .num n
+                     | .noval | .null => .num 1.0
+                     | v => v
+                   sp q pageParam (if !(isNullish np) then np else if !(isNullish pg) then pg else start)
+               let lim ← gp o "limit"
+               let limitParam ← optStr o "limitParam" "limit"
+               let q2 ← SdkUtility.gpMap spec "query"
+               if !(isNullish lim) && isNullish (← gp q2 limitParam) then sp q2 limitParam lim
+             let b ← trackCtx ctx "paging" mkBucket
+             bumpNum b "pages" 1.0
+           else if stage == "PreResult" then do
+             let result ← gp ctx "result"
+             if !(SdkUtility.isMapV result) then return
+             let paging ← pagingRecord o ctx result
+             sp result "paging" paging
+             -- The caller's control carries the record once the call returns.
+             let ctrl ← gp ctx "ctrl"
+             if SdkUtility.isMapV ctrl then sp ctrl "paging" paging
+             sp (← trackCtx ctx "paging" mkBucket) "last" paging
            else if stage == "PreDone" then do
-             let opname ← SdkUtility.opnameOf ctx
-             if opname == "list" then do
-               let res ← gp ctx "result"
-               let n ← (match (← gp res "resdata") with
-                 | .list i => do pure (← listItems i).size
-                 | _ => pure 0)
-               let b ← trackCtx ctx "paging"
-                 (newMap #[("pages", .num 0.0), ("items", .num 0.0)])
-               bumpNum b "items" n.toFloat }
+             let n ← (match (← gp (← gp ctx "result") "resdata") with
+               | .list i => do pure (← listItems i).size
+               | _ => pure 0)
+             bumpNum (← trackCtx ctx "paging" mkBucket) "items" n.toFloat }
 
 -- ---------------------------------------------------------------------------
 -- cost
@@ -516,11 +869,6 @@ def pagingFeature : SIO Feature := do
 
 def costFeature : SIO Feature := do
   let optsR ← IO.mkRef (← emptyMap)
-  -- Accumulated per call and committed once: adding each attempt to the
-  -- running total and subtracting it again loses precision.
-  let pendR ← IO.mkRef (← newMap #[("attempts", Value.num 0.0), ("amount", Value.num 0.0),
-                                   ("reported", Value.num 0.0), ("estimated", Value.num 0.0),
-                                   ("source", Value.str "none")])
   let seqR ← IO.mkRef 0
 
   let record : Value → SIO Value := fun ctx => do
@@ -538,11 +886,18 @@ def costFeature : SIO Feature := do
                                   ("ops", ops), ("actors", actors), ("budget", budget),
                                   ("last", Value.noval)])
 
-  let resetPending : SIO Unit := do
-    let p ← newMap #[("attempts", Value.num 0.0), ("amount", Value.num 0.0),
-                     ("reported", Value.num 0.0), ("estimated", Value.num 0.0),
-                     ("source", Value.str "none")]
-    pendR.set p
+  -- The call's own spend, accumulated on its context and committed once:
+  -- adding each attempt to the running total and subtracting it again loses
+  -- precision.
+  let pendingOf : Value → SIO Value := fun ctx => do
+    match (← gp ctx "cost_pending") with
+    | Value.map i => pure (Value.map i)
+    | _ => do
+      let p ← newMap #[("attempts", Value.num 0.0), ("amount", Value.num 0.0),
+                       ("reported", Value.num 0.0), ("estimated", Value.num 0.0),
+                       ("source", Value.str "none")]
+      sp ctx "cost_pending" p
+      pure p
 
   -- Pricing precedence: a server-stated header beats the rate table, which
   -- beats the flat unit.
@@ -581,9 +936,8 @@ def costFeature : SIO Feature := do
         sp bucket key m
         pure m
 
-  let commit : Value → SIO Unit := fun ctx => do
+  let commit : Value → Value → SIO Unit := fun ctx p => do
     let o ← optsR.get
-    let p ← pendR.get
     let rec_ ← record ctx
 
     -- A body usage figure prices the WHOLE call, so it replaces the
@@ -621,11 +975,13 @@ def costFeature : SIO Feature := do
     if lim > 0.0 && spent >= lim then sp budget "exceeded" (Value.bool true)
 
     let opname ← SdkUtility.opnameOf ctx
+    let entity ← gpS (← gp ctx "op") "entity"
     let actorV ← gp (← gp ctx "ctrl") "actor"
     let actorS := match actorV with | Value.str a => a | _ => ""
     let actor ← if actorS != "" then pure actorS else optStr o "actor" "anonymous"
 
-    let opB ← bucketOf (← gp rec_ "ops") ("_." ++ opname)
+    let opB ← bucketOf (← gp rec_ "ops")
+      ((if entity == "" then "_" else entity) ++ "." ++ (if opname == "" then "_" else opname))
     bumpNum opB "calls" 1.0
     bumpNum opB "amount" amount
     let acB ← bucketOf (← gp rec_ "actors") actor
@@ -638,13 +994,22 @@ def costFeature : SIO Feature := do
                         ("currency", ← gp rec_ "currency"), ("source", ← gp p "source"),
                         ("attempts", ← gp p "attempts")]
     sp rec_ "last" (← SdkUtility.clean ctx last)
-    resetPending
+
+  -- Once per call, by whichever of PreDone and PreUnexpected runs first. A
+  -- call that failed having made NO attempt was refused before the network
+  -- and is not counted.
+  let finish : Value → Bool → SIO Unit := fun ctx done => do
+    match (← gp ctx "cost_pending") with
+    | Value.map i => do
+      SdkUtility.dp ctx "cost_pending"
+      let attempts := numOf (← gp (Value.map i) "attempts") 0.0
+      if done || attempts > 0.0 then commit ctx (Value.map i)
+    | _ => pure ()
 
   pure { name := "cost"
        , init := fun ctx opts => do
            let om ← toOptsMap opts
            optsR.set om
-           resetPending
            if (← optActive opts) then do
              let _ ← record ctx
              let client ← clientOf ctx
@@ -654,7 +1019,7 @@ def costFeature : SIO Feature := do
                -- still costs, or a run of failures under retry would be free.
                let (res, rerr) ← inner c u f
                let (amount, source) ← priceOf c res
-               let p ← pendR.get
+               let p ← pendingOf c
                bumpNum p "attempts" 1.0
                bumpNum p "amount" amount
                bumpNum p (if source == "header" then "reported" else "estimated") amount
@@ -665,6 +1030,7 @@ def costFeature : SIO Feature := do
        , hook := fun stage ctx => do
            let o ← optsR.get
            if stage == "PrePoint" then do
+             let _ ← pendingOf ctx
              let lim ← optNum o "budget" 0.0
              if lim > 0.0 then do
                let rec_ ← record ctx
@@ -676,17 +1042,8 @@ def costFeature : SIO Feature := do
                      ("Cost budget of " ++ toString lim ++ " is spent")
                    let out ← SdkUtility.gpMap ctx "out"
                    sp out "point" e
-           else if stage == "PreDone" then do
-             -- A cache hit is a real call that cost nothing, so it commits
-             -- too: that is the point of ordering cost inside the cache.
-             commit ctx
-           else if stage == "PreUnexpected" then do
-             -- An operation that fails BEFORE the transport never reaches
-             -- PreDone, so this is the only stage that can close it out. A
-             -- call that made NO attempt was refused before the network and
-             -- must not be counted.
-             let p ← pendR.get
-             if numOf (← gp p "attempts") 0.0 > 0.0 then commit ctx else resetPending }
+           else if stage == "PreDone" then finish ctx true
+           else if stage == "PreUnexpected" then finish ctx false }
 
 def streamingFeature : SIO Feature := do
   let optsR ← IO.mkRef (← emptyMap)
@@ -695,15 +1052,16 @@ def streamingFeature : SIO Feature := do
        , hook := fun stage ctx => do
            if stage == "PreDone" then do
              let res ← gp ctx "result"
-             let items ← gp res "resdata"
-             match items with
-             | .list i => do
-               let its ← listItems i
-               let b ← trackCtx ctx "streaming"
-                 (newMap #[("emitted", .num 0.0), ("chunks", .num 0.0)])
-               bumpNum b "emitted" its.size.toFloat
-               bumpNum b "chunks" 1.0
-             | _ => pure () }
+             -- A failed result streams nothing.
+             if truthy (← gp res "ok") then
+               match (← gp res "resdata") with
+               | .list i => do
+                 let its ← listItems i
+                 let b ← trackCtx ctx "streaming"
+                   (newMap #[("emitted", .num 0.0), ("chunks", .num 0.0)])
+                 bumpNum b "emitted" its.size.toFloat
+                 bumpNum b "chunks" 1.0
+               | _ => pure () }
 
 -- ---------------------------------------------------------------------------
 -- proxy
@@ -718,8 +1076,8 @@ def proxyFeature : SIO Feature := do
            if (← optActive opts) then do
              let client ← clientOf ctx
              -- A proxy URL may carry credentials as userinfo, and neither
-             -- part is under a sensitive key name. The init context has no
-             -- options, so they are registered against the client's.
+             -- part is under a sensitive key name, so both are registered in
+             -- the client's own registry.
              let purl0 ← gpS om "url"
              let authority := match (purl0.splitOn "://") with
                | [_, rest] => (rest.splitOn "/").headD ""
@@ -730,12 +1088,11 @@ def proxyFeature : SIO Feature := do
                let parts := match info.splitOn ":" with
                  | user :: rest => [user, ":".intercalate rest]
                  | [] => []
-               let options ← gp client "options"
                for part in parts do
                  if part != "" then
-                   SdkUtility.cleanAddOptions options (.str part)
+                   SdkUtility.cleanAddClient client (.str part)
                    if let some decoded := SdkUtility.percentDecode part then
-                     SdkUtility.cleanAddOptions options (.str decoded)
+                     SdkUtility.cleanAddClient client (.str decoded)
              let inner ← getFetcher client
              setFetcher client fun c u f => do
                let o ← optsR.get
@@ -756,45 +1113,90 @@ def proxyFeature : SIO Feature := do
 
 def netsimFeature : SIO Feature := do
   let optsR ← IO.mkRef (← emptyMap)
-  let seedR ← IO.mkRef (12345 : Nat)
+  let seedR ← IO.mkRef (1 : Nat)
   let callR ← IO.mkRef (0 : Nat)
+  -- A deterministic 0..1 sequence from a linear congruential generator.
+  let rand : SIO Float := do
+    let s ← seedR.modifyGet fun s =>
+      let n := (s * 1103515245 + 12345) % 2147483648
+      (n, n)
+    pure (s.toFloat / 2147483647.0)
+  -- A fixed number of milliseconds, or a uniform sample from {min, max}.
+  let latency (o : Value) : SIO Float := do
+    match (← gp o "latency") with
+    | .num n => pure (if n < 0.0 then 0.0 else n)
+    | .map i => do
+      let lo := (← optInt (.map i) "min" 0).toNat.toFloat
+      let hi := match (← gp (.map i) "max") with
+        | .num n => (fToInt n).toNat.toFloat
+        | _ => lo
+      if hi <= lo then pure lo
+      else do
+        let r ← rand
+        pure (lo + Float.floor (r * (hi - lo)))
+    | _ => pure 0.0
   pure { name := "netsim"
        , init := fun ctx opts => do
            let om ← toOptsMap opts
            optsR.set om
+           let seed := (← optInt om "seed" 1).toNat
+           seedR.set (if seed == 0 then 1 else seed)
+           callR.set 0
            if (← optActive opts) then do
              let client ← clientOf ctx
              let inner ← getFetcher client
              setFetcher client fun c u f => do
                let o ← optsR.get
-               let call := (← callR.get) + 1
-               callR.set call
+               let call ← callR.modifyGet fun n => (n + 1, n + 1)
                let applied ← emptyMap
                let b ← trackCtx c "netsim"
                  (do let ap ← emptyList; newMap #[("calls", .num 0.0), ("applied", ap)])
                bumpNum b "calls" 1.0
-               -- deterministic LCG for latency jitter
-               let s := ((← seedR.get) * 1103515245 + 12345) % 2147483648
-               seedR.set s
-               let lat ← optNum o "latency" 0.0
-               if lat > 0.0 then sleepMs lat
+               let times (k : String) : SIO Nat := do pure (← optInt o k 0).toNat
                if truthy (← gp o "offline") then do
+                 sleepMs (← latency o)
                  sp applied "offline" (.bool true)
                  appendTo b "applied" applied
                  let e ← SdkUtility.mkErr "netsim_offline"
                    ("Simulated network offline (URL was: \"" ++ u ++ "\")")
-                 pure (.noval, some e)
-               else do
-                 let fs ← optNum o "failStatus" 0.0
-                 if fs > 0.0 then do
-                   sp applied "failStatus" (.num fs)
-                   appendTo b "applied" applied
-                   let resp ← newMap #[("status", .num fs), ("statusText", .str "Simulated"),
-                                       ("body", ← emptyMap)]
-                   pure (resp, none)
-                 else do
-                   appendTo b "applied" applied
-                   inner c u f }
+                 return (.noval, some e)
+               if call <= (← times "errorTimes") then do
+                 sleepMs (← latency o)
+                 sp applied "error" (.bool true)
+                 appendTo b "applied" applied
+                 let e ← SdkUtility.mkErr "netsim_conn"
+                   ("Simulated connection error (call " ++ toString call ++ ")")
+                 return (.noval, some e)
+               if call <= (← times "rateLimitTimes") then do
+                 sleepMs (← latency o)
+                 sp applied "rateLimited" (.bool true)
+                 appendTo b "applied" applied
+                 let after := numToString (← optNum o "retryAfter" 0.0)
+                 let resp ← newMap #[("status", .num 429.0), ("statusText", .str "Too Many Requests"),
+                                     ("body", ← emptyMap),
+                                     ("headers", ← newMap #[("retry-after", .str after)])]
+                 return (resp, none)
+               let failStatus ← optNum o "failStatus" 503.0
+               let every ← times "failEvery"
+               let rate ← optNum o "failRate" 0.0
+               let byCount := call <= (← times "failTimes")
+               let byEvery := 0 < every && call % every == 0
+               let byRate ← if rate > 0.0 then do
+                   let r ← rand
+                   pure (decide (r < rate))
+                 else pure false
+               if byCount || byEvery || byRate then do
+                 sleepMs (← latency o)
+                 sp applied "failStatus" (.num failStatus)
+                 appendTo b "applied" applied
+                 let resp ← newMap #[("status", .num failStatus),
+                                     ("statusText", .str "Simulated Failure"), ("body", ← emptyMap)]
+                 return (resp, none)
+               let wait ← latency o
+               sp applied "latency" (.num wait)
+               appendTo b "applied" applied
+               sleepMs wait
+               inner c u f }
 
 -- ---------------------------------------------------------------------------
 -- the catalog
