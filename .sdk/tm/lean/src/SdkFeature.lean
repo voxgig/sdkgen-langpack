@@ -12,8 +12,10 @@
 
    Lean cannot put closures inside the struct `Value` model, so features and
    fetchers live in module-level registries and the client `Value` carries their
-   indices. Timing uses the monotonic clock; where the donors use randomness we
-   use a deterministic counter, which keeps generated suites reproducible. -/
+   indices. Timing uses the monotonic clock. Request and session ids come
+   from a counter, which keeps generated suites reproducible; trace ids and
+   the cache's hash key come from the platform's random source, as W3C trace
+   context and the key's purpose require. -/
 
 import VoxgigStruct
 import SdkJson
@@ -48,6 +50,18 @@ def sleepMs (ms : Float) : SIO Unit := do
 /-- Deterministic id (no RNG: reproducible suites). -/
 def genId : SIO String := do pure ("k" ++ toString (← nextSeq))
 
+/-- Two lowercase hex digits. -/
+def byteHex (b : UInt8) : String :=
+  let s := String.ofList (Nat.toDigits 16 b.toNat)
+  if s.length < 2 then "0" ++ s else s
+
+/-- W3C trace context: lowercase hex from the platform's random source,
+    `bytes` of it, never all zeros. -/
+partial def w3cId (bytes : Nat) : IO String := do
+  let bs ← IO.getRandomBytes bytes.toUSize
+  let hex := String.join (bs.toList.map byteHex)
+  if hex.all (· == '0') then w3cId bytes else pure hex
+
 -- ---------------------------------------------------------------------------
 -- option readers
 -- ---------------------------------------------------------------------------
@@ -78,6 +92,13 @@ def optStrList (opts : Value) (k : String) (d : Array String) : SIO (Array Strin
     pure (its.map SdkUtility.vs)
   | _ => pure d
 
+def optNums (opts : Value) (k : String) (d : Array Float) : SIO (Array Float) := do
+  match (← SdkUtility.gp opts k) with
+  | .list i => do
+    let its ← listItems i
+    pure (its.filterMap (fun v => match v with | .num n => some n | _ => none))
+  | _ => pure d
+
 /-- The feature's own options map (the client passes `{active, ...}`). -/
 def toOptsMap (opts : Value) : SIO Value := do
   match opts with
@@ -98,6 +119,94 @@ def headerCI (headers : Value) (name : String) : SIO Value := do
   | _ => pure .noval
 
 -- ---------------------------------------------------------------------------
+-- URLs
+-- ---------------------------------------------------------------------------
+
+def isSchemeChar (c : Char) : Bool := c.isAlphanum || c == '+' || c == '.' || c == '-'
+
+/-- The scheme and authority of an absolute URL, as written; "" for any
+    other text. -/
+def originOf (s : String) : String :=
+  let cs := s.toList
+  let scheme := cs.takeWhile isSchemeChar
+  match scheme, cs.drop scheme.length with
+  | c :: _, ':' :: '/' :: '/' :: after =>
+    if c.isAlpha then
+      String.ofList scheme ++ "://" ++
+        String.ofList (after.takeWhile (fun ch => ch != '/' && ch != '?' && ch != '#'))
+    else ""
+  | _, _ => ""
+
+def urlOrigin (s : String) : String := (originOf s).toLower
+
+def hasScheme (s : String) : Bool :=
+  let cs := s.toList
+  let scheme := cs.takeWhile isSchemeChar
+  match scheme, cs.drop scheme.length with
+  | c :: _, ':' :: _ => c.isAlpha
+  | _, _ => false
+
+/-- An absolute URL on another origin than `base`. -/
+def linkForeign (link base : String) : Bool :=
+  let o := urlOrigin link
+  o != "" && o != urlOrigin base
+
+def splitQuery (s : String) : String × Option String :=
+  match s.splitOn "?" with
+  | p :: q :: more => (p, some ("?".intercalate (q :: more)))
+  | p :: [] => (p, none)
+  | [] => ("", none)
+
+def beforeHash (s : String) : String := String.ofList (s.toList.takeWhile (· != '#'))
+
+def dropLastSegment (out : List Char) : List Char :=
+  ((out.reverse.dropWhile (· != '/')).drop 1).reverse
+
+/-- RFC 3986 section 5.2.4. -/
+partial def removeDotsL (out : List Char) : List Char → List Char
+  | [] => out
+  | inp =>
+    if inp.take 3 == ['.', '.', '/'] then removeDotsL out (inp.drop 3)
+    else if inp.take 2 == ['.', '/'] then removeDotsL out (inp.drop 2)
+    else if inp.take 3 == ['/', '.', '/'] then removeDotsL out (inp.drop 2)
+    else if inp == ['/', '.'] then removeDotsL out ['/']
+    else if inp.take 4 == ['/', '.', '.', '/'] then removeDotsL (dropLastSegment out) (inp.drop 3)
+    else if inp == ['/', '.', '.'] then removeDotsL (dropLastSegment out) ['/']
+    else if inp == ['.'] || inp == ['.', '.'] then out
+    else
+      let (lead, r) := if inp.head? == some '/' then (['/'], inp.drop 1) else ([], inp)
+      let seg := r.takeWhile (· != '/')
+      removeDotsL (out ++ lead ++ seg) (r.drop seg.length)
+
+def removeDots (s : String) : String := String.ofList (removeDotsL [] s.toList)
+
+/-- RFC 3986 reference resolution of `link` against `url`, the request that
+    returned it. A link on that URL's origin comes back as its path and
+    query; an absolute link is left as written. -/
+def resolveLink (link url : String) : String := Id.run do
+  if url == "" || hasScheme link then return link
+  let base := if originOf url == "" then
+      "http://placeholder.invalid" ++ (if url.startsWith "/" then "" else "/") ++ url
+    else url
+  let origin := originOf base
+  let scheme := String.ofList (base.toList.takeWhile (· != ':'))
+  let (bpath, bquery) := splitQuery (beforeHash (String.ofList (base.toList.drop origin.length)))
+  let ref := beforeHash link
+  let (rpath, rquery) := splitQuery ref
+  let q (x : Option String) : String := match x with | some v => "?" ++ v | none => ""
+  let merged := if bpath == "" then "/" ++ rpath
+    else String.ofList (bpath.toList.reverse.dropWhile (· != '/')).reverse ++ rpath
+  let full :=
+    if ref.startsWith "//" then scheme ++ ":" ++ ref
+    else if rpath == "" then origin ++ bpath ++ q (if rquery.isSome then rquery else bquery)
+    else if rpath.startsWith "/" then origin ++ removeDots rpath ++ q rquery
+    else origin ++ removeDots merged ++ q rquery
+  let (fpath, fquery) := splitQuery (String.ofList (full.toList.drop (originOf full).length))
+  if urlOrigin full == urlOrigin base then
+    return (if fpath == "" then "/" else fpath) ++ q fquery
+  return full
+
+-- ---------------------------------------------------------------------------
 -- client wiring: fetcher chain + tracking buckets
 -- ---------------------------------------------------------------------------
 
@@ -114,6 +223,19 @@ def getFetcher (client : Value) : SIO Fetcher := do
 def setFetcher (client : Value) (f : Fetcher) : SIO Unit := do
   let id ← registerFetcher f
   SdkUtility.sp client "fetcher" (.num id.toFloat)
+
+/-- The base of the chain, beneath every feature that wraps it: what a
+    request a feature makes itself is sent through. -/
+def setBaseFetcher (client : Value) (f : Fetcher) : SIO Unit := do
+  let id ← registerFetcher f
+  SdkUtility.sp client "basefetcher" (.num id.toFloat)
+
+def getBaseFetcher (client : Value) : SIO Fetcher := do
+  match (← SdkUtility.gp client "basefetcher") with
+  | .num n => do
+    let reg ← fetcherReg.get
+    pure (reg[fToInt n |>.toNat]!)
+  | _ => getFetcher client
 
 /-- The client of a ctx. -/
 def clientOf (ctx : Value) : SIO Value := do SdkUtility.gp ctx "client"

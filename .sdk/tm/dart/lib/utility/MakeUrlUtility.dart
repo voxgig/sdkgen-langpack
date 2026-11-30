@@ -49,6 +49,9 @@ dynamic makeUrl(dynamic ctx) {
   // Append query string from spec.query. Entity ops populate this via
   // PrepareQueryUtility from the operation's reqmatch; direct() callers
   // pass it as fetchargs.query.
+  // Sent with the request, never recorded as the entity's match.
+  final authquery = spec.authquery is List ? spec.authquery as List : const [];
+
   var qsep = '?';
   for (final item in vs.items(spec.query)) {
     final key = item[0];
@@ -56,7 +59,9 @@ dynamic makeUrl(dynamic ctx) {
     if (null != val) {
       url = url + qsep + vs.escurl(key) + '=' + vs.escurl(val.toString());
       qsep = '&';
-      resmatch[key] = val;
+      if (!authquery.contains(key)) {
+        resmatch[key] = val;
+      }
     }
   }
 

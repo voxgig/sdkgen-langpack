@@ -195,8 +195,120 @@ def dropSecret (key : String) : IO Unit := do
     if ← p.isDir then IO.FS.removeDirAll p else IO.FS.removeFile p
 
 -- ---------------------------------------------------------------------------
+-- the token endpoint
+-- ---------------------------------------------------------------------------
+
+/-- A token endpoint the base transport answers itself: what each purchase
+    sent, and what the endpoint answers. -/
+structure Endpoint where
+  bought : IO.Ref (Array (String × String × String))
+  fetchdefs : IO.Ref (Array Value)
+  seq : IO.Ref Nat
+  status : IO.Ref Nat
+  -- When set, the token URL answers this status and Location instead.
+  redirect : IO.Ref (Option (Float × String))
+
+def mkEndpoint : SIO Endpoint := do
+  pure { bought := ← IO.mkRef #[], fetchdefs := ← IO.mkRef #[], seq := ← IO.mkRef 0,
+         status := ← IO.mkRef 200, redirect := ← IO.mkRef none }
+
+def resetEndpoint (ep : Endpoint) : SIO Unit := do
+  ep.bought.set #[]
+  ep.fetchdefs.set #[]
+  ep.seq.set 0
+  ep.status.set 200
+  ep.redirect.set none
+
+def endpointFetcher (ep : Endpoint) : SdkFeature.Fetcher := fun _ u f => do
+  let shown ← jsonify (← gp f "body") (← newMap #[("indent", .num 0.0)])
+  ep.bought.modify (·.push ((← gpS f "method"), u, shown))
+  ep.fetchdefs.modify (·.push f)
+  if let some (st, loc) := (← ep.redirect.get) then
+    if u.endsWith "/auth/token" then
+      let resp ← newMap #[("status", .num st), ("statusText", .str "Moved"),
+                          ("body", ← emptyMap), ("headers", ← newMap #[("Location", .str loc)])]
+      return (resp, none)
+  let n ← ep.seq.modifyGet (fun n => (n + 1, n + 1))
+  let resp ← newMap #[("status", .num (← ep.status.get).toFloat), ("statusText", .str "OK"),
+                      ("body", ← newMap #[("access_token", .str ("AT" ++ toString n))]),
+                      ("headers", ← emptyMap)]
+  pure (resp, none)
+
+/-- A LIVE client whose base transport answers the token endpoint and hands
+    every other request to `w`. -/
+def endpointClient (ep : Endpoint) (w : Wire) (opts : Value) : SIO Value :=
+  SdkRuntime.mkClientWith opts SdkConfig.configJson (fun c u f => do
+    if hasText u "/auth/token" then endpointFetcher ep c u f else wireFetcher w c u f)
+
+-- ---------------------------------------------------------------------------
 -- the cases
 -- ---------------------------------------------------------------------------
+
+/-- The purchase goes through the base transport: its fetch definition, the
+    GET-only guard, and the redirects it follows. A definition of its own, as
+    `run` is near the compiler's heartbeat limit. -/
+def exchangeTransportCases (ent : String) : SIO Unit := do
+  let ep ← mkEndpoint
+  let base := "http://api.test"
+  let xsecrets (extra : Array (String × Value)) : SIO Value := do
+    let x ← newMap #[("active", .bool true)]
+    for (k, v) in extra do sp x k v
+    secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
+      #[("name", .str "refresh_token"), ("exchange", x)]
+
+  (do
+    let w ← mkWire
+    let c ← endpointClient ep w (← optsWith #[("base", .str base)] (← xsecrets #[]))
+    let err ← attempt c ent
+    let fds ← ep.fetchdefs.get
+    let f := fds.getD 0 .noval
+    check (err.isNone && fds.size == 1 && (← gpS f "redirect") == "manual" &&
+        (← gp f "timeout") == .num 30.0 &&
+        (← gpS (← gp f "headers") "content-type") == "application/json")
+      "exchange: the purchase goes through the base transport, bounded at 30 seconds, following no redirect")
+
+  (do
+    SdkRuntime.getOnlyOverride.set (some "TRUE")
+    let c ← SdkRuntime.mkClientV (← optsWith #[("base", .str base)] (← xsecrets #[]))
+      SdkConfig.configJson
+    let err ← attempt c ent
+    SdkRuntime.getOnlyOverride.set none
+    check (match err with
+        | some m => hasText m "[GET-ONLY GUARD] blocked POST /auth/token"
+        | none => false)
+      s!"exchange: a GET-only run refuses the purchase with the guard's own error ({err})")
+
+  -- A redirect is followed only under exchange.redirect 'same-origin', only
+  -- for a 307 or 308, only on the exchange's origin, and five hops at most.
+  let redirected (st : Float) (loc : String) (opt : Bool)
+      : SIO (Option String × Array String × Option String) := do
+    resetEndpoint ep
+    ep.redirect.set (some (st, loc))
+    let w ← mkWire
+    let extra := if opt then #[("redirect", Value.str "same-origin")] else #[]
+    let c ← endpointClient ep w (← optsWith #[("base", .str base)] (← xsecrets extra))
+    let err ← attempt c ent
+    pure (err, (← ep.bought.get).map (·.2.1), ← lastAuth w)
+  let failed (r : Option String × Array String × Option String) (st : String) (n : Nat) : Bool :=
+    r.2.1.size == n && (match r.1 with
+      | some m => hasText m ("token exchange failed: " ++ st)
+      | none => false)
+
+  let refused ← redirected 307.0 "/auth/token2" false
+  check (failed refused "307" 1) s!"exchange: a redirect is a failed purchase by default ({refused.1})"
+  let followed ← redirected 307.0 "/auth/token2" true
+  check (followed.1.isNone && followed.2.1 == #[base ++ "/auth/token", base ++ "/auth/token2"] &&
+      credentialIs followed.2.2 "AT1")
+    s!"exchange: same-origin follows a 307 on the exchange's origin ({followed.2.1})"
+  let relative ← redirected 308.0 "token2" true
+  check (relative.1.isNone && relative.2.1 == #[base ++ "/auth/token", base ++ "/auth/token2"])
+    s!"exchange: a relative Location resolves against the exchange URL ({relative.2.1})"
+  let foreign ← redirected 307.0 "http://elsewhere.test/auth/token" true
+  check (failed foreign "307" 1) s!"exchange: a redirect to another origin is not followed ({foreign.2.1})"
+  let found ← redirected 302.0 "/auth/token2" true
+  check (failed found "302" 1) s!"exchange: a 302 is not followed, as it would drop the token ({found.2.1})"
+  let looped ← redirected 307.0 "/auth/token" true
+  check (failed looped "307" 6) s!"exchange: five redirects at most ({looped.2.1.size})"
 
 def run (ent : String) : SIO Unit := do
 
@@ -431,22 +543,16 @@ def run (ent : String) : SIO Unit := do
 
   -- ---- the exchange ----------------------------------------------------
   --
-  -- A LIVE client over the counting wire, with the token endpoint replaced
-  -- through the feature's exchange seam: every purchase is recorded, and
-  -- the tokens are numbered so a retry's header can be told from the
-  -- first.
-  let bought ← IO.mkRef (#[] : Array (String × String × String))
-  let tokenSeq ← IO.mkRef 0
-  let endpointStatus ← IO.mkRef 200
-  SecretsFeature.exchangeFetchRef.set (some (fun method url body => do
-    bought.modify (·.push (method, url, body))
-    let n ← tokenSeq.modifyGet (fun n => (n + 1, n + 1))
-    let st ← endpointStatus.get
-    pure (st, "{\"access_token\":\"AT" ++ toString n ++ "\"}")))
-  let resetExchange : SIO Unit := do
-    bought.set #[]
-    tokenSeq.set 0
-    endpointStatus.set 200
+  -- A LIVE client whose base transport answers the token endpoint itself and
+  -- hands every other request to the counting wire: every purchase is
+  -- recorded, and the tokens are numbered so a retry's header can be told
+  -- from the first.
+  let ep ← mkEndpoint
+  let bought := ep.bought
+  let tokenSeq := ep.seq
+  let endpointStatus := ep.status
+  let xClient := endpointClient ep
+  let resetExchange : SIO Unit := resetEndpoint ep
   let xopts (extra : Array (String × Value) := #[]) : SIO Value := do
     let x ← newMap #[("active", .bool true)]
     for (k, v) in extra do sp x k v
@@ -459,7 +565,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test/v1/")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test/v1/")]
       (← xsecrets #[refreshChain] (← xopts)))
     let err ← attempt c ent
     let b ← bought.get
@@ -473,7 +579,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts #[("refresh", .str "r-explicit")])))
     let _ ← attempt c ent
     let b ← bought.get
@@ -483,7 +589,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
     let _ ← attempt c ent
     let _ ← attempt c ent
@@ -494,7 +600,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire 401.0 (some 200.0)
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
     let err ← attempt c ent
     let auths ← w.auth.get
@@ -506,7 +612,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire 401.0
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
     let _ ← attempt c ent
     check ((← w.sent.get) == 2 && (← bought.get).size == 2)
@@ -515,7 +621,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire 403.0
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
     let _ ← attempt c ent
     check ((← w.sent.get) == 1 && (← bought.get).size == 1)
@@ -524,7 +630,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire 403.0 (some 200.0)
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts #[("statuses", ← newList #[.num 403.0])])))
     let _ ← attempt c ent
     check ((← w.sent.get) == 2 && (← bought.get).size == 2)
@@ -533,7 +639,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts #[("request", .str "rt"), ("response", .str "at")])))
     -- The endpoint answers `access_token`, which is no longer the field
     -- asked for: the purchase fails and the op refuses with the named field.
@@ -547,7 +653,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[← memoryOf #[]] (← xopts)))
     let err ← attempt c ent
     check ((← w.sent.get) == 0 && (← bought.get).size == 0 &&
@@ -557,7 +663,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire 401.0 (some 200.0)
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test"), ("apikey", .str "held-access")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test"), ("apikey", .str "held-access")]
       (← xsecrets #[refreshChain] (← xopts)))
     let _ ← attempt c ent
     let auths ← w.auth.get
@@ -568,12 +674,12 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire 401.0
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
     let _ ← attempt c ent
     endpointStatus.set 500
     let w2 ← mkWire 401.0
-    let c2 ← liveClient w2 (← optsWith #[("base", .str "http://api.test")]
+    let c2 ← xClient w2 (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
     -- The first purchase (at resolve) fails: the op refuses with the
     -- exchange's message rather than sending unauthenticated.
@@ -584,14 +690,14 @@ def run (ent : String) : SIO Unit := do
     -- And a purchase that fails on RETRY surfaces the API's own refusal.
     endpointStatus.set 200
     let w3 ← mkWire 401.0
-    let c3 ← liveClient w3 (← optsWith #[("base", .str "http://api.test")]
+    let c3 ← xClient w3 (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
     let _ ← attempt c3 ent
     check ((← w3.sent.get) == 2) "exchange: control - a working endpoint retries once"
     let before ← bought.get
     endpointStatus.set 500
     let w4 ← mkWire 401.0
-    let c4 ← liveClient w4 (← optsWith #[("base", .str "http://api.test")]
+    let c4 ← xClient w4 (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts #[("refresh", .str "r-held")])))
     -- resolve: apikey empty, so it buys - and the endpoint is down. Refused.
     let err4 ← attempt c4 ent
@@ -601,7 +707,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire 401.0
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test"), ("auth", .null)]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test"), ("auth", .null)]
       (← xsecrets #[refreshChain] (← xopts)))
     -- The op raises on the API's 401; the contract is what reached the wire.
     let _ ← attempt c ent
@@ -611,7 +717,7 @@ def run (ent : String) : SIO Unit := do
   (do
     resetExchange
     let w ← mkWire
-    let c ← liveClient w (← optsWith #[("base", .str "http://api.test"), ("apikey", .str "PLAINKEY01")]
+    let c ← xClient w (← optsWith #[("base", .str "http://api.test"), ("apikey", .str "PLAINKEY01")]
       (← secretsOpts #[refreshChain] #[("name", .str "refresh_token"),
         ("exchange", ← newMap #[("active", .bool false)])]))
     let _ ← attempt c ent
@@ -631,7 +737,7 @@ def run (ent : String) : SIO Unit := do
     check (err.isNone && (← bought.get).size == 0 && (← purchases c) == 1.0)
       "exchange: test mode buys nothing and needs no token endpoint")
 
-  SecretsFeature.exchangeFetchRef.set none
+  exchangeTransportCases ent
 
 def main : IO UInt32 := do
   let sctx ← mkCtx

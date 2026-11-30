@@ -2,14 +2,17 @@
 
 import '../base/BaseFeature.dart';
 
+const START_KEY = 'metrics_start';
+
 // Statistics capture. Records per-operation counters and latency for every
 // call: totals plus a breakdown keyed by `<entity>.<op>`. Timing starts at
 // endpoint resolution (PrePoint) and stops when the call returns (PreDone)
 // or throws (PreUnexpected). Aggregates live on the client track
-// (`metrics`). The clock is injectable (`now`) for deterministic tests.
+// (`metrics`), and a `sink` receives a cleaned copy after each operation.
+// The clock is injectable (`now`) for deterministic tests. The start time is
+// kept on the call's own context.
 class MetricsFeature extends BaseFeature {
   dynamic _client;
-  final Map<dynamic, dynamic> _starts = {};
 
   MetricsFeature() {
     version = '0.0.1';
@@ -22,7 +25,6 @@ class MetricsFeature extends BaseFeature {
     _client = ctx.client;
     options = opts is Map ? Map<String, dynamic>.from(opts) : {};
     active = true == options['active'];
-    _starts.clear();
 
     final track = _client.track;
     if (null == track['metrics']) {
@@ -36,7 +38,7 @@ class MetricsFeature extends BaseFeature {
 
   @override
   dynamic PrePoint(dynamic ctx) {
-    _starts[ctx] = _now();
+    ctx.out[START_KEY] = _now();
     return null;
   }
 
@@ -62,13 +64,12 @@ class MetricsFeature extends BaseFeature {
     // Record once per operation. When a non-2xx result reaches PreDone the
     // pipeline then throws, firing PreUnexpected too; the missing start
     // marker makes the second call a no-op.
-    if (!_starts.containsKey(ctx)) {
+    if (!ctx.out.containsKey(START_KEY)) {
       return;
     }
-    final start = _starts[ctx];
+    final start = ctx.out.remove(START_KEY);
     var dur = null == start ? 0 : _now() - start;
     dur = dur < 0 ? 0 : dur;
-    _starts.remove(ctx);
 
     final m = _client.track['metrics'];
     final key = (null == ctx.op ? '_' : (ctx.op.entity ?? '_')).toString() +
@@ -82,6 +83,11 @@ class MetricsFeature extends BaseFeature {
 
     _bump(m['total'], ok, dur);
     _bump(op, ok, dur);
+
+    final sink = options['sink'];
+    if (sink is Function) {
+      callQuietly(sink, ctx.utility.clean(ctx, m));
+    }
   }
 
   void _bump(dynamic bucket, bool ok, num dur) {

@@ -4,12 +4,10 @@ import 'dart:async';
 
 import '../base/BaseFeature.dart';
 
-// Client-side rate limiting via a token bucket. Each request consumes a
-// token; when the bucket is empty the request waits until the bucket
-// refills at `rate` tokens per second (with capacity `burst`). This keeps
-// the client under a server's published quota rather than discovering it
-// via 429s. The clock (`now`) and the wait (`sleep`) are injectable so the
-// accounting can be tested deterministically without wall-clock timing.
+// Client-side rate limiting via a token bucket. Each request takes a token,
+// waiting for one when the bucket is empty; the bucket refills at `rate`
+// tokens per second up to `burst`. The clock (`now`) and the wait (`sleep`)
+// are injectable so the accounting can be tested without wall-clock timing.
 class RatelimitFeature extends BaseFeature {
   dynamic _client;
   num _tokens = 0;
@@ -48,29 +46,25 @@ class RatelimitFeature extends BaseFeature {
     return null;
   }
 
+  // The token is taken before any await: a negative count is the calls
+  // already queued, so overlapping calls pace in turn.
   Future<void> _acquire(dynamic ctx) async {
     final rate = (options['rate'] ?? 5) as num;
     final burst = (null == options['burst'] ? rate : options['burst']) as num;
 
-    // Refill according to elapsed time.
     final now = _now();
     final elapsed = now - _last;
     _last = now;
     final refilled = _tokens + (elapsed / 1000) * rate;
-    _tokens = refilled < burst ? refilled : burst;
+    _tokens = (refilled < burst ? refilled : burst) - 1;
 
-    if (_tokens >= 1) {
-      _tokens -= 1;
+    if (_tokens >= 0) {
       return;
     }
 
-    // Not enough tokens: wait for one to accrue, then consume it.
-    final needed = 1 - _tokens;
-    final waitMs = ((needed / rate) * 1000).ceil();
+    final waitMs = ((-_tokens / rate) * 1000).ceil();
     _track(ctx, waitMs);
     await _sleep(waitMs);
-    _last = _now();
-    _tokens = 0;
   }
 
   num _now() {

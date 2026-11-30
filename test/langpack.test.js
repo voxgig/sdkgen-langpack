@@ -1256,6 +1256,61 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // Each target writes its own error section through sdkgen's ReadmeErrors
+  // hook, where sdkgen alone would write neutral prose and no code. lean has
+  // no direct(), so its section names none.
+  test('each README writes its error section in its own language', async () => {
+    const out = await docs('crud')
+    const section = (target) => String(out[target + '/README.md'])
+      .split('\n## Error handling\n')[1].split('\n## ')[0]
+    for (const target of TARGETS) {
+      ok(new RegExp('^```' + target + '$', 'm').test(section(target)),
+        target + ': the error section has no ' + target + ' example')
+      ok(!section(target).includes('The low-level `direct` method does not fail'),
+        target + ': the error section is sdkgen\'s neutral prose')
+    }
+    ok(!/\bdirect\b/.test(section('lean')), 'lean: the error section names direct()')
+  })
+
+
+  // No page appends an s to an entity name: a list result's variable takes
+  // a fixed suffix, and prose puts the plural on a fixed noun.
+  test('no page appends an s to an entity name', async () => {
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, LIST_ONLY.replace(/comet/g, 'status').replace(/Comet/g, 'Status')),
+      root: docsRoot(),
+    })
+    const found = []
+    for (const [path, text] of Object.entries(files)) {
+      if (!path.endsWith('.md')) continue
+      for (const line of String(text).split('\n')) {
+        if (/statuss/i.test(line)) found.push(path + ': ' + line.trim())
+      }
+    }
+    ok(String(files['dart/README.md']).includes('statusList'), 'dart: no list example to read')
+    deepStrictEqual(found, [], 'lines that append an s to an entity name')
+  })
+
+
+  // A Dart map key is an expression, so an unquoted one names a variable.
+  test('the dart examples quote their map keys', async () => {
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, CHILD), root: docsRoot(),
+    })
+    const bare = []
+    for (const path of ['README.md', 'dart/README.md', 'dart/REFERENCE.md']) {
+      for (const code of codeBlocks(String(files[path]), 'dart')) {
+        for (const line of code.split('\n')) {
+          if (!/^\s*\/\//.test(line) && /\{\s*[A-Za-z_]\w*\s*:/.test(line)) bare.push(path + ': ' + line.trim())
+        }
+      }
+    }
+    ok(codeBlocks(String(files['dart/README.md']), 'dart')
+      .some((code) => /\.list\(\{'planet_id': /.test(code)), 'dart: no list example with a parameter')
+    deepStrictEqual(bare, [], 'dart map literals with a bare key')
+  })
+
+
   test('no page says an entity operation returns a record', async () => {
     const said = []
     for (const shape of Object.keys(DOC_MODELS)) {

@@ -9,7 +9,7 @@
 
 module TFeature (tests) where
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, when)
 import Data.IORef
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 
@@ -18,6 +18,7 @@ import SdkTypes
 import SdkHelpers
 import SdkRuntime (cleanUtil)
 import qualified SdkClient as C
+import SdkFeatures (siphash24, hex64)
 import Harness
 import Testutil
 
@@ -818,3 +819,228 @@ tests c = do
     bucket <- trackGet (hClient h) "netsim"
     calls <- bnum bucket "calls"
     pure (orOk r1 && orOk r2 && calls == 1)
+
+  ---------------------------------------------------------------- cache key, writes, Cache-Control
+  runTest c "feature.cache_siphash_reference_vectors" $ do
+    -- The SipHash paper's vectors: key 00..0f, message 00..len-1.
+    let bytes = [0 .. 63]
+        key = take 16 bytes
+        vectors = [ (0, "726fdb47dd0e0e31"), (1, "74f839c593dc67fd"), (2, "0d6c8009d9a94f5a")
+                  , (3, "85676696d7fb7e2d"), (4, "cf2794e0277187b7"), (5, "18765564cd99a68d")
+                  , (6, "cbc9466e58fee3ce"), (7, "ab0200f58b01d137"), (8, "93f5f5799a932462")
+                  , (15, "a129ca6149be45e5"), (16, "3f2acc7f57c29bdb"), (63, "958a324ceb064572") ]
+    pure (all (\(n, want) -> hex64 (siphash24 key (take n bytes)) == want) vectors)
+
+  runTest c "feature.cache_keys_on_request_headers" $ do
+    (srv, calls) <- recordingServer Nothing
+    copts <- jo [("ttl", VNum 10000)]
+    h <- makeClientH [("cache", copts)] (Just srv) []
+    let load v = runOpH h (defaultOpArgs { oaPath = Just "/w/1", oaHeaders = v })
+    _ <- load [("x-tenant", VStr "tenant-a")]
+    _ <- load [("X-Tenant", VStr "tenant-b")]
+    n1 <- length <$> readIORef calls
+    _ <- load [("x-tenant", VStr "tenant-b")]
+    n2 <- length <$> readIORef calls
+    pure (n1 == 2 && n2 == 2)
+
+  runTest c "feature.cache_write_drops_path_under_and_parent" $ do
+    (srv, calls) <- recordingServer Nothing
+    copts <- jo [("ttl", VNum 10000)]
+    h <- makeClientH [("cache", copts)] (Just srv) []
+    let paths = ["/w/1", "/w", "/w/1/part", "/other/1", "/w/2"]
+        loadAll = mapM_ (\p -> runOpH h (defaultOpArgs { oaPath = Just p })) paths
+    loadAll
+    _ <- runOpH h (defaultOpArgs { oaOp = "update", oaMethod = Just "PUT", oaPath = Just "/w/1" })
+    loadAll
+    n <- length <$> readIORef calls
+    bucket <- trackGet (hClient h) "cache"; hit <- bnum bucket "hit"
+    pure (n == 9 && hit == 2)
+
+  runTest c "feature.cache_failed_write_still_drops" $ do
+    (srv, calls) <- recordingServer (Just (\_ fd -> do
+      m <- getStrD fd "method" "GET"
+      r <- makeResponse (if m == "GET" then 200 else 500) VNoval []
+      pure (r, Nothing)))
+    copts <- jo [("ttl", VNum 10000)]
+    h <- makeClientH [("cache", copts)] (Just srv) []
+    _ <- runOpH h (defaultOpArgs { oaPath = Just "/w/1" })
+    _ <- runOpH h (defaultOpArgs { oaOp = "remove", oaPath = Just "/w/1" })
+    _ <- runOpH h (defaultOpArgs { oaPath = Just "/w/1" })
+    n <- length <$> readIORef calls
+    pure (n == 3)
+
+  runTest c "feature.cache_cache_control_forbids_storing" $ do
+    oks <- mapM (\control -> do
+      (srv, calls) <- recordingServer (Just (\_ _ -> do r <- makeResponse 200 VNoval [("Cache-Control", VStr control)]; pure (r, Nothing)))
+      copts <- jo [("ttl", VNum 10000)]
+      h <- makeClientH [("cache", copts)] (Just srv) []
+      _ <- runOpH h (defaultOpArgs { oaPath = Just "/w" })
+      _ <- runOpH h (defaultOpArgs { oaPath = Just "/w" })
+      n <- length <$> readIORef calls
+      pure (n == 2)) ["no-store", "private", "No-Cache", "max-age=60, private"]
+    pure (and oks)
+
+  runTest c "feature.cache_max_age_caps_the_ttl" $ do
+    clk <- makeClock
+    (srv, calls) <- recordingServer (Just (\_ _ -> do r <- makeResponse 200 VNoval [("cache-control", VStr "max-age=1")]; pure (r, Nothing)))
+    copts <- jo [("ttl", VNum 10000), ("now", clockNowFn clk)]
+    h <- makeClientH [("cache", copts)] (Just srv) []
+    _ <- runOpH h (defaultOpArgs { oaPath = Just "/w" })
+    clockAdvance clk 500
+    _ <- runOpH h (defaultOpArgs { oaPath = Just "/w" })
+    n1 <- length <$> readIORef calls
+    clockAdvance clk 600
+    _ <- runOpH h (defaultOpArgs { oaPath = Just "/w" })
+    n2 <- length <$> readIORef calls
+    pure (n1 == 1 && n2 == 2)
+
+  ---------------------------------------------------------------- ratelimit, retry
+  runTest c "feature.ratelimit_takes_tokens_in_turn" $ do
+    waits <- newIORef ([] :: [Double])
+    let sleepRec = VFunc (\_ v _ _ -> do { case v of { VNum ms -> modifyIORef waits (++ [ms]); _ -> pure () }; pure VNoval })
+        frozen = VFunc (\_ _ _ _ -> pure (VNum 0))
+    ropts <- jo [("rate", VNum 4), ("burst", VNum 1), ("now", frozen), ("sleep", sleepRec)]
+    h <- makeClientH [("ratelimit", ropts)] Nothing []
+    mapM_ (\_ -> runOpH h defaultOpArgs) [1 .. 6 :: Int]
+    ws <- readIORef waits
+    pure (ws == [250, 500, 750, 1000, 1250])
+
+  runTest c "feature.retry_empty_statuses_retries_nothing" $ do
+    (srv, calls) <- recordingServer (Just (\_ _ -> do r <- makeResponse 503 VNoval []; pure (r, Nothing)))
+    sts <- emptyList
+    ropts <- jo [("retries", VNum 3), ("statuses", sts), ("sleep", VFunc (\_ _ _ _ -> pure VNoval))]
+    h <- makeClientH [("retry", ropts)] (Just srv) []
+    _ <- runOpH h defaultOpArgs
+    n <- length <$> readIORef calls
+    pure (n == 1)
+
+  runTest c "feature.retry_after_is_seconds_or_an_imf_fixdate" $ do
+    let waitFor header = do
+          waits <- newIORef ([] :: [Double])
+          counter <- newIORef (0 :: Int)
+          let srv _ _ _ = do
+                modifyIORef counter (+ 1); n <- readIORef counter
+                r <- if n == 1 then makeResponse 503 VNoval [("retry-after", VStr header)] else makeResponse 200 VNoval []
+                pure (r, Nothing)
+              sleepRec = VFunc (\_ v _ _ -> do { case v of { VNum ms -> modifyIORef waits (++ [ms]); _ -> pure () }; pure VNoval })
+          ropts <- jo [("retries", VNum 1), ("minDelay", VNum 7), ("maxDelay", VNum 10000000), ("jitter", VBool False), ("sleep", sleepRec)]
+          h <- makeClientH [("retry", ropts)] (Just srv) []
+          _ <- runOpH h defaultOpArgs
+          ws <- readIORef waits
+          pure (case ws of [w] -> w; _ -> 0)
+    w3 <- waitFor "3"; w3s <- waitFor " 3 "
+    bad <- mapM waitFor ["", "-5", "0x10", "1e3", "1.5", "nan", "+5"]
+    past <- waitFor "Sun, 06 Nov 1994 08:49:37 GMT"
+    future <- waitFor "Fri, 01 Jan 2100 00:00:00 GMT"
+    pure (w3 == 3000 && w3s == 3000 && all (== 7) bad && past == 0 && future == 10000000)
+
+  ---------------------------------------------------------------- paging walks
+  runTest c "feature.paging_walks_by_cursor_link_and_url" $ do
+    let walk reply popts = do
+          urls <- newIORef ([] :: [String])
+          counter <- newIORef (0 :: Int)
+          let srv _ url _ = do
+                modifyIORef urls (++ [url]); modifyIORef counter (+ 1); n <- readIORef counter
+                reply n
+          h <- makeClientH [("paging", popts)] (Just srv) []
+          pm <- emptyMap; ctrl <- jo [("paging", pm)]
+          let loop i = when (i < (3 :: Int)) $ do
+                _ <- runOpH h (defaultOpArgs { oaOp = "list", oaPath = Just "/v1/items", oaCtrl = ctrl })
+                more <- getpathS ctrl "paging.hasMore"
+                when (isTrueV more) (loop (i + 1))
+          loop 0
+          readIORef urls
+        body n extra = do d <- jo ([("items", VNoval)] ++ extra n); r <- makeResponse 200 d []; pure (r, Nothing)
+    none <- emptyMap
+    cursors <- walk (\n -> body n (\k -> [("next", VStr ("c" ++ show (k + 1))) | k < 3])) none
+    links <- walk (\n -> body n (\k -> [("next", VStr ("http://api.test/v1/items?page=" ++ show (k + 1))) | k < 3])) none
+    headers <- walk (\n -> do d <- emptyMap; r <- makeResponse 200 d [("link", VStr ("</v1/items?page=" ++ show (n + 1) ++ ">; rel=\"next\"")) | n < 3]; pure (r, Nothing)) none
+    cmode <- jo [("next", VStr "cursor")]
+    slashed <- walk (\n -> body n (\k -> [("next", VStr "/c3") | k < 2])) cmode
+    pure (cursors == ["http://api.test/v1/items?page=1", "http://api.test/v1/items?cursor=c2", "http://api.test/v1/items?cursor=c3"]
+          && links == ["http://api.test/v1/items?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3"]
+          && headers == links
+          && slashed == ["http://api.test/v1/items?page=1", "http://api.test/v1/items?cursor=%2Fc3"])
+
+  runTest c "feature.paging_foreign_link_ends_the_walk" $ do
+    let srv _ _ _ = do d <- emptyMap; r <- makeResponse 200 d [("link", VStr "<http://elsewhere.test/v1/items?page=2>; rel=\"next\"")]; pure (r, Nothing)
+    h <- makeClientH [("paging", VNoval)] (Just srv) []
+    pm <- emptyMap; ctrl <- jo [("paging", pm)]
+    _ <- runOpH h (defaultOpArgs { oaOp = "list", oaPath = Just "/v1/items", oaCtrl = ctrl })
+    more <- getpathS ctrl "paging.hasMore"; nx <- getpathS ctrl "paging.next"; fg <- getpathS ctrl "paging.foreign"
+    pure (not (isTrueV more) && isNoval nx && vstring fg == "http://elsewhere.test/v1/items?page=2")
+
+  runTest c "feature.paging_reads_the_rel_next_entry_of_a_link_header" $ do
+    let srv _ _ _ = do
+          d <- emptyMap
+          r <- makeResponse 200 d [("link", VStr "<http://api.test/v1/items?page=0>; rel=\"prev\", </v1/items?page=3>; rel=\"next\"")]
+          pure (r, Nothing)
+    h <- makeClientH [("paging", VNoval)] (Just srv) []
+    pm <- emptyMap; ctrl <- jo [("paging", pm)]
+    _ <- runOpH h (defaultOpArgs { oaOp = "list", oaPath = Just "/v1/items", oaCtrl = ctrl })
+    nx <- getpathS ctrl "paging.next"
+    pure (vstring nx == "/v1/items?page=3")
+
+  runTest c "feature.paging_relative_link_resolves_against_its_request" $ do
+    let second link = do
+          urls <- newIORef ([] :: [String])
+          counter <- newIORef (0 :: Int)
+          let srv _ url _ = do
+                modifyIORef urls (++ [url]); modifyIORef counter (+ 1); n <- readIORef counter
+                d <- emptyMap; r <- makeResponse 200 d [("link", VStr ("<" ++ link ++ ">; rel=\"next\"")) | n < 2]; pure (r, Nothing)
+          h <- makeClientH [("paging", VNoval)] (Just srv) []
+          pm <- emptyMap; ctrl <- jo [("paging", pm)]
+          _ <- runOpH h (defaultOpArgs { oaOp = "list", oaPath = Just "/v1/items", oaCtrl = ctrl })
+          _ <- runOpH h (defaultOpArgs { oaOp = "list", oaPath = Just "/v1/items", oaCtrl = ctrl })
+          us <- readIORef urls
+          pure (if length us > 1 then us !! 1 else "")
+    q <- second "?page=2"; p <- second "things?page=2"
+    pure (q == "http://api.test/v1/items?page=2" && p == "http://api.test/v1/things?page=2")
+
+  ---------------------------------------------------------------- streaming, sinks, ids
+  runTest c "feature.streaming_failed_result_keeps_no_stream" $ do
+    let srv _ _ _ = do d <- emptyList; r <- makeResponse 500 d []; pure (r, Nothing)
+    h <- makeClientH [("streaming", VNoval)] (Just srv) []
+    r <- runOpH h (defaultOpArgs { oaOp = "list" })
+    st <- getp (orResult r) "stream"
+    pure (not (orOk r) && isNoval st)
+
+  runTest c "feature.metrics_sink_gets_a_copy_once_per_op" $ do
+    seen <- newIORef ([] :: [Value])
+    let sink = VFunc (\_ v _ _ -> do modifyIORef seen (++ [v]); pure VNoval)
+        srv _ _ _ = do r <- makeResponse 404 VNoval []; pure (r, Nothing)
+    mopts <- jo [("sink", sink)]
+    h <- makeClientH [("metrics", mopts)] (Just srv) []
+    _ <- runOpH h defaultOpArgs
+    _ <- runOpH h defaultOpArgs
+    ss <- readIORef seen
+    case ss of
+      [_, second] -> do
+        cnt <- getpathS second "total.count"
+        tot <- getp second "total"; setp tot "count" (VNum 99)
+        held <- flip getpathS "total.count" =<< trackGet (hClient h) "metrics"
+        pure (vstring cnt == "2" && vstring held == "2")
+      _ -> pure False
+
+  runTest c "feature.failing_sinks_never_change_the_outcome" $ do
+    let failing = VFunc (\_ _ _ _ -> ioError (userError "sink down"))
+    mopts <- jo [("sink", failing)]; aopts <- jo [("sink", failing)]; topts <- jo [("exporter", failing)]; dopts <- jo [("onEntry", failing)]
+    h <- makeClientH [("metrics", mopts), ("audit", aopts), ("telemetry", topts), ("debug", dopts)] Nothing []
+    r <- runOpH h defaultOpArgs
+    recs <- flip getp "records" =<< trackGet (hClient h) "audit"
+    nrecs <- blen' recs
+    pure (orOk r && nrecs == 1)
+
+  runTest c "feature.telemetry_ids_are_w3c_hex" $ do
+    h <- makeClientH [("telemetry", VNoval)] Nothing []
+    _ <- runOpH h defaultOpArgs
+    spans <- flip getp "spans" =<< trackGet (hClient h) "telemetry"
+    sps <- listVals spans
+    case sps of
+      (sp : _) -> do
+        tid <- getStrD sp "traceId" ""; sid <- getStrD sp "spanId" ""
+        let hex s n = length s == n && all (`elem` "0123456789abcdef") s && any (/= '0') s
+        pure (hex tid 32 && hex sid 16)
+      [] -> pure False
+  where
+    blen' v = case v of VList r -> length <$> readIORef r; _ -> pure (0 :: Int)

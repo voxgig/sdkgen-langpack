@@ -467,23 +467,15 @@ void tests() {
 
     test('clean-with-a-huge-hint-still-masks', (t) async {
       final ctx = {
-        'options': {
-          '__derived__': {
-            'clean': cu.makeCleanConfig(
-                {...cu.CLEAN_OPTSPEC, 'hint': '5000000000000000000'})
-          }
-        }
+        'cleancfg': cu.makeCleanConfig(
+            {...cu.CLEAN_OPTSPEC, 'hint': '5000000000000000000'})
       };
       cu.cleanAdd(ctx, 'HINT-SECRET-abcdef');
       equal('k [redacted]', cu.clean(ctx, 'k HINT-SECRET-abcdef'));
     });
 
     test('clean-masks-registered-property-names', (t) async {
-      final ctx = {
-        'options': {
-          '__derived__': {'clean': cu.makeCleanConfig(cu.CLEAN_OPTSPEC)}
-        }
-      };
+      final ctx = {'cleancfg': cu.makeCleanConfig(cu.CLEAN_OPTSPEC)};
       cu.cleanAdd(ctx, 'ZZVAL-abc123');
       cu.cleanAdd(ctx, 'ZZVAL-xyz789');
       final out =
@@ -494,11 +486,7 @@ void tests() {
     test('cleanAddSensitive-registers-every-scalar-under-a-sensitive-name',
         (t) async {
       final cfg = cu.makeCleanConfig(cu.CLEAN_OPTSPEC);
-      final ctx = {
-        'options': {
-          '__derived__': {'clean': cfg}
-        }
-      };
+      final ctx = {'cleancfg': cfg};
       cu.cleanAddSensitive(ctx, {
         'apikey': {'value': 'NESTED-SECRET-1'},
         'headers': {
@@ -557,8 +545,9 @@ void tests() {
           'feature': {
             'secrets': {
               'active': false,
-              'kind': 'vaultish',
-              'token': 'REAL-TOKEN-1'
+              'providers': [
+                {'kind': 'vaultish', 'token': 'REAL-TOKEN-1'}
+              ]
             }
           }
         },
@@ -567,7 +556,7 @@ void tests() {
       ctx.client = _client;
       ctx.utility = _client.utility();
       ctx.options = _utility.makeOptions(ctx);
-      final List values = ctx.options['__derived__']['clean']['values'];
+      final List values = ctx.cleancfg['values'];
       ok(values.contains('REAL-TOKEN-1'));
       ok(!values.contains('vaultish'), 'a feature name made its settings secret');
       equal('unknown provider kind: vaultish',
@@ -609,7 +598,7 @@ void tests() {
         ctx.client = _client;
         ctx.utility = _client.utility();
         ctx.options = _utility.makeOptions(ctx);
-        final List values = ctx.options['__derived__']['clean']['values'];
+        final List values = ctx.cleancfg['values'];
         ok(values.contains('FEATTOKEN-z9y8x7w6'));
         for (final plain in [
           'ZZTOKEN01',

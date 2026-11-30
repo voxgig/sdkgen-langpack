@@ -1,4 +1,4 @@
-import { cmp, Content, pickExampleEntity, exampleVarName, directRoute, cdTarget, fact } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, exampleVarName, directRoute, cdTarget, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -30,8 +30,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const testModeExample = 'list' === primaryOp
     ? `// list returns one entity per record and throws on error;
 // data() reads each mock record.
-final ${eVar}s = await client.${eName}().list(${testArg});
-for (final item in ${eVar}s) {
+final ${entityListVar(eVar, 'dart')} = await client.${eName}().list(${testArg});
+for (final item in ${entityListVar(eVar, 'dart')}) {
   print(item.data());
 }`
     : primaryOp

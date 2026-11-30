@@ -10,7 +10,7 @@ voxgig-sdkgen package add @voxgig/sdkgen-langpack
 npm run generate
 ```
 
-That installs all three targets. The pack needs `@voxgig/sdkgen` 4.48.0 or
+That installs all three targets. The pack needs `@voxgig/sdkgen` 4.54.0 or
 later, so a project updates sdkgen before it updates the pack. To take just
 one:
 
@@ -54,9 +54,10 @@ does.
 **Where the corpus runs.** The shared corpus is materialised into each project
 as `.sdk/test/test.json`, so a real generated SDK executes it. The `sdks`
 workflow does the same here: it takes the corpus from the published
-`@voxgig/create-sdkgen`, generates the three SDKs, builds each and runs its
-suite. The `build` workflow covers generation, component type-checking and
-per-target behaviour on Node alone, so a green `build` is not a green corpus.
+`@voxgig/create-sdkgen`, generates the three SDKs with every feature their
+targets carry, builds each and runs its suite. The `build` workflow covers
+generation, component type-checking and per-target behaviour on Node alone, so
+a green `build` is not a green corpus.
 
 ## Lean is deliberately different
 
@@ -129,7 +130,7 @@ groups' files trimmed from the tree, the secrets suite registered, and a
 `model/feature/secrets.aontu` in `@voxgig/sdkgen` carries the `path` lists and
 the `def: dart:` and `def: lean:` maps; packs consume core feature models
 rather than copying them. Those entries ship from 4.10.0 on;
-`engines.sdkgen` here requires `>=4.48.0`, comfortably past that. Against an
+`engines.sdkgen` here requires `>=4.54.0`, comfortably past that. Against an
 sdkgen older than 4.10.0 the feature emits no plugin definitions at all, and
 each target's secrets test says so by name.
 

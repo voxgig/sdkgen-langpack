@@ -1,6 +1,10 @@
 // ignore_for_file: non_constant_identifier_names
 
+import 'dart:math';
+
 import '../base/BaseFeature.dart';
+
+const SPAN_KEY = 'telemetry_span';
 
 // Distributed-tracing telemetry. Opens a span per operation (PrePoint),
 // propagates trace context to the server as W3C `traceparent` plus
@@ -8,11 +12,10 @@ import '../base/BaseFeature.dart';
 // completion (PreDone) or failure (PreUnexpected). Finished spans are kept
 // on the client track (`telemetry.spans`); an `exporter` callback, when
 // provided, is invoked with each finished span. Trace/span id generation
-// and the clock are injectable for deterministic tests.
+// and the clock are injectable for deterministic tests. The open span is
+// kept on the call's own context.
 class TelemetryFeature extends BaseFeature {
   dynamic _client;
-  final Map<dynamic, dynamic> _spans = {};
-  int _seq = 0;
 
   TelemetryFeature() {
     version = '0.0.1';
@@ -25,8 +28,6 @@ class TelemetryFeature extends BaseFeature {
     _client = ctx.client;
     options = opts is Map ? Map<String, dynamic>.from(opts) : {};
     active = true == options['active'];
-    _spans.clear();
-    _seq = 0;
 
     final track = _client.track;
     if (null == track['telemetry']) {
@@ -48,14 +49,14 @@ class TelemetryFeature extends BaseFeature {
       'durationMs': null,
       'ok': null,
     };
-    _spans[ctx] = span;
+    ctx.out[SPAN_KEY] = span;
     _client.track['telemetry']['active']++;
     return null;
   }
 
   @override
   dynamic PreRequest(dynamic ctx) {
-    final span = _spans[ctx];
+    final span = ctx.out[SPAN_KEY];
     final spec = ctx.spec;
     if (null == span || null == spec) {
       return null;
@@ -91,11 +92,10 @@ class TelemetryFeature extends BaseFeature {
   void _close(dynamic ctx, bool ok) {
     // Close once per operation; a PreDone followed by a pipeline throw
     // (non-2xx) fires PreUnexpected too, which then finds no open span.
-    final span = _spans[ctx];
+    final span = ctx.out.remove(SPAN_KEY);
     if (null == span) {
       return;
     }
-    _spans.remove(ctx);
     span['end'] = _now();
     final dur = span['end'] - span['start'];
     span['durationMs'] = dur < 0 ? 0 : dur;
@@ -107,14 +107,7 @@ class TelemetryFeature extends BaseFeature {
     telemetry['active']--;
     telemetry['spans'].add(out);
 
-    final exporter = options['exporter'];
-    if (exporter is Function) {
-      try {
-        exporter(out);
-      } catch (_e) {
-        // Exporter failures are swallowed.
-      }
-    }
+    callQuietly(options['exporter'], out);
   }
 
   String _id(String kind) {
@@ -122,10 +115,7 @@ class TelemetryFeature extends BaseFeature {
     if (idgen is Function) {
       return idgen(kind).toString();
     }
-    // Deterministic-ish sequential id; unique within a client instance.
-    _seq++;
-    final n = _seq.toRadixString(16).padLeft(4, '0');
-    return ('trace' == kind ? 't' : 's') + n.padRight(16, '0');
+    return randomHex('trace' == kind ? 32 : 16);
   }
 
   num _now() {
@@ -134,5 +124,21 @@ class TelemetryFeature extends BaseFeature {
       return now();
     }
     return DateTime.now().millisecondsSinceEpoch;
+  }
+}
+
+// W3C trace context: lowercase hex from the platform's secure source, never
+// all zeros.
+String randomHex(int digits) {
+  final random = Random.secure();
+  for (;;) {
+    final out = StringBuffer();
+    for (var i = 0; i < digits; i++) {
+      out.write(random.nextInt(16).toRadixString(16));
+    }
+    final id = out.toString();
+    if (id.contains(RegExp('[^0]'))) {
+      return id;
+    }
   }
 }

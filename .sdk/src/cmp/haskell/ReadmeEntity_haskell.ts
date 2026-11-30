@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonKey, entityIdField, opRequestShape, fact, entityOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, entityIdField, opRequestShape, fact, entityOps, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -149,8 +149,8 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
   match <- emptyMap
   ctrl <- emptyMap
   -- One ENTITY per record.
-  ${eFn}s <- Sdk.eList ent match ctrl
-  ${eFn}Datas <- mapM Sdk.eDataGet ${eFn}s
+  ${entityListVar(eFn, 'haskell')} <- Sdk.eList ent match ctrl
+  ${eFn}Datas <- mapM Sdk.eDataGet ${entityListVar(eFn, 'haskell')}
 \`\`\`
 
 `)

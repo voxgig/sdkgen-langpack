@@ -5,13 +5,11 @@ import '../../utility/voxgig_struct.dart' as vs;
 import '../base/BaseFeature.dart';
 
 // Pagination support for list operations. On the way out (PreRequest) it
-// stamps page/limit (or a cursor) into the request query; on the way back
-// (PreResult) it reads the server's pagination signals — a `Link:
-// rel="next"` header, `X-Next-Page`/`X-Total-Count` headers, or `next`/
-// `cursor`/`hasMore` fields in the body — and records them on
-// `ctx.result.paging`. Generated SDKs build auto-iteration on top of this
-// (advance the cursor/page and re-issue the list call until `hasMore` is
-// false). Parameter names and page size are configurable.
+// stamps page/limit or a cursor into the request query, or follows a next
+// link on the SDK's own origin; on the way back (PreResult) it reads the
+// server's pagination signals and records them on `ctx.result.paging` and
+// `ctrl.paging`, so passing the same ctrl again continues the walk. The
+// features reference states the signals and their precedence.
 class PagingFeature extends BaseFeature {
   dynamic _client;
 
@@ -57,9 +55,17 @@ class PagingFeature extends BaseFeature {
 
     if (null != paging['cursor']) {
       spec.query[cursorParam] = paging['cursor'];
+    } else if (paging['next'] is String &&
+        !_foreign(paging['next'], spec.base)) {
+      _follow(spec, paging['next']);
     } else if (null == spec.query[pageParam]) {
-      spec.query[pageParam] =
-          null != paging['page'] ? paging['page'] : (options['startPage'] ?? 1);
+      // A record written back by PreResult holds the page just fetched as
+      // `page` and the one to fetch as `nextPage`, so nextPage wins.
+      spec.query[pageParam] = null != paging['nextPage']
+          ? paging['nextPage']
+          : null != paging['page']
+              ? paging['page']
+              : (options['startPage'] ?? 1);
     }
 
     if (null != options['limit'] && null == spec.query[limitParam]) {
@@ -127,6 +133,7 @@ class PagingFeature extends BaseFeature {
       'nextPage': _num(_header(headers, 'x-next-page')),
       'next': null,
       'cursor': null,
+      'foreign': null,
       'hasMore': false,
     };
 
@@ -177,10 +184,16 @@ class PagingFeature extends BaseFeature {
       }
     }
 
-    // Body-level cursors.
     if (body is Map) {
       if (null != body['next']) {
-        paging['next'] = paging['next'] ?? body['next'];
+        if (_isLink(body['next'])) {
+          paging['next'] = paging['next'] ?? body['next'];
+        } else {
+          paging['cursor'] = body['next'];
+        }
+      }
+      if (null != body['next_cursor']) {
+        paging['cursor'] = body['next_cursor'];
       }
       if (null != body['cursor']) {
         paging['cursor'] = body['cursor'];
@@ -188,10 +201,33 @@ class PagingFeature extends BaseFeature {
       if (null != body['nextCursor']) {
         paging['cursor'] = body['nextCursor'];
       }
+      if (null == paging['nextPage']) {
+        final np = body['nextPage'] ?? body['next_page'];
+        if (np is num || np is String) {
+          paging['nextPage'] = np;
+        }
+      }
+      if (body['has_more'] is bool) {
+        paging['hasMore'] = body['has_more'];
+        explicitMore = true;
+      }
       if (body['hasMore'] is bool) {
         paging['hasMore'] = body['hasMore'];
         explicitMore = true;
       }
+    }
+
+    // A link to another origin is recorded, never followed, and ends the walk.
+    final base = null == ctx.spec
+        ? vs.getprop(ctx.options, 'base')
+        : ctx.spec.base;
+    if (null != paging['next']) {
+      paging['next'] = _resolve(
+          paging['next'].toString(), null == ctx.spec ? null : ctx.spec.url);
+    }
+    if (null != paging['next'] && _foreign(paging['next'], base)) {
+      paging['foreign'] = paging['next'];
+      paging['next'] = null;
     }
 
     // Cursor presence only INFERS another page. When the server stated the
@@ -206,11 +242,113 @@ class PagingFeature extends BaseFeature {
           null != paging['nextPage'];
     }
 
+    if (null != paging['foreign'] &&
+        null == paging['cursor'] &&
+        null == paging['nextPage']) {
+      paging['hasMore'] = false;
+    }
+
     result.paging = paging;
+
+    // A control typed too narrowly to take the record keeps what it holds.
+    if (ctx.ctrl is Map) {
+      try {
+        ctx.ctrl['paging'] = paging;
+      } on TypeError {
+        // The record is still on the result and the client's track.
+      }
+    }
 
     final track = _client.track;
     track['paging'] = <String, dynamic>{'last': paging};
     return null;
+  }
+
+  // Under the `next` option's default, a URL or an absolute path is a link
+  // and anything else a cursor; `cursor` and `url` pin the reading.
+  bool _isLink(dynamic next) {
+    if (next is! String) {
+      return false;
+    }
+    final mode = options['next'] ?? 'auto';
+    return 'url' == mode ||
+        ('cursor' != mode && ('' != _origin(next) || next.startsWith('/')));
+  }
+
+  String _origin(dynamic text) {
+    final m = RegExp(r'^[a-z][a-z0-9+.-]*://[^/?#]*', caseSensitive: false)
+        .firstMatch(text is String ? text : '');
+    return null == m ? '' : m.group(0)!.toLowerCase();
+  }
+
+  bool _foreign(dynamic link, dynamic base) {
+    final origin = _origin(link);
+    return '' != origin && origin != _origin(base);
+  }
+
+  // RFC 3986 reference resolution against the URL of the request that
+  // returned the link. A link on that URL's origin comes back as its path and
+  // query; an absolute link is left as the server wrote it.
+  String _resolve(String link, dynamic url) {
+    if (url is! String ||
+        '' == url ||
+        RegExp(r'^[a-z][a-z0-9+.-]*:', caseSensitive: false).hasMatch(link)) {
+      return link;
+    }
+    final bare = '' == _origin(url);
+    const holder = 'http://placeholder.invalid';
+    try {
+      final from = Uri.parse(
+          bare ? holder + (url.startsWith('/') ? '' : '/') + url : url);
+      final out = from.resolve(link);
+      if (out.origin == from.origin) {
+        return (out.path.isEmpty ? '/' : out.path) +
+            (out.hasQuery ? '?' + out.query : '');
+      }
+      return out.toString();
+    } catch (_e) {
+      return link;
+    }
+  }
+
+  // The request goes to the link's path and query, on the SDK's own origin.
+  void _follow(dynamic spec, String next) {
+    final link = RegExp(r'^(?:[a-z][a-z0-9+.-]*://[^/?#]*)?([^?#]*)(?:\?([^#]*))?',
+            caseSensitive: false)
+        .firstMatch(next)!;
+    final origin = RegExp(r'^[a-z][a-z0-9+.-]*://[^/?#]*', caseSensitive: false)
+        .firstMatch((spec.base ?? '').toString());
+
+    final query = <String, dynamic>{};
+    for (final pair in (link.group(2) ?? '').split('&')) {
+      if ('' == pair) {
+        continue;
+      }
+      final at = pair.indexOf('=');
+      final key = at < 0 ? pair : pair.substring(0, at);
+      final val = at < 0 ? '' : pair.substring(at + 1);
+      query[_unescape(key)] = _unescape(val);
+    }
+    final authquery = spec.authquery;
+    if (authquery is List) {
+      for (final key in authquery) {
+        query[key.toString()] = spec.query[key];
+      }
+    }
+
+    spec.base = null == origin ? '' : origin.group(0);
+    spec.prefix = '';
+    spec.path = link.group(1);
+    spec.suffix = '';
+    spec.query = query;
+  }
+
+  String _unescape(String text) {
+    try {
+      return Uri.decodeQueryComponent(text);
+    } catch (_e) {
+      return text;
+    }
   }
 
   bool _isList(dynamic ctx) {

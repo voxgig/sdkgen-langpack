@@ -1,5 +1,5 @@
 
-import { cmp, Content, pickExampleEntity, directRoute, cdTarget } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, directRoute, cdTarget, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -31,8 +31,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   ctrl <- emptyMap
   -- eList returns one entity per record and raises on error;
   -- eDataGet reads each mock record.
-  ${eFn}s <- Sdk.eList ent arg ctrl
-  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${eFn}s`
+  ${entityListVar(eFn, 'haskell')} <- Sdk.eList ent arg ctrl
+  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, 'haskell')}`
     : primaryOp
     ? `  ent <- Sdk.${eFn} sdk VNoval
   arg <- ${testArgExpr}

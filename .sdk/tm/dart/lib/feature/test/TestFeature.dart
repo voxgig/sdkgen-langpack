@@ -301,16 +301,51 @@ class TestFeature extends BaseFeature {
       }
     }
 
-    final reqd = vs.transform(
-      vs.select(vs.getpath(point, ['args', 'params']), {'reqd': true}),
-      ['`\$EACH`', '', '`\$KEY.name`'],
-    );
+    // Path AND query: a path-only read misses a query-addressed record.
+    final reqd = <dynamic>[];
+    for (final kind in ['params', 'query']) {
+      final names = vs.transform(
+        vs.select(vs.getpath(point, ['args', kind]), {'reqd': true}),
+        ['`\$EACH`', '', '`\$KEY.name`'],
+      );
+      if (names is List) {
+        reqd.addAll(names);
+      }
+    }
 
     final qand = <dynamic>[];
     final q = {'`\$AND`': qand};
 
-    for (final k in vs.keysof(args)) {
-      if ('id' == k || !vs.isempty(vs.select(reqd, k))) {
+    final entname = _entname(ctx.entity);
+    final idfrom = vs.getpath(ctx.config, ['entity', entname, 'id', 'from']);
+
+    dynamic nest(String path, dynamic value) {
+      dynamic out = value;
+      for (final key in path.split('.').reversed) {
+        out = <String, dynamic>{key: out};
+      }
+      return out;
+    }
+
+    final names = <dynamic>[...vs.keysof(args)];
+
+    // With no id in the call, the entity's held id (or composite parts)
+    // stands in.
+    if (null == vs.getprop(args, 'id')) {
+      final parts = vs.getpath(ctx.config, ['entity', entname, 'id', 'parts']) ??
+          ('list' == opname ? [] : ['id']);
+      for (final part in (parts is List ? parts : [])) {
+        final pname = part.toString();
+        if (!names.contains(pname) &&
+            (null != vs.getprop(ctx.match, pname) ||
+                null != vs.getprop(ctx.data, pname))) {
+          names.add(pname);
+        }
+      }
+    }
+
+    for (final k in names) {
+      if ('id' == k || reqd.contains(k)) {
         final v = param(ctx, k);
         // Dart's single null stands in for the donor's undefined: an
         // absent match value constrains nothing.
@@ -319,13 +354,18 @@ class TestFeature extends BaseFeature {
         }
         // NOTE: mirrors the donor: op.alias is not present on Operation,
         // so no alias alternates are generated here.
-        dynamic qor = [
+        final qor = <dynamic>[
           {k: v}
         ];
 
-        qor = {'`\$OR`': qor};
+        // An ALTERNATIVE, never a replacement: a seed may keep the part flat
+        // or where `id.from` locates it.
+        final kf = vs.getprop(idfrom, k);
+        if (kf is String && k != kf) {
+          qor.add(nest(kf, v));
+        }
 
-        qand.add(qor);
+        qand.add({'`\$OR`': qor});
       }
     }
 

@@ -2,17 +2,19 @@
 
 import '../base/BaseFeature.dart';
 
+const SEEN_KEY = 'audit_seen';
+
 // Audit trail. Emits a structured record for every operation — who (actor),
 // what (entity + op), the outcome, and a correlation id — suitable for
 // compliance logging. Records accumulate on the client track
 // (`audit.records`, bounded by `max`) and, when a `sink` callback is
 // supplied, are also pushed to it (e.g. to forward to a SIEM). The actor is
 // taken from options (`actor`) or a per-call `ctrl.actor`. Timestamps use
-// the injectable `now` clock so tests stay deterministic.
+// the injectable `now` clock so tests stay deterministic. The once-per-call
+// mark is kept on the call's own context, so nothing is held once it ends.
 class AuditFeature extends BaseFeature {
   dynamic _client;
   int _seq = 0;
-  final Set<dynamic> _seen = {};
 
   AuditFeature() {
     version = '0.0.1';
@@ -26,7 +28,6 @@ class AuditFeature extends BaseFeature {
     options = opts is Map ? Map<String, dynamic>.from(opts) : {};
     active = true == options['active'];
     _seq = 0;
-    _seen.clear();
 
     final track = _client.track;
     if (null == track['audit']) {
@@ -58,10 +59,10 @@ class AuditFeature extends BaseFeature {
   void _emit(dynamic ctx, String outcome) {
     // One record per operation (PreDone + a following PreUnexpected on a
     // non-2xx must not double-log).
-    if (_seen.contains(ctx)) {
+    if (true == ctx.out[SEEN_KEY]) {
       return;
     }
-    _seen.add(ctx);
+    ctx.out[SEEN_KEY] = true;
     _seq++;
     final record = ctx.utility.clean(ctx, <String, dynamic>{
       'seq': _seq,
@@ -83,14 +84,7 @@ class AuditFeature extends BaseFeature {
       recs.removeAt(0);
     }
 
-    final sink = options['sink'];
-    if (sink is Function) {
-      try {
-        sink(record);
-      } catch (_e) {
-        // Sink failures are swallowed.
-      }
-    }
+    callQuietly(options['sink'], record);
   }
 
   num _now() {

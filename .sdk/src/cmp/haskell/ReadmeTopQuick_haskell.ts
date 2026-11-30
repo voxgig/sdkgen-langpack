@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, entityIdField, entityOps, opRequestShape } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, entityIdField, entityOps, opRequestShape, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -46,12 +46,12 @@ ${client.lines}`)
 
     if (opnames.includes('list')) {
       Content(`
-  -- List all ${eName.toLowerCase()}s (one entity per record, raises on error)
+  -- List all ${entityItemsPhrase(eName.toLowerCase())} (one entity per record, raises on error)
   ent <- Sdk.${eFn} sdk VNoval
   match <- emptyMap
   ctrl <- emptyMap
-  ${eFn}s <- Sdk.eList ent match ctrl
-  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${eFn}s
+  ${entityListVar(eFn, 'haskell')} <- Sdk.eList ent match ctrl
+  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, 'haskell')}
 `)
     }
 

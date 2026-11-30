@@ -1,5 +1,5 @@
 
-import { cmp, Content, pickExampleEntity } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -29,7 +29,8 @@ main = do
     const eFn = hsVarName(exampleEntity.name)
     const { argExpr, seedLines } = hsTestCall(exampleEntity, primaryOp, '  ')
     const opCap = 'e' + primaryOp.charAt(0).toUpperCase() + primaryOp.slice(1)
-    const resVar = hsVarName(exampleEntity.name) + ('list' === primaryOp ? 's' : '')
+    const one = hsVarName(exampleEntity.name)
+    const resVar = 'list' === primaryOp ? entityListVar(one, 'haskell') : one
     Content(`  -- The offline mock starts empty: seed the record the call reads.
 ${seedLines}
   sdk <- Sdk.testSdk seed VNoval

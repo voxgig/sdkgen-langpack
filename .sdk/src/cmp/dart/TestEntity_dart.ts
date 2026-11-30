@@ -98,6 +98,38 @@ const TestEntity = cmp(function TestEntity(props: any) {
       }, () => {
 
         const entops = Object.keys(entity.op || {})
+
+        // A refusal, an HTTP error and a success each leave once through
+        // PreUnexpected or PreDone, whichever op the entity has.
+        const hookop = ['load', 'list', 'remove', 'create', 'update', 'patch']
+          .find((op) => entops.includes(op))
+        Slot({ name: 'hooks' }, () => {
+          if (null == hookop) {
+            return
+          }
+          Content(`test('PreDone and PreUnexpected fire once on every exit', (t) async {
+      for (final refuse in [true, false]) {
+        final probe = HookProbe(refuse);
+        final testsdk = ${model.Name}SDK.test(null, {
+          'extend': [probe]
+        });
+        dynamic failed;
+        try {
+          await testsdk.${nom(entity, 'Name')}().${hookop}(<String, dynamic>{});
+        } catch (err) {
+          failed = err;
+        }
+        equal(1, probe.count('PreDone'), 'refuse: \$refuse');
+        equal(null == failed ? 0 : 1, probe.count('PreUnexpected'),
+            'refuse: \$refuse');
+        if (refuse) {
+          equal('probe_refused', (failed as dynamic).code);
+        }
+      }
+    });
+`)
+        })
+
         Slot({ name: 'patch' }, () => {
           if (!entops.includes('create') || !entops.includes('patch')) {
             return

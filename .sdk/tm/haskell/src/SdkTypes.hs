@@ -153,6 +153,9 @@ data Context = Context
   , cEntity   :: IORef (Maybe Entity)
   , cShared   :: IORef Value
   , cScratch  :: IORef Value
+  -- | The clean registry, which holds every registered credential in plain
+  -- form: beside the options, never in them.
+  , cCleancfg :: IORef Value
   }
 
 -- | Construction spec for a context (the dynamic donors pass an untyped

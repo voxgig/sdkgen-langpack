@@ -105,12 +105,8 @@ class ProjectNameEntityBase {
 
     final makeContext = utility.makeContext;
     final done = utility.done;
+    final error = utility.makeError;
     final featureHook = utility.featureHook;
-    final makePoint = utility.makePoint;
-    final makeSpec = utility.makeSpec;
-    final makeRequest = utility.makeRequest;
-    final makeResponse = utility.makeResponse;
-    final makeResult = utility.makeResult;
 
     callopts = callopts ?? {};
     final signal = callopts is Map ? callopts['signal'] : null;
@@ -145,64 +141,23 @@ class ProjectNameEntityBase {
       ctrl['stream_out'] = body;
     }
 
-    dynamic fres;
+    var predone = false;
 
     try {
-      fres = featureHook(ctx, 'PrePoint');
-      if (fres is Future) {
-        await fres;
-      }
-      ctx.out['point'] = makePoint(ctx);
-      if (iserr(ctx.out['point'])) {
-        throw ctx.out['point'];
-      }
-
-      fres = featureHook(ctx, 'PreSpec');
-      if (fres is Future) {
-        await fres;
-      }
-      ctx.out['spec'] = makeSpec(ctx);
-      if (iserr(ctx.out['spec'])) {
-        throw ctx.out['spec'];
-      }
-
-      fres = featureHook(ctx, 'PreRequest');
-      if (fres is Future) {
-        await fres;
-      }
-      ctx.out['request'] = await makeRequest(ctx);
-      if (iserr(ctx.out['request'])) {
-        throw ctx.out['request'];
-      }
-
-      fres = featureHook(ctx, 'PreResponse');
-      if (fres is Future) {
-        await fres;
-      }
-      ctx.out['response'] = await makeResponse(ctx);
-      if (iserr(ctx.out['response'])) {
-        throw ctx.out['response'];
-      }
-
-      fres = featureHook(ctx, 'PreResult');
-      if (fres is Future) {
-        await fres;
-      }
-      ctx.out['result'] = makeResult(ctx);
-      if (iserr(ctx.out['result'])) {
-        throw ctx.out['result'];
-      }
-
-      fres = featureHook(ctx, 'PreDone');
-      if (fres is Future) {
-        await fres;
+      final failed = await _streamSteps(ctx);
+      if (null == failed) {
+        predone = true;
+        final fres = featureHook(ctx, 'PreDone');
+        if (fres is Future) {
+          await fres;
+        }
       }
 
       final result = ctx.result;
 
       // Inbound: prefer the streaming feature's incremental Stream; else fall
       // back to the materialised items so `stream` always yields.
-      if (null != result && result.stream is Function) {
+      if (null == failed && null != result && result.stream is Function) {
         // done() does not run on this path, so its record is cleaned here.
         utility.cleanExplain(ctx);
         await for (final item in result.stream()) {
@@ -212,7 +167,8 @@ class ProjectNameEntityBase {
           yield item;
         }
       } else {
-        final data = done(ctx);
+        // A failed step leaves through makeError, as an operation's does.
+        final data = null == failed ? done(ctx) : error(ctx, failed);
         final items = data is List ? data : (null == data ? [] : [data]);
         for (final item in items) {
           if (_streamAborted(signal)) {
@@ -220,6 +176,92 @@ class ProjectNameEntityBase {
           }
           yield item;
         }
+      }
+    } catch (err) {
+      // What a hook throws here must not escape the cleaning below.
+      dynamic failure = err;
+      try {
+        if (true != ctx.unexpectedFired) {
+          final fres = featureHook(ctx, 'PreUnexpected');
+          if (fres is Future) {
+            await fres;
+          }
+        }
+      } catch (hookerr) {
+        failure = hookerr;
+      }
+
+      final uerr = unexpected(ctx, failure);
+      if (null != uerr) {
+        throw uerr;
+      }
+    } finally {
+      if (!predone) {
+        await lateDone(ctx);
+      }
+    }
+  }
+
+  // The steps before PreDone, with their hooks; the first that fails hands
+  // back its error.
+  Future<dynamic> _streamSteps(dynamic ctx) async {
+    final featureHook = utility.featureHook;
+
+    dynamic fres = featureHook(ctx, 'PrePoint');
+    if (fres is Future) {
+      await fres;
+    }
+    ctx.out['point'] = utility.makePoint(ctx);
+    if (iserr(ctx.out['point'])) {
+      return ctx.out['point'];
+    }
+
+    fres = featureHook(ctx, 'PreSpec');
+    if (fres is Future) {
+      await fres;
+    }
+    ctx.out['spec'] = utility.makeSpec(ctx);
+    if (iserr(ctx.out['spec'])) {
+      return ctx.out['spec'];
+    }
+
+    fres = featureHook(ctx, 'PreRequest');
+    if (fres is Future) {
+      await fres;
+    }
+    ctx.out['request'] = await utility.makeRequest(ctx);
+    if (iserr(ctx.out['request'])) {
+      return ctx.out['request'];
+    }
+
+    fres = featureHook(ctx, 'PreResponse');
+    if (fres is Future) {
+      await fres;
+    }
+    ctx.out['response'] = await utility.makeResponse(ctx);
+    if (iserr(ctx.out['response'])) {
+      return ctx.out['response'];
+    }
+
+    fres = featureHook(ctx, 'PreResult');
+    if (fres is Future) {
+      await fres;
+    }
+    ctx.out['result'] = utility.makeResult(ctx);
+    if (iserr(ctx.out['result'])) {
+      return ctx.out['result'];
+    }
+
+    return null;
+  }
+
+  // PreDone on an exit that left before it. What the hook throws leaves
+  // cleaned, in place of the error already on its way out.
+  Future<void> lateDone(dynamic ctx) async {
+    try {
+      final fres = utility.featureHook(ctx, 'PreDone');
+      if (fres is Future) {
+        await fres;
       }
     } catch (err) {
       final uerr = unexpected(ctx, err);

@@ -1,11 +1,13 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, File, entityIdField, opRequestShape, safeVarName, exampleVarName, matchArg, idLiteral, clientOptions, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, File, entityIdField, opRequestShape, safeVarName, exampleVarName, clientOptions, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { dartOpArg } from './utility_dart'
 
 import { dartPackageName } from './Package_dart'
 
@@ -24,10 +26,6 @@ function dartLit(type: any, placeholder: string = 'example'): string {
 }
 
 
-function listMatchArg(ent: any): string {
-  const idF = entityIdField(ent)
-  return matchArg('ts', ent, 'list', idF, idLiteral(ent, 'list', idF))
-}
 
 
 const LIST_ALL = ' The match is optional — call `list()` with no argument to list all records.'
@@ -284,7 +282,7 @@ final result = await client.${ent.Name}().${opname}(${arg});
           }
           else if ('list' === opname) {
             Content(`\`\`\`dart
-final results = await client.${ent.Name}().list(${listMatchArg(ent)});
+final results = await client.${ent.Name}().list(${dartOpArg(ent, 'list')});
 for (final ${eVar} in results) {
   print(${eVar}.data());
 }

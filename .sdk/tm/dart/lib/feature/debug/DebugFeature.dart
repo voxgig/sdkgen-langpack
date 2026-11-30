@@ -2,16 +2,18 @@
 
 import '../base/BaseFeature.dart';
 
+const ENTRY_KEY = 'debug_entry';
+
 // Request/response capture for debugging. Records a bounded ring buffer of
 // per-operation traces — method, URL, redacted headers, response status and
 // timing — on the client track (`debug.entries`). Every entry passes through
 // the SDK's clean utility (clean.keys, every registered value); the `redact`
 // option ADDS header names on top of that rule. An optional `onEntry`
 // callback receives each finished entry (e.g. to stream to a console). `max`
-// caps the buffer (default 100).
+// caps the buffer (default 100). The open entry is kept on the call's own
+// context.
 class DebugFeature extends BaseFeature {
   dynamic _client;
-  final Map<dynamic, dynamic> _entries = {};
 
   DebugFeature() {
     version = '0.0.1';
@@ -24,7 +26,6 @@ class DebugFeature extends BaseFeature {
     _client = ctx.client;
     options = opts is Map ? Map<String, dynamic>.from(opts) : {};
     active = true == options['active'];
-    _entries.clear();
 
     final track = _client.track;
     if (null == track['debug']) {
@@ -49,13 +50,13 @@ class DebugFeature extends BaseFeature {
       'durationMs': null,
       'error': null,
     };
-    _entries[ctx] = entry;
+    ctx.out[ENTRY_KEY] = entry;
     return null;
   }
 
   @override
   dynamic PreResponse(dynamic ctx) {
-    final entry = _entries[ctx];
+    final entry = ctx.out[ENTRY_KEY];
     if (null == entry) {
       return null;
     }
@@ -75,7 +76,7 @@ class DebugFeature extends BaseFeature {
 
   @override
   dynamic PreUnexpected(dynamic ctx) {
-    final entry = _entries[ctx];
+    final entry = ctx.out[ENTRY_KEY];
     if (null != entry && ctx.ctrl is Map) {
       final err = ctx.ctrl['err'];
       if (null != err) {
@@ -91,11 +92,10 @@ class DebugFeature extends BaseFeature {
   }
 
   void _finish(dynamic ctx, bool ok) {
-    var entry = _entries[ctx];
+    var entry = ctx.out.remove(ENTRY_KEY);
     if (null == entry) {
       return;
     }
-    _entries.remove(ctx);
     entry['ok'] = ok && (null == ctx.result || false != ctx.result.ok);
     var dur = _now() - entry['start'];
     entry['durationMs'] = dur < 0 ? 0 : dur;
@@ -115,14 +115,7 @@ class DebugFeature extends BaseFeature {
       buf.removeAt(0);
     }
 
-    final onEntry = options['onEntry'];
-    if (onEntry is Function) {
-      try {
-        onEntry(entry);
-      } catch (_e) {
-        // Callback failures are swallowed.
-      }
-    }
+    callQuietly(options['onEntry'], entry);
   }
 
   // The core clean rules apply (clean.keys, every registered value); the

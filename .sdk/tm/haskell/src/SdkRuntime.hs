@@ -19,6 +19,7 @@ import Data.List (dropWhileEnd, intercalate, isInfixOf, isPrefixOf, isSuffixOf, 
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
 import Data.Ord (Down (..), comparing)
+import System.Environment (lookupEnv)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Printf (printf)
 import Text.Read (readMaybe)
@@ -172,6 +173,7 @@ makeContextImpl cs basectx = do
   op0 <- newOperation =<< emptyMap
   scratch <- emptyMap
   out <- emptyMap
+  cleancfg <- maybe (pure VNoval) (readIORef . cCleancfg) basectx
 
   cOutR <- newIORef out
   cCtrlR <- newIORef ctrl
@@ -193,6 +195,7 @@ makeContextImpl cs basectx = do
   cEntityR <- newIORef entity
   cSharedR <- newIORef shared
   cScratchR <- newIORef scratch
+  cCleancfgR <- newIORef cleancfg
 
   let ctx = Context
         { cId = cid, cOut = cOutR, cCtrl = cCtrlR, cMeta = cMetaR
@@ -201,7 +204,7 @@ makeContextImpl cs basectx = do
         , cOpmap = opmapRef, cResponse = cResponseR, cResult = cResultR
         , cSpec = cSpecR, cData = cDataR, cReqdata = cReqdataR, cMatch = cMatchR
         , cReqmatch = cReqmatchR, cEntity = cEntityR, cShared = cSharedR
-        , cScratch = cScratchR }
+        , cScratch = cScratchR, cCleancfg = cCleancfgR }
 
   let opname = maybe "" id (csOpname cs)
   op <- resolveOp ctx opname
@@ -281,14 +284,13 @@ makeCleanConfig cleanopts = do
      , ("hint", vint (countOpt hintV 0))
      , ("min", vint (max 1 (countOpt minV 4))) ]
 
--- A context without options (makeError accepts a bare one) still masks by
+-- A context without a registry (makeError accepts a bare one) still masks by
 -- the schema defaults.
 cleanConfigOf :: Context -> IO Value
 cleanConfigOf ctx = do
-  options <- readIORef (cOptions ctx)
-  derived <- case options of VMap _ -> getpathS options "__derived__.clean"; _ -> pure VNoval
-  case derived of
-    VMap _ -> pure derived
+  held <- readIORef (cCleancfg ctx)
+  case held of
+    VMap _ -> pure held
     _ -> makeCleanConfig =<< cleanOptSpec
 
 data CleanRule = CleanRule
@@ -589,11 +591,16 @@ makeErrorUtil ctx merr = do
   -- debug) close/record error paths that never reach PreDone (e.g. a PrePoint
   -- rbac short-circuit). Fires after ctrl err is set so hooks can read the
   -- error; features guard against double-recording when PreDone already fired.
+  scratchSet ctx unexpectedFiredKey (VBool True)
   featureHookUtil ctx "PreUnexpected"
   thr <- getp ctrl "throw"
   case thr of
     VBool False -> getp result "resdata"
     _ -> throwIO (SdkException sdkErr)
+
+-- Set as makeError fires PreUnexpected, which fires once per operation.
+unexpectedFiredKey :: String
+unexpectedFiredKey = "__unexpected_fired__"
 
 doneUtil :: Context -> IO Value
 doneUtil ctx = do
@@ -1482,10 +1489,20 @@ makeSpecUtil ctx = do
           ctrl <- readIORef (cCtrl ctx)
           explain <- getp ctrl "explain"
           case explain of { VMap _ -> do { snap <- specToValue sp; setp explain "spec" snap }; _ -> pure () }
+          -- Whatever prepareAuth sets in the query, under whichever name, is
+          -- the credential; a key it leaves as it was is the caller's.
+          before <- do q <- getp sp "query"; ks <- keysof q; mapM (\k -> (,) k <$> getp q k) ks
           (sp2, merr) <- prepareAuthUtil ctx
           case merr of
             Just e -> pure (VNoval, Just e)
-            Nothing -> do writeIORef (cSpec ctx) sp2; pure (sp2, Nothing)
+            Nothing -> do
+              q2 <- getp sp2 "query"
+              ks2 <- case q2 of VMap _ -> keysof q2; _ -> pure []
+              authq <- filterM (\k -> do
+                v <- getp q2 k
+                pure (case lookup k before of Just old -> not (valEqScalar old v); Nothing -> True)) ks2
+              setp sp2 "authquery" =<< ja (map VStr authq)
+              writeIORef (cSpec ctx) sp2; pure (sp2, Nothing)
 
 makeUrlUtil :: Context -> UResult
 makeUrlUtil ctx = do
@@ -1517,10 +1534,16 @@ makeUrlUtil ctx = do
           else do
             query <- getp specV "query"
             qks <- keysof query
+            -- Sent with the request, never recorded as the entity's match.
+            aqV <- getp specV "authquery"
+            authq <- case aqV of { VList _ -> do { its <- listItems aqV; pure [x | VStr x <- its] }; _ -> pure [] }
             (url2, _) <- foldMS2 (url1, "?") qks $ \(u, qsep) k -> do
               v <- getp query k
               if isNoval v then pure (u, qsep)
-              else do ek <- escurlS k; ev <- escurlS (vstring v); setp resmatch k v; pure (u ++ qsep ++ ek ++ "=" ++ ev, "&")
+              else do
+                ek <- escurlS k; ev <- escurlS (vstring v)
+                when (k `notElem` authq) (setp resmatch k v)
+                pure (u ++ qsep ++ ek ++ "=" ++ ev, "&")
             setp resultV "resmatch" resmatch
             pure (VStr url2, Nothing)
       _ -> do e <- mkErr "url_no_result" "Expected context result property to be defined."; pure (VStr "", Just e)
@@ -1702,17 +1725,39 @@ fetcherUtil ctx fullurl fetchdef = do
         then do e <- mkErr "fetch_test_block" ("Request blocked as test feature is active (URL was: \"" ++ fullurl ++ "\")"); pure (VNoval, Just e)
         else do
           sysFetch <- getpathS options "system.fetch"
-          case sysFetch of
-            VFunc _ -> do
+          -- No transport of its own: the refusal comes before
+          -- fetch_no_transport; a supplied fetch is the caller's.
+          refused <- if isNullish sysFetch then getOnlyRefusal fullurl fetchdef else pure Nothing
+          case (refused, sysFetch) of
+            (Just e, _) -> pure (VNoval, Just e)
+            (_, VFunc _) -> do
               argsL <- ja [VStr fullurl, fetchdef]
               out <- callVfn sysFetch argsL
               errStr <- getStr out "__err__"
               case errStr of
                 Just msg -> do e <- mkErr "fetch_system" msg; pure (VNoval, Just e)
                 Nothing -> pure (out, Nothing)
-            VNoval -> do e <- mkErr "fetch_no_transport" "No live HTTP transport in this build; provide options.system.fetch."; pure (VNoval, Just e)
-            VNull -> do e <- mkErr "fetch_no_transport" "No live HTTP transport in this build; provide options.system.fetch."; pure (VNoval, Just e)
+            (_, VNoval) -> do e <- mkErr "fetch_no_transport" "No live HTTP transport in this build; provide options.system.fetch."; pure (VNoval, Just e)
+            (_, VNull) -> do e <- mkErr "fetch_no_transport" "No live HTTP transport in this build; provide options.system.fetch."; pure (VNoval, Just e)
             _ -> do e <- mkErr "fetch_invalid" "system.fetch is not a valid function"; pure (VNoval, Just e)
+
+-- A GET-only live run refuses any other method before it is sent. The error
+-- names the path alone: the query can carry a credential.
+getOnlyRefusal :: String -> Value -> IO (Maybe Value)
+getOnlyRefusal fullurl fetchdef = do
+  guard <- lookupEnv "VOXGIG_GETONLY_GUARD"
+  method <- upper <$> getStrD fetchdef "method" "GET"
+  if Just "TRUE" /= guard || "GET" == method then pure Nothing else do
+    let rest = case breakAfter "://" fullurl of
+          Just after -> dropWhile (`notElem` "/?#") after
+          Nothing -> fullurl
+        path = takeWhile (`notElem` "?#") rest
+    Just <$> mkErr "fetch_getonly_block"
+      ("[GET-ONLY GUARD] blocked " ++ method ++ " " ++ (if null path then "/" else path))
+  where
+    breakAfter pat str = go str
+      where go [] = Nothing
+            go xs@(_ : more) = if pat `isPrefixOf` xs then Just (drop (length pat) xs) else go more
 
 -- ------------------------------------------------------------------
 -- make_options
@@ -1775,11 +1820,20 @@ makeOptionsUtil ctx = do
       setp opts0 "feature" fmap'
       pure (Just order)
     _ -> pure Nothing
+  cfgfeature <- getp config "feature"
+  givenFeature <- getp opts0 "feature"
+  featureDefaults cfgfeature givenFeature >>= \fd -> case fd of
+    VMap _ -> setp opts0 "feature" fd
+    _ -> pure ()
   optspec <- optSpec
   sysFetch <- getpathS opts0 "system.fetch"
   em <- emptyMap
   mlist <- ja [em, cfgopts, opts0]
   merged <- merge mlist
+  stray <- strayKeys merged cfgfeature
+  case stray of
+    Just m -> do r <- cleanRule cleancfg; throwIO (StructError (cleanStr r m))
+    Nothing -> pure ()
   attempt <- try (validate INone merged optspec) :: IO (Either StructError Value)
   validated <- case attempt of
     Right v -> pure v
@@ -1839,22 +1893,77 @@ makeOptionsUtil ctx = do
     case sys of
       VMap _ -> setp sys "fetch" sysFetch
       _ -> do s <- jo [("fetch", sysFetch)]; setp opts "system" s
-  derived <- jo [("clean", cleancfg)]
-  -- Resolve the feature add-order: an explicit list order (above) wins;
-  -- otherwise order the map test-first, then the remaining names sorted
-  -- (keysof returns sorted keys), so the result is deterministic.
-  featureOrder <- case explicitOrder of
-    Just ord -> pure ord
-    Nothing -> do
-      fmapV <- getp opts "feature"
-      names <- case fmapV of VMap _ -> keysof fmapV; _ -> pure []
-      pure $ if "test" `elem` names then "test" : filter (/= "test") names else names
+  -- Resolve the feature add-order: an explicit list order (above) wins, and
+  -- the names it leaves out follow it test-first, then sorted (keysof
+  -- returns sorted keys), so the result is deterministic.
+  fmapV <- getp opts "feature"
+  names <- case fmapV of VMap _ -> keysof fmapV; _ -> pure []
+  let explicit = maybe [] id explicitOrder
+      rest = filter (`notElem` explicit) names
+      featureOrder = explicit ++ (if "test" `elem` rest then "test" : filter (/= "test") rest else rest)
   orderList <- ja (map VStr featureOrder)
-  setp derived "featureorder" orderList
+  derived <- jo [("featureorder", orderList)]
   setp opts "__derived__" derived
+  -- Beside the options, not in them: the options are handed to callers.
+  writeIORef (cCleancfg ctx) cleancfg
   -- Again over the merged result: the config's own defaults can carry one.
   addSensitiveOptions cleancfg ["clean", "__derived__"] opts
   pure opts
+
+-- The model's options for a feature sit beneath the caller's, key by key: a
+-- key the caller sets replaces the default whole, so a list is never merged.
+-- VNoval when the caller named no feature and the model switches none on.
+featureDefaults :: Value -> Value -> IO Value
+featureDefaults cfgfeature feature = case feature of
+  VMap _ -> fill feature
+  VNoval -> do
+    out <- emptyMap
+    filled <- fill out
+    n <- keysof filled
+    pure (if null n then VNoval else filled)
+  _ -> pure feature
+  where
+    fill out = do
+      names <- case cfgfeature of VMap _ -> keysof cfgfeature; _ -> pure []
+      forM_ names $ \name -> do
+        dflt <- flip getpathS "options" =<< getp cfgfeature name
+        given <- getp out name
+        dflton <- case dflt of VMap _ -> isTrueV <$> getp dflt "active"; _ -> pure False
+        let usable = case (dflt, given) of
+              (VMap _, VNoval) -> dflton
+              (VMap _, VMap _) -> True
+              _ -> False
+        when usable $ do
+          merged <- clone dflt
+          case given of
+            VMap _ -> do ks <- keysof given; forM_ ks $ \k -> getp given k >>= setp merged k
+            _ -> pure ()
+          setp out name merged
+      pure out
+
+-- The struct port does not read the feature specs, so the keys a feature
+-- declares are checked here; a feature whose model says `strict: false`, and
+-- a name the SDK has no class for, stay open.
+strayKeys :: Value -> Value -> IO (Maybe String)
+strayKeys opts cfgfeature = do
+  feature <- getp opts "feature"
+  names <- case (feature, cfgfeature) of (VMap _, VMap _) -> keysof feature; _ -> pure []
+  found <- mapM (check feature) names
+  pure (case [m | Just m <- found] of (m : _) -> Just m; [] -> Nothing)
+  where
+    check feature name = do
+      fdef <- getp cfgfeature name
+      fopts <- getp feature name
+      strict <- case fdef of VMap _ -> getp fdef "strict"; _ -> pure VNoval
+      case (fdef, fopts, strict) of
+        (VMap _, _, VBool False) -> pure Nothing
+        (VMap _, VMap _, _) -> do
+          declared <- concat <$> mapM (\part -> do d <- getp fdef part; case d of VMap _ -> keysof d; _ -> pure []) ["options", "optspec"]
+          given <- keysof fopts
+          let stray = filter (`notElem` ("active" : declared)) given
+          pure (if null stray then Nothing
+                else Just ("Unexpected keys at field feature." ++ name ++ ": " ++ intercalate ", " stray))
+        _ -> pure Nothing
 
 -- ------------------------------------------------------------------
 -- struct api exposure (utility.struct)

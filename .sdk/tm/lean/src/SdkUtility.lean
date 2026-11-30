@@ -118,15 +118,20 @@ def makeCleanConfig (cleanopts : Value) : SIO Value := do
   newMap #[("active", .bool active), ("keys", keys), ("values", values),
            ("mask", .str mask), ("hint", .num hint.toFloat), ("min", .num mn.toFloat)]
 
-/-- Options without a derived block (a bare context) still mask by the
-    schema defaults. -/
-def cleanConfigOfOptions (options : Value) : SIO Value := do
-  let derived ← gp (← gp options "__derived__") "clean"
-  match derived with
-  | .map _ => pure derived
+/-- The registry a client holds beside its options, never in them; a value
+    without one (a bare context) still masks by the schema defaults. -/
+def cleanConfigOfClient (client : Value) : SIO Value := do
+  let held ← gp client "cleancfg"
+  match held with
+  | .map _ => pure held
   | _ => do makeCleanConfig (← cleanOptSpec)
 
-def cleanConfig (ctx : Value) : SIO Value := do cleanConfigOfOptions (← gp ctx "options")
+/-- A context's own registry, else its client's. -/
+def cleanConfig (ctx : Value) : SIO Value := do
+  let held ← gp ctx "cleancfg"
+  match held with
+  | .map _ => pure held
+  | _ => cleanConfigOfClient (← gp ctx "client")
 
 def cfgStrings (cfg : Value) (k : String) : SIO (Array String) := do
   pure ((← listItemsOf (← gp cfg k)).filterMap (fun x => match x with | .str s => some s | _ => none))
@@ -204,8 +209,8 @@ def cleanAddCfg (cfg : Value) (value : Value) : SIO Unit := do
     | _ => pure ()
   | _ => pure ()
 
-def cleanAddOptions (options : Value) (value : Value) : SIO Unit := do
-  cleanAddCfg (← cleanConfigOfOptions options) value
+def cleanAddClient (client : Value) (value : Value) : SIO Unit := do
+  cleanAddCfg (← cleanConfigOfClient client) value
 
 def cleanAdd (ctx : Value) (value : Value) : SIO Unit := do cleanAddCfg (← cleanConfig ctx) value
 
@@ -410,10 +415,28 @@ def fillAllowDefaults (opts : Value) : SIO Unit := do
     for k in (← keysof defaults) do
       if isNullish (← lookupRaw allow (.str k)) then sp allow k (← gp defaults k)
 
+/-- The struct port does not read the feature specs, so the keys a feature's
+    model declares (`config.feature.<name>.options` and `.optspec`) are
+    checked here; a feature whose model says `strict: false`, and a name the
+    model has no feature for, stay open. -/
+def strayKeys (feature cfgfeature : Value) : SIO (Option String) := do
+  if !(isMapV feature) || !(isMapV cfgfeature) then return none
+  for name in (← keysof feature) do
+    let fdef ← gp cfgfeature name
+    let fopts ← gp feature name
+    if isMapV fdef && isMapV fopts && !((← gp fdef "strict") == .bool false) then
+      let declared := #["active"] ++ (← keysof (← gp fdef "options")) ++
+        (← keysof (← gp fdef "optspec"))
+      let stray := (← keysof fopts).filter (fun k => !declared.contains k)
+      if !stray.isEmpty then
+        return some ("Unexpected keys at field feature." ++ name ++ ": " ++ ", ".intercalate stray.toList)
+  return none
+
 /-- Defaults <- config.options <- options, then a nullish or missing allow list
-    takes its default and every entity gets an alias map. Neither the caller's
-    options nor the model's are changed. -/
-def makeOptions (config options : Value) : SIO Value := do
+    takes its default and every entity gets an alias map; with the clean
+    registry built for them, which a client holds beside its options. Neither
+    the caller's options nor the model's are changed. -/
+def makeOptionsCfg (config options : Value) : SIO (Value × Value) := do
   let base ← defaultOptions
   -- Copies: merge writes each merged child back into the map it walks.
   let copts ← clone (← asMap (← gp config "options"))
@@ -429,6 +452,9 @@ def makeOptions (config options : Value) : SIO Value := do
   cleanAddSensitiveOptions cleancfg uopts #["clean"]
   for v in (← splitvalues (← gp cfgclean "values")) ++ (← splitvalues (← gp rawclean "values")) do
     cleanAddCfg cleancfg (.str v)
+  -- A key a feature does not declare refuses the client, naming it.
+  if let some msg := (← strayKeys (← gp uopts "feature") (← gp config "feature")) then
+    throw (IO.userError (vs (← cleanWithCfg cleancfg (.str msg))))
   let parts ← newList #[base, copts, uopts]
   let out ← merge parts
   fillAllowDefaults out
@@ -443,10 +469,12 @@ def makeOptions (config options : Value) : SIO Value := do
         let a ← emptyMap
         sp e "alias" a
     | _ => pure ()
-  sp out "__derived__" (← newMap #[("clean", cleancfg)])
   -- Again over the merged result: the config's own defaults can carry one.
-  cleanAddSensitiveOptions cleancfg out #["clean", "__derived__"]
-  pure out
+  cleanAddSensitiveOptions cleancfg out #["clean"]
+  pure (out, cleancfg)
+
+def makeOptions (config options : Value) : SIO Value := do
+  pure (← makeOptionsCfg config options).1
 
 def makeContext (ctxmap : Value) : SIO Value := do
   let ctx ← if isMapV ctxmap then pure ctxmap else emptyMap
@@ -1231,7 +1259,16 @@ def makeSpec (ctx : Value) : SIO (Value × Option Value) := do
     if !(isNov body) then sp spec "body" body
   let explain ← gp (← gp ctx "ctrl") "explain"
   if isMapV explain then sp explain "spec" spec
-  prepareAuth ctx
+  -- Whatever prepareAuth sets in the query, under whichever name, is the
+  -- credential; a key it leaves as it was is the caller's.
+  let before ← mapEntriesOf (← gp spec "query")
+  let out ← prepareAuth ctx
+  let after ← mapEntriesOf (← gp spec "query")
+  let authq := after.filter (fun e => match before.find? (·.1 == e.1) with
+    | some old => !(old.2 == e.2)
+    | none => true)
+  sp spec "authquery" (← newList (authq.map (fun e => Value.str e.1)))
+  pure out
 
 /-- Each `{name}` in the text whose name holds no brace or slash. -/
 partial def placeholders : List Char → List String
@@ -1297,13 +1334,15 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
         ("URL path has no value for " ++ ", ".intercalate unfilled ++ ".")
       return (.str "", some e)
     let query ← gp specV "query"
+    -- Sent with the request, never recorded as the entity's match.
+    let authq := (← listItemsOf (← gp specV "authquery")).map vs
     let mut qsep := "?"
     for k in (← keysof query) do
       let v ← gp query k
       if !(isNov v) then do
         let ek ← escurl (.str k)
         let ev ← escurl (.str (← jsString v))
-        sp resmatch k v
+        if !(authq.contains k) then sp resmatch k v
         url := url ++ qsep ++ vs ek ++ "=" ++ vs ev
         qsep := "&"
     let resultV ← gp ctx "result"
