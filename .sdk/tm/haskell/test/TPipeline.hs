@@ -4,12 +4,14 @@
 
 module TPipeline (tests) where
 
-import Control.Exception (try)
+import Control.Exception (SomeException, try)
+import Control.Monad (forM, forM_, when)
 import Data.IORef
+import System.Environment (setEnv, unsetEnv)
 import Data.List (isInfixOf, isSuffixOf)
 import Data.Maybe (isNothing)
 
-import VoxgigStruct (Value (..), InjArg (INone), emptyMap, emptyList, mkList, size, ismap, isNoval, vint, listItems, transform, jsonEncode)
+import VoxgigStruct (Value (..), InjArg (INone), emptyMap, emptyList, mkList, size, ismap, isNoval, vint, listItems, transform, jsonEncode, keysof)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime
@@ -662,3 +664,108 @@ tests c = do
     resultBodyUtil ctx
     rv <- readIORef (cResult ctx); b <- getp rv "body"
     pure (isNoval b)
+
+  ---------------------------------------------------------------- the December round
+  runTest c "make_options.model_defaults_and_strict_keys" $ do
+    cl <- client; ctx <- mkCtx cl "load"
+    zon <- do o <- jo [("active", VBool True), ("x", VNum 1)]; sp <- emptyMap; jo [("options", o), ("optspec", sp), ("strict", VBool True)]
+    zoff <- do o <- jo [("active", VBool False), ("y", VNum 1)]; jo [("options", o), ("strict", VBool True)]
+    zopen <- do o <- jo [("active", VBool False)]; jo [("options", o), ("strict", VBool False)]
+    cfgfeat <- jo [("zzon", zon), ("zzoff", zoff), ("zzopen", zopen)]
+    eo <- emptyMap
+    writeIORef (cConfig ctx) =<< jo [("options", eo), ("feature", cfgfeat)]
+    let opts fm = do raw <- jo [("feature", fm)]; writeIORef (cOptions ctx) raw; try (makeOptionsUtil ctx) :: IO (Either SomeException Value)
+    given <- jo [("x", VNum 2)]
+    r1 <- opts =<< jo [("zzon", given)]
+    ok1 <- case r1 of
+      Right o -> do x <- getpathS o "feature.zzon.x"; a <- getpathS o "feature.zzon.active"; off <- getpathS o "feature.zzoff"; pure (vstring x == "2" && isTrueV a && isNoval off)
+      Left _ -> pure False
+    r2 <- opts =<< (jo . (: []) . (,) "zzon" =<< jo [("retires", VNum 5)])
+    ok2 <- case r2 of Left e -> pure ("feature.zzon" `isInfixOf` show e && "retires" `isInfixOf` show e); Right _ -> pure False
+    r3 <- opts =<< (jo . (: []) . (,) "zzopen" =<< jo [("anything", VNum 1)])
+    r4 <- opts =<< (jo . (: []) . (,) "zzunknown" =<< jo [("own", VNum 1)])
+    pure (ok1 && ok2 && either (const False) (const True) r3 && either (const False) (const True) r4)
+
+  runTest c "pipeline.predone_once_on_every_exit" $ do
+    cfg <- makeConfig
+    ents <- getp cfg "entity"
+    names <- case ents of VMap _ -> keysof ents; _ -> pure []
+    case names of
+      [] -> pure True
+      (name : _) -> fmap and $ forM [True, False] $ \refuse -> do
+        counts <- newIORef ([] :: [String])
+        active <- newIORef True; fopts <- newIORef VNoval
+        let probe = Feature { fName = "hookprobe", fVersion = "0.0.1", fActive = active, fOptions = fopts
+                            , fInit = \_ _ -> pure ()
+                            , fHook = \stage ctx -> do
+                                modifyIORef counts (stage :)
+                                when (refuse && stage == "PrePoint") $ do
+                                  e <- mkErr "probe_refused" "refused by the probe"
+                                  out <- readIORef (cOut ctx); setp out "point" e }
+            mk n = if n == "hookprobe" then pure probe else makeFeature n
+        popts <- jo [("active", VBool True)]; topts <- jo [("active", VBool True)]
+        fm <- jo [("hookprobe", popts), ("test", topts)]
+        sdk <- F.makeClientBase cfg mk =<< jo [("feature", fm)]
+        ent <- F.makeEntity sdk name VNoval
+        args <- emptyMap; ctrl <- emptyMap
+        r <- try (eLoad ent args ctrl) :: IO (Either SomeException Entity)
+        cs <- readIORef counts
+        let n s = length (filter (== s) cs)
+        pure (n "PreDone" == 1 && n "PreUnexpected" == either (const 1) (const 0) r)
+
+  runTest c "fetcher.getonly_guard_refuses_before_no_transport" $ do
+    cl <- client; ctx <- mkCtx cl "load"
+    writeIORef (clMode cl) "live"
+    eo <- emptyMap; writeIORef (clOptions cl) eo
+    fd <- jo [("method", VStr "POST")]
+    setEnv "VOXGIG_GETONLY_GUARD" "TRUE"
+    (_, refused) <- fetcherUtil ctx "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01" fd
+    getfd <- jo [("method", VStr "GET")]
+    (_, passed) <- fetcherUtil ctx "http://127.0.0.1:9/planet/p1" getfd
+    unsetEnv "VOXGIG_GETONLY_GUARD"
+    rc <- maybe (pure "") errCode refused; rm <- maybe (pure "") errMsg refused
+    pc <- maybe (pure "") errCode passed
+    pure (rc == "fetch_getonly_block" && rm == "[GET-ONLY GUARD] blocked POST /planet/p1"
+          && not ("GUARDKEY01" `isInfixOf` rm) && pc == "fetch_no_transport")
+
+  runTest c "test_feature.update_finds_its_record_as_load_does" $ do
+    cfg0 <- makeConfig
+    let point = do
+          pid <- jo [("name", VStr "planet_id"), ("reqd", VBool True)]
+          iid <- jo [("name", VStr "id"), ("reqd", VBool True)]
+          params <- ja [pid, iid]; args <- jo [("params", params)]
+          parts <- ja [VStr "planet", VStr "{planet_id}", VStr "moon", VStr "{id}"]
+          tm <- jo [("req", VStr "`reqdata`"), ("res", VStr "`body`")]
+          jo [("parts", parts), ("args", args), ("transform", tm)]
+    opm <- emptyMap
+    forM_ ["load", "update", "patch"] $ \op -> do pt <- point; pts <- ja [pt]; o <- jo [("points", pts)]; setp opm op o
+    from <- jo [("planet_id", VStr "planet.id")]
+    idm <- jo [("field", VStr "id"), ("from", from)]
+    zz <- jo [("op", opm), ("id", idm)]
+    entm <- jo [("zzmoon", zz)]
+    setp cfg0 "entity" entm
+    let seed = do
+          m1 <- jo [("planet_id", VStr "p1"), ("title", VStr "a")]
+          m2 <- jo [("planet_id", VStr "p2"), ("title", VStr "b")]
+          m3 <- do pl <- jo [("id", VStr "p3")]; jo [("planet", pl), ("title", VStr "c")]
+          m4 <- jo [("planet_id", VStr "p2"), ("title", VStr "d")]
+          recs <- jo [("m1", m1), ("m2", m2), ("m3", m3), ("m4", m4)]
+          jo [("zzmoon", recs)]
+        run op reqdata held = do
+          s <- seed
+          topts <- jo [("entity", s)]
+          sdk <- F.sdkTest cfg0 makeFeature topts VNoval
+          ent <- F.makeEntity sdk "zzmoon" VNoval
+          case held of { Just h -> do { m <- jo [("id", VStr h)]; writeIORef (eMatch ent) m }; Nothing -> pure () }
+          rd <- jo reqdata; ctrl <- emptyMap
+          r <- try ((if op == "update" then eUpdate else ePatch) ent rd ctrl) :: IO (Either SomeException Entity)
+          case r of
+            Left _ -> pure Nothing
+            Right e -> Just <$> eDataGet e
+    wrong <- run "update" [("id", VStr "m1"), ("planet_id", VStr "p2"), ("title", VStr "x")] Nothing
+    right <- run "update" [("id", VStr "m1"), ("planet_id", VStr "p1"), ("title", VStr "x")] Nothing
+    heldR <- run "patch" [("planet_id", VStr "p2"), ("title", VStr "y")] (Just "m4")
+    nested <- run "update" [("id", VStr "m3"), ("planet_id", VStr "p3"), ("title", VStr "z")] Nothing
+    let idOf mv = case mv of Just d -> getStrD d "id" ""; Nothing -> pure ""
+    rid <- idOf right; hid <- idOf heldR; nid <- idOf nested
+    pure (isNothing wrong && rid == "m1" && hid == "m4" && nid == "m3")

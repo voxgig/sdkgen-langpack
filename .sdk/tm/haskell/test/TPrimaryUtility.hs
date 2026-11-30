@@ -240,12 +240,15 @@ tests c alltests = do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
     raw <- jo [("apikey", VStr "SECRET-abcdef")]; writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
-    keys <- getpathS o "__derived__.clean.keys"
+    -- The registry sits on the context, beside the options, not in them.
+    held <- getpathS o "__derived__.clean"
+    cfg <- readIORef (cCleancfg ctx)
+    keys <- getp cfg "keys"
     nkeys <- case keys of VList _ -> length <$> vlistItems keys; _ -> pure 0
-    values <- getpathS o "__derived__.clean.values"
+    values <- getp cfg "values"
     vals <- case values of VList _ -> vlistItems values; _ -> pure []
-    mask <- getpathS o "__derived__.clean.mask"
-    pure (nkeys > 0 && any (\v -> vstring v == "SECRET-abcdef") vals && vstring mask == "[redacted]")
+    mask <- getp cfg "mask"
+    pure (isNoval held && nkeys > 0 && any (\v -> vstring v == "SECRET-abcdef") vals && vstring mask == "[redacted]")
 
   runTest c "primary.clean_masks_registered_and_named" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
@@ -309,7 +312,7 @@ tests c alltests = do
     v <- jo [("apikey", apikey), ("headers", hdrs), ("secret", VNum 123456789)
             , ("name", VStr "not-a-secret"), ("loop", loop)]
     cleanAddSensitiveUtil ctx v
-    values <- getpathS o "__derived__.clean.values"
+    values <- flip getp "values" =<< readIORef (cCleancfg ctx)
     vals <- case values of VList _ -> map vstring <$> vlistItems values; _ -> pure []
     pure (all (`elem` vals) ["NESTED-SECRET-1", "LISTED-SECRET-2", "123456789", "LOOP-SECRET-3"]
           && "not-a-secret" `notElem` vals)
@@ -334,11 +337,13 @@ tests c alltests = do
 
   runTest c "primary.feature_names_do_not_make_settings_sensitive" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    sec <- jo [("active", VBool False), ("kind", VStr "vaultish"), ("token", VStr "REAL-TOKEN-1")]
+    provider <- jo [("kind", VStr "vaultish"), ("token", VStr "REAL-TOKEN-1")]
+    providers <- ja [provider]
+    sec <- jo [("active", VBool False), ("providers", providers)]
     fm <- jo [("secrets", sec)]
     raw <- jo [("feature", fm)]; writeIORef (cOptions ctx) raw
-    o <- makeOptionsUtil ctx
-    values <- getpathS o "__derived__.clean.values"
+    _ <- makeOptionsUtil ctx
+    values <- flip getp "values" =<< readIORef (cCleancfg ctx)
     vals <- case values of VList _ -> map vstring <$> vlistItems values; _ -> pure []
     pure ("REAL-TOKEN-1" `elem` vals && "vaultish" `notElem` vals)
 
@@ -361,7 +366,7 @@ tests c alltests = do
       raw <- jo [("feature", fv), ("entity", ent), ("test", test)]; writeIORef (cOptions ctx) raw
       o <- makeOptionsUtil ctx
       writeIORef (cOptions ctx) o
-      values <- getpathS o "__derived__.clean.values"
+      values <- flip getp "values" =<< readIORef (cCleancfg ctx)
       vals <- case values of VList _ -> map vstring <$> vlistItems values; _ -> pure []
       record <- cleanUtil ctx (VStr "record PLAINRECORD-t5r3e1w9")
       aliased <- cleanUtil ctx (VStr "alias PLAINALIAS-m2n4b6v8")

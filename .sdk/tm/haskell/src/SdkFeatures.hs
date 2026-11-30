@@ -14,12 +14,17 @@ import Control.Concurrent (threadDelay)
 import Control.Exception
   ( SomeAsyncException, SomeException, displayException, fromException, throwIO
   , toException, try )
-import Control.Monad (foldM, forM_, unless, when)
-import Data.Bits ((.&.))
+import Control.Monad (foldM, forM_, replicateM, unless, when)
+import Data.Bits ((.&.), (.|.), rotateL, shiftL, xor)
+import Data.Char (isAlpha, isAlphaNum, isDigit, toLower)
 import Data.IORef
+import Data.List (dropWhileEnd, isPrefixOf, sortBy)
 import Data.Maybe (isJust, isNothing)
 import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Word (Word64)
+import Numeric (showHex)
 import System.Environment (lookupEnv)
+import System.IO (IOMode (ReadMode), hGetChar, withBinaryFile)
 
 import VoxgigStruct
   ( Value (..), InjArg (..), emptyList, emptyMap, mkList
@@ -97,6 +102,32 @@ urlHost url = case findScheme 0 of
 featureBase :: IO (IORef Bool, IORef Value)
 featureBase = do active <- newIORef True; fopts <- newIORef VNoval; pure (active, fopts)
 
+-- A callback a feature reports to never changes the outcome of the call it
+-- reports on.
+quietly :: IO () -> IO ()
+quietly act = do
+  r <- try act
+  case r of
+    Right () -> pure ()
+    Left e | isAsyncException e -> throwIO e
+           | otherwise -> pure ()
+
+-- The platform's random source where it has one; the SDK's own generator
+-- otherwise, which is not a cryptographic one.
+randomBytes :: Int -> IO [Int]
+randomBytes n = do
+  r <- try (withBinaryFile "/dev/urandom" ReadMode (\h -> replicateM n (fromEnum <$> hGetChar h)))
+  case r of
+    Right bs -> pure bs
+    Left e -> const (replicateM n (randInt 256)) (e :: SomeException)
+
+-- W3C trace context: lowercase hex, never all zeros.
+w3cId :: Int -> IO String
+w3cId digits = do
+  bs <- randomBytes digits
+  let hex = map (\b -> "0123456789abcdef" !! (b `mod` 16)) bs
+  if all (== '0') hex then w3cId digits else pure hex
+
 -- ------------------------------------------------------------------
 -- base / log
 -- ------------------------------------------------------------------
@@ -151,7 +182,7 @@ retryFeature = do
               ra <- headerCI h "retry-after"
               case ra of
                 VNoval -> pure Nothing; VNull -> pure Nothing
-                _ -> case reads (vstring ra) :: [(Double, String)] of { [(x, _)] -> pure (Just (x * 1000)); _ -> pure Nothing }
+                _ -> retryAfterMs (vstring ra) <$> defaultNowMs
             _ -> pure Nothing
         _ -> pure Nothing
       retryable resV merr =
@@ -184,6 +215,45 @@ retryFeature = do
         a <- optActive opts; writeIORef active a
         when a $ do u <- cu ctx; inner <- readIORef (uFetcher u); writeIORef (uFetcher u) (\c ur f -> withRetry c ur f inner)
   pure Feature { fName = "retry", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = \_ _ -> pure () }
+
+-- RFC 9110: a whole number of seconds, or an IMF-fixdate; anything else is
+-- Nothing, and the computed backoff applies.
+retryAfterMs :: String -> Double -> Maybe Double
+retryAfterMs value now
+  | not (null s) && all isDigit s = Just (read s * 1000)
+  | otherwise = (\at -> max 0 (at - now)) <$> imfFixdate s
+  where
+    blank c = ' ' == c || '\t' == c
+    s = dropWhileEnd blank (dropWhile blank value)
+
+-- `Sun, 06 Nov 1994 08:49:37 GMT` as epoch milliseconds.
+imfFixdate :: String -> Maybe Double
+imfFixdate s
+  | 29 == length s
+  , slice 0 3 `elem` ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+  , ", " == slice 3 5, " " == slice 7 8, " " == slice 11 12, " " == slice 16 17
+  , ":" == slice 19 20, ":" == slice 22 23, " GMT" == slice 25 29
+  , Just month <- lookup (slice 8 11) (zip months [1 ..])
+  , all isDigit (slice 5 7 ++ slice 12 16 ++ slice 17 19 ++ slice 20 22 ++ slice 23 25)
+  , let day = num 5 7; hour = num 17 19; minute = num 20 22; sec = num 23 25
+  , day >= 1 && day <= 31 && hour <= 23 && minute <= 59 && sec <= 60
+  = Just (fromIntegral ((daysFromCivil (num 12 16) month 1 + day - 1) * 86400
+                        + hour * 3600 + minute * 60 + sec) * 1000)
+  | otherwise = Nothing
+  where
+    slice a b = take (b - a) (drop a s)
+    num a b = read (slice a b) :: Integer
+    months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+-- Days from 1970-01-01 to a proleptic Gregorian date.
+daysFromCivil :: Integer -> Integer -> Integer -> Integer
+daysFromCivil y0 m d = era * 146097 + doe - 719468
+  where
+    y = if m <= 2 then y0 - 1 else y0
+    era = (if y >= 0 then y else y - 399) `div` 400
+    yoe = y - era * 400
+    doy = (153 * ((m + 9) `mod` 12) + 2) `div` 5 + d - 1
+    doe = yoe * 365 + yoe `div` 4 - yoe `div` 100 + doy
 
 -- ------------------------------------------------------------------
 -- timeout
@@ -223,32 +293,28 @@ ratelimitFeature :: IO Feature
 ratelimitFeature = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
-  tokens <- newIORef (0 :: Double)
-  lastR <- newIORef (0 :: Double)
+  -- The tokens left and when they were counted, updated as one.
+  bucketR <- newIORef (0 :: Double, 0 :: Double)
   let rateOf = do opts <- readIORef options; v <- getp opts "rate"; pure (case v of VNum n | n /= 0 -> n; _ -> 5)
       burstOf = do opts <- readIORef options; v <- getp opts "burst"; case v of VNum n -> pure n; _ -> rateOf
       track ctx wait = do cl <- cc ctx; bucket <- trackBucket cl "ratelimit" (jo [("throttled", VNum 0), ("waitMs", VNum 0)]); bumpNum bucket "throttled" 1; bumpNum bucket "waitMs" wait
+      -- The token is taken before the wait: a negative count is the calls
+      -- already queued, so overlapping calls pace in turn.
       acquire ctx = do
         opts <- readIORef options
         r <- rateOf; b <- burstOf
         now <- nowOf opts
-        lst <- readIORef lastR
-        let elapsed = now - lst
-        writeIORef lastR now
-        tk <- readIORef tokens
-        let tk' = min b (tk + (elapsed / 1000) * r)
-        if tk' >= 1 then writeIORef tokens (tk' - 1)
-        else do
-          let needed = 1 - tk'
-              waitMs = fromIntegral (ceiling ((needed / r) * 1000) :: Int)
+        left <- atomicModifyIORef' bucketR (\(tk, lst) ->
+          let tk' = min b (tk + ((now - lst) / 1000) * r) - 1 in ((tk', now), tk'))
+        when (left < 0) $ do
+          let waitMs = fromIntegral (ceiling ((negate left / r) * 1000) :: Int)
           track ctx waitMs; sleepOf opts waitMs
-          now2 <- nowOf opts; writeIORef lastR now2; writeIORef tokens 0
       initFn ctx opts = do
         om <- toOptsMap opts; writeIORef options om
         a <- optActive opts; writeIORef active a
         when a $ do
-          b <- burstOf; writeIORef tokens b
-          n0 <- nowOf =<< readIORef options; writeIORef lastR n0
+          b <- burstOf
+          n0 <- nowOf =<< readIORef options; writeIORef bucketR (b, n0)
           u <- cu ctx; inner <- readIORef (uFetcher u); writeIORef (uFetcher u) (\c ur f -> do acquire c; inner c ur f)
   pure Feature { fName = "ratelimit", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = \_ _ -> pure () }
 
@@ -260,7 +326,9 @@ cacheFeature :: IO Feature
 cacheFeature = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
-  store <- newIORef ([] :: [(String, Value)])
+  -- key -> (expiry, scope, snapshot), oldest first.
+  store <- newIORef ([] :: [(String, (Double, String, Value))])
+  secret <- newIORef ([] :: [Int])
   let track ctx kind = do cl <- cc ctx; bucket <- trackBucket cl "cache" (jo [("hit", VNum 0), ("miss", VNum 0), ("bypass", VNum 0)]); bumpNum bucket kind 1
       cacheable res = case res of { VMap _ -> do { st <- getp res "status"; pure (case st of { VNum n -> n >= 200 && n < 300; _ -> False }) }; _ -> pure False }
       snapshot res = do
@@ -276,40 +344,135 @@ cacheFeature = do
         h <- getp snap "headers"; hC <- clone h; h2 <- case hC of VMap _ -> pure hC; _ -> emptyMap
         jo [("status", st), ("statusText", stt), ("body", VStr "not-used"), ("json", jsonThunk d), ("headers", h2)]
       evict = do opts <- readIORef options; mx <- optInt opts "max" 256; let go = do s <- readIORef store; when (length s >= mx) (case s of (_ : tl) -> writeIORef store tl >> go; [] -> pure ()) in go
+      digest headers = do
+        ks <- case headers of VMap _ -> keysof headers; _ -> pure []
+        pairs <- fmap concat $ mapM (\k -> do
+          v <- getp headers k
+          pure (if isNullish v then [] else [(lower k, vstring v)])) ks
+        key <- readIORef secret
+        let text = concatMap (\(k, v) -> k ++ ":" ++ v ++ "\n") (sortBy compare pairs)
+        pure (hex64 (siphash24 key (utf8Bytes text)))
+      -- A write drops its own path, what lies under it and its parent listing.
+      invalidate url = do
+        let path = urlScope url
+            collection = urlParent path
+        modifyIORef store (filter (\(_, (_, scope, _)) -> not (scopeUnder scope path || scope == collection)))
       through ctx url fd inner = do
         opts <- readIORef options
         meth <- (\v -> case v of VStr s -> upper s; _ -> "GET") <$> getp fd "method"
         methods <- map upper <$> optStrList opts "methods" ["GET"]
-        if meth `notElem` methods then inner ctx url fd
+        if meth `notElem` methods
+          then if meth `elem` ["GET", "HEAD"] then inner ctx url fd else do
+            r <- try (inner ctx url fd)
+            invalidate url
+            either (\e -> throwIO (e :: SomeException)) pure r
         else do
-          let key = meth ++ " " ++ url
+          hd <- digest =<< getp fd "headers"
+          let key = meth ++ " " ++ url ++ " " ++ hd
           now <- nowOf opts
           s <- readIORef store
           case lookup key s of
-            Just hit -> do
-              exp0 <- getp hit "expiry"
-              let fresh = case exp0 of { VNum e -> e > now; _ -> False }
-              if fresh then do track ctx "hit"; snp <- getp hit "snapshot"; rp <- replay snp; pure (rp, Nothing)
-              else doMiss ctx url fd inner opts key now
-            Nothing -> doMiss ctx url fd inner opts key now
+            Just (expiry, _, snp) | expiry > now -> do track ctx "hit"; rp <- replay snp; pure (rp, Nothing)
+            _ -> doMiss ctx url fd inner opts key now
       doMiss ctx url fd inner opts key now = do
         (res, err) <- inner ctx url fd
         ok <- cacheable res
         if isNothing err && ok
           then do
             snp <- snapshot res
-            ttl <- optNum opts "ttl" 5000
-            evict
-            entry <- jo [("expiry", VNum (now + ttl)), ("snapshot", snp)]
-            modifyIORef store (\st -> filter ((/= key) . fst) st ++ [(key, entry)])
-            track ctx "miss"
-            rp <- replay snp; pure (rp, Nothing)
+            ttl0 <- optNum opts "ttl" 5000
+            ttl <- flip cacheLifetime ttl0 =<< getp snp "headers"
+            if ttl <= 0 then do track ctx "bypass"; rp <- replay snp; pure (rp, Nothing)
+            else do
+              modifyIORef store (filter ((/= key) . fst))
+              evict
+              modifyIORef store (++ [(key, (now + ttl, urlScope url, snp))])
+              track ctx "miss"
+              rp <- replay snp; pure (rp, Nothing)
           else do track ctx "bypass"; pure (res, err)
       initFn ctx opts = do
         om <- toOptsMap opts; writeIORef options om
         a <- optActive opts; writeIORef active a
-        when a $ do writeIORef store []; u <- cu ctx; inner <- readIORef (uFetcher u); writeIORef (uFetcher u) (\c ur f -> through c ur f inner)
+        when a $ do
+          writeIORef store []
+          writeIORef secret =<< randomBytes 16
+          u <- cu ctx; inner <- readIORef (uFetcher u); writeIORef (uFetcher u) (\c ur f -> through c ur f inner)
   pure Feature { fName = "cache", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = \_ _ -> pure () }
+
+-- The configured ttl, capped by the response's Cache-Control; zero when the
+-- response may not be stored.
+cacheLifetime :: Value -> Double -> IO Double
+cacheLifetime headers ttl = do
+  control <- case headers of VMap _ -> (lower . vstring) <$> headerCI headers "cache-control"; _ -> pure ""
+  pure (go ttl (map strip (splitOnChar ',' control)))
+  where
+    go life [] = life
+    go life (d : ds)
+      | d `elem` ["no-store", "private", "no-cache"] = 0
+      | Just secs <- maxAge d = go (min life (secs * 1000)) ds
+      | otherwise = go life ds
+    maxAge d = case splitAt 7 d of
+      ("max-age", rest) -> case dropWhile (== ' ') rest of
+        ('=' : v) ->
+          let digits = filter (/= '"') (dropWhile (== ' ') v)
+          in if not (null digits) && all isDigit digits && unquoted (dropWhile (== ' ') v)
+               then Just (read digits :: Double) else Nothing
+        _ -> Nothing
+      _ -> Nothing
+    unquoted v = case v of
+      ('"' : r) -> not (null r) && last r == '"' && '"' `notElem` init r
+      _ -> '"' `notElem` v
+
+urlScope :: String -> String
+urlScope url = dropWhileEnd (== '/') (takeWhile (`notElem` "?#") url)
+
+urlParent :: String -> String
+urlParent scope = case breakOn "://" scope of
+  Nothing -> cut 0
+  Just after -> case break (== '/') after of
+    (_, []) -> scope
+    (host, _) -> cut (length scope - length after + length host)
+  where
+    cut root = let at = lastSlash in take (if at < root then root else at) scope
+    lastSlash = case [i | (i, c) <- zip [0 ..] scope, c == '/'] of [] -> 0; is -> last is
+    breakOn pat str = go str
+      where go [] = Nothing
+            go xs@(_ : more) = if pat `isPrefixOf` xs then Just (drop (length pat) xs) else go more
+
+scopeUnder :: String -> String -> Bool
+scopeUnder scope prefix = scope == prefix || (prefix ++ "/") `isPrefixOf` scope
+
+-- Haskell's boot libraries have no HMAC: SipHash-2-4 under a random
+-- per-client key separates header sets within one store without holding a
+-- header value. It is not a cryptographic commitment.
+siphash24 :: [Int] -> [Int] -> Word64
+siphash24 key bytes = ra `xor` rb `xor` rc `xor` rd
+  where
+    le64 :: [Int] -> Word64
+    le64 = foldr (\b acc -> fromIntegral b .|. (acc `shiftL` 8)) 0
+    k0 = le64 (take 8 key)
+    k1 = le64 (take 8 (drop 8 key))
+    start = (0x736f6d6570736575 `xor` k0, 0x646f72616e646f6d `xor` k1,
+             0x6c7967656e657261 `xor` k0, 0x7465646279746573 `xor` k1)
+    sipround (a, b, c, d) =
+      let a1 = a + b; b1 = rotateL b 13 `xor` a1; a2 = rotateL a1 32
+          c1 = c + d; d1 = rotateL d 16 `xor` c1
+          a3 = a2 + d1; d2 = rotateL d1 21 `xor` a3
+          c2 = c1 + b1; b2 = rotateL b1 17 `xor` c2; c3 = rotateL c2 32
+      in (a3, b2, c3, d2)
+    compress (a, b, c, d) m =
+      let (a', b', c', d') = sipround (sipround (a, b, c, d `xor` m)) in (a' `xor` m, b', c', d')
+    len = length bytes
+    full = len - len `mod` 8
+    blocks = chunk (take full bytes)
+    chunk [] = []
+    chunk xs = le64 (take 8 xs) : chunk (drop 8 xs)
+    final = (fromIntegral (len .&. 0xff) `shiftL` 56) .|. le64 (drop full bytes)
+    (fa, fb, fc, fd) = compress (foldl compress start blocks) final
+    (ra, rb, rc, rd) = iterate sipround (fa, fb, fc `xor` 0xff, fd) !! 4
+
+hex64 :: Word64 -> String
+hex64 w = let h = showHex w "" in replicate (16 - length h) '0' ++ h
 
 -- ------------------------------------------------------------------
 -- idempotency
@@ -415,6 +578,8 @@ metricsFeature = do
             ops <- getp m "ops"; opbV <- getp ops key
             opb <- case opbV of VMap _ -> pure opbV; _ -> do b <- jo [("count", VNum 0), ("ok", VNum 0), ("err", VNum 0), ("totalMs", VNum 0), ("maxMs", VNum 0)]; setp ops key b; pure b
             tot <- getp m "total"; bump tot ok dur; bump opb ok dur
+            sink <- getp opts "sink"
+            case sink of VFunc _ -> quietly (do c <- cleanUtil ctx m; () <$ callVfn sink c); _ -> pure ()
           _ -> pure ()
       hookFn name ctx = do
         a <- readIORef active
@@ -441,13 +606,12 @@ telemetryFeature :: IO Feature
 telemetryFeature = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
-  seqR <- newIORef (0 :: Int)
   let telemetry ctx = do cl <- cc ctx; trackBucket cl "telemetry" (do sp <- emptyList; jo [("spans", sp), ("active", VNum 0)])
       genId kind = do
         opts <- readIORef options; v <- getp opts "idgen"
         case v of
           VFunc _ -> vstring <$> callVfn v (VStr kind)
-          _ -> do modifyIORef seqR (+ 1); s <- readIORef seqR; let { n = pad4 s; padded = n ++ replicate (max 0 (16 - length n)) '0' }; pure ((if kind == "trace" then "t" else "s") ++ padded)
+          _ -> w3cId (if kind == "trace" then 32 else 16)
       close ctx ok = do
         spanV <- scratchGet ctx "telemetry_span"
         case spanV of
@@ -461,7 +625,7 @@ telemetryFeature = do
             out <- cleanUtil ctx spanV
             t <- telemetry ctx; bumpNum t "active" (-1)
             spans <- getp t "spans"; appendList spans out
-            expv <- getp opts "exporter"; case expv of VFunc _ -> () <$ callVfn expv out; _ -> pure ()
+            expv <- getp opts "exporter"; case expv of VFunc _ -> quietly (() <$ callVfn expv out); _ -> pure ()
           _ -> pure ()
       hookFn name ctx = do
         a <- readIORef active
@@ -487,7 +651,7 @@ telemetryFeature = do
           "PreDone" -> do ok <- resultOk ctx; close ctx ok
           "PreUnexpected" -> close ctx False
           _ -> pure ()
-      initFn ctx opts = do om <- toOptsMap opts; writeIORef options om; a <- optActive opts; writeIORef active a; writeIORef seqR 0; _ <- telemetry ctx; pure ()
+      initFn ctx opts = do om <- toOptsMap opts; writeIORef options om; a <- optActive opts; writeIORef active a; _ <- telemetry ctx; pure ()
   pure Feature { fName = "telemetry", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = hookFn }
 
 pad4 :: Int -> String
@@ -541,7 +705,7 @@ debugFeature = do
             d <- debug ctx; buf <- getp d "entries"; appendList buf cleaned
             mx <- optInt opts "max" 100
             trimList buf mx
-            oe <- getp opts "onEntry"; case oe of VFunc _ -> () <$ callVfn oe cleaned; _ -> pure ()
+            oe <- getp opts "onEntry"; case oe of VFunc _ -> quietly (() <$ callVfn oe cleaned); _ -> pure ()
           _ -> pure ()
       hookFn name ctx = do
         a <- readIORef active
@@ -618,7 +782,7 @@ auditFeature = do
                          , ("outcome", VStr outcome), ("status", statusV), ("correlationId", VStr (cId ctx)) ]
             a <- audit ctx; recs <- getp a "records"; appendList recs record
             mx <- optInt opts "max" 1000; trimList recs mx
-            sink <- getp opts "sink"; case sink of VFunc _ -> () <$ callVfn sink record; _ -> pure ()
+            sink <- getp opts "sink"; case sink of VFunc _ -> quietly (() <$ callVfn sink record); _ -> pure ()
       hookFn name ctx = do
         a <- readIORef active
         when a $ case name of
@@ -706,25 +870,24 @@ pagingFeature = do
                 -- makeFetchDef serialises it.
                 point <- readIORef (cPoint ctx)
                 kind <- getStrD point "kind" ""
-                cur <- case paging of VMap _ -> getp paging "cursor"; _ -> pure VNoval
-                if kind == "graphql" then graphqlPreRequest opts specV point paging else case cur of
-                  VNoval -> do
-                    pv <- getp q pageParam
-                    case pv of
-                      VNoval -> do
-                        pgPage <- case paging of VMap _ -> getp paging "page"; _ -> pure VNoval
-                        page <- case pgPage of { VNoval -> do { sp <- getp opts "startPage"; pure (case sp of { VNum n -> VNum n; _ -> VNum 1 }) }; VNull -> do { sp <- getp opts "startPage"; pure (case sp of { VNum n -> VNum n; _ -> VNum 1 }) }; p -> pure p }
-                        setp q pageParam page
-                      _ -> pure ()
-                  VNull -> do
-                    pv <- getp q pageParam
-                    case pv of
-                      VNoval -> do sp <- getp opts "startPage"; setp q pageParam (case sp of VNum n -> VNum n; _ -> VNum 1)
-                      _ -> pure ()
-                  c -> setp q cursorParam c
-                when (kind /= "graphql") $ do
+                let field k = case paging of VMap _ -> getp paging k; _ -> pure VNoval
+                cur <- field "cursor"; nxt <- field "next"
+                base <- getStrD specV "base" ""
+                if kind == "graphql" then graphqlPreRequest opts specV point paging else do
+                  case nxt of
+                    _ | not (isNullish cur) -> setp q cursorParam cur
+                    VStr link | not (linkForeign link base) -> followLink specV link
+                    _ -> do
+                      pv <- getp q pageParam
+                      when (isNullish pv) $ do
+                        -- A record written back by PreResult holds the page
+                        -- just fetched as `page` and the one to fetch as
+                        -- `nextPage`, so nextPage wins.
+                        np <- field "nextPage"; pg <- field "page"; sp <- getp opts "startPage"
+                        setp q pageParam (head ([v | v <- [np, pg, sp], not (isNullish v)] ++ [VNum 1]))
                   lim <- getp opts "limit"
-                  case lim of VNoval -> pure (); VNull -> pure (); _ -> do lv <- getp q limitParam; case lv of VNoval -> setp q limitParam lim; _ -> pure ()
+                  q2 <- getp specV "query"
+                  unless (isNullish lim) $ do lv <- getp q2 limitParam; when (isNullish lv) (setp q2 limitParam lim)
               _ -> pure ()
           "PreResult" -> do
             rv <- readIORef (cResult ctx)
@@ -736,7 +899,7 @@ pagingFeature = do
                 xpage <- numOf <$> headerCI headersM "x-page"
                 xtot <- numOf <$> headerCI headersM "x-total-count"
                 xnext <- numOf <$> headerCI headersM "x-next-page"
-                paging <- jo [("page", xpage), ("totalCount", xtot), ("nextPage", xnext), ("next", VNoval), ("cursor", VNoval), ("hasMore", VBool False)]
+                paging <- jo [("page", xpage), ("totalCount", xtot), ("nextPage", xnext), ("next", VNoval), ("cursor", VNoval), ("foreign", VNoval), ("hasMore", VBool False)]
                 lnk <- headerCI headersM "link"
                 case lnk of VNoval -> pure (); VNull -> pure (); _ -> case extractNext (vstring lnk) of Just nx -> setp paging "next" (VStr nx); Nothing -> pure ()
                 -- Relay connections carry the cursor in pageInfo, at the
@@ -765,13 +928,43 @@ pagingFeature = do
                         VBool mb -> do setp paging "hasMore" (VBool mb); pure True
                         _ -> pure False
                   _ -> pure False
+                opts <- readIORef options
+                mode <- optStr opts "next" "auto"
                 bodyMore <- case body of
                   VMap _ -> do
-                    bn <- getp body "next"; case bn of VNoval -> pure (); VNull -> pure (); _ -> do cn <- getp paging "next"; when (isNullish cn) (setp paging "next" bn)
-                    bc <- getp body "cursor"; case bc of VNoval -> pure (); VNull -> pure (); _ -> setp paging "cursor" bc
-                    bnc <- getp body "nextCursor"; case bnc of VNoval -> pure (); VNull -> pure (); _ -> setp paging "cursor" bnc
-                    bhm <- getp body "hasMore"; case bhm of { VBool bb -> do { setp paging "hasMore" (VBool bb); pure True }; _ -> pure False }
+                    let set k v = unless (isNullish v) (setp paging k v)
+                    bn <- getp body "next"
+                    unless (isNullish bn) $
+                      if isLink mode bn
+                        then do cn <- getp paging "next"; when (isNullish cn) (setp paging "next" bn)
+                        else setp paging "cursor" bn
+                    set "cursor" =<< getp body "next_cursor"
+                    set "cursor" =<< getp body "cursor"
+                    set "cursor" =<< getp body "nextCursor"
+                    np0 <- getp paging "nextPage"
+                    when (isNullish np0) $ do
+                      bnp <- getp body "nextPage"; bnp2 <- getp body "next_page"
+                      let np = if isNullish bnp then bnp2 else bnp
+                      case np of VNum _ -> setp paging "nextPage" np; VStr _ -> setp paging "nextPage" np; _ -> pure ()
+                    hmu <- getp body "has_more"
+                    m1 <- case hmu of { VBool bb -> do { setp paging "hasMore" (VBool bb); pure True }; _ -> pure False }
+                    bhm <- getp body "hasMore"
+                    m2 <- case bhm of { VBool bb -> do { setp paging "hasMore" (VBool bb); pure True }; _ -> pure False }
+                    pure (m1 || m2)
                   _ -> pure False
+                -- A link to another origin is recorded, never followed, and
+                -- ends the walk.
+                specV <- readIORef (cSpec ctx)
+                base <- case specV of VMap _ -> getStrD specV "base" ""; _ -> do o <- readIORef (cOptions ctx); getStrD o "base" ""
+                url <- case specV of VMap _ -> getStrD specV "url" ""; _ -> pure ""
+                nx0 <- getp paging "next"
+                case nx0 of
+                  VStr link -> do
+                    let resolved = resolveLink link url
+                    if linkForeign resolved base
+                      then do setp paging "foreign" (VStr resolved); setp paging "next" VNoval
+                      else setp paging "next" (VStr resolved)
+                  _ -> pure ()
                 -- Cursor presence only INFERS another page. When the server
                 -- stated the answer outright — relay's `hasNextPage: false`,
                 -- or a body `hasMore` — that wins: a final page normally
@@ -782,12 +975,122 @@ pagingFeature = do
                 hmV <- getp paging "hasMore"; nx <- getp paging "next"; cu2 <- getp paging "cursor"; np <- getp paging "nextPage"
                 let hm = isTrueV hmV || not (isNullish nx) || not (isNullish cu2) || not (isNullish np)
                 when (not explicitMore) (setp paging "hasMore" (VBool hm))
+                fgn <- getp paging "foreign"
+                when (not (isNullish fgn) && isNullish cu2 && isNullish np) (setp paging "hasMore" (VBool False))
                 setp rv "paging" paging
+                -- The caller's own paging map is refilled in place, so the
+                -- control passed in carries the record once the call returns.
+                ctrl <- readIORef (cCtrl ctx)
+                held <- getp ctrl "paging"
+                case held of
+                  VMap _ -> do pc <- clone paging; overwriteMap held pc
+                  _ -> setp ctrl "paging" paging
                 cl <- cc ctx; lastM <- jo [("last", paging)]; trackSet cl "paging" lastM
               _ -> pure ()
           _ -> pure ()
       initFn _ opts = do om <- toOptsMap opts; writeIORef options om; a <- optActive opts; writeIORef active a
   pure Feature { fName = "paging", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = hookFn }
+
+-- Under the `next` option's default, a URL or an absolute path is a link and
+-- anything else a cursor; `cursor` and `url` pin the reading.
+isLink :: String -> Value -> Bool
+isLink mode v = case v of
+  VStr s -> mode == "url" || (mode /= "cursor" && (not (null (urlOrigin s)) || "/" `isPrefixOf` s))
+  _ -> False
+
+-- The scheme and authority of an absolute URL, lower-cased; "" for any other
+-- text.
+urlOrigin :: String -> String
+urlOrigin = map toLower . originOf
+
+originOf :: String -> String
+originOf s = case span schemeChar s of
+  (sch@(c : _), ':' : '/' : '/' : rest) | isAlpha c -> sch ++ "://" ++ takeWhile (`notElem` "/?#") rest
+  _ -> ""
+  where schemeChar ch = isAlphaNum ch || ch `elem` "+.-"
+
+hasScheme :: String -> Bool
+hasScheme s = case span (\ch -> isAlphaNum ch || ch `elem` "+.-") s of
+  ((c : _), ':' : _) -> isAlpha c
+  _ -> False
+
+linkForeign :: String -> String -> Bool
+linkForeign link base = let o = urlOrigin link in not (null o) && o /= urlOrigin base
+
+splitQuery :: String -> (String, Maybe String)
+splitQuery s = case break (== '?') s of
+  (p, '?' : q) -> (p, Just q)
+  (p, _) -> (p, Nothing)
+
+-- RFC 3986 reference resolution against the URL of the request that returned
+-- the link. A link on that URL's origin comes back as its path and query; an
+-- absolute link is left as the server wrote it.
+resolveLink :: String -> String -> String
+resolveLink link url
+  | null url || hasScheme link = link
+  | otherwise =
+      let base = if null (originOf url)
+                   then "http://placeholder.invalid" ++ (if "/" `isPrefixOf` url then "" else "/") ++ url
+                   else url
+          origin = originOf base
+          scheme = takeWhile (/= ':') base
+          (bpath, bquery) = splitQuery (takeWhile (/= '#') (drop (length origin) base))
+          ref = takeWhile (/= '#') link
+          (rpath, rquery) = splitQuery ref
+          q = maybe "" ('?' :)
+          full
+            | "//" `isPrefixOf` ref = scheme ++ ":" ++ ref
+            | null rpath = origin ++ bpath ++ q (maybe bquery Just rquery)
+            | "/" `isPrefixOf` rpath = origin ++ removeDots rpath ++ q rquery
+            | otherwise = origin ++ removeDots (mergePath bpath rpath) ++ q rquery
+          (fpath, fquery) = splitQuery (drop (length (originOf full)) full)
+      in if urlOrigin full == urlOrigin base
+           then (if null fpath then "/" else fpath) ++ q fquery
+           else full
+  where
+    mergePath bpath rpath
+      | null bpath = '/' : rpath
+      | otherwise = reverse (dropWhile (/= '/') (reverse bpath)) ++ rpath
+
+-- RFC 3986 section 5.2.4.
+removeDots :: String -> String
+removeDots = go ""
+  where
+    go out "" = out
+    go out inp
+      | "../" `isPrefixOf` inp = go out (drop 3 inp)
+      | "./" `isPrefixOf` inp = go out (drop 2 inp)
+      | "/./" `isPrefixOf` inp = go out (drop 2 inp)
+      | inp == "/." = go out "/"
+      | "/../" `isPrefixOf` inp = go (dropLast out) (drop 3 inp)
+      | inp == "/.." = go (dropLast out) "/"
+      | inp == "." || inp == ".." = go out ""
+      | otherwise =
+          let (lead, r) = if "/" `isPrefixOf` inp then ("/", drop 1 inp) else ("", inp)
+              (seg, rest) = break (== '/') r
+          in go (out ++ lead ++ seg) rest
+    dropLast out = reverse (drop 1 (dropWhile (/= '/') (reverse out)))
+
+-- The request goes to the link's path and query, on the SDK's own origin,
+-- keeping the credential's query parameters.
+followLink :: Value -> String -> IO ()
+followLink spec link = do
+  let (lpath, lquery) = splitQuery (takeWhile (/= '#') (drop (length (originOf link)) link))
+      unescape t = let t' = map (\c -> if '+' == c then ' ' else c) t in maybe t id (percentDecode t')
+  base <- getStrD spec "base" ""
+  query <- emptyMap
+  forM_ (filter (not . null) (splitOnChar '&' (maybe "" id lquery))) $ \pair -> do
+    let (k, v) = break (== '=') pair
+    setp query (unescape k) (VStr (unescape (drop 1 v)))
+  oldq <- getp spec "query"
+  aq <- getp spec "authquery"
+  authq <- case aq of { VList _ -> do { its <- listItems aq; pure [x | VStr x <- its] }; _ -> pure [] }
+  forM_ authq $ \k -> getp oldq k >>= setp query k
+  setp spec "base" (VStr (originOf base))
+  setp spec "prefix" (VStr "")
+  setp spec "path" (VStr lpath)
+  setp spec "suffix" (VStr "")
+  setp spec "query" query
 
 -- Relay pagination: the cursor is the `after` variable (or whatever the model
 -- named it), and the page size is `first`.
@@ -848,8 +1151,10 @@ streamingFeature = do
         a <- readIORef active; s <- streamable ctx
         when (name == "PreResult" && a && s) $ do
           rv <- readIORef (cResult ctx)
+          failed <- case rv of VMap _ -> isErr =<< getp rv "err"; _ -> pure True
+          -- A failed result keeps no stream, so the entity's stream raises its error.
           case rv of
-            VMap _ -> do
+            VMap _ | not failed -> do
               setp rv "streaming" (VBool True)
               let streamFn = VFunc (\_ _ _ _ -> do items0 <- iterate_ rv; mkList items0)
               setp rv "stream" streamFn
@@ -1051,27 +1356,57 @@ testFeature = do
         ment <- readIORef (cEntity fctx); let entname = maybe "_" eName ment
         cfg <- readIORef (cConfig fctx)
         points <- getpathS cfg ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
-        point <- getelem points (VNum (-1))
-        paramsPath <- getpathS point "args.params"
+        -- The entity's own endpoint, as makePoint falls back to: a terminal
+        -- `{param}` marks a record route, and failing that the shallower
+        -- path wins.
+        pts <- case points of VList _ -> listItems points; _ -> pure []
+        shapes <- mapM (\pt -> do
+          ps <- getp pt "parts"
+          parts <- case ps of VList _ -> listItems ps; _ -> pure []
+          let term = case reverse parts of (VStr l : _) -> "{" `isPrefixOf` l; _ -> False
+          pure (pt, term, length parts)) pts
+        let better (_, t1, n1) (_, t2, n2) = if t1 /= t2 then t1 else n1 < n2
+            pick best cand = if better cand best then cand else best
+            point = case shapes of (sh : rest) -> (\(pt, _, _) -> pt) (foldl pick sh rest); [] -> VNoval
         reqdTrue <- jo [("reqd", VBool True)]
-        reqdParams <- select paramsPath reqdTrue
         eachSpec <- ja [VStr "`$EACH`", VStr "", VStr "`$KEY.name`"]
-        reqd <- transform INone reqdParams eachSpec
+        reqd <- fmap concat $ mapM (\kind -> do
+          defs <- getpathS point ("args." ++ kind)
+          sel <- select defs reqdTrue
+          names <- transform INone sel eachSpec
+          case names of { VList _ -> do { its <- listItems names; pure [x | VStr x <- its] }; _ -> pure [] }) ["params", "query"]
+        idfrom <- getpathS cfg ("entity." ++ entname ++ ".id.from")
+        given <- case args of VMap _ -> keysof args; _ -> pure []
+        -- With no id in the call, the entity's held id (or composite parts)
+        -- stands in.
+        argid <- case args of VMap _ -> getp args "id"; _ -> pure VNoval
+        held <- if not (isNullish argid) then pure [] else do
+          partsV <- getpathS cfg ("entity." ++ entname ++ ".id.parts")
+          parts <- case partsV of
+            VList _ -> do its <- listItems partsV; pure (map vstring its)
+            _ -> pure (if opname == "list" then [] else ["id"])
+          mv <- readIORef (cMatch fctx); dv <- readIORef (cData fctx)
+          fmap concat $ mapM (\pname -> do
+            inMatch <- case mv of VMap _ -> getp mv pname; _ -> pure VNoval
+            inData <- case dv of VMap _ -> getp dv pname; _ -> pure VNoval
+            pure [pname | pname `notElem` given, not (isNullish inMatch && isNullish inData)]) parts
         qandRef <- newIORef []
-        case args of
-          VMap _ -> do
-            ks <- keysof args
-            forM_ ks $ \key -> do
-              let isId = key == "id"
-              sel <- select reqd (VStr key); emptySel <- isempty sel; let isReqd = not emptySel
-              when (isId || isReqd) $ do
-                u <- cu fctx; pfn <- readIORef (uParam u); v <- pfn fctx (VStr key)
-                kaV <- case opAlias op of VMap _ -> getp (opAlias op) key; _ -> pure VNoval
-                orItem1 <- jo [(key, v)]
-                orList <- case kaV of { VStr s -> do { o2 <- jo [(s, v)]; ja [orItem1, o2] }; _ -> ja [orItem1] }
-                orMap <- jo [("`$OR`", orList)]
-                modifyIORef qandRef (++ [orMap])
-          _ -> pure ()
+        forM_ (given ++ held) $ \key ->
+          when (key == "id" || key `elem` reqd) $ do
+            u <- cu fctx; pfn <- readIORef (uParam u); v <- pfn fctx (VStr key)
+            unless (isNullish v) $ do
+              kaV <- case opAlias op of VMap _ -> getp (opAlias op) key; _ -> pure VNoval
+              kfV <- case idfrom of VMap _ -> getp idfrom key; _ -> pure VNoval
+              orItem1 <- jo [(key, v)]
+              alias <- case kaV of VStr ka -> (: []) <$> jo [(ka, v)]; _ -> pure []
+              -- An ALTERNATIVE, never a replacement: a seed may keep the part
+              -- flat or where `id.from` locates it.
+              nested <- case kfV of
+                VStr kf | kf /= key -> (: []) <$> foldM (\acc seg -> jo [(seg, acc)]) v (reverse (splitOnChar '.' kf))
+                _ -> pure []
+              orList <- ja (orItem1 : alias ++ nested)
+              orMap <- jo [("`$OR`", orList)]
+              modifyIORef qandRef (++ [orMap])
         qand <- readIORef qandRef; qandL <- ja qand
         q <- jo [("`$AND`", qandL)]
         ctrl <- readIORef (cCtrl fctx); explain <- getp ctrl "explain"
@@ -1104,13 +1439,10 @@ testFeature = do
             if isNullish found then respondM fctx 404 VNoval . Just =<< jo [("statusText", VStr "Not found")]
             else do { case found of { VList _ -> do { its <- listItems found; forM_ its (\i -> delp i "$KEY") }; _ -> pure () }; c <- clone found; respondM fctx 200 c Nothing }
           opn | opn `elem` ["update", "patch"] -> do
+            -- Found as a load finds its record, never another one.
             rd <- readIORef (cReqdata fctx)
-            um0 <- emptyMap
-            case rd of VMap _ -> do { i <- getp rd "id"; case i of VNoval -> pure (); v -> setp um0 "id" v }; _ -> pure ()
-            umSz <- size um0
-            um <- if umSz > 0 then pure um0 else do em <- emptyMap; resolveMatch fctx em
-            args <- buildArgs fctx op um; found <- select entmap args; ent0 <- getelem found (VNum 0)
-            ent <- if isNullish ent0 then entFallback entmap else pure ent0
+            record <- case rd of VMap _ -> withoutKeys ["$body"] rd; _ -> emptyMap
+            args <- buildArgs fctx op record; found <- select entmap args; ent <- getelem found (VNum 0)
             if isNullish ent then respondM fctx 404 VNoval . Just =<< jo [("statusText", VStr "Not found")]
             else do
               case ent of { VMap _ -> case rd of { VMap _ -> do { ks <- keysof rd; forM_ ks (\k -> do { v <- getp rd k; setp ent k v }) }; _ -> pure () }; _ -> pure () }
@@ -1161,11 +1493,6 @@ testFeature = do
         net <- getp opts "net"
         case net of VMap _ -> do { ns <- makeNetsim net mock; writeIORef (uFetcher u) ns }; _ -> writeIORef (uFetcher u) mock
   pure Feature { fName = "test", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = \_ _ -> pure () }
-
-entFallback :: Value -> IO Value
-entFallback entmap = do ks <- keysof entmap; go ks
-  where go [] = pure VNoval
-        go (k : rest) = do v <- getp entmap k; case v of VMap _ -> pure v; _ -> go rest
 
 -- ------------------------------------------------------------------
 -- client construction + direct + prepare + test
@@ -1386,14 +1713,56 @@ sdkTest config makeFeature testopts sdkopts = do
 -- ------------------------------------------------------------------
 
 runOpPipeline :: Context -> IO () -> IO Value
-runOpPipeline ctx postDone = guardOp ctx (runOpStages ctx postDone)
+runOpPipeline ctx postDone = withLateDone ctx (\predone -> runOpStages ctx predone postDone)
 
-guardOp :: Context -> IO a -> IO a
-guardOp ctx act = do
-  r <- try act
+-- An operation's stages, with PreDone on every exit, as a `finally` runs: a
+-- refusal, a failed step or a throw leaves before it, so it runs late, after
+-- PreUnexpected.
+withLateDone :: Context -> (IORef Bool -> IO a) -> IO a
+withLateDone ctx body = do
+  predone <- newIORef False
+  r <- try (body predone)
+  out <- case r of
+    Right v -> pure (Right v)
+    Left e -> Left <$> unexpectedOnce ctx e
+  pd <- readIORef predone
+  unless pd (lateDone ctx)
+  either throwIO pure out
+
+-- An error that escaped the stages fires PreUnexpected, unless makeError
+-- already has; what the hook throws replaces it.
+unexpectedOnce :: Context -> SomeException -> IO SomeException
+unexpectedOnce ctx e
+  | isAsyncException e = pure e
+  | otherwise = do
+      ce <- cleanUnexpected ctx e
+      fired <- scratchGet ctx unexpectedFiredKey
+      case fired of
+        VBool True -> pure ce
+        _ -> do
+          case fromException ce of
+            Just (SdkException ev) -> do ctrl <- readIORef (cCtrl ctx); setp ctrl "err" ev
+            Nothing -> pure ()
+          scratchSet ctx unexpectedFiredKey (VBool True)
+          hr <- try (featureHookUtil ctx "PreUnexpected")
+          case hr of
+            Right () -> pure ce
+            Left he -> cleanUnexpected ctx he
+
+-- PreDone on an exit that left before it. What the hook throws leaves
+-- cleaned, in place of the error already on its way out; under
+-- `throw: false` it is dropped.
+lateDone :: Context -> IO ()
+lateDone ctx = do
+  r <- try (featureHookUtil ctx "PreDone")
   case r of
-    Right v -> pure v
-    Left e -> throwIO =<< cleanUnexpected ctx e
+    Right () -> pure ()
+    Left e
+      | isAsyncException e -> throwIO e
+      | otherwise -> do
+          ce <- cleanUnexpected ctx e
+          ctrl <- readIORef (cCtrl ctx); thr <- getp ctrl "throw"
+          case thr of VBool False -> pure (); _ -> throwIO ce
 
 -- An error a hook, the fetcher or a parser threw never passed through
 -- makeError, whose own error and explain record are already clean.
@@ -1414,8 +1783,8 @@ cleanUnexpected ctx e
     sameNode (VMap a) (VMap b) = a == b
     sameNode _ _ = False
 
-runOpStages :: Context -> IO () -> IO Value
-runOpStages ctx postDone = do
+runOpStages :: Context -> IORef Bool -> IO () -> IO Value
+runOpStages ctx predone postDone = do
   let fh n = featureHookUtil ctx n
       setOut k v = do out <- readIORef (cOut ctx); setp out k v
   fh "PrePoint"
@@ -1448,6 +1817,7 @@ runOpStages ctx postDone = do
                     Just e -> makeErrorUtil ctx (Just e)
                     Nothing -> do
                       setOut "result" result
+                      writeIORef predone True
                       fh "PreDone"
                       postDone
                       doneUtil ctx
@@ -1551,8 +1921,8 @@ makeEntity client name entopts = do
               writeIORef (cReqdata ctx) rd
             -- The stream is read inside the operation's catch path: a feature's
             -- stream that fails leaves cleaned, like any other failure.
-            guardOp ctx $ do
-              _ <- runOpStages ctx (pure ())
+            withLateDone ctx $ \predone -> do
+              _ <- runOpStages ctx predone (pure ())
               rv <- readIORef (cResult ctx)
               raw <- case rv of
                 VMap _ -> do
