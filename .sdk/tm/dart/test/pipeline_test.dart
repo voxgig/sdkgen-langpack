@@ -5,9 +5,11 @@
 // success-path op never reaches. All utilities are reached through
 // `stdutil`, so this suite is API-agnostic. Port of ts test/pipeline.test.ts.
 
-import 'dart:io' show ContentType, HttpServer, InternetAddress;
+import 'dart:convert';
+import 'dart:io' show ContentType, HttpServer, InternetAddress, Platform, Process;
 
 import 'harness.dart';
+import 'utility.dart' show resolveTestPath;
 
 import '../lib/ProjectNameSDK.dart';
 import '../lib/ProjectNameError.dart';
@@ -106,6 +108,11 @@ class _OptClient {
 // Client fake exposing only features (featureAdd tests).
 class _FeatClient {
   List features = [];
+}
+
+// Client fake the test feature switches into test mode.
+class _ModeClient {
+  String mode = 'live';
 }
 
 BaseFeature _feat(String name, [Map<String, dynamic>? opts]) {
@@ -792,6 +799,240 @@ void tests() {
     });
   });
 
+  describe('pipeline:makeOptions and the feature options', () {
+    dynamic options(dynamic feature, Map<String, dynamic> cfgfeature) {
+      final ctx = stdutil.makeContext({
+        'utility': stdutil,
+        'options': {'feature': feature},
+        'config': {'options': {}, 'feature': cfgfeature},
+      });
+      final opts = stdutil.makeOptions(ctx);
+      return {'opts': opts, 'ctx': ctx};
+    }
+
+    final cfgfeature = <String, dynamic>{
+      'zzon': {
+        'options': {'active': true, 'x': 1, 'list': [1, 2]},
+        'optspec': {'sink': r'`$FUNCTION`'},
+        'strict': true,
+      },
+      'zzoff': {
+        'options': {'active': false, 'y': 1},
+        'strict': true,
+      },
+      'zzopen': {
+        'options': {'active': false},
+        'strict': false,
+      },
+    };
+
+    test('a feature starts from its model options, the caller\'s replacing them key by key',
+        (t) {
+      final o = options({
+        'zzon': {'x': 2, 'list': [3]}
+      }, cfgfeature)['opts'];
+      deepEqual({'active': true, 'x': 2, 'list': [3]}, o['feature']['zzon']);
+      equal(null, o['feature']['zzoff']);
+    });
+
+    test('a feature its model switches on is on with no caller option', (t) {
+      final o = options(null, cfgfeature)['opts'];
+      deepEqual({'active': true, 'x': 1, 'list': [1, 2]}, o['feature']['zzon']);
+      equal('zzon', (o['__derived__']['featureorder'] as List).join(','));
+    });
+
+    test('a feature on by default follows the ones an array names', (t) {
+      final o = options([
+        {'name': 'zzoff', 'active': true}
+      ], cfgfeature)['opts'];
+      equal('zzoff,zzon', (o['__derived__']['featureorder'] as List).join(','));
+    });
+
+    test('a key a feature does not declare refuses construction, naming it', (t) {
+      try {
+        options({
+          'zzon': {'retires': 5}
+        }, cfgfeature);
+        fail('a misspelled option was accepted');
+      } catch (err) {
+        ok(err.toString().contains('feature.zzon'), err.toString());
+        ok(err.toString().contains('retires'), err.toString());
+      }
+      options({
+        'zzon': {'sink': (dynamic _x) {}}
+      }, cfgfeature);
+      options({
+        'zzopen': {'anything': 1}
+      }, cfgfeature);
+      options({
+        'zzextend': {'active': true, 'own': 1}
+      }, cfgfeature);
+    });
+
+    test('the clean registry sits beside the options, not in them', (t) {
+      final made = options(null, cfgfeature);
+      equal(null, made['opts']['__derived__']['clean']);
+      ok(made['ctx'].cleancfg is Map);
+
+      const canary = 'CANARYKEY-q1w2e3r4';
+      final client = ProjectNameSDK({'apikey': canary});
+      final seen = <String>[];
+      void walk(dynamic v) {
+        if (v is Map) {
+          v.forEach((k, x) {
+            seen.add(k.toString());
+            walk(x);
+          });
+        } else if (v is List) {
+          v.forEach(walk);
+        } else if (v is String) {
+          seen.add(v);
+        }
+      }
+
+      final held = client.options();
+      walk(held);
+      equal(canary, held['apikey']);
+      equal(1, seen.where((s) => s.contains(canary)).length);
+      for (final form in [
+        base64Encode(utf8.encode(canary)),
+        Uri.encodeComponent(canary),
+      ]) {
+        ok(!seen.any((s) => s.contains(form) && s != canary),
+            'options() carries an encoded form of the credential');
+      }
+      equal('key [redacted]', client.utility().clean(client.rootctx, 'key ' + canary));
+    });
+  });
+
+  describe('pipeline:extend', () {
+    test('an extend instance takes its slot, and is installed only while active',
+        (t) {
+      final carried = _feat('zzcarried');
+      final off = _feat('zzoff');
+      off.active = false;
+      final own = _feat('zzown');
+      final optedOut = _feat('zzoptedout');
+      final client = ProjectNameSDK.test(null, {
+        'feature': {
+          'zzcarried': {'active': true},
+          'zzoptedout': {'active': false},
+        },
+        'extend': [own, carried, off, optedOut],
+      });
+      equal('test,zzcarried,zzown',
+          client.features.map((f) => f.name).join(','));
+    });
+  });
+
+  describe('test feature: an update or patch finds its record as a load does', () {
+    final config = <String, dynamic>{
+      'entity': {
+        'moon': {
+          'id': {
+            'field': 'id',
+            'from': {'planet_id': 'planet.id'}
+          },
+          'op': {
+            for (final op in ['load', 'update', 'patch'])
+              op: {
+                'points': [
+                  {
+                    'parts': ['planet', '{planet_id}', 'moon', '{id}'],
+                    'args': {
+                      'params': [
+                        {'name': 'planet_id', 'reqd': true},
+                        {'name': 'id', 'reqd': true},
+                      ]
+                    },
+                  }
+                ]
+              }
+          },
+        }
+      }
+    };
+
+    Future<dynamic> run(String op, Map<String, dynamic> reqdata,
+        [Map<String, dynamic>? match]) async {
+      final u = Utility();
+      final f = TestFeature();
+      f.init(base({'utility': u, 'client': _ModeClient()}), {
+        'active': true,
+        'entity': {
+          'moon': {
+            'm1': {'planet_id': 'p1', 'title': 'a'},
+            'm2': {'planet_id': 'p2', 'title': 'b'},
+            'm3': {
+              'planet': {'id': 'p3'},
+              'title': 'c'
+            },
+            'm4': {'planet_id': 'p2', 'title': 'd'},
+          }
+        },
+      });
+      final ctx = base({
+        'utility': u,
+        'op': {'name': op, 'entity': 'moon'},
+        'entity': {'name': 'moon'},
+      });
+      ctx.config = config;
+      ctx.reqdata = reqdata;
+      ctx.match = match ?? {};
+      ctx.data = {};
+      final res = await Future.value(u.fetcher(ctx, 'http://x/', {}));
+      return {'status': res['status'], 'data': res['json']()};
+    }
+
+    test('a record under another parent is not found', (t) async {
+      for (final op in ['update', 'patch']) {
+        final res = await run(op, {'id': 'm1', 'planet_id': 'p2', 'title': 'x'});
+        equal(404, res['status'], op);
+      }
+    });
+
+    test('a record under its own parent is updated', (t) async {
+      final res = await run('update', {'id': 'm1', 'planet_id': 'p1', 'title': 'x'});
+      equal(200, res['status']);
+      equal('m1', res['data']['id']);
+      equal('x', res['data']['title']);
+    });
+
+    test('with no id in the call, the entity\'s held id stands in', (t) async {
+      final res =
+          await run('patch', {'planet_id': 'p2', 'title': 'y'}, {'id': 'm4'});
+      equal(200, res['status']);
+      equal('m4', res['data']['id']);
+      equal('y', res['data']['title']);
+    });
+
+    test('a part id.from locates is found where the record keeps it', (t) async {
+      final res = await run('update', {'id': 'm3', 'planet_id': 'p3', 'title': 'z'});
+      equal(200, res['status']);
+      equal('m3', res['data']['id']);
+    });
+  });
+
+  describe('pipeline:the GET-only guard', () {
+    test('a GET-only run refuses every method but GET before it is sent',
+        (t) async {
+      final run = await Process.run(Platform.resolvedExecutable,
+          ['run', resolveTestPath('test/getonly_probe.dart')],
+          environment: {'VOXGIG_GETONLY_GUARD': 'TRUE'});
+      final line = run.stdout.toString().trim().split('\n').last;
+      final out = jsonDecode(line);
+      equal('fetch_getonly_block', out['post']['code']);
+      ok(out['post']['message'].toString()
+          .contains('[GET-ONLY GUARD] blocked POST /planet/p1'));
+      ok(!line.contains('GUARDKEY01'), 'the guard printed the query');
+      ok('fetch_getonly_block' != out['get']['code'], 'a GET was refused');
+      if (null != out['exchange']) {
+        equal('fetch_getonly_block', out['exchange']['code'],
+            'the token purchase was not refused: ' + line);
+      }
+    });
+  });
+
   describe('pipeline:prepareAuth', () {
     // Fake client so the exact options.auth / apikey shape is controlled.
     dynamic authCtx(dynamic options, dynamic headers) {
@@ -1116,6 +1357,25 @@ void tests() {
   });
 
   describe('fetcher:httpFetch', () {
+    test('a timeout in the fetch definition bounds the whole request', (t) async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((_req) {});
+      try {
+        final started = DateTime.now();
+        dynamic failed;
+        try {
+          await httpFetch('http://127.0.0.1:${server.port}/silent',
+              {'method': 'POST', 'body': '{}', 'timeout': 300});
+        } catch (err) {
+          failed = err;
+        }
+        ok(null != failed, 'a silent server held the request past its bound');
+        ok(DateTime.now().difference(started).inMilliseconds < 5000);
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
     test('marks a body that is not JSON and sends the default agent', (t) async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((req) {

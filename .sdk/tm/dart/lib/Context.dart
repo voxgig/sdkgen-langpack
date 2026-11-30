@@ -17,6 +17,9 @@ class Context {
   // Store the output of each operation step.
   Map<String, dynamic> out = {};
 
+  // Set by makeError as it fires PreUnexpected, which fires once per operation.
+  bool unexpectedFired = false;
+
   // Per-operation control settings (plain map: throw, explain, actor, ...).
   dynamic ctrl = {};
   dynamic meta = {};
@@ -30,6 +33,9 @@ class Context {
   dynamic config;
   dynamic entopts;
   dynamic options;
+
+  // The clean registry, which holds every registered credential in plain form.
+  dynamic cleancfg;
 
   dynamic opmap;
 
@@ -62,6 +68,7 @@ class Context {
     config = vs.getprop(ctxmap, 'config') ?? basectx?.config;
     entopts = vs.getprop(ctxmap, 'entopts') ?? basectx?.entopts;
     options = vs.getprop(ctxmap, 'options') ?? basectx?.options;
+    cleancfg = vs.getprop(ctxmap, 'cleancfg') ?? basectx?.cleancfg;
 
     entity = vs.getprop(ctxmap, 'entity') ?? basectx?.entity;
     shared = vs.getprop(ctxmap, 'shared') ?? basectx?.shared;

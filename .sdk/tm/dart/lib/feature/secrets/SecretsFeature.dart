@@ -3,6 +3,10 @@
 import 'dart:async';
 import 'dart:convert';
 
+import '../../ProjectNameError.dart';
+import '../../utility/ErrUtility.dart';
+import '../../utility/FetcherUtility.dart' show fetcher;
+
 import '../base/BaseFeature.dart';
 
 // The plugin DEFINITIONS the model selected for this feature, emitted by
@@ -148,6 +152,7 @@ class SecretsFeature extends BaseFeature {
         response: _str(xopts['response'], 'access_token'),
         statuses: _ints(xopts['statuses'], const [401]),
         retries: xopts['retries'] is num ? (xopts['retries'] as num).toInt() : 1,
+        redirect: _str(xopts['redirect'], 'refuse'),
       );
     }
 
@@ -374,6 +379,11 @@ class SecretsFeature extends BaseFeature {
     try {
       await resolve();
     } catch (err) {
+      // What the SDK's own transport answered the purchase with, a refusal
+      // or a failure, is the operation's error as it stands.
+      if (err is ProjectNameError) {
+        return err;
+      }
       return ctx.error('secrets_provider', _why(err));
     }
 
@@ -519,33 +529,49 @@ class SecretsFeature extends BaseFeature {
     }
     final url = '$base/$path';
 
-    // From the LIVE options captured at init, NEVER from client.options():
-    // that returns `struct.clone(_options)`, and makeOptions specially
-    // preserves the function-valued system.fetch across merge/validate
-    // exactly because a clone is where a function is lost. Reading the
-    // clone risks a real token purchase where a test injected a transport.
-    final system = _liveopts is Map ? _liveopts['system'] : null;
-    final fetch = system is Map ? system['fetch'] : null;
-
-    if (fetch is! Function) {
-      throw SekretoError(
-          'secrets: no fetch implementation for the token exchange');
-    }
-
-    // The body is MARSHALLED, never concatenated: a refresh token (or a
-    // configured request-field name) carrying a quote, backslash or newline
-    // must arrive as that literal value, not as malformed JSON.
-    final body = jsonEncode(<String, String>{x.request: _refresh});
-
-    // Deliberately NOT the SDK transport. The transport is what this
-    // feature wraps, and sending the token request back through it would
-    // recurse on the first expiry - and would route the exchange through
-    // the test mock, which knows nothing about it.
-    final res = await Future.value(fetch(url, <String, dynamic>{
+    final fetchdef = <String, dynamic>{
       'method': x.method,
       'headers': <String, dynamic>{'content-type': 'application/json'},
-      'body': body,
-    }));
+      // MARSHALLED, never concatenated: a refresh token carrying a quote,
+      // backslash or newline must arrive as that literal value.
+      'body': jsonEncode(<String, String>{x.request: _refresh}),
+      // Never followed by the client: a redirect would carry the refresh
+      // token on.
+      'redirect': 'manual',
+      // Its own bound: the timeout feature's wrapper is above this call.
+      'timeout': EXCHANGE_TIMEOUT,
+    };
+
+    // The SDK's own transport beneath every wrapper, so the mode check, the
+    // test feature's block and the GET-only guard all hold; a refusal is the
+    // operation's error.
+    Future<dynamic> send(String at) async {
+      dynamic sent;
+      try {
+        sent = await Future.value(fetcher(_initctx, at, fetchdef));
+      } catch (err) {
+        throw sdkerror(err, _initctx);
+      }
+      if (iserr(sent)) {
+        throw sdkerror(sent, _initctx);
+      }
+      return sent;
+    }
+
+    var res = await send(url);
+
+    // By option alone, and only while the exchange stays on its own origin.
+    var at = url;
+    for (var hops = 0;
+        'same-origin' == x.redirect && hops < REDIRECT_MAX;
+        hops++) {
+      final next = _moved(url, at, res);
+      if (null == next) {
+        break;
+      }
+      at = next;
+      res = await send(at);
+    }
 
     final rawstatus = (res is Map) ? res['status'] : null;
     final status = rawstatus is num ? rawstatus.toInt() : 0;
@@ -654,6 +680,7 @@ class _Exchange {
   final String response;
   final List<int> statuses;
   final int retries;
+  final String redirect;
 
   _Exchange({
     required this.path,
@@ -662,5 +689,37 @@ class _Exchange {
     required this.response,
     required this.statuses,
     required this.retries,
+    required this.redirect,
   });
+}
+
+const EXCHANGE_TIMEOUT = 30000;
+
+const REDIRECT_MAX = 5;
+
+// A 307 or 308 that stays on the exchange's own origin: where to ask again.
+// A 301, 302 or 303 would drop the token from the request, so none is.
+String? _moved(String url, String at, dynamic res) {
+  final status = res is Map ? res['status'] : null;
+  if (307 != status && 308 != status) {
+    return null;
+  }
+  final headers = res['headers'];
+  dynamic location;
+  if (headers is Map) {
+    headers.forEach((k, v) {
+      if ('location' == k.toString().toLowerCase()) {
+        location = v;
+      }
+    });
+  }
+  if (location is! String || '' == location) {
+    return null;
+  }
+  try {
+    final next = Uri.parse(at).resolve(location as String);
+    return next.origin == Uri.parse(url).origin ? next.toString() : null;
+  } catch (_e) {
+    return null;
+  }
 }

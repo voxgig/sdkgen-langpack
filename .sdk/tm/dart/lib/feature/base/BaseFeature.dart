@@ -74,3 +74,19 @@ class BaseFeature {
     }
   }
 }
+
+// A callback a feature reports to never changes the outcome of the call it
+// reports on, whether it throws or the Future it returns fails.
+void callQuietly(dynamic callback, dynamic record) {
+  if (callback is! Function) {
+    return;
+  }
+  try {
+    final out = callback(record);
+    if (out is Future) {
+      out.then<void>((_v) {}, onError: (Object _e) {});
+    }
+  } catch (_e) {
+    return;
+  }
+}

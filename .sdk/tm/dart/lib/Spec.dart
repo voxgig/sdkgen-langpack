@@ -15,6 +15,9 @@ class Spec {
   dynamic url;
   dynamic path;
 
+  // The query keys prepareAuth set: the credential, never the entity's match.
+  dynamic authquery;
+
   Spec(dynamic specmap) {
     parts = vs.getprop(specmap, 'parts', []);
     headers = vs.getprop(specmap, 'headers', {});
@@ -29,6 +32,7 @@ class Spec {
     body = vs.getprop(specmap, 'body');
     url = vs.getprop(specmap, 'url');
     path = vs.getprop(specmap, 'path');
+    authquery = vs.getprop(specmap, 'authquery', []);
   }
 
   Map<String, dynamic> toJson() => toJSON();
@@ -47,5 +51,6 @@ class Spec {
         'body': body,
         'url': url,
         'path': path,
+        'authquery': authquery,
       };
 }

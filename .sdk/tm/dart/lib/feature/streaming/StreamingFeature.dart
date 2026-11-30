@@ -33,8 +33,9 @@ class StreamingFeature extends BaseFeature {
     if (!_streamable(ctx)) {
       return null;
     }
+    // A failed result keeps no stream, so the entity's stream() raises its error.
     final result = ctx.result;
-    if (null == result) {
+    if (null == result || null != result.err) {
       return null;
     }
 

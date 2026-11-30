@@ -700,8 +700,8 @@ void tests() {
           final res = await h.op({
             'op': 'list',
             'path': '/w',
-            'ctrl': {
-              'paging': {'cursor': 'xyz'}
+            'ctrl': <String, dynamic>{
+              'paging': <String, dynamic>{'cursor': 'xyz'}
             }
           });
           ok(RegExp(r'[?&]cursor=xyz(&|$)')
@@ -1047,9 +1047,9 @@ void tests() {
             {'name': 'telemetry'}
           ]);
           await h.op({'op': 'load'});
-          ok(h.client.track['telemetry']['spans'][0]['traceId']
-              .toString()
-              .startsWith('t'));
+          final span = h.client.track['telemetry']['spans'][0];
+          ok(RegExp(r'^[0-9a-f]{32}$').hasMatch(span['traceId'].toString()));
+          ok(RegExp(r'^[0-9a-f]{16}$').hasMatch(span['spanId'].toString()));
         });
       });
     }
@@ -1214,6 +1214,431 @@ void tests() {
         equal(true, (await h.op({'op': 'load', 'path': '/w'}))['ok']);
         equal(true, (await h.op({'op': 'load', 'path': '/w'}))['ok']);
         equal(1, h.client.track['netsim']['calls']);
+      });
+    }
+
+    // --- the cache key, writes and Cache-Control -----------------------------
+    if (hasFeature('cache')) {
+      describe('cache-key', () {
+        // The SipHash paper's vectors: key 00..0f, message 00..len-1.
+        test('the keyed hash matches the SipHash reference vectors', (t) async {
+          final h = makeClient(features: [
+            {'name': 'cache'}
+          ]);
+          final cache = h.feature('cache') as dynamic;
+          final bytes = List<int>.generate(64, (i) => i);
+          final key = bytes.sublist(0, 16);
+          final vectors = {
+            0: '726fdb47dd0e0e31',
+            1: '74f839c593dc67fd',
+            2: '0d6c8009d9a94f5a',
+            3: '85676696d7fb7e2d',
+            4: 'cf2794e0277187b7',
+            5: '18765564cd99a68d',
+            6: 'cbc9466e58fee3ce',
+            7: 'ab0200f58b01d137',
+            8: '93f5f5799a932462',
+            15: 'a129ca6149be45e5',
+            16: '3f2acc7f57c29bdb',
+            63: '958a324ceb064572',
+          };
+          vectors.forEach((len, want) {
+            final got = cache.siphash(key, bytes.sublist(0, len)) as int;
+            final hex = ((got >>> 32) & 0xffffffff).toRadixString(16).padLeft(8, '0') +
+                (got & 0xffffffff).toRadixString(16).padLeft(8, '0');
+            equal(want, hex, 'length ' + len.toString());
+          });
+        });
+
+        test('keys on the request headers, whatever their case', (t) async {
+          final rec = recordingServer();
+          final h = makeClient(features: [
+            {'name': 'cache', 'options': {'ttl': 10000}}
+          ], server: rec.server);
+          await h.op({'op': 'load', 'path': '/w/1', 'headers': {'x-tenant': 'tenant-a'}});
+          await h.op({'op': 'load', 'path': '/w/1', 'headers': {'X-Tenant': 'tenant-b'}});
+          equal(2, rec.calls.length);
+          await h.op({'op': 'load', 'path': '/w/1', 'headers': {'x-tenant': 'tenant-b'}});
+          equal(2, rec.calls.length);
+        });
+
+        test('a write drops its own path, what lies under it and its parent listing',
+            (t) async {
+          final rec = recordingServer();
+          final h = makeClient(features: [
+            {'name': 'cache', 'options': {'ttl': 10000}}
+          ], server: rec.server);
+          final paths = ['/w/1', '/w', '/w/1/part', '/other/1', '/w/2'];
+          for (final p in paths) {
+            await h.op({'op': 'load', 'path': p});
+          }
+          await h.op({'op': 'update', 'method': 'PUT', 'path': '/w/1'});
+          for (final p in paths) {
+            await h.op({'op': 'load', 'path': p});
+          }
+          equal(9, rec.calls.length);
+          equal(2, h.client.track['cache']['hit']);
+        });
+
+        test('a failed write still drops its entries', (t) async {
+          var n = 0;
+          final rec = recordingServer((count, f) {
+            n++;
+            return 'GET' == f['method'] ? makeResponse(200, {'n': n}) : makeResponse(500);
+          });
+          final h = makeClient(features: [
+            {'name': 'cache', 'options': {'ttl': 10000}}
+          ], server: rec.server);
+          await h.op({'op': 'load', 'path': '/w/1'});
+          await h.op({'op': 'remove', 'path': '/w/1'});
+          await h.op({'op': 'load', 'path': '/w/1'});
+          equal(3, rec.calls.length);
+        });
+
+        test('does not store what Cache-Control forbids', (t) async {
+          for (final control in ['no-store', 'private', 'No-Cache', 'max-age=60, private']) {
+            final rec = recordingServer(
+                (n, f) => makeResponse(200, {'ok': true}, {'Cache-Control': control}));
+            final h = makeClient(features: [
+              {'name': 'cache', 'options': {'ttl': 10000}}
+            ], server: rec.server);
+            await h.op({'op': 'load', 'path': '/w'});
+            await h.op({'op': 'load', 'path': '/w'});
+            equal(2, rec.calls.length, control);
+            equal(2, h.client.track['cache']['bypass'], control);
+          }
+        });
+
+        test('caps the ttl by max-age, and never extends it', (t) async {
+          final clock = makeClock();
+          final rec = recordingServer(
+              (n, f) => makeResponse(200, {'ok': true}, {'cache-control': 'max-age=1'}));
+          final h = makeClient(features: [
+            {'name': 'cache', 'options': {'ttl': 10000, 'now': clock.now}}
+          ], server: rec.server);
+          await h.op({'op': 'load', 'path': '/w'});
+          clock.advance(500);
+          await h.op({'op': 'load', 'path': '/w'});
+          equal(1, rec.calls.length);
+          clock.advance(600);
+          await h.op({'op': 'load', 'path': '/w'});
+          equal(2, rec.calls.length);
+
+          final long = recordingServer(
+              (n, f) => makeResponse(200, {'ok': true}, {'cache-control': 'max-age=60'}));
+          final h2 = makeClient(features: [
+            {'name': 'cache', 'options': {'ttl': 1000, 'now': clock.now}}
+          ], server: long.server);
+          await h2.op({'op': 'load', 'path': '/w'});
+          clock.advance(1500);
+          await h2.op({'op': 'load', 'path': '/w'});
+          equal(2, long.calls.length);
+        });
+      });
+    }
+
+    // --- ratelimit: overlapping calls ------------------------------------------
+    if (hasFeature('ratelimit')) {
+      test('ratelimit: overlapping calls take their tokens in turn', (t) async {
+        final waits = <dynamic>[];
+        final h = makeClient(features: [
+          {
+            'name': 'ratelimit',
+            'options': {
+              'rate': 4,
+              'burst': 1,
+              'now': () => 0,
+              'sleep': (dynamic ms) {
+                waits.add(ms);
+              },
+            }
+          }
+        ]);
+        await Future.wait([for (var i = 0; i < 6; i++) h.op({'op': 'load'})]);
+        deepEqual([250, 500, 750, 1000, 1250], waits);
+        equal(5, h.client.track['ratelimit']['throttled']);
+      });
+    }
+
+    // --- retry: statuses and Retry-After ----------------------------------------
+    if (hasFeature('retry')) {
+      describe('retry-rules', () {
+        test('an empty statuses list retries no status', (t) async {
+          final rec = recordingServer((n, f) => makeResponse(503));
+          final h = makeClient(features: [
+            {
+              'name': 'retry',
+              'options': {'retries': 3, 'statuses': [], 'sleep': (dynamic _ms) {}}
+            }
+          ], server: rec.server);
+          await h.op({'op': 'load'});
+          equal(1, rec.calls.length);
+        });
+
+        test('a null statuses takes the default', (t) async {
+          final rec = recordingServer((n, f) => n < 2 ? makeResponse(503) : makeResponse(200, {}));
+          final h = makeClient(features: [
+            {
+              'name': 'retry',
+              'options': {'retries': 3, 'statuses': null, 'sleep': (dynamic _ms) {}}
+            }
+          ], server: rec.server);
+          equal(true, (await h.op({'op': 'load'}))['ok']);
+          equal(2, rec.calls.length);
+        });
+
+        test('Retry-After is whole seconds or an IMF-fixdate, else the backoff',
+            (t) async {
+          Future<dynamic> waitFor(String header) async {
+            final waits = <dynamic>[];
+            var n = 0;
+            final h = makeClient(features: [
+              {
+                'name': 'retry',
+                'options': {
+                  'retries': 1,
+                  'minDelay': 7,
+                  'maxDelay': 10000000,
+                  'jitter': false,
+                  'sleep': (dynamic ms) {
+                    waits.add(ms);
+                  },
+                }
+              }
+            ], server: (c, u, f) {
+              n++;
+              return 1 == n
+                  ? makeResponse(503, null, {'retry-after': header})
+                  : makeResponse(200, {});
+            });
+            await h.op({'op': 'load'});
+            // A wait of nothing is not slept.
+            return waits.isEmpty ? 0 : waits.single;
+          }
+
+          equal(3000, await waitFor('3'));
+          equal(3000, await waitFor(' 3 '));
+          for (final bad in ['', '-5', '0x10', '1e3', '1.5', 'nan', '+5']) {
+            equal(7, await waitFor(bad), 'Retry-After: "' + bad + '"');
+          }
+          equal(0, await waitFor('Sun, 06 Nov 1994 08:49:37 GMT'));
+          final later = DateTime.now().toUtc().add(Duration(hours: 1));
+          const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+          const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug',
+            'Sep', 'Oct', 'Nov', 'Dec'];
+          String two(int v) => v.toString().padLeft(2, '0');
+          final date = days[later.weekday - 1] + ', ' + two(later.day) + ' ' +
+              months[later.month - 1] + ' ' + later.year.toString() + ' ' +
+              two(later.hour) + ':' + two(later.minute) + ':' + two(later.second) + ' GMT';
+          final wait = await waitFor(date);
+          ok(wait > 3500000 && wait <= 3600000, 'a date an hour ahead waits about an hour: ' + wait.toString());
+        });
+      });
+    }
+
+    // --- paging: the walk continues from the record ------------------------------
+    if (hasFeature('paging')) {
+      describe('paging-walk', () {
+        Future<List<String>> walk(dynamic Function(int n, dynamic url) page,
+            [Map<String, dynamic>? options]) async {
+          final sent = <String>[];
+          final h = makeClient(features: [
+            {'name': 'paging', 'options': options ?? <String, dynamic>{}}
+          ], base: 'http://api.test/v1', server: (c, url, f) {
+            sent.add(url.toString());
+            return page(sent.length, url);
+          });
+          final ctrl = <String, dynamic>{'paging': <String, dynamic>{}};
+          for (var i = 0; i < 3; i++) {
+            await h.op({'op': 'list', 'path': '/items', 'ctrl': ctrl});
+            if (true != ctrl['paging']['hasMore']) {
+              break;
+            }
+          }
+          return sent;
+        }
+
+        test('a body next that is not a link goes out as the cursor', (t) async {
+          final sent = await walk((n, u) => makeResponse(200, {
+                'items': [n],
+                if (n < 3) 'next': 'c' + (n + 1).toString(),
+              }));
+          deepEqual([
+            'http://api.test/v1/items?page=1',
+            'http://api.test/v1/items?cursor=c2',
+            'http://api.test/v1/items?cursor=c3',
+          ], sent);
+        });
+
+        test('a body next URL is followed on the SDK origin', (t) async {
+          final sent = await walk((n, u) => makeResponse(200, {
+                'items': [n],
+                if (n < 3) 'next': 'http://api.test/v1/items?page=' + (n + 1).toString(),
+              }));
+          deepEqual([
+            'http://api.test/v1/items?page=1',
+            'http://api.test/v1/items?page=2',
+            'http://api.test/v1/items?page=3',
+          ], sent);
+        });
+
+        test('a Link header next is followed', (t) async {
+          final sent = await walk((n, u) => makeResponse(200, {'items': [n]}, {
+                if (n < 3) 'link': '</v1/items?page=' + (n + 1).toString() + '>; rel="next"',
+              }));
+          deepEqual([
+            'http://api.test/v1/items?page=1',
+            'http://api.test/v1/items?page=2',
+            'http://api.test/v1/items?page=3',
+          ], sent);
+        });
+
+        test('a link to another origin ends the walk, recorded as foreign', (t) async {
+          final h = makeClient(features: [
+            {'name': 'paging'}
+          ], base: 'http://api.test/v1', server: (c, url, f) =>
+              makeResponse(200, {'items': [1]}, {'link': '<http://elsewhere.test/v1/items?page=2>; rel="next"'}));
+          final ctrl = <String, dynamic>{'paging': <String, dynamic>{}};
+          await h.op({'op': 'list', 'path': '/items', 'ctrl': ctrl});
+          equal(false, ctrl['paging']['hasMore']);
+          equal(null, ctrl['paging']['next']);
+          equal('http://elsewhere.test/v1/items?page=2', ctrl['paging']['foreign']);
+        });
+
+        test('next: cursor reads a body next that starts with a slash as a cursor',
+            (t) async {
+          final sent = await walk((n, u) => makeResponse(200, {
+                'items': [n],
+                if (n < 2) 'next': '/c3',
+              }), <String, dynamic>{'next': 'cursor'});
+          deepEqual([
+            'http://api.test/v1/items?page=1',
+            'http://api.test/v1/items?cursor=%2Fc3',
+          ], sent);
+        });
+
+        test('a relative link resolves against the request that returned it',
+            (t) async {
+          final query = await walk((n, u) => makeResponse(200, {'items': [n]}, {
+                if (n < 2) 'link': '<?page=2>; rel="next"',
+              }));
+          equal('http://api.test/v1/items?page=2', query[1]);
+          final path = await walk((n, u) => makeResponse(200, {'items': [n]}, {
+                if (n < 2) 'link': '<things?page=2>; rel="next"',
+              }));
+          equal('http://api.test/v1/things?page=2', path[1]);
+        });
+      });
+    }
+
+    // --- streaming: a failed result keeps no stream ------------------------------
+    if (hasFeature('streaming')) {
+      test('streaming: a failed result keeps no stream', (t) async {
+        final h = makeClient(features: [
+          {'name': 'streaming'}
+        ], server: (c, u, f) => makeResponse(500, []));
+        final res = await h.op({'op': 'list'});
+        equal(false, res['ok']);
+        equal(null, res['result'].stream);
+      });
+    }
+
+    // --- observability callbacks ------------------------------------------------
+    if (hasFeature('metrics')) {
+      describe('metrics-sink', () {
+        test('the sink gets a cleaned copy once per operation', (t) async {
+          final seen = <dynamic>[];
+          final h = makeClient(features: [
+            {
+              'name': 'metrics',
+              'options': {
+                'sink': (dynamic m) {
+                  seen.add(m);
+                }
+              }
+            }
+          ], server: (c, u, f) => makeResponse(404));
+          await h.op({'op': 'load'});
+          await h.op({'op': 'load'});
+          equal(2, seen.length);
+          equal(2, seen[1]['total']['count']);
+          seen[1]['total']['count'] = 99;
+          equal(2, h.client.track['metrics']['total']['count']);
+        });
+
+        test('a failing sink never changes the outcome', (t) async {
+          for (final sink in [
+            (dynamic _m) => throw StateError('sink down'),
+            (dynamic _m) => Future<void>.error(StateError('sink down')),
+          ]) {
+            final h = makeClient(features: [
+              {'name': 'metrics', 'options': {'sink': sink}}
+            ]);
+            equal(true, (await h.op({'op': 'load'}))['ok']);
+          }
+        });
+      });
+    }
+
+    if (hasFeature('audit')) {
+      test('audit: a failing sink never changes the outcome', (t) async {
+        for (final sink in [
+          (dynamic _r) => throw StateError('sink down'),
+          (dynamic _r) => Future<void>.error(StateError('sink down')),
+        ]) {
+          final h = makeClient(features: [
+            {'name': 'audit', 'options': {'sink': sink}}
+          ]);
+          equal(true, (await h.op({'op': 'load'}))['ok']);
+          equal(1, h.client.track['audit']['records'].length);
+        }
+      });
+    }
+
+    // --- per-call feature state ends with the call --------------------------------
+    test('per-call feature state is kept on the call, not the feature', (t) async {
+      final present = ['audit', 'cost', 'debug', 'metrics', 'telemetry']
+          .where(hasFeature)
+          .map((n) => <String, dynamic>{'name': n})
+          .toList();
+      if (present.isEmpty) {
+        t.skip('this SDK was generated with none of the observing features');
+        return;
+      }
+      var n = 0;
+      final h = makeClient(features: present, server: (c, u, f) {
+        n++;
+        return n.isEven ? makeResponse(503) : makeResponse(200, {'ok': true});
+      });
+      final ctxs = [];
+      for (var i = 0; i < 20; i++) {
+        final res = await h.op({'op': 'load'});
+        ctxs.add(res['ctx']);
+      }
+      for (final ctx in ctxs) {
+        for (final key in ['cost_pending', 'debug_entry', 'metrics_start', 'telemetry_span']) {
+          ok(!ctx.out.containsKey(key), key + ' outlived its call');
+        }
+      }
+      if (hasFeature('audit')) {
+        equal(20, h.client.track['audit']['records'].length);
+      }
+    });
+
+    // --- cost: an actor is any string -----------------------------------------
+    if (hasFeature('cost')) {
+      test('cost: __proto__ and constructor are actors of their own', (t) async {
+        final h = makeClient(features: [
+          {'name': 'cost', 'options': {'unit': 1}}
+        ]);
+        for (final actor in ['__proto__', 'constructor', 'user:42']) {
+          await h.op({'op': 'load', 'ctrl': <String, dynamic>{'actor': actor}});
+        }
+        final actors = h.client.track['cost']['actors'];
+        for (final actor in ['__proto__', 'constructor', 'user:42']) {
+          equal(1, actors[actor]['calls'], actor);
+        }
+        equal(3, actors.length);
       });
     }
   });

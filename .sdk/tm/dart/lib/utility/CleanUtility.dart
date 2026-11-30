@@ -59,23 +59,21 @@ Map<String, dynamic> makeCleanConfig(dynamic cleanopts) {
   };
 }
 
-dynamic _optionsOf(dynamic ctx) {
+dynamic _registryOf(dynamic ctx) {
   if (ctx is Map) {
-    return ctx['options'];
+    return ctx['cleancfg'];
   }
   try {
-    return ctx.options;
+    return ctx.cleancfg;
   } catch (_e) {
     return null;
   }
 }
 
-// A context without options (makeError accepts a bare one) still masks by
+// A context without a registry (makeError accepts a bare one) still masks by
 // the schema defaults.
 Map _cleanConfig(dynamic ctx) {
-  final options = _optionsOf(ctx);
-  final derived = options is Map ? options['__derived__'] : null;
-  final cfg = derived is Map ? derived['clean'] : null;
+  final cfg = _registryOf(ctx);
   if (cfg is Map) {
     return cfg;
   }

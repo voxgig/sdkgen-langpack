@@ -63,6 +63,7 @@ dynamic makeError(dynamic ctx, [dynamic err]) {
   // the error; features guard against double-recording when PreDone fired.
   final utility = ctx.utility;
   if (null != utility && null != utility.featureHook) {
+    ctx.unexpectedFired = true;
     utility.featureHook(ctx, 'PreUnexpected');
   }
 

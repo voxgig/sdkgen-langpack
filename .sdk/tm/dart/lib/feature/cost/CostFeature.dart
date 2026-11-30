@@ -4,6 +4,8 @@ import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
 
+const PENDING_KEY = 'cost_pending';
+
 // Cost tracking and spend budget. Uses BOTH seams, which is the point of
 // the feature: money is spent per HTTP ATTEMPT (a retried call is charged
 // again, because the upstream API charges it again), but it is owed by an
@@ -28,7 +30,6 @@ import '../base/BaseFeature.dart';
 // client track (`cost`).
 class CostFeature extends BaseFeature {
   dynamic _client;
-  final Map<dynamic, dynamic> _pending = {};
   int _seq = 0;
 
   CostFeature() {
@@ -42,7 +43,6 @@ class CostFeature extends BaseFeature {
     _client = ctx.client;
     options = opts is Map ? Map<String, dynamic>.from(opts) : {};
     active = true == options['active'];
-    _pending.clear();
     _seq = 0;
 
     final limit = _limit();
@@ -93,9 +93,9 @@ class CostFeature extends BaseFeature {
 
     // Mark the context as running through the pipeline, so _charge knows a
     // PreDone is coming and does not commit the spend itself.
-    var pending = _pending[ctx];
+    var pending = ctx.out[PENDING_KEY];
     if (null == pending) {
-      pending = _pending[ctx] = _newPending();
+      pending = ctx.out[PENDING_KEY] = _newPending();
     }
     pending['piped'] = true;
 
@@ -153,9 +153,9 @@ class CostFeature extends BaseFeature {
 
     final cost = _client.track['cost'];
 
-    var pending = _pending[ctx];
+    var pending = ctx.out[PENDING_KEY];
     if (null == pending) {
-      pending = _pending[ctx] = _newPending();
+      pending = ctx.out[PENDING_KEY] = _newPending();
     }
 
     pending['attempts'] = pending['attempts'] + 1;
@@ -183,7 +183,7 @@ class CostFeature extends BaseFeature {
     // `piped` is set by PrePoint, so its absence is the signal.
     if (true != pending['piped']) {
       _commit(ctx, pending, '_', 'direct');
-      _pending.remove(ctx);
+      ctx.out.remove(PENDING_KEY);
     }
 
     if (threw) {
@@ -226,11 +226,10 @@ class CostFeature extends BaseFeature {
     if (!active) {
       return;
     }
-    if (!_pending.containsKey(ctx)) {
+    final pending = ctx.out.remove(PENDING_KEY);
+    if (null == pending) {
       return;
     }
-    final pending = _pending[ctx];
-    _pending.remove(ctx);
 
     // A FAILED operation that made no attempt never reached the network:
     // PrePoint creates the pending entry to mark the context as piped, and
@@ -296,13 +295,7 @@ class CostFeature extends BaseFeature {
     });
     cost['last'] = record;
 
-    final sink = options['sink'];
-    if (sink is Function) {
-      // A sink must never break the call it is reporting on.
-      try {
-        sink(record);
-      } catch (_e) {}
-    }
+    callQuietly(options['sink'], record);
   }
 
   // Price one attempt: a reported header figure, else the rate table, else

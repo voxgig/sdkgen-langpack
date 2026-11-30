@@ -9,6 +9,8 @@ import 'dart:io';
 
 import 'harness.dart' show T;
 
+import '../lib/feature/base/BaseFeature.dart';
+
 // Resolve a path relative to the package root (CWD) or the test dir.
 String resolveTestPath(String rel) {
   if (File(rel).existsSync()) {
@@ -194,5 +196,27 @@ int liveDelayMs() {
 Future<void> liveDelay(String liveEnvVar) async {
   if ('TRUE' == Platform.environment[liveEnvVar]) {
     await Future.delayed(Duration(milliseconds: liveDelayMs()));
+  }
+}
+
+// Counts the pipeline hooks an operation fires, and with `refuse` refuses the
+// call at PrePoint, as rbac and cost do.
+class HookProbe extends BaseFeature {
+  final bool refuse;
+  final Map<String, int> counts = {};
+
+  HookProbe([this.refuse = false]) {
+    name = 'hookprobe';
+  }
+
+  int count(String hook) => counts[hook] ?? 0;
+
+  @override
+  dynamic invokeHook(String hook, dynamic ctx) {
+    counts[hook] = count(hook) + 1;
+    if (refuse && 'PrePoint' == hook) {
+      ctx.out['point'] = ctx.error('probe_refused', 'refused by the probe');
+    }
+    return null;
   }
 }

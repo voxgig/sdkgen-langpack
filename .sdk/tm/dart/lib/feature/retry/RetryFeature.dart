@@ -11,9 +11,9 @@ import '../base/BaseFeature.dart';
 // Automatic retry of transient failures with exponential backoff and
 // jitter. Wraps the active transport so a single operation call may make
 // several HTTP attempts. A failure is retryable when the transport throws
-// / returns an error, or responds with a status in `statuses`
-// (default: 408, 425, 429, 500, 502, 503, 504). An HTTP 429/503 with a
-// `Retry-After` header overrides the computed backoff.
+// or returns an error, or responds with a status in `statuses`; an empty
+// list retries no status. A `Retry-After` header overrides the computed
+// backoff.
 class RetryFeature extends BaseFeature {
   dynamic _client;
 
@@ -100,10 +100,9 @@ class RetryFeature extends BaseFeature {
 
   int _backoff(
       dynamic res, int attempt, int minDelay, int maxDelay, dynamic factor) {
-    // Honour a server-provided Retry-After (seconds) when present.
     final ra = _retryAfter(res);
     if (null != ra) {
-      return min(maxDelay, ra);
+      return ra < maxDelay ? ra.toInt() : maxDelay;
     }
     final base = minDelay * pow(factor is num ? factor : 2, attempt);
     final jitter = false == options['jitter']
@@ -112,7 +111,7 @@ class RetryFeature extends BaseFeature {
     return min(maxDelay, base.toInt() + jitter);
   }
 
-  int? _retryAfter(dynamic res) {
+  num? _retryAfter(dynamic res) {
     if (null == res) {
       return null;
     }
@@ -124,8 +123,7 @@ class RetryFeature extends BaseFeature {
     if (null == v) {
       return null;
     }
-    final n = v is num ? v : num.tryParse(v.toString());
-    return null == n ? null : (n * 1000).toInt();
+    return retryAfterMs(v.toString(), DateTime.now().millisecondsSinceEpoch);
   }
 
   Future<void> _sleep(int ms) {
@@ -152,4 +150,33 @@ class RetryFeature extends BaseFeature {
       'wait': wait,
     });
   }
+}
+
+const _MONTHS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+];
+
+final _IMF_FIXDATE = RegExp(r'^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) '
+    r'([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$');
+
+// RFC 9110: a whole number of seconds, or an IMF-fixdate; anything else is
+// null, and the computed backoff applies.
+num? retryAfterMs(String value, int now) {
+  final s = value.replaceAll(RegExp(r'^[ \t]+|[ \t]+$'), '');
+  if (RegExp(r'^[0-9]+$').hasMatch(s)) {
+    return double.parse(s) * 1000;
+  }
+  final m = _IMF_FIXDATE.firstMatch(s);
+  final month = null == m ? -1 : _MONTHS.indexOf(m.group(2)!);
+  if (null == m || month < 0) {
+    return null;
+  }
+  final f = [1, 3, 4, 5, 6].map((g) => int.parse(m.group(g)!)).toList();
+  if (f[0] < 1 || 31 < f[0] || 23 < f[2] || 59 < f[3] || 60 < f[4]) {
+    return null;
+  }
+  final at = DateTime.utc(f[1], month + 1, f[0], f[2], f[3], f[4])
+      .millisecondsSinceEpoch;
+  return at < now ? 0 : at - now;
 }

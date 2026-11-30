@@ -76,23 +76,34 @@ class ProjectNameSDK {
 
     final featureorder =
         struct.getpath(_options, '__derived__.featureorder') ?? [];
+    final placed = <dynamic>{};
     for (final fname in featureorder) {
       final fopts = _options['feature'][fname];
       if (fopts is Map && true == fopts['active']) {
         // An active name with no generated class is legal when an
         // extend-supplied instance carries that name (station's adopt
-        // path): the instance is added below, positioned by its own
-        // __after__ entry, so skip it here rather than fail construction.
-        if (!config.hasFeature(fname.toString()) &&
-            extendList.any((f) => fname.toString() == f.name.toString())) {
-          continue;
+        // path): the instance takes the slot the order gives its name.
+        if (!config.hasFeature(fname.toString())) {
+          final carried = extendList
+              .where((f) => fname.toString() == f.name.toString())
+              .toList();
+          if (carried.isNotEmpty) {
+            placed.add(carried.first);
+            featureAdd(rootctx, carried.first);
+            continue;
+          }
         }
         featureAdd(rootctx, config.makeFeature(fname.toString()));
       }
     }
 
+    // An extend feature is active by its option, else by its own flag.
     for (final f in extendList) {
-      featureAdd(rootctx, f);
+      final fa = struct.getpath(_options, ['feature', f.name.toString(), 'active']);
+      if (!placed.contains(f) &&
+          (true == fa || (null == fa && true == f.active))) {
+        featureAdd(rootctx, f);
+      }
     }
 
     for (final f in features) {

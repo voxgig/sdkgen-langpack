@@ -19,6 +19,7 @@
     final makeSpec = utility.makeSpec;
 
     dynamic fres;
+    var predone = false;
 
     final ctx = makeContext({
       'opname': 'list',
@@ -64,6 +65,7 @@
         return error(ctx, ctx.out['result']);
       }
 
+      predone = true;
       // #PreDone-Hook
 
       if (null != ctx.result) {
@@ -77,7 +79,10 @@
       // What a hook throws here must not escape the cleaning below.
       dynamic failure = err;
       try {
-        // #PreUnexpected-Hook
+        // Once per operation: makeError fires it for its own error.
+        if (true != ctx.unexpectedFired) {
+          // #PreUnexpected-Hook
+        }
       } catch (hookerr) {
         failure = hookerr;
       }
@@ -89,6 +94,11 @@
       } else {
         // Off-happy-path (throw disabled).
         return null;
+      }
+    } finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await lateDone(ctx);
       }
     }
   }

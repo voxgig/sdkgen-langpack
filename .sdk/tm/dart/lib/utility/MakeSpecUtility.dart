@@ -68,9 +68,18 @@ dynamic makeSpec(dynamic ctx) {
     ctx.ctrl['explain']['spec'] = ctx.spec;
   }
 
+  // Whatever prepareAuth sets in the query, under whichever name, is the
+  // credential; a key it leaves as it was is the caller's.
+  final query = Map.of((ctx.spec.query ?? {}) as Map);
+
   final spec = prepareAuth(ctx);
 
   if (!iserr(spec)) {
+    final sent = spec.query is Map ? spec.query as Map : {};
+    spec.authquery = sent.keys
+        .where((key) => sent[key] != query[key])
+        .map((key) => key.toString())
+        .toList();
     ctx.spec = spec;
   }
 
