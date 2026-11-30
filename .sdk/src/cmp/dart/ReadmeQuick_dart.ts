@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, matchArg, idLiteral, seriesList } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,13 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { dartPackageName } from './Package_dart'
-import { dartClient } from './utility_dart'
+import { dartClient, dartOpArg } from './utility_dart'
 
 
-function listMatchArg(ent: any): string {
-  const idF = entityIdField(ent)
-  return matchArg('ts', ent, 'list', idF, idLiteral(ent, 'list', idF))
-}
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -78,8 +74,8 @@ iterate it and read each record with \`.data()\`.
 
 \`\`\`dart
 try {
-  final ${eVar}s = await client.${eName}().list(${listMatchArg(exampleEntity)});
-  for (final item in ${eVar}s) {
+  final ${entityListVar(eVar, 'dart')} = await client.${eName}().list(${dartOpArg(exampleEntity, 'list')});
+  for (final item in ${entityListVar(eVar, 'dart')}) {
     print(item.data());
   }
 } catch (err) {

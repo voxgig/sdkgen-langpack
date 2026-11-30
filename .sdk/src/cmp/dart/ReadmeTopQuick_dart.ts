@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, matchArg, idLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { dartPackageName } from './Package_dart'
-import { dartClient } from './utility_dart'
+import { dartClient, dartOpArg } from './utility_dart'
 
 
 // A type-correct, executable Dart literal for a param: numeric/boolean/
@@ -24,10 +24,6 @@ function dartLit(type: any, placeholder: string = 'example'): string {
 }
 
 
-function listMatchArg(ent: any): string {
-  const idF = entityIdField(ent)
-  return matchArg('ts', ent, 'list', idF, idLiteral(ent, 'list', idF))
-}
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -57,9 +53,9 @@ Future<void> main() async {
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
-      Content(`  // List all ${eName.toLowerCase()}s (one entity per record, throws on error)
-  final ${eVar}s = await client.${eName}().list(${listMatchArg(exampleEntity)});
-  for (final item in ${eVar}s) {
+      Content(`  // List all ${entityItemsPhrase(eName.toLowerCase())} (one entity per record, throws on error)
+  final ${entityListVar(eVar, 'dart')} = await client.${eName}().list(${dartOpArg(exampleEntity, 'list')});
+  for (final item in ${entityListVar(eVar, 'dart')}) {
     print(item.data());
   }
 `)

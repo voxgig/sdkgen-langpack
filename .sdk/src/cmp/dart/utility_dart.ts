@@ -11,6 +11,7 @@ import {
   canonScalarKey,
   entityIdField,
   fact,
+  matchExampleItems,
   opRequestShape,
   requiredItems,
 } from '@voxgig/sdkgen'
@@ -132,6 +133,18 @@ function dartLit(type: any): string {
 }
 
 
+// An example call's members as a Dart map literal, keys quoted: a list's
+// required parameters, else the operation's and the entity's id. '' when
+// there are none.
+function dartOpArg(ent: any, op: string): string {
+  const idF = entityIdField(ent)
+  const items = 'list' === op ? requiredItems(ent, 'list') : matchExampleItems(ent, op, idF)
+  if (0 === items.length) return ''
+  return '{' + items.map((it: any) => dartString(it.name) + ': ' +
+    (it.name === idF ? dartString('example_id') : dartLit(it.type))).join(', ') + '}'
+}
+
+
 const TEST_ID = 'test01'
 
 
@@ -205,6 +218,7 @@ export {
   dartStringLiteral,
   clean,
   dartLit,
+  dartOpArg,
   dartString,
   dartTestCall,
   dartValue,

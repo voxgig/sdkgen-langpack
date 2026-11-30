@@ -1,10 +1,12 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, matchArg, idLiteral, fact, entityOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, fact, entityOps, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { dartOpArg } from './utility_dart'
 
 
 // Type names come from the shared canonToType 'dart' column (single source of truth).
@@ -21,10 +23,6 @@ function dartLit(type: any, placeholder: string = 'example'): string {
 }
 
 
-function listMatchArg(ent: any): string {
-  const idF = entityIdField(ent)
-  return matchArg('ts', ent, 'list', idF, idLiteral(ent, 'list', idF))
-}
 
 
 const OP_DESC: Record<string, { method: string, desc: string }> = {
@@ -138,7 +136,7 @@ final ${eVar} = await client.${entity.Name}().load(${loadArg});
       Content(`#### Example: List
 
 \`\`\`dart
-final ${eVar}s = await client.${entity.Name}().list(${listMatchArg(entity)});
+final ${entityListVar(eVar, 'dart')} = await client.${entity.Name}().list(${dartOpArg(entity, 'list')});
 \`\`\`
 
 `)

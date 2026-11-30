@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, opRequestShape, entityIdField, entityOps, seriesList } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, opRequestShape, entityIdField, entityOps, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -84,8 +84,8 @@ error. Read a record with \`eDataGet\`.
   ent <- Sdk.${eFn} sdk VNoval
   match <- emptyMap
   ctrl <- emptyMap
-  ${eFn}s <- Sdk.eList ent match ctrl
-  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${eFn}s
+  ${entityListVar(eFn, 'haskell')} <- Sdk.eList ent match ctrl
+  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, 'haskell')}
 \`\`\`
 
 `)
