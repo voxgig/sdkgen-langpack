@@ -17,6 +17,15 @@ const { PKG, TARGETS, CHILD, compile, consumerModel } = require('./stage')
 
 const SCAFFOLD = Path.join('project', 'standard', '.sdk')
 
+// Every feature a target of this pack carries, so each SDK this builds
+// compiles and tests them all, not the test feature alone.
+const FEATURES = ['audit', 'cache', 'clienttrack', 'cost', 'debug', 'idempotency',
+  'log', 'metrics', 'netsim', 'paging', 'proxy', 'ratelimit', 'rbac', 'retry',
+  'secrets', 'streaming', 'telemetry', 'timeout']
+
+const ACTIVE = 'main: kit: feature: {\n' +
+  FEATURES.map((f) => '  ' + f + ': active: true\n').join('') + '}\n'
+
 const SUITES = {
   dart: {
     version: ['dart', '--version'],
@@ -45,15 +54,18 @@ async function generate(out) {
   const consumer = stageConsumer({ recordLog: true })
   try {
     await consumer.addPackage(PKG)
+    for (const feature of FEATURES) {
+      await consumer.add('feature', consumer.bundledRef('feature', feature))
+    }
     compile(consumer)
 
-    const sdk = await generateInto(consumer, { model: consumerModel(consumer.sdk, CHILD) })
+    const sdk = await generateInto(consumer, { model: consumerModel(consumer.sdk, CHILD + ACTIVE) })
     if (0 < sdk.leaks.length) {
       throw new Error('placeholders survived generation: ' + sdk.leaks.join(', '))
     }
 
     const data = await generateInto(consumer, {
-      model: consumerModel(consumer.sdk, CHILD),
+      model: consumerModel(consumer.sdk, CHILD + ACTIVE),
       root: buildRoot(csg),
     })
 
@@ -321,4 +333,6 @@ if (require.main === module) {
 }
 
 
-module.exports = { SUITES, TALLY, generate, run, install, toolchain, compare, leanPin, leanRelease }
+module.exports = {
+  SUITES, TALLY, FEATURES, generate, run, install, toolchain, compare, leanPin, leanRelease,
+}

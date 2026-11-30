@@ -54,9 +54,10 @@ does.
 **Where the corpus runs.** The shared corpus is materialised into each project
 as `.sdk/test/test.json`, so a real generated SDK executes it. The `sdks`
 workflow does the same here: it takes the corpus from the published
-`@voxgig/create-sdkgen`, generates the three SDKs, builds each and runs its
-suite. The `build` workflow covers generation, component type-checking and
-per-target behaviour on Node alone, so a green `build` is not a green corpus.
+`@voxgig/create-sdkgen`, generates the three SDKs with every feature their
+targets carry, builds each and runs its suite. The `build` workflow covers
+generation, component type-checking and per-target behaviour on Node alone, so
+a green `build` is not a green corpus.
 
 ## Lean is deliberately different
 
