@@ -970,6 +970,17 @@ tests c = do
     more <- getpathS ctrl "paging.hasMore"; nx <- getpathS ctrl "paging.next"; fg <- getpathS ctrl "paging.foreign"
     pure (not (isTrueV more) && isNoval nx && vstring fg == "http://elsewhere.test/v1/items?page=2")
 
+  runTest c "feature.paging_reads_the_rel_next_entry_of_a_link_header" $ do
+    let srv _ _ _ = do
+          d <- emptyMap
+          r <- makeResponse 200 d [("link", VStr "<http://api.test/v1/items?page=0>; rel=\"prev\", </v1/items?page=3>; rel=\"next\"")]
+          pure (r, Nothing)
+    h <- makeClientH [("paging", VNoval)] (Just srv) []
+    pm <- emptyMap; ctrl <- jo [("paging", pm)]
+    _ <- runOpH h (defaultOpArgs { oaOp = "list", oaPath = Just "/v1/items", oaCtrl = ctrl })
+    nx <- getpathS ctrl "paging.next"
+    pure (vstring nx == "/v1/items?page=3")
+
   runTest c "feature.paging_relative_link_resolves_against_its_request" $ do
     let second link = do
           urls <- newIORef ([] :: [String])

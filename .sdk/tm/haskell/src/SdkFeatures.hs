@@ -16,7 +16,7 @@ import Control.Exception
   , toException, try )
 import Control.Monad (foldM, forM_, replicateM, unless, when)
 import Data.Bits ((.&.), (.|.), rotateL, shiftL, xor)
-import Data.Char (isAlpha, isAlphaNum, isDigit, toLower)
+import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, toLower)
 import Data.IORef
 import Data.List (dropWhileEnd, isPrefixOf, sortBy)
 import Data.Maybe (isJust, isNothing)
@@ -846,12 +846,6 @@ pagingFeature = do
   options <- newIORef =<< emptyMap
   let isList ctx = do opts <- readIORef options; ops <- optStrList opts "ops" ["list"]; op <- readIORef (cOp ctx); pure (opName op `elem` ops)
       numOf v = case v of VNoval -> VNoval; VNull -> VNoval; _ -> case reads (strip (vstring v)) :: [(Double, String)] of { [(x, "")] -> VNum x; _ -> VNoval }
-      extractNext link = case (elemIndex '<' link, elemIndex '>' link) of
-        (Just i, Just j) | j > i ->
-          let inner = take (j - i - 1) (drop (i + 1) link)
-              rest = lower (drop (j + 1) link)
-          in if substrContains rest "rel" && substrContains rest "next" then Just inner else Nothing
-        _ -> Nothing
       hookFn name ctx = do
         a <- readIORef active; il <- isList ctx
         when (a && il) $ case name of
@@ -901,7 +895,7 @@ pagingFeature = do
                 xnext <- numOf <$> headerCI headersM "x-next-page"
                 paging <- jo [("page", xpage), ("totalCount", xtot), ("nextPage", xnext), ("next", VNoval), ("cursor", VNoval), ("foreign", VNoval), ("hasMore", VBool False)]
                 lnk <- headerCI headersM "link"
-                case lnk of VNoval -> pure (); VNull -> pure (); _ -> case extractNext (vstring lnk) of Just nx -> setp paging "next" (VStr nx); Nothing -> pure ()
+                case lnk of VNoval -> pure (); VNull -> pure (); _ -> case linkNext (vstring lnk) of Just nx -> setp paging "next" (VStr nx); Nothing -> pure ()
                 -- Relay connections carry the cursor in pageInfo, at the
                 -- path the model recorded for this op. `explicitMore` is set
                 -- when the server states hasMore outright, rather than
@@ -990,6 +984,18 @@ pagingFeature = do
           _ -> pure ()
       initFn _ opts = do om <- toOptsMap opts; writeIORef options om; a <- optActive opts; writeIORef active a
   pure Feature { fName = "paging", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = hookFn }
+
+-- The target of a Link header's rel="next" entry.
+linkNext :: String -> Maybe String
+linkNext s = case dropWhile (/= '<') s of
+  [] -> Nothing
+  (_ : after) -> case break (== '>') after of
+    (inner, '>' : tl) | not (null inner) && relNext (dropWhile isSpace tl) -> Just inner
+    _ -> linkNext after
+  where
+    relNext (';' : t) = let low = map toLower (dropWhile isSpace t)
+                        in "rel=next" `isPrefixOf` low || "rel=\"next" `isPrefixOf` low
+    relNext _ = False
 
 -- Under the `next` option's default, a URL or an absolute path is a link and
 -- anything else a cursor; `cursor` and `url` pin the reading.
@@ -1122,9 +1128,6 @@ graphqlPreRequest opts specV point paging = do
       when (not (isNullish lim) && isNullish existing && firstVar `elem` declared) $
         setp variables firstVar lim
     _ -> pure ()
-
-elemIndex :: Eq a => a -> [a] -> Maybe Int
-elemIndex x = go 0 where go _ [] = Nothing; go i (y : ys) = if x == y then Just i else go (i + 1) ys
 
 -- ------------------------------------------------------------------
 -- streaming
