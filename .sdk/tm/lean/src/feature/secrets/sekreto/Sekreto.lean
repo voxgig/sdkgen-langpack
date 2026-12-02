@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (lean/src/Sekreto.lean)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+-- VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (lean/src/Sekreto.lean)
+-- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /-
 sekreto - one interface for secrets, wherever they live.

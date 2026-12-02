@@ -4,18 +4,18 @@
    "repo": "https://github.com/voxgig/omni",
    "commit": "ef55ad0fa48470146a81a1d652c859b03ebab6fc",
    "version": "0.2.0",
-   "tag": "sdk-20261125-1959-0",
+   "tag": "sdk-20261127-1940-0",
    "file": {
     "tm/dart/test/vendor/omni/omni.dart": {
-     "sha256": "03b5a4f36c3fc4f0f9c78a4a526bdc0953292478044252cd99875987c09f3ea0",
+     "sha256": "658b55314b5c8c253fb4fefe07649c882016138a2b2d8977602aff8584cb774a",
      "upstream": "dart/lib/omni.dart"
     },
     "tm/dart/test/vendor/omni/runner.dart": {
-     "sha256": "8d75e12e6f0e440d5fbe4a6b4f9c34fbd6e74808615bd8b9d85dbc63ccf619b8",
+     "sha256": "815b90cc089b2bb7b3137a2292dc96dbc61974936ed5ead349c8b8702be7775a",
      "upstream": "dart/lib/runner.dart"
     },
     "tm/dart/test/vendor/omni/util.dart": {
-     "sha256": "502a9daad92dc0e418cafb33b4025701e199317047b272486ca72c63235e90e3",
+     "sha256": "55a120bfebadc89123c77362cfaef8aa905ef3ef7b566dc328195a5817caf3ce",
      "upstream": "dart/lib/util.dart"
     }
    }
@@ -23,11 +23,11 @@
   "omni/haskell": {
    "repo": "https://github.com/voxgig/omni",
    "commit": "ef55ad0fa48470146a81a1d652c859b03ebab6fc",
-   "version": "sdk-20261125-1959-0",
-   "tag": "sdk-20261125-1959-0",
+   "version": "sdk-20261127-1940-0",
+   "tag": "sdk-20261127-1940-0",
    "file": {
     "tm/haskell/test/vendor/omni/Omni.hs": {
-     "sha256": "650b19eb6a988046ce4b40a76f4f33e4d3fc1ca195ec9b16701ece64a332ac10",
+     "sha256": "95e7f951c14d87961e32667c745f7029c4e69e41a168abc3c26e425b52bb7bbb",
      "upstream": "haskell/src/Omni.hs"
     }
    }
@@ -35,11 +35,11 @@
   "omni/lean": {
    "repo": "https://github.com/voxgig/omni",
    "commit": "ef55ad0fa48470146a81a1d652c859b03ebab6fc",
-   "version": "sdk-20261125-1959-0",
-   "tag": "sdk-20261125-1959-0",
+   "version": "sdk-20261127-1940-0",
+   "tag": "sdk-20261127-1940-0",
    "file": {
     "tm/lean/test/vendor/omni/Omni.lean": {
-     "sha256": "6e1db76a568b35ba0fc94a928c6fb3b774f7f1b76cf91bc892d855b746fab038",
+     "sha256": "9e0c5502bb8769a5ed4b14add2fff62a5b9ee7b93c437dad2a1294988e537f7f",
      "upstream": "lean/Omni.lean"
     }
    }
@@ -47,67 +47,67 @@
   "plugin/dart": {
    "repo": "https://github.com/voxgig/plugin",
    "commit": "8605cdc5e68a691130ae9b585baf8c0091a66351",
-   "version": "sdk-20261125-1959-0",
-   "tag": "sdk-20261125-1959-0",
+   "version": "sdk-20261127-1940-0",
+   "tag": "sdk-20261127-1940-0",
    "file": {
     "tm/dart/lib/feature/secrets/plugin/capability.dart": {
-     "sha256": "291a3c305972c7c416e34fceb4cfd59e5d90bed0f25f62938d572580e37b0dee",
+     "sha256": "141eac0d6210978702f22d640e0ff240a78ed61eb7dc7eb7b75fea3633e7cf6c",
      "upstream": "dart/lib/capability.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/catalog.dart": {
-     "sha256": "86237520ac067ff6c6227b1ebbd64171a3718ed156332bc7c22888a06d266393",
+     "sha256": "d3bcf698fabbe332fcfb1aa3bd78c5d8b764481c6ddf69150e4d019dd3d15d54",
      "upstream": "dart/lib/catalog.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/config.dart": {
-     "sha256": "8a74e3a2154a62afbae1f946ac678ebfc701ce22e5fcde009aaaa1a7269f490f",
+     "sha256": "e4b1a4b37a00e4c669f322d030803af8034368d513c016aa6d3eeec6345d29dc",
      "upstream": "dart/lib/config.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/depend.dart": {
-     "sha256": "2a230a91eff86f0d8624d8bf52e0d0af924db0ec64ff2e0069f876e44f684735",
+     "sha256": "0cc89161467c9176fb01045b1169fd8a0fe20694c7307af73a530db9264d3020",
      "upstream": "dart/lib/depend.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/env.dart": {
-     "sha256": "42060b163f42cc1535a4f02dbe2b1edf88e9c6398d1339e5df0c5d596b8084e9",
+     "sha256": "8da3e99b842c14258dd7e2f170e7fe46d9241725ec920e1b60d0455be9f3c47b",
      "upstream": "dart/lib/env.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/export.dart": {
-     "sha256": "7c433f86b51f24fd5afb602d8a02bbc246d00f561b8c0ae968e0e478cded75ef",
+     "sha256": "252cf01c5c2da74d7d0caddca447fee9f74bb3e75d9fd170f0058fd2b28a1505",
      "upstream": "dart/lib/export.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/graph.dart": {
-     "sha256": "7dcda8e7584885b125ca1cacd8e1150c26f70f20a0d252220ff74da3c7b15240",
+     "sha256": "579501cf6f25dde5c39ab3d9c2e10456fd452ffd49feef9e47675283304eb3eb",
      "upstream": "dart/lib/graph.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/host.dart": {
-     "sha256": "3a5ed7d98a920528d9c50b9ae12d017aada379ea9cf872d633299cc0c8f5c7cf",
+     "sha256": "6fefba208076262960ec17bc8d730aced52981078e002eaf4715355a664254da",
      "upstream": "dart/lib/host.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/order.dart": {
-     "sha256": "e12c372ece514c8d4d7404377df75305eed69970bbe65649a5f947f1e92a9146",
+     "sha256": "7989d892346dd7b063a3bce8fa8bc295e6c0aeb5011d2bc369f81301e161ae77",
      "upstream": "dart/lib/order.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/plugin.dart": {
-     "sha256": "5bfc7c80401a8720198aad2158905031b1f9a856fa54438045b3ebbc4c3521d8",
+     "sha256": "d160ceff94cb41d2913924f8c30b7980493be4c8601e0270a964a6e2edd7b9cf",
      "upstream": "dart/lib/plugin.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/point.dart": {
-     "sha256": "8d62f940bd5fe408f36da24b0c804b5174c461fdaa2a9d673b760ad17c9561bf",
+     "sha256": "323c67e5682bd0b214305360a2fcda5d7a594f5c7bb4ee8a3f2ec6ea2f9dbe7e",
      "upstream": "dart/lib/point.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/ref.dart": {
-     "sha256": "9f97928b4956469822d873f2d5ba52ddb3f55f5eca690a373f470252d4c7bb57",
+     "sha256": "d351f181ac4e2968e39242337fdb56dc17e60ff6b13fbc372c60a9e914ccb322",
      "upstream": "dart/lib/ref.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/resolve.dart": {
-     "sha256": "db8e5f126f85b4bc7d03f235c89e04d0a4a2cdf69a9b5d075ce7447fa7034173",
+     "sha256": "c5a64a82a1607f46c3513bdf097c77be0c72a29a7cbc3c81794c7974073cc4cd",
      "upstream": "dart/lib/resolve.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/types.dart": {
-     "sha256": "f64e46908e34b3518aa8b30881fa5e25bfa6a5d5744dca5c67f98bbe72d98c87",
+     "sha256": "7e33c79ace6fe9e612098e78fe79846d3b2894139038b861c4c714d5c8462021",
      "upstream": "dart/lib/types.dart"
     },
     "tm/dart/lib/feature/secrets/plugin/version.dart": {
-     "sha256": "0e71709e8ae54b6442cf57eb83f8803ae029b1f7bd111a194a648a5b2acb7d06",
+     "sha256": "679d89da85e479ceb7caf4a7df3898f42c86f5befa5448fcbb749e9ad5d28612",
      "upstream": "dart/lib/version.dart"
     }
    }
@@ -115,71 +115,71 @@
   "plugin/lean": {
    "repo": "https://github.com/voxgig/plugin",
    "commit": "8605cdc5e68a691130ae9b585baf8c0091a66351",
-   "version": "sdk-20261125-1959-0",
-   "tag": "sdk-20261125-1959-0",
+   "version": "sdk-20261127-1940-0",
+   "tag": "sdk-20261127-1940-0",
    "file": {
     "tm/lean/src/feature/secrets/plugin/Plugin.lean": {
-     "sha256": "234a35ba34870e6f437b6f83c2b9abbc0529a9508018de02f5d67a2105eea40f",
+     "sha256": "9cf1f2b37f3b2bdb01f41fd4867d1fd361f75d8981f732f3b3517a673fd7eaf2",
      "upstream": "lean/src/Plugin.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Capability.lean": {
-     "sha256": "85e9297e6629c1d13a6d541793320e3f4b643fb80e57bba7eaa5e07ec9e9e224",
+     "sha256": "4a5a8ace41d8c3ac9d1e15ecb38c2537d80147155ce8a732e9b7368f96558cad",
      "upstream": "lean/src/Plugin/Capability.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Config.lean": {
-     "sha256": "3c39941331b539fdf4efdf361d17f6ff695d573c7e30cc9dd1ae3d75f36c7ce0",
+     "sha256": "4a4da35a2ab3e4908d5487b9f290068bd26194a027ead1eb367b997fb0be0bb3",
      "upstream": "lean/src/Plugin/Config.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Defs.lean": {
-     "sha256": "872cba35cf133f719d5755da4d5ffa7cb5f725036716c46105ec3f8c8172c9e5",
+     "sha256": "5821a7651673c21909f906936de8b2fce546cda95105c18b31e36f4ec5da38b0",
      "upstream": "lean/src/Plugin/Defs.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Depend.lean": {
-     "sha256": "36c5383cebc09dd07050313b839a107c32b6acead46115b61064745235dc79a8",
+     "sha256": "d43489cc7b4c4257273710edb859044e05a3d8f522c8ecbcb23912cf6d1a26ad",
      "upstream": "lean/src/Plugin/Depend.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Env.lean": {
-     "sha256": "8bd4e622a3da28bc4a90d1334e7fc7d5ea55a35bfe127c1bb717e82e343b6a90",
+     "sha256": "1ad7e8d091186b9c46859f5ce7e46f657ad9612c316bef3a24d54b9d2ca5332e",
      "upstream": "lean/src/Plugin/Env.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Export.lean": {
-     "sha256": "70f1cf6a0b075e43424e4b409bdcffabcfa7d7b9ab8663913b152a0d1a956f5e",
+     "sha256": "4008fdc89abeed9eb11e328a266bbc1b75cec9c83d604a1bdfced0570ab96d54",
      "upstream": "lean/src/Plugin/Export.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Graph.lean": {
-     "sha256": "69c4ae50420ec5b7f1e2f4456ce4252bb3e1756c46eacb94a2fbef2b371a1e8f",
+     "sha256": "61d669959fd4ef955bb529fead0be5df59d912aa2c858665700cbf45f51540ab",
      "upstream": "lean/src/Plugin/Graph.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Host.lean": {
-     "sha256": "ac2de88f589fff6b8dc614172cd1d3f8b40d6bfd17e85dc8c8b61d326de9f53a",
+     "sha256": "de70aedbc65b7f286d4d35ba6be897f0de99ae68f01e0ff7ead18b78a81bf0e6",
      "upstream": "lean/src/Plugin/Host.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Machine.lean": {
-     "sha256": "360e35c4514f55813fb1a16cd0f62790e8a48e5ad680736771abb2c983bcb147",
+     "sha256": "007fc316828dcf0150ff54f24927c1d16a091c5417a2eb923a3a1a8a66dbaa9b",
      "upstream": "lean/src/Plugin/Machine.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Order.lean": {
-     "sha256": "6342dc717be22b04ba0590b8e7667a83f4f80ca6a56d3a8f7ad5f65e46594fd6",
+     "sha256": "ccb67d96815f5c869ce62bb5fadb288f1b63ec91380d54d6be7820e4dfa6b9ce",
      "upstream": "lean/src/Plugin/Order.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Ref.lean": {
-     "sha256": "01b0b77d9266993501e00cd20b006b48de71c5336124b7cf5aefafe499a2d3b3",
+     "sha256": "8026d99e51ca019f4ca7dcd0e423a5d7f7105d5e59f0f710d59a5696bbd7e00d",
      "upstream": "lean/src/Plugin/Ref.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Resolve.lean": {
-     "sha256": "111b37532fc6b0c336b628305ef14a2b9214fa5d4b19b6022b68faea3edb1f38",
+     "sha256": "6a262f8523f163198fa92053d9e6a3bbf677b066181acfa814e0bd17a7b9274a",
      "upstream": "lean/src/Plugin/Resolve.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Types.lean": {
-     "sha256": "3d4d2e4ea4d179c269f1009bbd8cda9f4fbbf9643510d578e215fac26b04b6bf",
+     "sha256": "59e980a7a14540fc357cf2534a54943788940502fc03f49b2a58580c4cfa4b74",
      "upstream": "lean/src/Plugin/Types.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Value.lean": {
-     "sha256": "fd6ea866f428e898cfc58a56a12362e565e0f54c51441701b506d9b5190a9379",
+     "sha256": "a6bbc05b842c1e4e6551c39ef616829e58aa710b53a6134613e4e73178092af8",
      "upstream": "lean/src/Plugin/Value.lean"
     },
     "tm/lean/src/feature/secrets/plugin/Plugin/Version.lean": {
-     "sha256": "e718e07265dac59f4c0af0db6baa2d3633c79e72ac48b0aec15a6b3e597cb40c",
+     "sha256": "4ad3279d69c0244a3b116cd1cfa00a3d0c1fd0ff69221696d5e1ba3314e42397",
      "upstream": "lean/src/Plugin/Version.lean"
     }
    }
@@ -188,74 +188,74 @@
    "repo": "https://github.com/voxgig/sekreto",
    "commit": "ee837130bf444ca46a5a46181bdd6743e118898c",
    "version": "0.1.0",
-   "tag": "sdk-20261125-1959-0",
+   "tag": "sdk-20261127-1940-0",
    "file": {
     "tm/dart/lib/feature/secrets/sekreto/plugins/aws.dart": {
-     "sha256": "9c0509e2e85f2134b2fb12ec559f21ebdb198d4821e69a957510e7df5a8d53ae",
+     "sha256": "0185a31bbb169f048383ea86206ab4874fef374f4b2f71b8eee2b3b1e23185c5",
      "upstream": "dart/plugins/aws.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/plugins/azuresecrets.dart": {
-     "sha256": "07f0b5690f5ff6133f7de9d0a2a21cec8a6d654b0ff74febdb6411f2bdaee24d",
+     "sha256": "a9d2083d11f34e0a1521e55e1152cf62500280c04e50736ddae4498cdb2c0e3f",
      "upstream": "dart/plugins/azuresecrets.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/plugins/boru.dart": {
-     "sha256": "2a1465ae460cf0e43af1cfec3b49ce75e4e5ca4d22e10dc4bb8e3b4b13783357",
+     "sha256": "10624a1df063e38758298fdb3b2cb4e285b4786b6094f1b4234fcfc98428b468",
      "upstream": "dart/plugins/boru.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/plugins/crypto.dart": {
-     "sha256": "af7eee17257a97149c9ca5e81891c4ef0e0ab4940344b1aae3b63b1a4d674af7",
+     "sha256": "8ab6472c620b41f0ee96499f1762a86afed763cb1c611f54f570870930ed1e81",
      "upstream": "dart/plugins/crypto.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/plugins/doppler.dart": {
-     "sha256": "e5a937a059d0f47cdfff98ff2715ef9f871e3f8857783abbce6b502ac1cef06b",
+     "sha256": "879bb7334d351da83ace3b9c887c63241a24ac09b9dce1d6a5e2480aefb6d5a1",
      "upstream": "dart/plugins/doppler.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/plugins/gcpsecrets.dart": {
-     "sha256": "a756526e7e9d2c2a1e7ff7f83483a2d187358c190e0f334b741289e1ac886405",
+     "sha256": "18584c6efdfcb38205b2a67069afd8543ffc6b2c935dd0fe8c413ccca04382e9",
      "upstream": "dart/plugins/gcpsecrets.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/plugins/hashicorp.dart": {
-     "sha256": "96d60d5ebd9bb5b4080a5208af4b67423d6b311d5923dc41c44250b19fe8bd3d",
+     "sha256": "dfdd6e01e99cd89b428aa08bab195b456ff77bbbd4b5e0496fb0dc28938bb91a",
      "upstream": "dart/plugins/hashicorp.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/plugins/httpjson.dart": {
-     "sha256": "35cc6f1aa9cf25992e8e59f326195cad7df9cb68f5695128d46fe1acbac475dd",
+     "sha256": "b6594fde21dd0914b9f2d8a3324b4f808810403d3df6deac5f54a9d9d08e82f4",
      "upstream": "dart/plugins/httpjson.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/plugins/infisical.dart": {
-     "sha256": "213c6cb1b7d17563df459325b67be489a113f323e612d62d1b3b49b11476d6f0",
+     "sha256": "7eb9294b824777e0456fba99e5736d082dd4bbeb0158acd684d1dbfb194d4e5d",
      "upstream": "dart/plugins/infisical.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/plugins/onepassword.dart": {
-     "sha256": "48ec3a2600c41c0d67da5c464410cd7e8b703884f66bd52cbdd6f3336b3e1381",
+     "sha256": "160b6fabe6e3c610b592abe4f89047d1d4823842cf4a7dafdd1d463d75d11f2f",
      "upstream": "dart/plugins/onepassword.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/plugins/secretspec.dart": {
-     "sha256": "26f4681bfe3ad79710f22cdb0bd5ada66cfc274e65a3a15866d3a960255f0883",
+     "sha256": "4fb40c60a77652f36e7c15787af72b7194c0fac2f1d2cc54f373a03251bb0726",
      "upstream": "dart/plugins/secretspec.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/plugins/sigv4.dart": {
-     "sha256": "53b28c450a0f363ff54ee1a559bde637034d777fd9beb81cc5fe5a6397e10cad",
+     "sha256": "358f2f442f8b155ee1a2c8582082cbfa4529d9ced2061d0b3f3568344085219a",
      "upstream": "dart/plugins/sigv4.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/src/addr.dart": {
-     "sha256": "54f08c016cbb0e7a9c01cf4dddbd1e8c7035db963da53ce4a395f42149963187",
+     "sha256": "32ca0c2a65943d7f26b8697b48e2664a4ea73c52f16194e359b3116d5a7af64e",
      "upstream": "dart/src/addr.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/src/json.dart": {
-     "sha256": "dc4477ddd85ff36b4546187110c31a3a6a3d6d9377406f1ba274246ec3169e41",
+     "sha256": "8e7266ce968193bde38f236f59cf397b96798d4b7307cf80cbbe626297f03637",
      "upstream": "dart/src/json.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/src/provider.dart": {
-     "sha256": "3fa79f37a12a27570cabee14eb1f0b559756381047b4ccfd331f691091945215",
+     "sha256": "05b2afae7b9ad332c5050ab8d36a61313d48e5608582296d4ae93787bc8b532d",
      "upstream": "dart/src/provider.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/src/providers.dart": {
-     "sha256": "ce16d9d75714a797931c5d4424038dd63e470f2fe81fa5d462a4ef8541617fbb",
+     "sha256": "6228d940ddbae32e1b0c340f2d04d32353f03ec47b4c1e44ab8bdf3465c3f6da",
      "upstream": "dart/src/providers.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/src/sekreto.dart": {
-     "sha256": "df9a191cb78d54375d300049d8184bf90868897ff1d6e78adabdcf72f28b8807",
+     "sha256": "3ef0697e389d6ec30ebf3b4cdecb69d86b3183bf902e3f1b1cbd1af2256d9419",
      "upstream": "dart/src/sekreto.dart",
      "adapt": [
       {
@@ -265,11 +265,11 @@
      ]
     },
     "tm/dart/lib/feature/secrets/sekreto/src/spec.dart": {
-     "sha256": "a70080b9acf8f535583342c0dcd9fde20a7646caf2bfcdc691313451b5f10a5c",
+     "sha256": "1da3f69eb118b37874f93d349c8d45764a90c973952160942235bd673f79a250",
      "upstream": "dart/src/spec.dart"
     },
     "tm/dart/lib/feature/secrets/sekreto/src/support.dart": {
-     "sha256": "19b7fc3505dc377ebbae3adec99992ef0bbdd6c1a6d3f607111e4c58d3eb7aa8",
+     "sha256": "3ffd9c671f2c75d71ee9f3e921f020ec1ca957007b2f6ba0767409acff6c5494",
      "upstream": "dart/src/support.dart",
      "adapt": [
       {
@@ -283,144 +283,144 @@
   "sekreto/lean": {
    "repo": "https://github.com/voxgig/sekreto",
    "commit": "ee837130bf444ca46a5a46181bdd6743e118898c",
-   "version": "sdk-20261125-1959-0",
-   "tag": "sdk-20261125-1959-0",
+   "version": "sdk-20261127-1940-0",
+   "tag": "sdk-20261127-1940-0",
    "file": {
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Aws.lean": {
-     "sha256": "3bf0bca9f5f277ad0b34a8c76ebc7dd7835814ff9f0d949758d805ffa60de723",
+     "sha256": "b5207ad25131d7f831444c53c0310e55a66411561b673905706f97eab2a08da0",
      "upstream": "lean/plugins/SekretoPlugins/Aws.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Azuresecrets.lean": {
-     "sha256": "7a1663ea6405ae0e448a34140435e7a1fb5067a5f93baffaaeabb3e60ec705bd",
+     "sha256": "1cb30645eae5681f0d07108f9eb3bd0a407b2139c4659c6d4b5b959ebe760e94",
      "upstream": "lean/plugins/SekretoPlugins/Azuresecrets.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Boru.lean": {
-     "sha256": "7d91c5a05591b106f11670b7084c1771417b853e4129a07d5d3f1cf0124742b1",
+     "sha256": "f78d8b29e34c5115568eca1a5f0f5c077822f5e087206e13ad4923334a6fae9f",
      "upstream": "lean/plugins/SekretoPlugins/Boru.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Clock.lean": {
-     "sha256": "a4c2a53cde840e0279163c603d7471eb6c9b8c8b833f4e027a0156dc1ceef0bd",
+     "sha256": "b4cd160a2bdbb13860c9376449a713b8f16292eab6841394fc18a4fce6754aec",
      "upstream": "lean/plugins/SekretoPlugins/Clock.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Crypto.lean": {
-     "sha256": "0b5bc79b05cb2b8a49361ba5ea2298b0a6ac4e80dcb39711a0a5183c82760c71",
+     "sha256": "7af4f22d1a0b7374310285212f9fa3830b4b21487102646cdfaf6be80214aad6",
      "upstream": "lean/plugins/SekretoPlugins/Crypto.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Doppler.lean": {
-     "sha256": "7a372436f4a7ce34b03c169bbb4019d7bc24ed4b73b334aabe176b665c9519e4",
+     "sha256": "0c3d243a18357499f0895a3f44098f2b75f23432dec6f13bd64ae3c039c485b0",
      "upstream": "lean/plugins/SekretoPlugins/Doppler.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Gcpsecrets.lean": {
-     "sha256": "1013d1b408a3512a7fcc9f48a441c26f8bca1fbbe92f10b7c55bdfe8060e2b1a",
+     "sha256": "6574761ffb6b24f3e643ead289decf827133fd588037928175b0aafcea10b6a7",
      "upstream": "lean/plugins/SekretoPlugins/Gcpsecrets.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Hashicorp.lean": {
-     "sha256": "deab2e5f226b7d262ba26eb44d23f4408bc16424d00463e068bcb96aac133334",
+     "sha256": "adf8b91d347df68ca28a558eaa4543e2b6bc188013c23a3ceaaa3cb6a0abc85a",
      "upstream": "lean/plugins/SekretoPlugins/Hashicorp.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Httpjson.lean": {
-     "sha256": "60803d3b08eaf67de6e879adfa85771d7d993659e91ea39a17ad443ed62eab29",
+     "sha256": "7f148be33cd51722e1e09b4d44415f2e2795152ff17e1da1b51ee82daf98aef1",
      "upstream": "lean/plugins/SekretoPlugins/Httpjson.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Infisical.lean": {
-     "sha256": "368892c6baa0ac6dcb59560e75ea2b2ee29dcab189a664f4015f7d0c223493f1",
+     "sha256": "ee623a86d79941f4c77c1469ad040512bfe86d9b45e1642efd105f367fc67286",
      "upstream": "lean/plugins/SekretoPlugins/Infisical.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Onepassword.lean": {
-     "sha256": "760abf2c45d30b57aede956b1bf4f530466f52d3d0badc5c69e57009e8327634",
+     "sha256": "e6f846474c57fe6ceffd9a0ab90c75df2f12e5ca3f0768ce35d4743aeba400ea",
      "upstream": "lean/plugins/SekretoPlugins/Onepassword.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Proc.lean": {
-     "sha256": "c034ca82222d91c4f4580116a4d7094b0b25d9ab62a8c9f4a5fcf03e06f4d63a",
+     "sha256": "218b7122ee6dde081395109a7c54ce7be7e2b31c252868a19b7caa8eefc31489",
      "upstream": "lean/plugins/SekretoPlugins/Proc.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Secretspec.lean": {
-     "sha256": "d97f40ed8b922b165dde618c1bba92d7f287f738b372cdcbfc38f3dcbabab165",
+     "sha256": "84398c199ea86b1c6d06cf478c43a8c87d459417620b1622d7cfb60c758b7275",
      "upstream": "lean/plugins/SekretoPlugins/Secretspec.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/plugins/SekretoPlugins/Sigv4.lean": {
-     "sha256": "2ac8dac07e3adb037baccf4400bf926f8e1c29e912c0620334c14dffc668e14b",
+     "sha256": "9fc87fe0fd4b2e47e5215264de901cbad3d741a1dd113c9dd476c4fd4f72a94c",
      "upstream": "lean/plugins/SekretoPlugins/Sigv4.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/Sekreto.lean": {
-     "sha256": "f8cd503b5f6d45140c85d43725a5f948b845821565fe5b9001aac55dcb4a2c57",
+     "sha256": "2810ad4420af1e0ff939f6b63486ec4332c1c357f192466d1e2ec2c21dd2079c",
      "upstream": "lean/src/Sekreto.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/Sekreto/Addr.lean": {
-     "sha256": "2b7e3131091fe3e01dbfa0097f9e2e3368efb84055b2f4c9426bead4dabca487",
+     "sha256": "9495db3085134190116e3ca3fb221fc0b598258768852212eed7c080f3bda02b",
      "upstream": "lean/src/Sekreto/Addr.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/Sekreto/Builtin.lean": {
-     "sha256": "fbc0b505bf7e1e0f132f6d36d933204cc58d688c9b7731afba6d9dbc09c4c9f0",
+     "sha256": "0cd279f2587bd58ef0817f48922dce5e2f7659369126743b92ec30874f3b5302",
      "upstream": "lean/src/Sekreto/Builtin.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/Sekreto/Chain.lean": {
-     "sha256": "02acd4a5e33f8aabd9290593d409085283ce946801e25a5b8a52ed63ff9e4d8b",
+     "sha256": "3f126c1f6349f4ac5944477b1255c9b1060d3d1f8be91aeb4629ec0c830d6295",
      "upstream": "lean/src/Sekreto/Chain.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/Sekreto/Core.lean": {
-     "sha256": "3736fbe5819111f5e36e63d851d0bc7647d50667671d22348f71bfa6d5a9d917",
+     "sha256": "51bd9479752f02ceca594ba178dd05ad228323841825d424ad1ad3d2d70477d9",
      "upstream": "lean/src/Sekreto/Core.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/Sekreto/Json.lean": {
-     "sha256": "7d2269347aceccc30e636018584df26433577f155ae557f029603c1e25f0e51e",
+     "sha256": "5c248f6b04b39b7b528d107589ef8e25ace1904dd895399c5831bda633fb5d92",
      "upstream": "lean/src/Sekreto/Json.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/Sekreto/Provider.lean": {
-     "sha256": "5082e299c512a12c3b114b271ea7c0f88d0ad22bdd1e1cc52a62c275f4a44dda",
+     "sha256": "300d33c13502f384f990013f9b9175d5a92f4c32f8588bec1e384addd5d48143",
      "upstream": "lean/src/Sekreto/Provider.lean"
     },
     "tm/lean/src/feature/secrets/sekreto/Sekreto/Text.lean": {
-     "sha256": "a7517782eeb993c60a1f2125b64fce63209b314f1ea78e4096af236d75c94e33",
+     "sha256": "3f69449e7efea346c512db5271bb15ac5e1d92e732b8dbb0cadb31ce0ed7fce7",
      "upstream": "lean/src/Sekreto/Text.lean"
     }
    }
   },
   "struct/dart": {
    "repo": "https://github.com/voxgig/struct",
-   "commit": "358af9d51c90b589a295a70b2165dbe4629eaf8e",
-   "version": "0.2.2",
-   "tag": "sdk-20261125-1959-0",
+   "commit": "f92879818ed0ae05c9da5e5af734e9f4892ffb6a",
+   "version": "0.3.0",
+   "tag": "sdk-20261127-1940-0",
    "file": {
     "tm/dart/lib/utility/voxgig_struct.dart": {
-     "sha256": "10001e04b597a813349684fc991d041534a9719b7932d5990372cc3a8c4967d6",
+     "sha256": "0e34cd23ec01d3153e8837dc0f4f191947bc360e69d40f6320c090bd6a1955fe",
      "upstream": "dart/lib/voxgig_struct.dart"
     }
    }
   },
   "struct/haskell": {
    "repo": "https://github.com/voxgig/struct",
-   "commit": "358af9d51c90b589a295a70b2165dbe4629eaf8e",
-   "version": "0.1.1",
-   "tag": "sdk-20261125-1959-0",
+   "commit": "f92879818ed0ae05c9da5e5af734e9f4892ffb6a",
+   "version": "0.2.0",
+   "tag": "sdk-20261127-1940-0",
    "file": {
     "tm/haskell/src/VoxgigStruct.hs": {
-     "sha256": "23b39e2245c4e20367ff9a6631395129fae162932bb3b6af6901fd6a05684470",
+     "sha256": "bccb88aba6bc4a71acfd1be2d91653dc971852e96f7861559a7c56e25b77ceb8",
      "upstream": "haskell/src/VoxgigStruct.hs"
     },
     "tm/haskell/src/Vregex.hs": {
-     "sha256": "2a95b97b4565ff1420a62be22e3ff48e48527e80c005fe63880c968ae70a37c2",
+     "sha256": "4ab2fd17cb6762ea9fa1567a9e14658aa9c91e8df5bcddd30f438e1e25634073",
      "upstream": "haskell/src/Vregex.hs"
     }
    }
   },
   "struct/lean": {
    "repo": "https://github.com/voxgig/struct",
-   "commit": "358af9d51c90b589a295a70b2165dbe4629eaf8e",
-   "version": "0.1.1",
-   "tag": "sdk-20261125-1959-0",
+   "commit": "f92879818ed0ae05c9da5e5af734e9f4892ffb6a",
+   "version": "0.2.0",
+   "tag": "sdk-20261127-1940-0",
    "file": {
     "tm/lean/src/VoxgigStruct.lean": {
-     "sha256": "84245aa13b36e984ab0ce227db2b569437d17ca4df3eabad1160726aabfb2d75",
+     "sha256": "866780080cfb35079f16efe0d4d1d1a646ce93882e3c3ac558fe02f8122a86c2",
      "upstream": "lean/src/VoxgigStruct.lean"
     },
     "tm/lean/src/Vregex.lean": {
-     "sha256": "bc561e9bfd857f1de36de990c748cbfe5ccc48b200e3ef7ad7d386d0852711be",
+     "sha256": "394d8fa0d28f0db793177b4503d45fc4117f511f74163ca0db1eb7a1b78e2159",
      "upstream": "lean/src/Vregex.lean"
     }
    }
   }
  },
- "tag": "sdk-20261125-1959-0",
+ "tag": "sdk-20261127-1940-0",
  "note": "Generated by build/vendor.js from vendor/routes.json. See test/vendored.test.ts."
 }
