@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (dart/plugins/httpjson.dart)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The shared HTTP-JSON transport, and the child-process runner.
 //
@@ -11,12 +11,14 @@
 //
 // A port of typescript/plugins/httpjson.ts, which is canonical.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import '../src/json.dart';
 import '../src/providers.dart';
 import '../src/sekreto.dart';
+import '../src/spec.dart';
 
 /// How long any single vault round-trip may take before it is treated as
 /// unreachable. Ports carry the same bound.
@@ -268,12 +270,35 @@ Future<(int, String)> _roundtrip(
 /// One JSON round-trip. Network failure is always an error - an unreachable
 /// store is a store that could not answer, never a store that does not hold
 /// the secret.
+///
+/// Not async: `refuse` is asked first and its refusal thrown at the call, a
+/// pre-I/O failure like checkaddr's, so a caller that reaches its first
+/// request without awaiting refuses synchronously.
 Future<Answer> fetchjson(
   String method,
   String url, {
   Map<String, String> headers = const {},
   String? body,
-}) async {
+  Refuse? refuse,
+}) {
+  final refused = null == refuse ? null : refuse(method, url);
+  if (null != refused) {
+    throw refused;
+  }
+  return _fetchjson(method, url, headers, body);
+}
+
+/// [value] handed to [next] now when it is at hand, else once it arrives: a
+/// read whose token is already held stays synchronous up to its request.
+FutureOr<R> andthen<T, R>(FutureOr<T> value, FutureOr<R> Function(T) next) =>
+    value is Future<T> ? value.then(next) : next(value);
+
+Future<Answer> _fetchjson(
+  String method,
+  String url,
+  Map<String, String> headers,
+  String? body,
+) async {
   final int status;
   final String text;
 

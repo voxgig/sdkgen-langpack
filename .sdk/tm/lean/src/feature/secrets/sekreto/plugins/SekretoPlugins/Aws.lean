@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (lean/plugins/SekretoPlugins/Aws.lean)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lean/plugins/SekretoPlugins/Aws.lean)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /-
 AWS Secrets Manager and SSM Parameter Store, as voxgig/plugin
@@ -46,7 +46,8 @@ def awsauth (region keyid secret session : String) : IO (String × String × Str
   return (useregion, usekeyid, usesecret, usesession)
 
 /-- One signed call to an AWS JSON-1.1 API. -/
-def awscall (region keyid secret session addr service target payload : String) : IO Answer := do
+def awscall (region keyid secret session addr service target payload : String)
+    (refuse : Option Refuse := none) : IO Answer := do
   let (useregion, usekeyid, usesecret, usesession) ← awsauth region keyid secret session
 
   -- The China partition lives under its own suffix; every other
@@ -67,6 +68,7 @@ def awscall (region keyid secret session addr service target payload : String) :
     headers := extras, body := payload, session := usesession }
 
   fetchjson "POST" url (signed.foldl (fun out kv => Pairs.put out kv.1 kv.2) extras) (some payload)
+    (refuse := refuse)
 
 /-- Does this AWS error body name one of the not-found types? Those are a
 miss; every other failure is a store that could not answer. AWS sends
@@ -82,13 +84,14 @@ def awsmiss (body : Option Json) (want : String) : Bool :=
 `token` field of its JSON SecretString - the AWS idiom of one JSON map per
 secret. A SecretString that is not JSON is the value itself, under the
 conventional field `value`. -/
-def awssecretsprovider (region keyid secret session addr : String := "") : Provider := {
+def awssecretsprovider (region keyid secret session addr : String := "")
+    (refuse : Option Refuse := none) : Provider := {
   lookup := fun name => do
     let ref ← ofResult (vaultref name)
 
     let res ← awscall region keyid secret session addr "secretsmanager"
       "secretsmanager.GetSecretValue"
-      (Json.stringify (Json.object [("SecretId", Json.str ref.path)]))
+      (Json.stringify (Json.object [("SecretId", Json.str ref.path)])) (refuse := refuse)
 
     if 400 == res.status && awsmiss res.body "ResourceNotFoundException" then return none
     if 200 != res.status then
@@ -119,14 +122,15 @@ def awssecretsprovider (region keyid secret session addr : String := "") : Provi
 `db.pass.main` reads the parameter `/db/pass/main` (under an optional
 prefix path), decrypted. Parameter Store carries flat strings, so there
 is no field indirection. -/
-def awsparamsprovider (region keyid secret session addr pre : String := "") : Provider := {
+def awsparamsprovider (region keyid secret session addr pre : String := "")
+    (refuse : Option Refuse := none) : Provider := {
   lookup := fun name => do
     let payload := Json.object [
       ("Name", Json.str (← ofResult (awsparam name pre))),
       ("WithDecryption", Json.bool true)]
 
     let res ← awscall region keyid secret session addr "ssm" "AmazonSSM.GetParameter"
-      (Json.stringify payload)
+      (Json.stringify payload) (refuse := refuse)
 
     if 400 == res.status && awsmiss res.body "ParameterNotFound" then return none
     if 200 != res.status then fail ("sekreto: aws ssm error: " ++ toString res.status)
@@ -136,11 +140,12 @@ def awsparamsprovider (region keyid secret session addr pre : String := "") : Pr
 
 /-- The `awssecrets` kind. -/
 def awssecrets : Plugin.Definition := providerplugin "awssecrets" (fun spec =>
-  pure (awssecretsprovider spec.region spec.keyid spec.secret spec.session spec.addr))
+  pure (awssecretsprovider spec.region spec.keyid spec.secret spec.session spec.addr
+    (refuse := spec.refuse)))
 
 /-- The `awsparams` kind. -/
 def awsparams : Plugin.Definition := providerplugin "awsparams" (fun spec =>
   pure (awsparamsprovider spec.region spec.keyid spec.secret spec.session spec.addr
-    spec.«prefix»))
+    spec.«prefix» (refuse := spec.refuse)))
 
 end Sekreto

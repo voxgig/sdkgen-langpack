@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/omni sdk-20261127-1940-0 (lean/Omni.lean)
--- Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261127-1940-0]
+-- VENDORED: @voxgig/omni sdk-20261130-1801-0 (lean/Omni.lean)
+-- Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /-
 Omni: the shared multi-language test runner (Lean 4 port).

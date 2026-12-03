@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (dart/plugins/infisical.dart)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Infisical, as a voxgig/plugin definition.
 //
@@ -16,6 +16,7 @@ import '../src/addr.dart';
 import '../src/json.dart';
 import '../src/provider.dart';
 import '../src/sekreto.dart';
+import '../src/spec.dart';
 import '../src/support.dart';
 
 import 'httpjson.dart';
@@ -34,6 +35,7 @@ class Infisical extends Provider {
   final String? project;
   final String? environment;
   final String? path;
+  final Refuse? refuse;
 
   // A configured token is kept forever; a universal-auth token carries
   // expiresIn and is renewed shortly before it runs out.
@@ -48,9 +50,10 @@ class Infisical extends Provider {
     this.project,
     this.environment,
     this.path,
+    this.refuse,
   });
 
-  Future<String> _login(String useaddr) async {
+  FutureOr<String> _login(String useaddr) {
     if (null != token && token!.isNotEmpty) {
       return token!;
     }
@@ -69,22 +72,22 @@ class Infisical extends Provider {
       'clientSecret': JsonStr(clientsecret!),
     });
 
-    final res = await fetchjson(
+    return fetchjson(
       'POST',
       '$useaddr/api/v1/auth/universal-auth/login',
       headers: {'content-type': 'application/json'},
-      body: jsonstringify(body),
-    );
+      body: jsonstringify(body), refuse: refuse)
+        .then((res) {
+      final got = res.body.dig('accessToken').text;
+      if (200 != res.status || null == got || got.isEmpty) {
+        throw SekretoError('sekreto: infisical login failed: ${res.status}');
+      }
 
-    final got = res.body.dig('accessToken').text;
-    if (200 != res.status || null == got || got.isEmpty) {
-      throw SekretoError('sekreto: infisical login failed: ${res.status}');
-    }
+      // camelCase, unlike everyone else's expires_in.
+      _renewat = renewtime(res.body.dig('expiresIn'));
 
-    // camelCase, unlike everyone else's expires_in.
-    _renewat = renewtime(res.body.dig('expiresIn'));
-
-    return got;
+      return got;
+    });
   }
 
   @override
@@ -98,6 +101,13 @@ class Infisical extends Provider {
       throw SekretoError('sekreto: infisical: no project/environment');
     }
 
+    if (null == _livetoken || DateTime.now().millisecondsSinceEpoch >= _renewat) {
+      return andthen(_login(useaddr), (String got) {
+        _livetoken = got;
+        return _read(useaddr, useproject, useenvironment, name);
+      });
+    }
+
     return _read(useaddr, useproject, useenvironment, name);
   }
 
@@ -106,27 +116,25 @@ class Infisical extends Provider {
     String useproject,
     String useenvironment,
     String name,
-  ) async {
-    if (null == _livetoken || DateTime.now().millisecondsSinceEpoch >= _renewat) {
-      _livetoken = await _login(useaddr);
-    }
-
+  ) {
     final url = '$useaddr/api/v3/secrets/raw/${envkey(name)}'
         '?workspaceId=${uriescape(useproject)}'
         '&environment=${uriescape(useenvironment)}'
         '&secretPath=${uriescape(first([path, '/']))}';
 
-    final res = await fetchjson('GET', url,
-        headers: {'authorization': 'Bearer ${_livetoken ?? ''}'});
+    return fetchjson('GET', url,
+            headers: {'authorization': 'Bearer ${_livetoken ?? ''}'},
+            refuse: refuse)
+        .then((res) {
+      if (404 == res.status) {
+        return null;
+      }
+      if (200 != res.status) {
+        throw SekretoError('sekreto: infisical error: ${res.status}');
+      }
 
-    if (404 == res.status) {
-      return null;
-    }
-    if (200 != res.status) {
-      throw SekretoError('sekreto: infisical error: ${res.status}');
-    }
-
-    return res.body.dig('secret', 'secretValue').text;
+      return res.body.dig('secret', 'secretValue').text;
+    });
   }
 
   @override
@@ -145,5 +153,6 @@ final Definition infisical = providerplugin(
     project: spec.project,
     environment: spec.environment,
     path: spec.path,
+    refuse: spec.refuse,
   ),
 );

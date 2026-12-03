@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (dart/src/spec.dart)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The declarative form of a provider, and the credentials it may carry.
 //
@@ -59,6 +59,11 @@ class AuthSpec {
 /// What a credential field reports about itself.
 String setornot(String? value) =>
     (null != value && value.isNotEmpty) ? '[set]' : '[unset]';
+
+/// Asked before each HTTP request a plugin sends, with the method and the
+/// full URL. null lets the request go; anything else refuses it, and is
+/// thrown as it is, synchronously, before anything is opened.
+typedef Refuse = Object? Function(String method, String url);
 
 /// The declarative form of a provider, as used in config and in the shared
 /// spec. `kind` picks the provider; everything else is that kind's own.
@@ -153,6 +158,9 @@ class ProviderSpec {
   final String? environment;
   final String? path;
 
+  /// Set by `Sekreto` from its own `refuse`, for every request a plugin sends.
+  final Refuse? refuse;
+
   const ProviderSpec({
     required this.kind,
     this.name,
@@ -188,6 +196,7 @@ class ProviderSpec {
     this.config,
     this.environment,
     this.path,
+    this.refuse,
   });
 
   /// Printed without its credentials. See AuthSpec.toString: a printer that

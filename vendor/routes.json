@@ -43,7 +43,7 @@
   "stamped at sdk-20260908-1556-0 before lean left it; routed at the same",
   "checkpoint."
  ],
- "tag": "sdk-20261127-1940-0",
+ "tag": "sdk-20261130-1801-0",
  "repo": {
   "omni": {
    "url": "https://github.com/voxgig/omni",
@@ -86,7 +86,7 @@
    "lib": "omni",
    "port": "haskell",
    "lang": "haskell",
-   "version": "sdk-20261127-1940-0",
+   "version": "sdk-20261130-1801-0",
    "dir": [
     "tm/haskell/test/vendor/omni"
    ],
@@ -98,7 +98,7 @@
    "lib": "omni",
    "port": "lean",
    "lang": "lean",
-   "version": "sdk-20261127-1940-0",
+   "version": "sdk-20261130-1801-0",
    "dir": [
     "tm/lean/test/vendor/omni"
    ],
@@ -110,7 +110,7 @@
    "lib": "plugin",
    "port": "dart",
    "lang": "dart",
-   "version": "sdk-20261127-1940-0",
+   "version": "sdk-20261130-1801-0",
    "dir": [
     "tm/dart/lib/feature/secrets/plugin"
    ],
@@ -136,7 +136,7 @@
    "lib": "plugin",
    "port": "lean",
    "lang": "lean",
-   "version": "sdk-20261127-1940-0",
+   "version": "sdk-20261130-1801-0",
    "dir": [
     "tm/lean/src/feature/secrets/plugin",
     "tm/lean/src/feature/secrets/plugin/Plugin"
@@ -203,7 +203,7 @@
    "lib": "sekreto",
    "port": "lean",
    "lang": "lean",
-   "version": "sdk-20261127-1940-0",
+   "version": "sdk-20261130-1801-0",
    "dir": [
     "tm/lean/src/feature/secrets/sekreto",
     "tm/lean/src/feature/secrets/sekreto/Sekreto",
@@ -257,7 +257,7 @@
    "lib": "struct",
    "port": "lean",
    "lang": "lean",
-   "version": "0.2.0",
+   "version": "0.2.1",
    "file": {
     "lean/src/VoxgigStruct.lean": "tm/lean/src/VoxgigStruct.lean",
     "lean/src/Vregex.lean": "tm/lean/src/Vregex.lean"

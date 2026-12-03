@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (lean/src/Sekreto/Provider.lean)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lean/src/Sekreto/Provider.lean)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /-
 What a provider is, what its declarative form looks like, and how a
@@ -82,6 +82,11 @@ instance : ToString AuthSpec where
     ", role=" ++ spec.role ++ ", jwtfile=" ++ spec.jwtfile ++
     ", roleid=" ++ spec.roleid ++ ", jwt=" ++ setornot spec.jwt ++
     ", secretid=" ++ setornot spec.secretid ++ ")"
+
+/-- Asked before each HTTP request a plugin sends, with the method and the
+full URL: `none` lets it go, and `some err` refuses it - the lookup throws
+that very error before anything is opened. -/
+abbrev Refuse := String → String → IO (Option IO.Error)
 
 /-- The declarative form of a provider, as used in config and in the
 shared spec. `kind` names a built-in or a plugin; everything else is that
@@ -172,6 +177,8 @@ structure ProviderSpec where
   iterations : Option Nat := none
   /-- minivault: make the vault file if it is not there. -/
   create : Bool := false
+  /-- Set from `Options.refuse` for every provider built from a spec. -/
+  refuse : Option Refuse := none
   deriving Inhabited
 
 /-- Printed without its credentials. See `AuthSpec`: a derived printer
@@ -272,6 +279,11 @@ initialize slots : IO.Ref (List (Nat × Provider)) ← IO.mkRef []
 /-- The slot number of the next provider built. Monotonic, never reused,
 so a stale index can never name a live provider. -/
 initialize slotseq : IO.Ref Nat ← IO.mkRef 0
+
+/-- The `Refuse` for the provider being built: a plugin value holds no
+function, so it crosses to `define` here, set by `declare` for exactly as
+long as the instance loads. -/
+initialize loading : IO.Ref (Option Refuse) ← IO.mkRef none
 
 /-- Park a provider, and answer the slot it went into. -/
 def slotput (provider : Provider) : IO Nat := do
@@ -437,7 +449,8 @@ def providerplugin (kind : String) (make : ProviderSpec → IO Provider) : Plugi
   name := kind
   define := some (fun inst => do
     let options ← inst.getOptions
-    let made ← (tryCatch (do return Except.ok (← make (specof options)))
+    let refuse ← loading.get
+    let made ← (tryCatch (do return Except.ok (← make { specof options with refuse := refuse }))
       (fun (err : IO.Error) => return Except.error err) : IO _)
     match made with
     | .error (.userError message) =>

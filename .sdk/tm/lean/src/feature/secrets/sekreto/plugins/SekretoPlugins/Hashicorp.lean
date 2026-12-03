@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (lean/plugins/SekretoPlugins/Hashicorp.lean)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lean/plugins/SekretoPlugins/Hashicorp.lean)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /-
 HashiCorp Vault, as a voxgig/plugin definition.
@@ -39,7 +39,8 @@ Instead of being handed a token, the provider can log in: Kubernetes auth
 failed login is an error, never a miss - it means this store could not
 answer at all. -/
 def hashicorpprovider (addr : String) (token mount vaultnamespace : String := "")
-    (kv : Option Nat := none) (auth : Option AuthSpec := none) : IO Provider := do
+    (kv : Option Nat := none) (auth : Option AuthSpec := none)
+    (refuse : Option Refuse := none) : IO Provider := do
   let usemount := if mount.isEmpty then "secret" else mount
   let usekv := kv.getD 2
 
@@ -77,7 +78,7 @@ def hashicorpprovider (addr : String) (token mount vaultnamespace : String := ""
       else
         fail ("sekreto: hashicorp: unknown auth method: " ++ use.method)
 
-    let res ← fetchjson "POST" url baseheaders (some (Json.stringify body))
+    let res ← fetchjson "POST" url baseheaders (some (Json.stringify body)) (refuse := refuse)
     let got := OptJson.text (OptJson.dig res.body ["auth", "client_token"])
 
     match got with
@@ -101,7 +102,7 @@ def hashicorpprovider (addr : String) (token mount vaultnamespace : String := ""
       let url := if 1 == usekv then base ++ "/" ++ ref.path else base ++ "/data/" ++ ref.path
 
       let headers := Pairs.put baseheaders "X-Vault-Token" ((← livetoken.get).getD "")
-      let res ← fetchjson "GET" url headers
+      let res ← fetchjson "GET" url headers (refuse := refuse)
 
       if 404 == res.status then return none
       if 200 != res.status then
@@ -114,6 +115,7 @@ def hashicorpprovider (addr : String) (token mount vaultnamespace : String := ""
 
 /-- The `hashicorp` kind. -/
 def hashicorp : Plugin.Definition := providerplugin "hashicorp" (fun spec =>
-  hashicorpprovider spec.addr spec.token spec.mount spec.vaultnamespace spec.kv spec.auth)
+  hashicorpprovider spec.addr spec.token spec.mount spec.vaultnamespace spec.kv spec.auth
+    (refuse := spec.refuse))
 
 end Sekreto
