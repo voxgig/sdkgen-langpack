@@ -149,7 +149,7 @@ Return the SDK utility object.
 
 #### \`direct([fetchargs]) -> Future<Map>\`
 
-Make a direct HTTP request to any API endpoint. Returns a result \`Map\` with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape hatch never throws — branch on \`result['ok']\`.
+Make a direct HTTP request to any API endpoint. Returns a result \`Map\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape hatch never throws — branch on \`result['ok']\`.
 
 **Parameters:**
 

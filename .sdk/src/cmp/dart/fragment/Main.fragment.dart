@@ -9,6 +9,7 @@ import 'Spec.dart';
 // a Dart `export` needs no matching `import`, so importing them here too is an
 // unused_import. Keep only the imports actually referenced in this file.
 import 'utility/ErrUtility.dart';
+import 'utility/MediaUtility.dart' show headerValue, isBinaryResponse;
 import 'utility/PrepareMethodUtility.dart' show allowed;
 import 'utility/ResultBodyUtility.dart' show unreadableBody;
 // PREFIXED, and deliberately not re-exported. The runtime helper class is
@@ -275,11 +276,17 @@ class ProjectNameSDK {
         }
       }
 
+      // Bytes are not text: decoding them would invent characters.
+      final text = noBody ? '' : fetched['body'];
+      final verbatim = text is String &&
+          !isBinaryResponse(null, headerValue(headers, 'content-type'));
+
       return {
         'ok': null == bodyErr && status is num && status >= 200 && status < 300,
         'status': status,
         'headers': fetched['headers'],
         'data': json,
+        if (verbatim) 'text': text,
         if (null != bodyErr) 'err': utility.clean(ctx, bodyErr),
       };
     } catch (err) {

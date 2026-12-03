@@ -759,6 +759,21 @@ isJsonMedia t =
   let media = lowerS (trimWs (takeWhile (/= ';') t))
   in media == "application/json" || media == "text/json" || "+json" `isSuffixOf` media
 
+-- Text is no declared type, text/*, or a structured text format; any other
+-- type is bytes.
+isTextMedia :: String -> Bool
+isTextMedia t =
+  let media = lowerS (trimWs (takeWhile (/= ';') t))
+  in null media || "text/" `isPrefixOf` media
+       || any (`isInfixOf` media)
+            ["json", "xml", "html", "javascript", "ecmascript", "yaml", "urlencoded", "graphql"]
+
+-- A response whose body is bytes: by the model, or by the type it declares.
+isBinaryResponse :: Value -> String -> IO Bool
+isBinaryResponse point ctype = do
+  binary <- getpathS point "response.binary"
+  pure (isTrueV binary || not (isTextMedia ctype))
+
 -- The declared JSON type alone, else every declared type in model order; nothing without a body.
 acceptOf :: Value -> IO (Maybe String)
 acceptOf point = do

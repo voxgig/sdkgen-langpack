@@ -1667,17 +1667,25 @@ rawRequest client fetchargs = do
                   -- A body that does not parse leaves data unset; the call still reports its status.
                   jsonData <- if noBody then pure VNoval else do jf <- getp fetched "json"; case jf of VFunc _ -> orNoval (callJson jf); _ -> pure VNoval
                   unr <- getp fetched "unreadable"
+                  body <- getp fetched "body"
+                  binary <- isBinaryResponse VNoval =<< headerText headers "content-type"
+                  -- Bytes are not text: decoding them would invent characters.
+                  let text = case (binary, noBody, body) of
+                        (True, _, _) -> []
+                        (_, True, _) -> [("text", VStr "")]
+                        (_, _, VStr s) -> [("text", VStr s)]
+                        _ -> []
+                      fields = [("status", vint status), ("headers", headers), ("data", jsonData)] ++ text
                   case (noBody, unr) of
                     (False, VBool True) -> do
                       stt <- getStrD fetched "statusText" ""
                       failed <- if status >= 200 && status < 300 then pure VNoval
                         else mkErr "request_status" ("request: " ++ show status ++ ": " ++ stt)
-                      body <- getp fetched "body"
                       sent <- getp fetchdef "headers"
                       e <- unreadableBody ctx status headers body sent failed
                       ev <- cleanUtil ctx =<< errToValue e
-                      jo [("ok", VBool False), ("status", vint status), ("headers", headers), ("data", jsonData), ("err", ev)]
-                    _ -> jo [("ok", VBool (status >= 200 && status < 300)), ("status", vint status), ("headers", headers), ("data", jsonData)]
+                      jo ([("ok", VBool False)] ++ fields ++ [("err", ev)])
+                    _ -> jo (("ok", VBool (status >= 200 && status < 300)) : fields)
                 _ -> do e <- mkErr "direct_invalid" "invalid response type"; ev <- errToValue e; jo [("ok", VBool False), ("err", ev)]
       case attempt of
         Right out -> pure out

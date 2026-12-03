@@ -101,7 +101,10 @@ branch on via \`result['ok']\`:
 | \`status\` | \`int\` | HTTP status code. |
 | \`headers\` | \`Map\` | Response headers. |
 | \`data\` | \`dynamic\` | Parsed JSON response body. |
+| \`text\` | \`String\` | Response body as received, before parsing. |
 
+\`text\` is empty when the response has no body, and absent when the body is
+bytes rather than text.
 On error, \`ok\` is \`false\` and \`err\` contains the error value.
 
 `)

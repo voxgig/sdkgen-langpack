@@ -16,6 +16,34 @@ bool isJsonMedia(dynamic type) {
       media.endsWith('+json');
 }
 
+// Text is no declared type, text/*, or a structured text format; any other
+// type is bytes.
+bool isTextMedia(dynamic type) {
+  final media =
+      (null == type ? '' : type.toString()).split(';')[0].trim().toLowerCase();
+  return '' == media ||
+      media.startsWith('text/') ||
+      RegExp('json|xml|html|javascript|ecmascript|yaml|urlencoded|graphql')
+          .hasMatch(media);
+}
+
+// A response whose body is bytes: by the model, or by the type it declares.
+bool isBinaryResponse(dynamic point, dynamic type) =>
+    true == vs.getprop(pointProp(point, 'response'), 'binary') ||
+    !isTextMedia(type);
+
+// A header's value, from a map in any spelling of its name.
+String headerValue(dynamic headers, String name) {
+  if (headers is Map) {
+    for (final key in headers.keys) {
+      if (name == key.toString().toLowerCase()) {
+        return headers[key].toString();
+      }
+    }
+  }
+  return '';
+}
+
 // The declared JSON type alone, else every declared type in model order; nothing without a body.
 String? acceptOf(dynamic point) {
   final res = pointProp(point, 'response');
