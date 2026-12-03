@@ -107,7 +107,10 @@ you branch on via its \`ok\` field (read with \`getp result "ok"\`):
 | \`status\` | \`Int\` | HTTP status code. |
 | \`headers\` | \`Value\` | Response headers. |
 | \`data\` | \`Value\` | Parsed JSON response body. |
+| \`text\` | \`String\` | Response body as received, before parsing. |
 
+\`text\` is empty when the response has no body, and absent when the body is
+bytes rather than text.
 On error, \`ok\` is \`False\` and \`err\` carries the error value.
 
 `)

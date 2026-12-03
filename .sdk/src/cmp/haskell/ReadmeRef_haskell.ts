@@ -145,8 +145,8 @@ Construct a \`${ent.Name}\` entity bound to the client. Pass \`VNoval\` for no i
 #### \`direct :: Client -> Value -> IO Value\` (module \`SdkFeatures\`)
 
 Make a direct HTTP request to any API endpoint. Returns a result \`Value\` with
-\`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape
-hatch never raises — branch on \`getp result "ok"\`.
+\`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This
+escape hatch never raises — branch on \`getp result "ok"\`.
 
 **Argument (map keys):**
 
