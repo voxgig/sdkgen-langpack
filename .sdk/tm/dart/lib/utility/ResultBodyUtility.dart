@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../ProjectNameError.dart';
+import 'MediaUtility.dart' show headerValue;
 
 const previewLength = 160;
 
@@ -28,8 +29,8 @@ Future<dynamic> resultBody(dynamic ctx) async {
 // malformed JSON.
 dynamic unreadableBody(dynamic ctx, dynamic status, dynamic headers,
     dynamic text, dynamic sent, dynamic failed) {
-  final type = _headerValue(headers, 'content-type');
-  final agent = _clean(ctx, _headerValue(sent, 'user-agent'));
+  final type = headerValue(headers, 'content-type');
+  final agent = _clean(ctx, headerValue(sent, 'user-agent'));
   final detail = 'HTTP $status, content-type ${'' == type ? 'none' : type}'
       ', user-agent ${'' == agent ? 'transport default' : agent}'
       '${null == text ? '' : ', body: ${_preview(ctx, text)}'}';
@@ -47,17 +48,6 @@ dynamic unreadableBody(dynamic ctx, dynamic status, dynamic headers,
           'response_json_invalid', 'response: body is not valid JSON ($detail)')
       : ctx.error('response_content_type',
           'response: expected JSON, got $type ($detail)');
-}
-
-String _headerValue(dynamic headers, String name) {
-  if (headers is Map) {
-    for (final key in headers.keys) {
-      if (name == key.toString().toLowerCase()) {
-        return headers[key].toString();
-      }
-    }
-  }
-  return '';
 }
 
 String _clean(dynamic ctx, String text) {
