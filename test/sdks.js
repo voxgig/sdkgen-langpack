@@ -29,7 +29,7 @@ const ACTIVE = 'main: kit: feature: {\n' +
 const SUITES = {
   dart: {
     version: ['dart', '--version'],
-    steps: [['dart', 'pub', 'get'], ['dart', 'analyze', 'lib'], ['dart', 'run', 'test/main.dart']],
+    steps: [['dart', 'pub', 'get'], ['dart', 'analyze'], ['dart', 'run', 'test/main.dart']],
   },
   haskell: { version: ['ghc', '--version'], steps: [['make', 'test']] },
   lean: { version: ['lean', '--version'], steps: [['make', 'test']] },

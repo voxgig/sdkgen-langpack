@@ -15,7 +15,7 @@ void tests() {
           'fetch': (dynamic url, dynamic init) async => <String, dynamic>{}
         }
       });
-      ok(null != sdk);
+      equal('live', sdk.mode);
     });
 
     // <[SLOT:direct]>

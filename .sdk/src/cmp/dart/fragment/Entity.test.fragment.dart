@@ -14,7 +14,7 @@ void tests() {
     test('instance', (t) async {
       final testsdk = ProjectNameSDK.test();
       final ent = testsdk.EntityName();
-      ok(null != ent);
+      equal('entityname', ent.name);
     });
 
     // <[SLOT:stream]>

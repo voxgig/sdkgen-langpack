@@ -980,7 +980,7 @@ void tests() {
       ctx.reqdata = reqdata;
       ctx.match = match ?? {};
       ctx.data = {};
-      final res = await Future.value(u.fetcher(ctx, 'http://x/', {}));
+      final dynamic res = await Future.value(u.fetcher(ctx, 'http://x/', {}));
       return {'status': res['status'], 'data': res['json']()};
     }
 

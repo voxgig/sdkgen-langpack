@@ -42,7 +42,7 @@ void tests() {
 
     test('a plain test SDK still works with no net simulation', (t) async {
       final sdk = ProjectNameSDK.test();
-      equal(true, null != sdk);
+      equal('test', sdk.mode);
     });
   });
 }
