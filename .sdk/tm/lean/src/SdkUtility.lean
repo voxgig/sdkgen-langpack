@@ -857,12 +857,27 @@ def placeCredential (specV : Value) (place name : String) (val : Option String) 
       | some v => sp headers name (.str v)
       | none => dp headers name
 
+/-- Whether the config of a context or client declares auth, without which
+    no credential is placed. -/
+def authDeclared (holder : Value) : SIO Bool := do
+  let auth ← getpropRaw (← gp (← gp holder "config") "options") "auth"
+  pure (auth != .null && auth != .noval)
+
+/-- prepareAuth's decision: auth the config declares, not suppressed by
+    `auth: null`. Only getpropRaw tells that null from an absent key, which is
+    the ordinary case, as lean's client runs its options through no optspec. -/
+def authOn (holder : Value) : SIO Bool := do
+  pure ((← authDeclared holder) && (← getpropRaw (← gp holder "options") "auth") != .null)
+
 /-- The apikey, with the configured auth prefix, goes where `authPlace` says;
     under HTTP Basic, a header scheme, it is joined to the secret. -/
 def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
   let specV ← gp ctx "spec"
   match specV with
   | .map _ => do
+    -- A config that declares no auth is an SDK configured with
+    -- authentication off: it places no credential and clears none.
+    if !(← authDeclared ctx) then return (specV, none)
     let options ← gp ctx "options"
     let (place, name) ← authPlace options
     -- `auth: null` is the documented way to suppress auth outright: NO

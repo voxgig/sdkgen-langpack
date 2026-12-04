@@ -117,10 +117,15 @@ def main (argv : List String) : IO UInt32 := do
     runsetArgs r "param" (getset r ["param", "basic"]) (fun vals => do
       SdkUtility.param (← ctxOf vals opts config) (arg vals 1))
 
+    -- Read from the config, never from a probe: a probe that finds no
+    -- credential is the regression this section exists to catch.
     let authOpts ← SdkUtility.makeOptions config
       (← tostruct (getset r ["prepareAuth", "DEF", "setup", "a"]))
-    runsetArgs r "prepareAuth" (getset r ["prepareAuth", "basic"]) (fun vals => do
-      unwrap (← SdkUtility.prepareAuth (← ctxOf vals authOpts config)))
+    if (← SdkUtility.authDeclared (← newMap #[("config", config)])) then
+      runsetArgs r "prepareAuth" (getset r ["prepareAuth", "basic"]) (fun vals => do
+        unwrap (← SdkUtility.prepareAuth (← ctxOf vals authOpts config)))
+    else
+      IO.println "skip: prepareAuth (this SDK's config declares no auth, so it places no credential)"
 
     runsetArgs r "prepareBody" (getset r ["prepareBody", "basic"]) (fun vals => do
       SdkUtility.prepareBody (← ctxOf vals opts config))

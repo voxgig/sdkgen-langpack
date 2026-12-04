@@ -47,7 +47,7 @@ import '../../utility.dart' show resolveTestPath;
 import '../harness.dart' as fh;
 
 import '../../../lib/ProjectNameSDK.dart' show ProjectNameSDK;
-import '../../../lib/Config.dart' show FEATURE_PLUGINS;
+import '../../../lib/Config.dart' show FEATURE_PLUGINS, config;
 import '../../../lib/feature/secrets/sekreto/src/provider.dart';
 import '../../../lib/feature/secrets/sekreto/src/sekreto.dart' show SekretoError;
 
@@ -342,7 +342,29 @@ Entity entitySdk(List<dynamic> providers, [Map<String, dynamic>? options]) {
 }
 
 
+// Read from the config, never from a probe: an SDK whose config declares no
+// auth places no credential, and the auth-on suites assert on the one it
+// places.
+final String? _noauth = null == config.options['auth']
+    ? "this SDK's config declares no auth, so it places no credential"
+    : null;
+
+
 void tests() {
+  if (null == _noauth) {
+    _authon();
+  } else {
+    describe('secrets', () {
+      test('auth on', (t) {
+        t.skip(_noauth);
+      });
+    });
+  }
+  _authoff();
+}
+
+
+void _authon() {
   describe('secrets', () {
 
     // THE SUITE IS NOT VACUOUS. Test_dart registers this file only when the
@@ -1635,8 +1657,12 @@ void tests() {
   });
 
 
-  // Off by `auth: null`, the way this target's prepareAuth is switched off:
-  // the feature places no credential, buys no token and retries nothing.
+}
+
+
+// Off by the config where it declares no auth, else by `auth: null`: either
+// way the feature places no credential, buys no token and retries nothing.
+void _authoff() {
   describe('secrets with auth off', () {
     const OFFBASE = 'http://authoff.test/api';
     const SECRETS = ['OFFKEY01', 'OFFKEY02', 'OFFREFRESH01', 'ACCESS01'];
@@ -1655,7 +1681,7 @@ void tests() {
         Map<String, dynamic> fopts) async {
       final sdk = ProjectNameSDK(<String, dynamic>{
         ...sdkopts,
-        'auth': null,
+        if (null == _noauth) 'auth': null,
         'base': OFFBASE,
         'allow': <String, dynamic>{'op': 'direct,graphql'},
         'system': <String, dynamic>{'fetch': wire.fetch},
@@ -1710,7 +1736,8 @@ void tests() {
 
 
     test('reports what auth off sent', (t) async {
-      print('secrets: auth off by option: ${sent.length} request(s), '
+      print('secrets: auth off by ${null == _noauth ? 'option' : 'config'}: '
+          '${sent.length} request(s), '
           '${sent.where(carries).length} credential(s), $bought token(s)');
       ok(0 < sent.length && 0 == sent.where(carries).length && 0 == bought);
     });

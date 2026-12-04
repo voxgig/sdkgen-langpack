@@ -29,6 +29,7 @@ import SdkUtility
 import SdkFeature
 import SdkFeatures
 import SdkClient
+import SdkConfig
 import Sekreto
 import SecretsFeature
 
@@ -623,10 +624,18 @@ def grantCases (ent : String) : SIO Unit := do
       0 < (← getonly.get) && (← leaks.get) == 0)
     "grant: every part of the grant ran"
 
-/-- Off by `auth: null`, the way prepareAuth is switched off: the feature
-    places no credential, asks the chain for nothing, buys no token and
-    retries nothing. -/
-def authOffCases (ent : String) : SIO Unit := do
+/-- Read from the config, never from a probe: an SDK whose config declares
+    no auth places no credential, and the auth-on cases assert on the one it
+    places. -/
+def noAuth : SIO Bool := do
+  let config ← SdkJson.jsonRead SdkConfig.configJson
+  let auth ← getpropRaw (← gp config "options") "auth"
+  pure (auth == .noval || auth == .null)
+
+/-- Off by the config where it declares no auth, else by `auth: null`: either
+    way the feature places no credential, asks the chain for nothing, buys no
+    token and retries nothing. -/
+def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
   let ep ← mkEndpoint
   let secrets := #["OFFKEY01", "OFFKEY02", "OFFREFRESH01"]
   let sent ← IO.mkRef 0
@@ -640,7 +649,8 @@ def authOffCases (ent : String) : SIO Unit := do
           vals.any (fun v => secrets.any (hasText v ·)) then
         carried.modify (· + 1)
   let off (top : Array (String × Value)) (secrets : Value) : SIO Value :=
-    optsWith (#[("base", .str "http://api.test"), ("auth", .null)] ++ top) secrets
+    optsWith (#[("base", .str "http://api.test")] ++
+      (if byConfig then #[] else #[("auth", .null)]) ++ top) secrets
 
   (do
     let w ← mkWire
@@ -649,7 +659,9 @@ def authOffCases (ent : String) : SIO Unit := do
     tally w
     check ((← w.sent.get) == 1) "auth off: a key the chain resolves is not placed")
 
-  (do
+  -- Off by the config, no client of this SDK asks the chain, so no control
+  -- can show the store fails when asked.
+  if !byConfig then (do
     -- A store that fails when asked: with auth on the op refuses, so a
     -- request that goes out with auth off is one the chain was not asked for.
     let broken ← newMap #[("kind", .str "dotenv"), ("name", .str "broken"), ("file", .str ".")]
@@ -679,7 +691,8 @@ def authOffCases (ent : String) : SIO Unit := do
     check ((← ep.bought.get).size == 0 && (← w.sent.get) == 1)
       "auth off: a refusal buys no token and is not retried")
 
-  IO.println s!"secrets: auth off by option: {← sent.get} request(s), {← carried.get} credential(s), {(← ep.bought.get).size} token(s)"
+  let how := if byConfig then "config" else "option"
+  IO.println s!"secrets: auth off by {how}: {← sent.get} request(s), {← carried.get} credential(s), {(← ep.bought.get).size} token(s)"
   check (0 < (← sent.get) && (← carried.get) == 0 && (← ep.bought.get).size == 0)
     "auth off: no request carried a credential, and no token was bought"
 
@@ -1137,14 +1150,18 @@ def run (ent : String) : SIO Unit := do
   urlCases ent
   placementCases ent
   grantCases ent
-  authOffCases ent
+  authOffCases ent false
 
 def main : IO UInt32 := do
   let sctx ← mkCtx
   let go : SIO Unit := do
     match (← findListEntity) with
     | none => fail "secrets: no entity with a parameterless list op to drive - the suite cannot run"
-    | some ent => run ent
+    | some ent =>
+      if (← noAuth) then do
+        IO.println "skip: secrets with auth on (this SDK's config declares no auth, so it places no credential)"
+        authOffCases ent true
+      else run ent
   go.run sctx
   let p ← npass.get
   let f ← nfail.get

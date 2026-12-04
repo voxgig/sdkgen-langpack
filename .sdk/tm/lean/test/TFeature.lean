@@ -132,12 +132,14 @@ def findListEntity : SIO (Option String) := do
 
 -- ---------------------------------------------------------------------------
 -- The live pipeline, pinned on a FIXED API rather than this project's model
--- so the checks run in every generated SDK, over a recording transport.
+-- so the checks run in every generated SDK, over a recording transport. The
+-- API declares a credential, so prepareAuth places the one a client passes.
 -- ---------------------------------------------------------------------------
 
 def pipeConfig : String := r#"{
   "main": {"name": "Pipe"},
-  "options": {"base": "http://api.test", "headers": {"content-type": "application/json"}},
+  "options": {"base": "http://api.test", "headers": {"content-type": "application/json"},
+    "auth": {"prefix": ""}},
   "entity": {
     "widget": {"name": "widget", "op": {
       "list": {"name": "list", "points": [{"kind": "http", "method": "GET",
@@ -766,58 +768,66 @@ def guardCases : SIO Unit := do
   check (hasSub second "page=2" && hasSub second "api_key=QK1")
     s!"paging: a followed link keeps the credential's query parameter ({second})"
 
+/-- The apikey option reaches the wire where the config declares auth, and
+    nowhere else. REGRESSION PIN: runOp built its headers with
+    prepareHeaders and never called prepareAuth, and curlFetch sent no
+    header but Content-Type, so a live lean SDK with an apikey set sent no
+    credential at all. Driven through a LIVE client over a counting
+    transport (SdkRuntime.mkClientWith), so the header asserted on is the
+    one the wire would carry - and needs no seed data, so it runs in every
+    project. -/
+def apikeyWireCases : SIO Unit := do
+  match (← findListEntity) with
+  | none => IO.println "skip - pipeline apikey: no entity with a parameterless list op"
+  | some ent =>
+    let sent ← IO.mkRef 0
+    let seen ← IO.mkRef (none : Option String)
+    let stub : SdkFeature.Fetcher := fun _ _ f => do
+      sent.modify (· + 1)
+      match (← gp f "headers") with
+      | .map _ =>
+        match (← gp (← gp f "headers") "authorization") with
+        | .str a => seen.set (some a)
+        | _ => pure ()
+      | _ => pure ()
+      let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
+                          ("body", ← emptyMap), ("headers", ← emptyMap)]
+      pure (resp, none)
+    let opts ← newMap #[("apikey", .str "WIREKEY01")]
+    let c ← SdkRuntime.mkClientWith opts SdkConfig.configJson stub
+    let _ ← listAll c ent
+    check ((← sent.get) == 1) "pipeline: the live client reached the transport exactly once"
+    if (← SdkUtility.authDeclared c) then
+      check (credentialIs (← seen.get) "WIREKEY01")
+        "pipeline: apikey reaches the wire as the authorization header"
+    else
+      check ((← seen.get).isNone)
+        "pipeline: a config that declares no auth sends no credential, apikey or not"
+    -- and `auth: null` keeps it off, chain or no chain
+    let sent2 ← IO.mkRef 0
+    let seen2 ← IO.mkRef (none : Option String)
+    let stub2 : SdkFeature.Fetcher := fun _ _ f => do
+      sent2.modify (· + 1)
+      match (← gp f "headers") with
+      | .map _ =>
+        match (← gp (← gp f "headers") "authorization") with
+        | .str a => seen2.set (some a)
+        | _ => pure ()
+      | _ => pure ()
+      let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
+                          ("body", ← emptyMap), ("headers", ← emptyMap)]
+      pure (resp, none)
+    let opts2 ← newMap #[("apikey", .str "WIREKEY01"), ("auth", .null)]
+    let c2 ← SdkRuntime.mkClientWith opts2 SdkConfig.configJson stub2
+    let _ ← listAll c2 ent
+    check ((← sent2.get) == 1 && (← seen2.get).isNone)
+      "pipeline: auth null suppresses the credential on the wire"
+
 def main : IO UInt32 := do
   let sctx ← mkCtx
   let go : SIO Unit := do
-    -- pipeline: the apikey option reaches the wire. REGRESSION PIN: runOp
-    -- built its headers with prepareHeaders and never called prepareAuth,
-    -- and curlFetch sent no header but Content-Type, so a live lean SDK
-    -- with an apikey set sent no credential at all. Driven through a LIVE
-    -- client over a counting transport (SdkRuntime.mkClientWith), so the
-    -- header asserted on is the one the wire would carry - and needs no
-    -- seed data, so it runs in every project.
-    (do
-      match (← findListEntity) with
-      | none => IO.println "skip - pipeline apikey: no entity with a parameterless list op"
-      | some ent =>
-        let sent ← IO.mkRef 0
-        let seen ← IO.mkRef (none : Option String)
-        let stub : SdkFeature.Fetcher := fun _ _ f => do
-          sent.modify (· + 1)
-          match (← gp f "headers") with
-          | .map _ =>
-            match (← gp (← gp f "headers") "authorization") with
-            | .str a => seen.set (some a)
-            | _ => pure ()
-          | _ => pure ()
-          let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
-                              ("body", ← emptyMap), ("headers", ← emptyMap)]
-          pure (resp, none)
-        let opts ← newMap #[("apikey", .str "WIREKEY01")]
-        let c ← SdkRuntime.mkClientWith opts SdkConfig.configJson stub
-        let _ ← listAll c ent
-        check ((← sent.get) == 1) "pipeline: the live client reached the transport exactly once"
-        check (credentialIs (← seen.get) "WIREKEY01")
-          "pipeline: apikey reaches the wire as the authorization header"
-        -- and `auth: null` keeps it off, chain or no chain
-        let sent2 ← IO.mkRef 0
-        let seen2 ← IO.mkRef (none : Option String)
-        let stub2 : SdkFeature.Fetcher := fun _ _ f => do
-          sent2.modify (· + 1)
-          match (← gp f "headers") with
-          | .map _ =>
-            match (← gp (← gp f "headers") "authorization") with
-            | .str a => seen2.set (some a)
-            | _ => pure ()
-          | _ => pure ()
-          let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
-                              ("body", ← emptyMap), ("headers", ← emptyMap)]
-          pure (resp, none)
-        let opts2 ← newMap #[("apikey", .str "WIREKEY01"), ("auth", .null)]
-        let c2 ← SdkRuntime.mkClientWith opts2 SdkConfig.configJson stub2
-        let _ ← listAll c2 ent
-        check ((← sent2.get) == 1 && (← seen2.get).isNone)
-          "pipeline: auth null suppresses the credential on the wire")
+    -- pipeline: the apikey option reaches the wire
+    apikeyWireCases
 
     -- transport: curl's `-i` output, past a 100 Continue block
     (do

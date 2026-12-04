@@ -479,6 +479,7 @@ tests c alltests = do
 
   runTest c "primary.prepare_auth_apikey" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
+    a <- jo [("prefix", VStr "Bearer")]; d <- jo [("auth", a)]; writeIORef (cConfig ctx) =<< jo [("options", d)]
     ap <- jo [("prefix", VStr "Bearer")]; o <- jo [("apikey", VStr "K"), ("auth", ap)]; writeIORef (clOptions cl) o
     hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx

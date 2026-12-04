@@ -31,7 +31,7 @@ import Numeric (showHex)
 import VoxgigStruct (Value (..), listItems)
 import SdkTypes
 import SdkHelpers
-import SdkRuntime (base64Encode, cleanAddUtil, fetcherUtil, getOnlyRefusal, utf8Bytes)
+import SdkRuntime (authDeclared, base64Encode, cleanAddUtil, fetcherUtil, getOnlyRefusal, utf8Bytes)
 import SdkFeatures
   ( defaultNowMs, featureBase, hasScheme, isAsyncException, optActive, optInt, optStr
   , orNoval, originOf, resolveLink, toOptsMap, urlOrigin )
@@ -173,12 +173,14 @@ register cl s = unless (null s) $ do
   mroot <- readIORef (clRootctx cl)
   forM_ mroot (\root -> cleanAddUtil root (VStr s))
 
--- prepareAuth's decision: a credential goes out unless `auth: null`.
+-- prepareAuth's decision: auth the config declares, not suppressed by
+-- `auth: null`.
 authOn :: Client -> IO Bool
 authOn cl = do
+  declared <- maybe (pure False) authDeclared =<< readIORef (clRootctx cl)
   options <- readIORef (clOptions cl)
   a <- getp options "auth"
-  pure (case a of VNoval -> False; VNull -> False; _ -> True)
+  pure (declared && case a of VNoval -> False; VNull -> False; _ -> True)
 
 -- This request's credential, as prepareAuth builds it from `apikey`.
 reauth :: Client -> Value -> String -> IO ()
@@ -186,10 +188,11 @@ reauth cl fetchdef token = do
   headers <- getp fetchdef "headers"
   case headers of
     VMap _ -> do
+      on <- authOn cl
       options <- readIORef (clOptions cl)
       auth <- getp options "auth"
       case auth of
-        VMap _ -> do
+        VMap _ | on -> do
           nameV <- getp auth "name"
           inV <- getp auth "in"
           basicV <- getp auth "basic"

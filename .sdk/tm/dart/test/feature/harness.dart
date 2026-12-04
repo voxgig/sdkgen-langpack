@@ -146,6 +146,9 @@ Harness makeClient({
       // ctx.options - the seam the secrets feature uses for `auth`,
       // `apikey`, `base` and `system.fetch` - saw null without it.
       'options': client.opts,
+      // As the constructor's root context has it: the auth it declares is
+      // the auth the secrets feature places.
+      'config': config.toMap(),
       'ctrl': over['ctrl'] ?? {},
       'entity': over['entity'],
       'shared': rootShared,

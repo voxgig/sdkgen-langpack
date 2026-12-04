@@ -138,6 +138,13 @@ const AUTH_MODELS = {
     "variables: { tenant: { description: 'The tenant' }, version: { default: 'v1' } } } ]",
 }
 
+// Where each target places a credential, sweeps for one, and declares one.
+const AUTH_FILES = {
+  dart: ['lib/utility/PrepareAuthUtility.dart', 'test/clean_test.dart', 'lib/Config.dart'],
+  haskell: ['src/SdkRuntime.hs', 'test/TClean.hs', 'src/SdkConfig.hs'],
+  lean: ['src/SdkUtility.lean', 'test/Runner.lean', 'src/SdkConfig.lean'],
+}
+
 // The option names each options table lists: a table headed Option, or one
 // a constructor's Parameters or Options line leads into.
 function optionTables(text) {
@@ -1220,6 +1227,30 @@ describe('sdkgen-langpack', () => {
       'lean: the config has no server defaults:\n' + config.slice(0, 600))
     ok(config.includes('\\"in\\":\\"query\\"') && config.includes('\\"name\\":\\"api_key\\"'),
       'lean: the config has no credential placement')
+  })
+
+
+  // An API that declares no auth, with no project switch, is the project's
+  // switch-off: the documents say so, and the code places no credential.
+  test('every target generates for an API with no auth what it does with auth switched off', async () => {
+    const off = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, 'main: kit: config: auth: active: false'),
+    })
+    const on = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, AUTH_MODELS.bearer),
+    })
+    const tree = (files, target) => Object.keys(files).filter((f) => f.startsWith(target + '/')).sort()
+    for (const target of TARGETS) {
+      deepStrictEqual(tree(off.files, target), tree(generated.files, target),
+        target + ': the file sets differ')
+      const auth = AUTH_FILES[target].map((file) => target + '/' + file)
+      for (const file of auth) {
+        ok(null != generated.files[file], file + ' was not generated')
+        strictEqual(off.files[file], generated.files[file], file)
+      }
+      ok(auth.some((file) => on.files[file] !== generated.files[file]),
+        target + ': none of ' + auth.join(', ') + ' changes when the API declares auth')
+    }
   })
 
 

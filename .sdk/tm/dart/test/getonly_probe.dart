@@ -26,7 +26,9 @@ Future<void> main() async {
   final get = await sdk.direct(<String, dynamic>{'path': '/planet/p1'});
   out['get'] = {'code': code(get)};
 
-  if (config.hasFeature('secrets')) {
+  // A purchase and a login happen only where the config declares auth: an
+  // SDK that declares none places no credential, so it asks for none.
+  if (config.hasFeature('secrets') && null != config.options['auth']) {
     final secrets = ProjectNameSDK(<String, dynamic>{
       'base': 'http://127.0.0.1:9',
       'feature': <String, dynamic>{

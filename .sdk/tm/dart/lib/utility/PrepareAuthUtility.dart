@@ -18,6 +18,12 @@ dynamic prepareAuth(dynamic ctx) {
         'auth_no_spec', 'Expected context spec property to be defined.');
   }
 
+  // A config that declares no auth is an SDK configured with authentication
+  // off: it places no credential and clears none.
+  if (null == vs.getpath(ctx.config, 'options.auth')) {
+    return spec;
+  }
+
   final options = client.options();
 
   // The credential travels where `auth.in` says (a header, the query or a

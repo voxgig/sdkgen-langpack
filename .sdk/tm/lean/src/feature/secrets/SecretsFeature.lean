@@ -230,20 +230,15 @@ def refusal (msg : String) : SIO Value := SdkUtility.mkErr "secrets_refused" msg
 /-- Rewrite THIS request's credential header from the resolved token, as
     prepareAuth builds it from the options apikey, so the two cannot drift:
     under `auth.name`, lower-cased; as the Basic pair with `secret` where the
-    header carries Basic; behind `auth.prefix`; and nothing under
-    `auth: null`. `ctx` is the operation context (options and config),
+    header carries Basic; behind `auth.prefix`; and nothing where auth is
+    off. `ctx` is the operation context (options and config),
     `fetchdef` the outgoing request. -/
 def reauth (ctx fetchdef : Value) (token : String) : SIO Unit := do
   let headers ← gp fetchdef "headers"
   match headers with
   | .map _ =>
     let options ← gp ctx "options"
-    -- `auth: null` is the documented way to send NO credential. getpropRaw
-    -- is the only reader that tells a stored null from an absent key - and
-    -- absence is the ordinary case here, since lean's client never runs
-    -- options through an optspec (see SdkUtility.prepareAuth).
-    let authRaw ← getpropRaw options "auth"
-    if authRaw == .null then
+    if !(← SdkUtility.authOn ctx) then
       SdkUtility.dp headers "authorization"
     else
       let auth ← gp options "auth"
@@ -468,9 +463,8 @@ def secretsFeature : SIO Feature := do
     match ← sekR.get with
     | none => return none
     | some sek =>
-      -- prepareAuth places nothing under `auth: null`, so the chain is not
-      -- asked for anything.
-      if (← getpropRaw (← gp client "options") "auth") == .null then return none
+      -- Where prepareAuth places nothing the chain is not asked for anything.
+      if !(← SdkUtility.authOn client) then return none
       if !((← cacheR.get) && (← settledR.get)) then
         if let some e := (← resolveonce client sek) then return some e
       renew client
@@ -480,11 +474,9 @@ def secretsFeature : SIO Feature := do
   -- one is spent. The retry rewrites the authorization header IN PLACE.
   let withrefresh (x : Exchange) (ctx : Value) (u : String) (f : Value)
       (inner : Fetcher) : SIO (Value × Option Value) := do
-    -- `auth: null` is a deliberately unauthenticated request: a refusal of
-    -- it is not an expired token, and retrying would transmit exactly the
-    -- credential the caller suppressed.
-    let options ← gp ctx "options"
-    if (← getpropRaw options "auth") == .null then return ← inner ctx u f
+    -- An unauthenticated request's refusal is not an expired token, and a
+    -- retry would send the credential that auth off withholds.
+    if !(← SdkUtility.authOn ctx) then return ← inner ctx u f
     let client ← clientOf ctx
     let mut attempt := 0
     let mut out ← inner ctx u f
