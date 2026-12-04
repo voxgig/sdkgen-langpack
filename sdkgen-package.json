@@ -5,7 +5,7 @@
   "name": "@voxgig/sdkgen-langpack",
   "version": "0.3.0",
   "engines": {
-    "sdkgen": ">=4.54.0"
+    "sdkgen": ">=4.59.0"
   },
   "provides": {
     "target": [

@@ -15,9 +15,8 @@ import { dartValue } from './utility_dart'
 
 
 // The client option spec, from `main.kit.optspec`. The feature half is open
-// here, because sdkgen writes each feature's spec as a NOF union the vendored
-// struct port does not read; makeOptions refuses a key a feature's model does
-// not declare.
+// here: makeOptions refuses a key a feature's model does not declare, and
+// checks each value the feature's `optspec` types.
 const Schema = cmp(function Schema(props: any) {
   const { target, ctx$: { model } } = props
 

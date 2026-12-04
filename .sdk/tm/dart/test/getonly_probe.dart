@@ -45,6 +45,30 @@ Future<void> main() async {
     });
     final bought = await secrets.direct(<String, dynamic>{'path': '/planet'});
     out['exchange'] = {'code': code(bought), 'message': message(bought)};
+
+    final grant = ProjectNameSDK(<String, dynamic>{
+      'base': 'http://127.0.0.1:9/api',
+      'feature': <String, dynamic>{
+        'secrets': <String, dynamic>{
+          'active': true,
+          'providers': [
+            <String, dynamic>{
+              'kind': 'memory',
+              'values': <String, String>{
+                'CLIENT_ID': 'CLIENT01',
+                'CLIENT_SECRET': 'SECRET01',
+              },
+            }
+          ],
+          'exchange': <String, dynamic>{
+            'active': true,
+            'grant': 'client_credentials',
+          },
+        },
+      },
+    });
+    final granted = await grant.direct(<String, dynamic>{'path': '/planet'});
+    out['grant'] = {'code': code(granted), 'message': message(granted)};
   }
 
   print(jsonEncode(out));
