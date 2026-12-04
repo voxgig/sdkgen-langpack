@@ -39,8 +39,11 @@
 // project whose model does not select `secrets`.
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show ContentType, HttpServer, InternetAddress, Platform, Process;
 
 import '../../harness.dart';
+import '../../utility.dart' show resolveTestPath;
 import '../harness.dart' as fh;
 
 import '../../../lib/ProjectNameSDK.dart' show ProjectNameSDK;
@@ -104,6 +107,25 @@ class BrokenProvider extends Provider {
 }
 
 
+// A store holding several secrets by name. An object rather than a memory
+// spec, so the values it holds never appear in `options()`.
+class NamedProvider extends Provider {
+  final Map<String, String> values;
+  int asked = 0;
+
+  NamedProvider(this.values);
+
+  @override
+  FutureOr<String?> lookup(String name) {
+    asked++;
+    return values[name];
+  }
+
+  @override
+  String describe() => 'named:test';
+}
+
+
 // A store that has nothing. Not an error.
 class EmptyProvider extends Provider {
   @override
@@ -160,6 +182,11 @@ class Wire {
   final String responseField;
   final bool tokenFails;
 
+  // The `expires_in` each token is bought with, and the number of purchases
+  // that succeed before the endpoint starts failing.
+  final num? expires;
+  final int? tokenOk;
+
   final List<Map<String, dynamic>> calls = [];
   int _issued = 0;
   int _apicall = -1;
@@ -170,6 +197,8 @@ class Wire {
     String? tokenPath,
     String? responseField,
     bool? tokenFails,
+    this.expires,
+    this.tokenOk,
   })  : apiStatus = apiStatus ?? const [200],
         tokens = tokens ?? const ['ACCESS01', 'ACCESS02', 'ACCESS03'],
         tokenPath = tokenPath ?? 'auth/token',
@@ -179,15 +208,19 @@ class Wire {
   Future<dynamic> fetch(dynamic url, dynamic fetchdef) async {
     final headers = fetchdef is Map ? fetchdef['headers'] : null;
 
+    // The headers as they left: a retry rewrites the same map in place.
     calls.add(<String, dynamic>{
       'url': '$url',
       'fetchdef': fetchdef,
+      'headers': headers is Map
+          ? Map<String, dynamic>.from(headers)
+          : <String, dynamic>{},
       'auth': headers is Map ? headers['authorization'] : null,
       'body': fetchdef is Map ? fetchdef['body'] : null,
     });
 
     if (_istoken('$url')) {
-      if (tokenFails) {
+      if (tokenFails || (null != tokenOk && tokenOk! <= _issued)) {
         return <String, dynamic>{
           'status': 500,
           'json': () => <String, dynamic>{},
@@ -196,9 +229,13 @@ class Wire {
       }
       final at = _issued < tokens.length ? _issued : tokens.length - 1;
       _issued++;
+      final body = <String, dynamic>{responseField: tokens[at]};
+      if (null != expires) {
+        body['expires_in'] = expires;
+      }
       return <String, dynamic>{
         'status': 200,
-        'json': () => <String, dynamic>{responseField: tokens[at]},
+        'json': () => body,
         'headers': <String, dynamic>{},
       };
     }
@@ -475,8 +512,10 @@ void tests() {
 
     // --- auth suppression -------------------------------------------------
 
-    test('auth null suppresses the credential, chain or no chain', (t) async {
+    test('auth null places nothing, and asks the chain for nothing',
+        (t) async {
       final wire = Wire();
+      final chain = GoodProvider('CHAINKEY01');
       final sdk = ProjectNameSDK(<String, dynamic>{
         'base': RAWBASE,
         'auth': null,
@@ -485,7 +524,7 @@ void tests() {
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{
             'active': true,
-            'providers': [GoodProvider('CHAINKEY01')],
+            'providers': [chain],
           }
         },
       });
@@ -500,9 +539,9 @@ void tests() {
       // replaced by the optspec's default auth map.
       equal(null, sdk.options()['auth']);
 
-      // And the chain DID resolve - the suppression is at the header, not a
-      // side effect of an empty chain.
-      equal('CHAINKEY01', secretsOf(sdk).credential);
+      // A credential nothing will place is not looked up.
+      equal(0, chain.asked, 'the chain was asked with auth off');
+      equal('', secretsOf(sdk).credential);
     });
 
 
@@ -774,7 +813,8 @@ void tests() {
   // buys another and tries the same request again, once.
   describe('secrets exchange', () {
 
-    ProjectNameSDK exchangeSdk(Wire wire, [Map<String, dynamic>? extra]) {
+    ProjectNameSDK exchangeSdk(Wire wire,
+        [Map<String, dynamic>? extra, Map<String, dynamic>? sdkopts]) {
       final secrets = <String, dynamic>{
         'active': true,
         'name': 'refresh_token',
@@ -791,6 +831,7 @@ void tests() {
       }
 
       return ProjectNameSDK(<String, dynamic>{
+        ...?sdkopts,
         'base': EXBASE,
         'allow': <String, dynamic>{'op': 'direct,graphql'},
         'system': <String, dynamic>{'fetch': wire.fetch},
@@ -1046,6 +1087,133 @@ void tests() {
     });
 
 
+    test('a token past its expires_in is renewed before it is sent, and one '
+        'in its life is not', (t) async {
+      final lasting = Wire(expires: 3600);
+      final held = exchangeSdk(lasting);
+      await held.direct(<String, dynamic>{'path': '/one'});
+      await held.direct(<String, dynamic>{'path': '/two'});
+      equal(1, lasting.token().length, 'a token still in its life was rebought');
+
+      final wire = Wire(expires: 1);
+      final sdk = exchangeSdk(wire);
+
+      await sdk.direct(<String, dynamic>{'path': '/one'});
+      final before = wire.token().length;
+
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      await sdk.direct(<String, dynamic>{'path': '/two'});
+
+      final renewed = wire.token().length - before;
+      ok(0 < renewed, 'an expired token went out instead of a new one');
+      for (final call in wire.token()) {
+        equal('{"refresh_token":"$REFRESH"}', call['body']);
+      }
+      equal(2, wire.api().length, 'the renewal waited for a refusal');
+      credentialIs(wire.api()[1]['auth'], 'ACCESS0${wire.token().length}');
+
+      print('secrets: refresh grant renewed $renewed token(s) on expiry');
+    });
+
+
+    test('exchange.url is the token endpoint and path is not read, and '
+        'construction refuses a url that is not absolute http(s)', (t) async {
+      const url = 'https://auth.example.com/auth/token';
+      final wire = Wire();
+      final sdk = exchangeSdk(wire, <String, dynamic>{
+        'exchange': <String, dynamic>{
+          'active': true,
+          'url': url,
+          'path': 'not/here',
+        }
+      });
+
+      await sdk.direct(<String, dynamic>{'path': '/thing'});
+
+      deepEqual([url], wire.token().map((c) => c['url']).toList());
+      equal(1, wire.api().length);
+      ok('${wire.api()[0]['url']}'.startsWith('$EXBASE/'),
+          'the API left the base: ${wire.api()[0]['url']}');
+      credentialIs(wire.api()[0]['auth'], 'ACCESS01');
+
+      var refused = 0;
+      for (final bad in [
+        'auth/token',
+        '/auth/token',
+        'ftp://auth.example.com/token',
+        'https://',
+        'auth.example.com/token',
+        'http://?x',
+      ]) {
+        var message = '';
+        try {
+          exchangeSdk(Wire(), <String, dynamic>{
+            'exchange': <String, dynamic>{'active': true, 'url': bad}
+          });
+        } catch (err) {
+          message = '$err';
+        }
+        ok(message.contains('feature.secrets') && message.contains('url:$bad'),
+            'exchange.url "$bad" was not refused at construction: $message');
+        refused++;
+      }
+
+      print('secrets: exchange.url bought ${wire.token().length} token(s) at '
+          'its endpoint, and construction refused $refused url(s)');
+    });
+
+
+    test('a token bought on a refusal is placed as prepareAuth places it, '
+        'the secret kept', (t) async {
+      final wire = Wire(apiStatus: [401, 200]);
+      final sdk = exchangeSdk(wire, null, <String, dynamic>{
+        'secret': 'PASS01',
+        'auth': <String, dynamic>{
+          'basic': true,
+          'prefix': 'Basic',
+          'name': 'X-Credential',
+        },
+      });
+
+      await sdk.direct(<String, dynamic>{'path': '/thing'});
+
+      equal(2, wire.api().length, 'expected the request to be retried');
+      for (final pair in [
+        [0, 'ACCESS01'],
+        [1, 'ACCESS02'],
+      ]) {
+        final headers = wire.api()[pair[0] as int]['headers'];
+        equal('Basic ' + base64Encode(utf8.encode('${pair[1]}:PASS01')),
+            headers['x-credential']);
+        equal(null, headers['authorization'],
+            'the credential was placed under a name auth.name replaced');
+      }
+    });
+
+
+    test('a bought token is held by the feature, never written into the '
+        'options', (t) async {
+      final wire = Wire(apiStatus: [401, 200]);
+      final sdk = exchangeSdk(wire, <String, dynamic>{
+        'providers': [NamedProvider(<String, String>{'refresh_token': REFRESH})],
+      });
+
+      await sdk.direct(<String, dynamic>{'path': '/thing'});
+
+      credentialIs(wire.api()[1]['auth'], 'ACCESS02');
+      equal('ACCESS02', secretsOf(sdk).credential);
+
+      final held = '${sdk.options()}';
+      for (final secret in [REFRESH, 'ACCESS01', 'ACCESS02']) {
+        ok(!held.contains(secret), 'options() carries $secret: $held');
+      }
+
+      final said = '${sdk.utility().clean(sdk.rootctx, 'bought ACCESS01, then ACCESS02')}';
+      ok(!RegExp(r'ACCESS0[12]').hasMatch(said),
+          'the clean registry lost a bought token: $said');
+    });
+
+
     test('test mode buys nothing and needs no token endpoint', (t) async {
       final wire = Wire();
       final sdk = ProjectNameSDK.test(<String, dynamic>{}, <String, dynamic>{
@@ -1075,7 +1243,536 @@ void tests() {
       equal('test-access_token', secretsOf(sdk).credential);
     });
 
+
+    ProjectNameSDK redirectSdk(Origins o, [Map<String, dynamic>? exchange]) {
+      final x = <String, dynamic>{'active': true, 'refresh': REFRESH};
+      exchange?.forEach((k, v) => x[k] = v);
+      return ProjectNameSDK(<String, dynamic>{
+        'base': o.base,
+        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        'feature': <String, dynamic>{
+          'secrets': <String, dynamic>{
+            'active': true,
+            'name': 'refresh_token',
+            'exchange': x,
+          }
+        },
+      });
+    }
+
+
+    test('a redirect answering the exchange is a failure, and nothing '
+        'follows it', (t) async {
+      await withOrigins((o) async {
+        final answers = [
+          [307, o.away],
+          [308, o.away],
+          [302, o.away],
+          [307, '/api/moved/token'],
+        ];
+
+        final allowed = <String>[];
+        var refused = 0;
+
+        for (final answer in answers) {
+          o.answer = answer;
+
+          final res =
+              await redirectSdk(o).direct(<String, dynamic>{'path': '/thing'});
+          final message = '${res['err'] ?? res}';
+
+          if (message.contains('token exchange failed: ${answer[0]} from '
+              '${o.base}/auth/token')) {
+            refused++;
+          } else {
+            allowed.add('${answer[0]} to ${answer[1]}: $message');
+          }
+        }
+
+        print('secrets: exchange refused $refused redirect(s), '
+            '${o.elsewhere.length + o.followed.length} followed');
+
+        deepEqual([], o.elsewhere, 'the exchange reached another origin');
+        deepEqual([], o.followed, 'a request followed a refused exchange');
+        deepEqual([], allowed, 'a redirect was not a failed exchange');
+        equal(answers.length, refused);
+      });
+    });
+
+
+    test('with the option, a redirect on the exchange\'s own origin is '
+        'followed, and no other', (t) async {
+      await withOrigins((o) async {
+        const sent = ' {"refresh_token":"$REFRESH"}';
+        // Each case: the status, the Location, and the path the exchange is
+        // asked again at, or null where the redirect is refused.
+        final cases = [
+          [307, '/api/moved/token', '/api/moved/token'],
+          [308, '${o.origin}/api/moved/token', '/api/moved/token'],
+          // A Location of a query alone keeps the path that answered.
+          [307, '?step=2', '/api/auth/token?step=2'],
+          [307, o.away, null],
+          [302, '/api/moved/token', null],
+          [307, '/api/auth/token', null],
+        ];
+
+        final wrong = <String>[];
+        var followed = 0;
+        var refused = 0;
+        var looped = 0;
+
+        for (final one in cases) {
+          final status = one[0];
+          final location = one[1];
+          final path = one[2];
+          o.answer = [status, location];
+          o.followed.clear();
+          o.exchanged = 0;
+
+          final res = await redirectSdk(o, <String, dynamic>{
+            'redirect': 'same-origin'
+          }).direct(<String, dynamic>{'path': '/thing'});
+          final message = '${res['err'] ?? res}';
+          final seen = '$status to $location: $message ${o.followed}';
+
+          if (null != path) {
+            if (true == res['ok'] &&
+                'POST $path$sent' == o.followed[0] &&
+                2 == o.followed.length) {
+              followed++;
+            } else {
+              wrong.add(seen);
+            }
+          } else if (o.followed.isEmpty &&
+              message.contains(
+                  'token exchange failed: $status from ${o.base}/auth/token')) {
+            refused++;
+          } else {
+            wrong.add(seen);
+          }
+
+          if ('/api/auth/token' == location) {
+            looped = o.exchanged;
+          }
+        }
+
+        print('secrets: exchange opt-in followed $followed redirect(s) on its '
+            'own origin, refused $refused, ${o.elsewhere.length} elsewhere');
+
+        deepEqual([], o.elsewhere, 'the exchange reached another origin');
+        deepEqual([], wrong);
+        equal(3, followed);
+        equal(3, refused);
+        // A redirect to itself stops at the hop limit.
+        equal(6, looped);
+      });
+    });
+
+
+    test('with exchange.url, the own origin is that url\'s, not the base\'s',
+        (t) async {
+      await withOrigins((o) async {
+        final url = '${o.base}/auth/token';
+        ProjectNameSDK sdk() => ProjectNameSDK(<String, dynamic>{
+              'base': o.away.replaceFirst(RegExp(r'/auth/token$'), ''),
+              'allow': <String, dynamic>{'op': 'direct,graphql'},
+              'feature': <String, dynamic>{
+                'secrets': <String, dynamic>{
+                  'active': true,
+                  'name': 'refresh_token',
+                  'exchange': <String, dynamic>{
+                    'active': true,
+                    'refresh': REFRESH,
+                    'url': url,
+                    'redirect': 'same-origin',
+                  },
+                }
+              },
+            });
+
+        o.answer = [307, '/api/moved/token'];
+        final res = await sdk().direct(<String, dynamic>{'path': '/thing'});
+        equal(true, res['ok'], '${res['err']}');
+        deepEqual(['POST /api/moved/token {"refresh_token":"$REFRESH"}'],
+            o.followed);
+        deepEqual(['/api/thing'], o.elsewhere.map((r) => r['url']).toList());
+
+        o.followed.clear();
+        o.elsewhere.clear();
+        o.answer = [307, o.away];
+        final away = await sdk().direct(<String, dynamic>{'path': '/thing'});
+        final message = '${away['err'] ?? away}';
+        ok(message.contains('token exchange failed: 307 from $url'), message);
+        deepEqual([], o.followed);
+        deepEqual([], o.elsewhere, 'the base\'s origin is not the exchange\'s');
+      });
+    });
+
   });
+
+
+  describe('secrets client credentials', () {
+    const GRANTBASE = 'http://grant.test/api';
+    const CLIENTID = 'CLIENT01';
+    // Each half is form-encoded before the pair is joined: the colon, the
+    // slash and the space below must not reach the Basic value as they are.
+    const CLIENTSECRET = 'S3CR:ET/01 x';
+    final PAIR = base64Encode(utf8.encode('CLIENT01:S3CR%3AET%2F01+x'));
+    const GRANT = 'grant_type=client_credentials';
+
+    // What the cases saw, for the line the report prints.
+    final seen = <String, int>{
+      'bought': 0,
+      'refusal': 0,
+      'expiry': 0,
+      'getonly': 0,
+      'leaks': 0,
+    };
+
+    NamedProvider clients() => NamedProvider(<String, String>{
+          'client.id': CLIENTID,
+          'client.secret': CLIENTSECRET,
+        });
+
+    ProjectNameSDK grantSdk(Wire wire,
+        [Map<String, dynamic>? exchange, List<dynamic>? providers]) {
+      final x = <String, dynamic>{
+        'active': true,
+        'grant': 'client_credentials',
+      };
+      exchange?.forEach((k, v) => x[k] = v);
+      return ProjectNameSDK(<String, dynamic>{
+        'base': GRANTBASE,
+        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        'system': <String, dynamic>{'fetch': wire.fetch},
+        'feature': <String, dynamic>{
+          'secrets': <String, dynamic>{
+            'active': true,
+            'providers': providers ?? [clients()],
+            'exchange': x,
+          }
+        },
+      });
+    }
+
+    // Every purchase was the grant: this form body, and the client's own
+    // Basic credentials.
+    void granted(Wire wire, String body, [String? pair]) {
+      for (final call in wire.token()) {
+        final headers = call['headers'];
+        equal('POST', call['fetchdef']['method']);
+        equal('application/x-www-form-urlencoded', headers['content-type']);
+        equal('Basic ${pair ?? PAIR}', headers['authorization']);
+        equal(body, call['body']);
+        equal('manual', call['fetchdef']['redirect']);
+      }
+      seen['bought'] = seen['bought']! + wire.token().length;
+    }
+
+
+    test('the grant posts a form body with Basic client authentication, and '
+        'the request carries the token', (t) async {
+      final wire = Wire();
+      await grantSdk(wire, <String, dynamic>{'scope': 'payments:read accounts'})
+          .direct(<String, dynamic>{'path': '/thing'});
+
+      equal(1, wire.token().length);
+      granted(wire, '$GRANT&scope=payments%3Aread+accounts');
+      equal(1, wire.api().length);
+      credentialIs(wire.api()[0]['auth'], 'ACCESS01');
+    });
+
+
+    test('without a scope the body is the grant alone, and a token with a '
+        'life serves the next request', (t) async {
+      final wire = Wire(expires: 3600);
+      final sdk = grantSdk(wire);
+
+      await sdk.direct(<String, dynamic>{'path': '/one'});
+      await sdk.direct(<String, dynamic>{'path': '/two'});
+
+      equal(1, wire.token().length);
+      granted(wire, GRANT);
+      credentialIs(wire.api()[1]['auth'], 'ACCESS01');
+    });
+
+
+    test('an explicit clientid and clientsecret win over the chain',
+        (t) async {
+      final wire = Wire();
+      final chain = clients();
+      final sdk = grantSdk(
+          wire,
+          <String, dynamic>{
+            'clientid': 'EXPLICITID01',
+            'clientsecret': 'EXPLICITSECRET01',
+          },
+          [chain]);
+
+      await sdk.direct(<String, dynamic>{'path': '/thing'});
+
+      granted(wire, GRANT,
+          base64Encode(utf8.encode('EXPLICITID01:EXPLICITSECRET01')));
+      equal(0, chain.asked, 'the chain behind the explicit pair was asked');
+      equal('EXPLICITID01', await sdk.secrets().getfrom('options', 'client.id'));
+    });
+
+
+    test('a 401 buys another token with the grant and retries the request',
+        (t) async {
+      final wire = Wire(apiStatus: [401, 200]);
+
+      final res =
+          await grantSdk(wire).direct(<String, dynamic>{'path': '/thing'});
+
+      equal(2, wire.token().length, 'expected a second purchase');
+      granted(wire, GRANT);
+      equal(2, wire.api().length, 'expected the request to be retried');
+      credentialIs(wire.api()[1]['auth'], 'ACCESS02');
+      equal(true, res['ok']);
+      seen['refusal'] = seen['refusal']! + 1;
+    });
+
+
+    test('a token past its expires_in is renewed before it is sent',
+        (t) async {
+      final wire = Wire(expires: 1);
+      final sdk = grantSdk(wire);
+
+      await sdk.direct(<String, dynamic>{'path': '/one'});
+      final before = wire.token().length;
+
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      await sdk.direct(<String, dynamic>{'path': '/two'});
+
+      ok(wire.token().length > before,
+          'an expired token went out instead of a new one');
+      granted(wire, GRANT);
+      equal(2, wire.api().length, 'the renewal waited for a refusal');
+      credentialIs(wire.api()[1]['auth'], 'ACCESS0${wire.token().length}');
+      seen['expiry'] = seen['expiry']! + 1;
+    });
+
+
+    test('no client credentials anywhere is an error, not an '
+        'unauthenticated call', (t) async {
+      final wire = Wire();
+      final res = await grantSdk(wire, null, [
+        NamedProvider(<String, String>{'client.id': CLIENTID})
+      ]).direct(<String, dynamic>{'path': '/thing'});
+
+      equal(false, res['ok'], 'expected a failure, got: $res');
+      ok(
+          '${res['err']}'.contains("no client credentials: the provider chain "
+              "has no 'client.secret'"),
+          'expected the missing-client-credentials error, got: ${res['err']}');
+      equal(0, wire.sent,
+          'a request went out without the client credentials: ${wire.leak()}');
+    });
+
+
+    test('a GET-only run refuses the purchase before anything is sent',
+        (t) async {
+      // The guard reads the process environment, so the run is a child
+      // process: see test/getonly_probe.dart.
+      final run = await Process.run(Platform.resolvedExecutable,
+          ['run', resolveTestPath('test/getonly_probe.dart')],
+          environment: {'VOXGIG_GETONLY_GUARD': 'TRUE'});
+      final line = run.stdout.toString().trim().split('\n').last;
+      final out = jsonDecode(line);
+
+      equal('fetch_getonly_block', out['grant']['code'],
+          'the purchase was not refused: $line ${run.stderr}');
+      ok('${out['grant']['message']}'.contains('blocked POST /api/auth/token'),
+          line);
+      seen['getonly'] = seen['getonly']! + 1;
+    });
+
+
+    test('the client credentials stay in the feature: options() and an error '
+        'hold none of them', (t) async {
+      // Bought, refused, and the second purchase fails: the refusal is the
+      // answer.
+      final refused = Wire(apiStatus: [401], tokenOk: 1);
+      final sdk = grantSdk(refused);
+      final failed = await sdk.direct(<String, dynamic>{'path': '/thing'});
+
+      equal(2, refused.token().length);
+      equal(false, failed['ok']);
+
+      // The first purchase fails: that error is the answer.
+      final broken = await grantSdk(Wire(tokenOk: 0))
+          .direct(<String, dynamic>{'path': '/thing'});
+      ok(false == broken['ok'] && null != broken['err']);
+      ok('${broken['err']}'.contains('token exchange failed: 500'),
+          '${broken['err']}');
+
+      final surfaces = <String>[
+        '${sdk.options()}',
+        '$failed',
+        '$broken',
+        '${broken['err']}',
+        '${sdk.utility().clean(sdk.rootctx, 'id $CLIENTID, secret $CLIENTSECRET, basic $PAIR')}',
+      ];
+
+      final held = [CLIENTID, CLIENTSECRET, PAIR];
+      final leaked =
+          surfaces.where((s) => held.any((v) => s.contains(v))).toList();
+      seen['leaks'] = seen['leaks']! + leaked.length;
+
+      deepEqual([], leaked, 'a client credential was carried out');
+    });
+
+
+    test('reports what the grant did', (t) async {
+      print('secrets: client credentials grant bought ${seen['bought']} '
+          'token(s), renewed ${seen['refusal']} on a refusal and '
+          '${seen['expiry']} on expiry, refused ${seen['getonly']} under '
+          'GET-only, ${seen['leaks']} leak(s)');
+      ok(0 < seen['bought']! && 0 < seen['refusal']! && 0 < seen['expiry']! &&
+          0 < seen['getonly']! && 0 == seen['leaks']!);
+    });
+  });
+
+
+  // Off by `auth: null`, the way this target's prepareAuth is switched off:
+  // the feature places no credential, buys no token and retries nothing.
+  describe('secrets with auth off', () {
+    const OFFBASE = 'http://authoff.test/api';
+    const SECRETS = ['OFFKEY01', 'OFFKEY02', 'OFFREFRESH01', 'ACCESS01'];
+    final sent = <Map<String, dynamic>>[];
+    var bought = 0;
+
+    // The header prepareAuth writes, or any header holding one of the
+    // secrets.
+    bool carries(Map<String, dynamic> call) {
+      final headers = call['headers'] as Map<String, dynamic>;
+      return null != headers['authorization'] ||
+          headers.values.any((v) => SECRETS.any((s) => '$v'.contains(s)));
+    }
+
+    Future<ProjectNameSDK> offsdk(Wire wire, Map<String, dynamic> sdkopts,
+        Map<String, dynamic> fopts) async {
+      final sdk = ProjectNameSDK(<String, dynamic>{
+        ...sdkopts,
+        'auth': null,
+        'base': OFFBASE,
+        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        'system': <String, dynamic>{'fetch': wire.fetch},
+        'feature': <String, dynamic>{
+          'secrets': <String, dynamic>{'active': true, ...fopts},
+        },
+      });
+      await sdk.direct(<String, dynamic>{'path': '/thing'});
+      sent.addAll(wire.api());
+      bought += wire.token().length;
+      return sdk;
+    }
+
+
+    test('a key the chain resolves is not placed', (t) async {
+      final wire = Wire();
+      final sdk = await offsdk(wire, <String, dynamic>{}, <String, dynamic>{
+        'providers': [NamedProvider(<String, String>{'apikey': 'OFFKEY01'})],
+      });
+
+      equal(1, wire.api().length);
+      ok(!carries(wire.api()[0]), 'a credential was sent with auth off');
+      equal('', secretsOf(sdk).credential,
+          'the resolved key was held for the transport to place');
+    });
+
+
+    test('an explicit apikey is not placed', (t) async {
+      final wire = Wire();
+      await offsdk(wire, <String, dynamic>{'apikey': 'OFFKEY02'},
+          <String, dynamic>{});
+
+      equal(1, wire.api().length);
+      ok(!carries(wire.api()[0]), 'a credential was sent with auth off');
+    });
+
+
+    test('a refusal buys no token and is not retried', (t) async {
+      final wire = Wire(apiStatus: [401]);
+      await offsdk(wire, <String, dynamic>{}, <String, dynamic>{
+        'name': 'refresh_token',
+        'providers': [
+          NamedProvider(<String, String>{'refresh_token': 'OFFREFRESH01'})
+        ],
+        'exchange': <String, dynamic>{'active': true},
+      });
+
+      equal(0, wire.token().length, 'a token was bought with auth off');
+      equal(1, wire.api().length, 'a refusal was retried with auth off');
+      ok(!carries(wire.api()[0]), 'a credential was sent with auth off');
+    });
+
+
+    test('reports what auth off sent', (t) async {
+      print('secrets: auth off by option: ${sent.length} request(s), '
+          '${sent.where(carries).length} credential(s), $bought token(s)');
+      ok(0 < sent.length && 0 == sent.where(carries).length && 0 == bought);
+    });
+  });
+}
+
+
+// Two real listeners and the SDK's own transport: a stub follows nothing.
+// The origin answers the exchange as `answer` says and records what else it
+// gets.
+class Origins {
+  final List<Map<String, dynamic>> elsewhere = [];
+  final List<String> followed = [];
+  int exchanged = 0;
+  List<dynamic> answer = [307, ''];
+  String origin = '';
+  String base = '';
+  String away = '';
+}
+
+Future<void> withOrigins(Future<void> Function(Origins o) run) async {
+  final o = Origins();
+
+  final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  other.listen((req) async {
+    final body = await utf8.decoder.bind(req).join();
+    o.elsewhere.add(<String, dynamic>{
+      'method': req.method,
+      'url': req.uri.toString(),
+      'body': body,
+    });
+    req.response.headers.contentType = ContentType.json;
+    req.response.write('{"access_token":"ELSEWHERE01"}');
+    await req.response.close();
+  });
+
+  final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  origin.listen((req) async {
+    final body = await utf8.decoder.bind(req).join();
+    if ('/api/auth/token' == req.uri.toString()) {
+      o.exchanged++;
+      req.response.statusCode = o.answer[0] as int;
+      req.response.headers.set('location', o.answer[1]);
+      await req.response.close();
+      return;
+    }
+    o.followed.add('${req.method} ${req.uri} $body'.trim());
+    req.response.headers.contentType = ContentType.json;
+    req.response.write('{"access_token":"MOVED01"}');
+    await req.response.close();
+  });
+
+  o.origin = 'http://127.0.0.1:${origin.port}';
+  o.base = '${o.origin}/api';
+  o.away = 'http://127.0.0.1:${other.port}/api/auth/token';
+
+  try {
+    await run(o);
+  } finally {
+    await origin.close(force: true);
+    await other.close(force: true);
+  }
 }
 
 

@@ -105,7 +105,7 @@ dynamic makeOptions(dynamic ctx) {
   }
 
   try {
-    _refuseStrayKeys(opts, vs.getprop(config, 'feature'));
+    _checkFeatureOptions(opts, vs.getprop(config, 'feature'));
     opts = vs.validate(opts, optspec);
   } catch (err) {
     // The rejection quotes the offending value. StructError's message is
@@ -232,10 +232,11 @@ dynamic _featureDefaults(dynamic cfgfeature, dynamic feature) {
   return null == feature && out.isEmpty ? feature : out;
 }
 
-// The struct port does not read the feature specs, so the keys a feature
-// declares are checked here; a feature whose model says `strict: false`, and
-// a name the SDK has no class for, stay open.
-void _refuseStrayKeys(dynamic opts, dynamic cfgfeature) {
+// The generated option spec leaves the feature options open, so the keys a
+// feature declares are checked here, and the values its `optspec` types; a
+// feature whose model says `strict: false`, and a name the SDK has no class
+// for, stay open.
+void _checkFeatureOptions(dynamic opts, dynamic cfgfeature) {
   final feature = vs.getprop(opts, 'feature');
   if (feature is! Map || cfgfeature is! Map) {
     return;
@@ -265,8 +266,29 @@ void _refuseStrayKeys(dynamic opts, dynamic cfgfeature) {
               ': ' +
               stray.join(', '));
     }
+    final optspec = fdef['optspec'];
+    if (optspec is Map && optspec.isNotEmpty) {
+      final typed = <String, dynamic>{_OPEN: true};
+      optspec.forEach((k, v) => typed[k.toString()] = _optional(v));
+      vs.validate({
+        'feature': {name.toString(): fopts}
+      }, {
+        _OPEN: true,
+        'feature': {_OPEN: true, name.toString(): _optional(typed)},
+      });
+    }
   }
 }
+
+const _OPEN = '`\$OPEN`';
+
+// Absent or null passes, as the generated option spec widens every slot.
+List<dynamic> _optional(dynamic spec) => [
+      '`\$NOF`',
+      {'min': 1},
+      spec,
+      '`\$NIL`'
+    ];
 
 // The keys directly under `feature` name features, not fields: `secrets` is
 // a feature, and its settings are not secrets for sitting under its name.

@@ -31,14 +31,19 @@
    WRAPPED BEFORE BUILT, so an init failure is closed rather than open.
 
    EXCHANGE: what the chain resolves is then a REFRESH token, which buys a
-   short-lived ACCESS token from `exchange.path` (relative to options.base);
-   the access token is what every request carries, and a response status in
-   `exchange.statuses` (401) buys another and retries the same request once.
-   The purchase goes through the client's base transport, beneath every
-   wrapper, so the GET-only guard holds and its refusal is the operation's
-   error; it is bounded at 30 seconds and follows no redirect unless
-   `exchange.redirect` is 'same-origin'. Test mode buys nothing and answers
-   with the deterministic `"test-" ++ exchange.response`.
+   short-lived ACCESS token from `exchange.path` (relative to options.base),
+   or from `exchange.url` when that names the token endpoint itself. Under
+   `exchange.grant: 'client_credentials'` the chain resolves `client.id` and
+   `client.secret` instead, and the purchase is the OAuth client credentials
+   grant: a form body carrying `exchange.scope`, the pair as HTTP Basic. The
+   access token is what every request carries; a response status in
+   `exchange.statuses` (401) buys another and retries the same request once,
+   and a token bought with `expires_in` is bought again a minute before it
+   expires. The purchase goes through the client's base transport, beneath
+   every wrapper, so the GET-only guard holds and its refusal is the
+   operation's error; it is bounded at 30 seconds and follows no redirect
+   unless `exchange.redirect` is 'same-origin'. Test mode buys nothing and
+   answers with the deterministic `"test-" ++ exchange.response`.
 
    Concurrency is far simpler than go's: SIO is single-threaded, so the
    mutex, the shared in-flight resolution and the shared purchase collapse
@@ -73,13 +78,22 @@ def featurePlugins : List Plugin.Definition := [
 
 /-- The exchange, normalised once at init. -/
 structure Exchange where
+  grant : String
   path : String
+  url : String
   method : String
   request : String
   response : String
+  scope : String
   statuses : Array Float
   retries : Nat
   redirect : String
+
+def GRANT_CLIENT : String := "client_credentials"
+
+-- An env store holds these as CLIENT_ID and CLIENT_SECRET.
+def CLIENT_ID : String := "client.id"
+def CLIENT_SECRET : String := "client.secret"
 
 /-- The purchase's own bound, in seconds: the timeout feature's wrapper is
     above it. -/
@@ -99,6 +113,35 @@ def moved (url cur : String) (res : Value) : SIO (Option String) := do
   let next := resolveLink loc cur
   let full := if hasScheme next then next else originOf cur ++ next
   return (if urlOrigin full == urlOrigin url then some full else none)
+
+/-- When a bought token is renewed, on the `nowMs` clock: a minute early, as
+    sekreto renews its own tokens, and never within a second of the purchase.
+    0, never, when the response gives no `expires_in`. -/
+def expiry (expires : Value) : SIO Float := do
+  let secs := match expires with
+    | .num n => n
+    | .str s => (s.trimAscii.toString.toNat?.map Nat.toFloat).getD 0.0
+    | _ => 0.0
+  if !(secs > 0.0) then return 0.0
+  let early := secs - 60.0
+  return (← nowMs) + (if early < 1.0 then 1.0 else early) * 1000.0
+
+/-- A value as the form codec writes it: that codec ships only with a model
+    whose points send a form body, and the grant is chosen at run time. -/
+def formPart (value : String) : String := Id.run do
+  let bytes := value.toUTF8
+  let mut out := ""
+  for i in [0 : bytes.size] do
+    let b := bytes[i]!
+    let c := Char.ofNat b.toNat
+    if c.isAlphanum || c == '*' || c == '-' || c == '.' || c == '_' then
+      out := out.push c
+    else if b == 32 then
+      out := out.push '+'
+    else
+      let h := (String.ofList (Nat.toDigits 16 b.toNat)).toUpper
+      out := out ++ "%" ++ (if h.length < 2 then "0" ++ h else h)
+  return out
 
 -- ---------------------------------------------------------------------------
 -- option readers
@@ -184,11 +227,12 @@ def NOTAPROVIDER : String := "sekreto: not a provider or a provider spec: "
 /-- The error a refusal carries, with sekreto's own message. -/
 def refusal (msg : String) : SIO Value := SdkUtility.mkErr "secrets_refused" msg
 
-/-- Rewrite THIS request's authorization header from the resolved credential:
-    the same construction and the same `auth: null` suppression prepareAuth
-    applies to the options apikey, so the two cannot drift. `ctx` is the
-    operation context (options and config), `fetchdef` the outgoing
-    request. -/
+/-- Rewrite THIS request's credential header from the resolved token, as
+    prepareAuth builds it from the options apikey, so the two cannot drift:
+    under `auth.name`, lower-cased; as the Basic pair with `secret` where the
+    header carries Basic; behind `auth.prefix`; and nothing under
+    `auth: null`. `ctx` is the operation context (options and config),
+    `fetchdef` the outgoing request. -/
 def reauth (ctx fetchdef : Value) (token : String) : SIO Unit := do
   let headers ← gp fetchdef "headers"
   match headers with
@@ -202,8 +246,17 @@ def reauth (ctx fetchdef : Value) (token : String) : SIO Unit := do
     if authRaw == .null then
       SdkUtility.dp headers "authorization"
     else
+      let auth ← gp options "auth"
+      let named ← gpS auth "name"
+      let (place, _) ← SdkUtility.authPlace options
+      let value ← if place == "header" && (← gp auth "basic") == .bool true then do
+          let pair := SdkUtility.base64Encode (token ++ ":" ++ (← gpS options "secret"))
+          SdkUtility.cleanAdd ctx (.str pair)
+          pure pair
+        else pure token
       let pfx ← SdkUtility.authPrefix ctx
-      sp headers "authorization" (.str (if pfx != "" then pfx ++ " " ++ token else token))
+      sp headers (if named == "" then "authorization" else named.toLower)
+        (.str (if pfx != "" then pfx ++ " " ++ value else value))
   | _ => pure ()
 
 /-- Is this response's status one the exchange treats as "token spent"? -/
@@ -226,10 +279,15 @@ def secretsFeature : SIO Feature := do
   -- The RESOLVED credential, held here and injected per request - never
   -- written into the options map (go's structural rule, kept for parity).
   let credR ← IO.mkRef ""
-  -- A settled SUCCESS stands while caching is on; a failure never settles,
-  -- so a transient outage cannot poison the client.
+  -- A settled SUCCESS stands while caching is on; a failure or a miss never
+  -- settles, so a transient outage cannot poison the client.
   let settledR ← IO.mkRef false
   let refreshR ← IO.mkRef ""
+  -- The client's own credentials, under the client credentials grant.
+  let clientidR ← IO.mkRef ""
+  let clientsecretR ← IO.mkRef ""
+  -- When the bought token is renewed, on the `nowMs` clock; 0 for never.
+  let renewatR ← IO.mkRef (0.0 : Float)
   let exchangeR ← IO.mkRef (none : Option Exchange)
   let nameR ← IO.mkRef "apikey"
   let cacheR ← IO.mkRef true
@@ -239,6 +297,13 @@ def secretsFeature : SIO Feature := do
   -- (a message). Never a credential.
   let bucket (client : Value) : SIO Value :=
     trackBucket client "secrets" (newMap #[("purchases", .num 0.0)])
+
+  -- RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+  let clientpair (client : Value) : SIO String := do
+    let pair := SdkUtility.base64Encode
+      (formPart (← clientidR.get) ++ ":" ++ formPart (← clientsecretR.get))
+    SdkUtility.cleanAddClient client (.str pair)
+    pure pair
 
   let buy (client : Value) : SIO (Except Value String) := do
     match ← exchangeR.get with
@@ -253,8 +318,15 @@ def secretsFeature : SIO Feature := do
         SdkUtility.cleanAddClient client (.str token)
         bumpNum (← bucket client) "purchases" 1.0
         return .ok token
-      let refresh ← refreshR.get
-      if refresh == "" then
+      let grant := x.grant == GRANT_CLIENT
+      if grant then
+        let held := [(← clientidR.get, CLIENT_ID, "clientid"),
+                     (← clientsecretR.get, CLIENT_SECRET, "clientsecret")]
+        for (value, name, option) in held do
+          if value == "" then
+            return .error (← refusal ("secrets: no client credentials: the provider chain has no '" ++
+              name ++ "', and feature.secrets.exchange." ++ option ++ " is unset"))
+      else if (← refreshR.get) == "" then
         return .error (← refusal ("secrets: no refresh token: the provider chain has no '" ++
           (← nameR.get) ++ "', and feature.secrets.exchange.refresh is unset"))
       let options ← gp client "options"
@@ -262,16 +334,27 @@ def secretsFeature : SIO Feature := do
       let userBase ← gpS options "base"
       let base ← if userBase != "" then pure userBase
                  else gpS (← gp config "options") "base"
-      let url := trimEndSlashes base ++ "/" ++ trimStartSlashes x.path
+      let url := if x.url != "" then x.url
+        else trimEndSlashes base ++ "/" ++ trimStartSlashes x.path
       let send ← getBaseFetcher client
-      let sendctx ← newMap #[("client", client)]
-      -- The body is a map the transport serialises, never concatenated: a
-      -- refresh token carrying a quote or a backslash arrives as that value.
-      let fetchdef ← newMap #[("method", .str x.method),
-        ("headers", ← newMap #[("content-type", .str "application/json")]),
-        ("body", ← newMap #[(x.request, .str refresh)]),
-        -- Never followed by the client: a redirect would carry the refresh
-        -- token on.
+      -- A raw point: the transport sends a text body as it is, and a map as
+      -- JSON.
+      let sendctx ← newMap #[("client", client),
+        ("point", ← newMap #[("body", ← newMap #[("kind", .str "raw")])])]
+      let headers ← if grant then do
+          let pair ← clientpair client
+          newMap #[("content-type", .str "application/x-www-form-urlencoded"),
+            ("authorization", .str ("Basic " ++ pair))]
+        else newMap #[("content-type", .str "application/json")]
+      -- The refresh token goes in a map the transport serialises, never
+      -- concatenated: one carrying a quote or a backslash arrives as that
+      -- value.
+      let body ← if grant then
+          pure (Value.str ("grant_type=" ++ GRANT_CLIENT ++
+            (if x.scope == "" then "" else "&scope=" ++ formPart x.scope)))
+        else do newMap #[(x.request, .str (← refreshR.get))]
+      let fetchdef ← newMap #[("method", .str x.method), ("headers", headers), ("body", body),
+        -- Never followed by the client: a redirect would carry the token on.
         ("redirect", .str "manual"),
         ("timeout", .num EXCHANGE_TIMEOUT)]
       bumpNum (← bucket client) "purchases" 1.0
@@ -302,50 +385,86 @@ def secretsFeature : SIO Feature := do
           "' field from " ++ url))
       credR.set token
       SdkUtility.cleanAddClient client (.str token)
+      renewatR.set (← expiry (← gp parsed "expires_in"))
       return .ok token
+
+  -- The value or a miss, or the provider's own error. Every value this
+  -- feature resolves is a secret the SDK handles: registered so no
+  -- diagnostic can carry it.
+  let lookup (client : Value) (sek : Sekreto) (name : String)
+      : SIO (Except String (Option String)) := do
+    let found : Except String (Option String) ← try (do pure (Except.ok (← sek.tryget name)))
+      catch e => pure (Except.error (Sekreto.why e))
+    if let .ok (some f) := found then
+      SdkUtility.cleanAddClient client (.str f)
+    pure found
+
+  -- A starting access token is spent before one is bought: if it is stale
+  -- the API answers 401 and the transport wrapper buys another.
+  let hold (client : Value) : SIO (Option Value) := do
+    if (← credR.get) == "" then
+      let apikey ← gpS (← gp client "options") "apikey"
+      if apikey != "" then
+        credR.set apikey
+      else
+        match ← buy client with
+        | .ok _ => pure ()
+        | .error e => return some e
+    settledR.set true
+    return none
 
   -- One resolution. A provider ERROR answers `some error` and the
   -- transport refuses with it; a MISS answers `none` and the op proceeds.
+  let resolveonce (client : Value) (sek : Sekreto) : SIO (Option Value) := do
+    let exchange ← exchangeR.get
+    if let some x := exchange then
+      if x.grant == GRANT_CLIENT then
+        match ← lookup client sek CLIENT_ID with
+        | .error msg => return some (← refusal msg)
+        | .ok id => clientidR.set (id.getD "")
+        match ← lookup client sek CLIENT_SECRET with
+        | .error msg => return some (← refusal msg)
+        | .ok secret => clientsecretR.set (secret.getD "")
+        return ← hold client
+    match ← lookup client sek (← nameR.get) with
+    | .error msg => return some (← refusal msg)
+    | .ok found =>
+      match exchange with
+      | none =>
+        -- An UNCACHED miss after an earlier hit is a revocation: the
+        -- chain now says no provider has the secret, so the resolved
+        -- value must not keep going out on the wire. (An explicit
+        -- apikey OPTION is never lost here - it seats FIRST in the chain
+        -- as a memory provider, so the chain HITS while one is set.) A
+        -- miss is asked again, as a failure is.
+        credR.set (found.getD "")
+        settledR.set found.isSome
+        return none
+      | some _ =>
+        -- Exchanging: the chain resolved the REFRESH token. A miss is
+        -- not fatal here - an explicit `apikey` may already hold a usable
+        -- access token, and the API is what gets to say whether it does.
+        refreshR.set (found.getD "")
+        hold client
+
+  -- A failed renewal leaves the token held for the API to judge, as a
+  -- failed purchase on a refusal does.
+  let renew (client : Value) : SIO Unit := do
+    let due ← renewatR.get
+    if due == 0.0 || (← nowMs) < due then return ()
+    let _ ← buy client
+
   let resolve (client : Value) : SIO (Option Value) := do
-    if (← cacheR.get) && (← settledR.get) then return none
     match ← sekR.get with
     | none => return none
     | some sek =>
-      let name ← nameR.get
-      let found : Except String (Option String) ← try (do pure (Except.ok (← sek.tryget name)))
-        catch e => pure (Except.error (Sekreto.why e))
-      match found with
-      | .error msg => return some (← refusal msg)
-      | .ok found =>
-        -- Every value this feature resolves or buys is a secret the SDK
-        -- handles: registered so no diagnostic can carry it.
-        if let some f := found then
-          SdkUtility.cleanAddClient client (.str f)
-        match ← exchangeR.get with
-        | none =>
-          -- An UNCACHED miss after an earlier hit is a revocation: the
-          -- chain now says no provider has the secret, so the resolved
-          -- value must not keep going out on the wire. (An explicit
-          -- apikey OPTION is never lost here - it seats FIRST in the chain
-          -- as a memory provider, so the chain HITS while one is set.)
-          credR.set (found.getD "")
-          settledR.set true
-          return none
-        | some _ =>
-          -- Exchanging: the chain resolved the REFRESH token. A miss is
-          -- not fatal here - an explicit `apikey` may already hold a usable
-          -- access token, and the API is what gets to say whether it does.
-          refreshR.set (found.getD "")
-          if (← credR.get) == "" then
-            credR.set (← gpS (← gp client "options") "apikey")
-          if (← credR.get) != "" then
-            settledR.set true
-            return none
-          match ← buy client with
-          | .ok _ =>
-            settledR.set true
-            return none
-          | .error e => return some e
+      -- prepareAuth places nothing under `auth: null`, so the chain is not
+      -- asked for anything.
+      if (← getpropRaw (← gp client "options") "auth") == .null then return none
+      if !((← cacheR.get) && (← settledR.get)) then
+        if let some e := (← resolveonce client sek) then return some e
+      renew client
+      return none
 
   -- Buy a token and try the request again when the API says the current
   -- one is spent. The retry rewrites the authorization header IN PLACE.
@@ -418,28 +537,44 @@ def secretsFeature : SIO Feature := do
              | _ => pure false
            if xactive then
              exchangeR.set (some {
+               grant := if (← gpS xopts "grant") == GRANT_CLIENT then GRANT_CLIENT
+                 else "refresh_token",
                path := ← optStr xopts "path" "auth/token",
+               url := ← optStr xopts "url" "",
                method := ← optStr xopts "method" "POST",
                request := ← optStr xopts "request" "refresh_token",
                response := ← optStr xopts "response" "access_token",
+               scope := ← optStr xopts "scope" "",
                statuses := ← optNumList xopts "statuses" #[401.0],
                retries := (← optInt xopts "retries" 1).toNat,
                redirect := if (← gpS xopts "redirect") == "same-origin" then "same-origin"
                  else "refuse" })
 
-           -- The explicit credential, when set, is the FIRST store in the
-           -- chain. WHICH option that is depends on the exchange: without
-           -- one the secret IS the credential the transport sends, so
-           -- `apikey`; with one the secret is a REFRESH token and `apikey`
-           -- is a starting access token, so the seat is `exchange.refresh`.
-           let explicit ← if xactive then gpS xopts "refresh" else gpS options "apikey"
+           -- The explicit values are the FIRST store in the chain. WHICH
+           -- options they are depends on the exchange: without one the
+           -- secret IS the credential the transport sends, so `apikey`;
+           -- under the refresh grant the secret is a REFRESH token and
+           -- `apikey` is a starting access token, so `exchange.refresh`;
+           -- under the client credentials grant, the client's id and secret.
+           let mut seats : List (String × String) := []
+           match ← exchangeR.get with
+           | none => seats := [(name, ← gpS options "apikey")]
+           | some x =>
+             if x.grant == GRANT_CLIENT then
+               seats := [(CLIENT_ID, ← gpS xopts "clientid"),
+                         (CLIENT_SECRET, ← gpS xopts "clientsecret")]
+             else
+               seats := [(name, ← gpS xopts "refresh")]
+           let mut given : Sekreto.Pairs String := []
+           for (seat, value) in seats do
+             if value != "" then
+               SdkUtility.cleanAddClient client (.str value)
+               match Sekreto.envkey seat with
+               | .ok key => given := given ++ [(key, value)]
+               | .error msg => initerrR.set (some msg)
            let mut specs : List Sekreto.ProviderSpec := []
-           if explicit != "" then
-             SdkUtility.cleanAddClient client (.str explicit)
-             match Sekreto.envkey name with
-             | .ok key =>
-               specs := specs ++ [{ kind := "memory", name := "options", values := [(key, explicit)] }]
-             | .error msg => initerrR.set (some msg)
+           if !given.isEmpty then
+             specs := [{ kind := "memory", name := "options", values := given }]
 
            -- The configured chain. Every entry must be a spec map: lean's
            -- Value cannot carry a live Provider (a closure), so ts's

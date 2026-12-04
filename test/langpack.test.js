@@ -1781,6 +1781,22 @@ describe('credential placement in the templates', () => {
 })
 
 
+// lean takes no option spec from the model, so its clean defaults are a copy
+// of the model's clean block, held in step here.
+describe('the clean defaults in the templates', () => {
+  test('lean redacts by the keys, mask and limits sdkgen\'s model names', () => {
+    const model = Fs.readFileSync(require.resolve('@voxgig/sdkgen/model/sdkgen.aontu'), 'utf8')
+    const block = model.slice(model.indexOf('\n  clean: {'))
+    const util = Fs.readFileSync(Path.join(PKG, '.sdk', 'tm', 'lean/src/SdkUtility.lean'), 'utf8')
+    for (const key of ['keys', 'values', 'mask', 'hint', 'min']) {
+      const want = block.match(new RegExp('^\\s+' + key + ": '([^']*)'", 'm'))[1]
+      ok(util.includes('("' + key + '", .str "' + want + '")'),
+        'lean: clean.' + key + ' is not the model\'s ' + JSON.stringify(want))
+    }
+  })
+})
+
+
 // The request-shaping utilities route a header, cookie or query argument the
 // way sdkgen's bundled targets do (voxgig/sdkgen#327, #331, #28 here), checked
 // on the templates as sdkgen's pathquery.test.ts checks its own.
