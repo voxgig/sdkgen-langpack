@@ -8,7 +8,7 @@ const Fs = require('node:fs')
 const Os = require('node:os')
 const Path = require('node:path')
 
-const { run, install, toolchain, compare, leanRelease } = require('./sdks')
+const { run, install, toolchain, compare, leanRelease, generate, libcurl, RECORD } = require('./sdks')
 
 
 // No lake reports this, so a suite run with it never passes.
@@ -39,6 +39,13 @@ after(() => Fs.rmSync(tmp, { recursive: true, force: true }))
 function fakeExe(file, line) {
   Fs.mkdirSync(Path.dirname(file), { recursive: true })
   Fs.writeFileSync(file, '#!/bin/sh\necho "' + line + '"\n', { mode: 0o755 })
+}
+
+// A C compiler that answers only the question the lean Makefile asks it.
+function fakeCc(file, answer) {
+  Fs.writeFileSync(file, '#!/bin/sh\nfor a; do last="$a"; done\n' +
+    '[ "$last" = "-print-file-name=libcurl.so" ] && echo "' + answer + '"\n', { mode: 0o755 })
+  return file
 }
 
 // A lean and a lake that only say which release they are.
@@ -97,6 +104,7 @@ describe('sdks.js runs a lean SDK under the release it pins', () => {
     ok(!ra.output.includes('4.31.0') && !rb.output.includes('4.31.0'),
       'the lake on PATH ran, not the pinned one')
 
+    strictEqual(ra.note, null)
     match(ra.toolchain, /^Lean \(version 4\.32\.1, fake\) from .*, as lean-toolchain pins$/)
     match(rb.toolchain, /^Lean \(version 4\.33\.0, fake\) from .*, as lean-toolchain pins$/)
     deepStrictEqual(ra.tallies, [{ line: 'PASS 1  FAIL 0', pass: 1, fail: 0 }])
@@ -245,5 +253,45 @@ describe('sdks.js runs a lean SDK under the release it pins', () => {
     await rejects(run('ocaml', tmp, env()), /unknown target: ocaml/)
     await rejects(install('ocaml', tmp, env()), /unknown target: ocaml/)
     await rejects(toolchain('ocaml', tmp, env()), /unknown target: ocaml/)
+  })
+})
+
+
+describe('sdks.js builds lean\'s secrets plugin groups only where libcurl is', () => {
+
+  test('libcurl is where the C compiler names it, and nowhere when it names no file', () => {
+    const found = fakeCc(Path.join(tmp, 'cc-found'), '/usr/lib/x86_64-linux-gnu/libcurl.so')
+    const none = fakeCc(Path.join(tmp, 'cc-none'), 'libcurl.so')
+
+    strictEqual(libcurl(env({ CC: found })), '/usr/lib/x86_64-linux-gnu/libcurl.so')
+    strictEqual(libcurl(env({ CC: found + ' -m64' })), '/usr/lib/x86_64-linux-gnu/libcurl.so')
+    strictEqual(libcurl(env({ CC: none })), null)
+    strictEqual(libcurl(env({ CC: Path.join(tmp, 'no-such-cc') })), null)
+  })
+
+
+  test('SDKS_LIBCURL=required refuses to generate without libcurl, before writing anything', async () => {
+    const none = fakeCc(Path.join(tmp, 'cc-none-2'), 'libcurl.so')
+    const out = Path.join(tmp, 'never')
+
+    await rejects(generate(out, env({ CC: none, SDKS_LIBCURL: 'required', CREATE_SDKGEN: tmp })),
+      /^Error: lean: SDKS_LIBCURL=required, but there are no libcurl development files here/)
+    ok(!Fs.existsSync(out), 'a refused generate wrote ' + out)
+  })
+
+
+  test('run reports a target generated without its plugin groups, and why', async () => {
+    const a = fakeSdk('a-without', 'leanprover/lean4:v4.32.1')
+    Fs.mkdirSync(Path.join(a, '.sdk'), { recursive: true })
+    Fs.writeFileSync(Path.join(a, RECORD), JSON.stringify({ without: { lean: 'no libcurl here' } }))
+
+    const r = await run('lean', a, env())
+
+    strictEqual(r.note, 'lean: built without its secrets plugin groups, so their vendored ' +
+      'sources were not compiled: no libcurl here')
+    deepStrictEqual(r.tallies, [{ line: 'PASS 1  FAIL 0', pass: 1, fail: 0 }])
+
+    Fs.writeFileSync(Path.join(a, RECORD), JSON.stringify({ without: {} }))
+    strictEqual((await run('lean', a, env())).note, null)
   })
 })

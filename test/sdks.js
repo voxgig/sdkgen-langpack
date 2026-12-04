@@ -5,7 +5,7 @@
 
 const Fs = require('node:fs')
 const Path = require('node:path')
-const { spawn } = require('node:child_process')
+const { spawn, spawnSync } = require('node:child_process')
 const { Readable } = require('node:stream')
 const { pipeline } = require('node:stream/promises')
 
@@ -17,6 +17,9 @@ const { PKG, TARGETS, CHILD, compile, consumerModel } = require('./stage')
 
 const SCAFFOLD = Path.join('project', 'standard', '.sdk')
 
+// Under the generated root, beside the corpus.
+const RECORD = Path.join('.sdk', 'sdks.json')
+
 // Every feature a target of this pack carries, so each SDK this builds
 // compiles and tests them all, not the test feature alone.
 const FEATURES = ['audit', 'cache', 'clienttrack', 'cost', 'debug', 'idempotency',
@@ -25,6 +28,18 @@ const FEATURES = ['audit', 'cache', 'clienttrack', 'cost', 'debug', 'idempotency
 
 const ACTIVE = 'main: kit: feature: {\n' +
   FEATURES.map((f) => '  ' + f + ': active: true\n').join('') + '}\n'
+
+// Every secrets plugin group, so the vendored sekreto and plugin sources the
+// groups ship are compiled, not only copied. Each target builds the groups
+// sdkgen defines for it.
+const GROUPS = ['aws', 'cloud', 'minivault', 'saas', 'secretspec', 'vault']
+
+const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
+  GROUPS.map((g) => '  ' + g + ': active: true\n').join('') + '}\n'
+
+// An API that declares its credential, so the suites place one: for an API
+// that declares none, PrepareAuth places nothing and those cases skip.
+const AUTH = "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n"
 
 const SUITES = {
   dart: {
@@ -49,8 +64,21 @@ const LEAN_PLATFORM = {
 }
 
 
-async function generate(out) {
-  const csg = createSdkgen()
+async function generate(out, env = process.env) {
+  const csg = createSdkgen(env)
+
+  // lean's plugin groups compile C against libcurl, so a machine without it
+  // builds lean with none, unless SDKS_LIBCURL=required makes that a failure.
+  const without = {}
+  if (null == libcurl(env)) {
+    const reason = 'no libcurl development files here (`' + cc(env) +
+      ' -print-file-name=libcurl.so` names none; libcurl4-openssl-dev or libcurl-devel has them)'
+    if ('required' === env.SDKS_LIBCURL) {
+      throw new Error('lean: SDKS_LIBCURL=required, but there are ' + reason)
+    }
+    without.lean = reason
+  }
+
   const consumer = stageConsumer({ recordLog: true })
   try {
     await consumer.addPackage(PKG)
@@ -59,18 +87,27 @@ async function generate(out) {
     }
     compile(consumer)
 
-    const sdk = await generateInto(consumer, { model: consumerModel(consumer.sdk, CHILD + ACTIVE) })
-    if (0 < sdk.leaks.length) {
-      throw new Error('placeholders survived generation: ' + sdk.leaks.join(', '))
+    const model = (plugins) =>
+      consumerModel(consumer.sdk, CHILD + ACTIVE + AUTH + (plugins ? PLUGINS : ''))
+
+    const files = await sdkFiles(consumer, model(true))
+    if (0 < Object.keys(without).length) {
+      const plain = await sdkFiles(consumer, model(false))
+      for (const [target, reason] of Object.entries(without)) {
+        console.log(target + ': generated without its secrets plugin groups: ' + reason)
+        for (const rel of Object.keys(files)) {
+          if (rel.startsWith(target + '/')) delete files[rel]
+        }
+        for (const rel of Object.keys(plain)) {
+          if (rel.startsWith(target + '/')) files[rel] = plain[rel]
+        }
+      }
     }
 
-    const data = await generateInto(consumer, {
-      model: consumerModel(consumer.sdk, CHILD + ACTIVE),
-      root: buildRoot(csg),
-    })
+    const data = await generateInto(consumer, { model: model(true), root: buildRoot(csg) })
 
     Fs.rmSync(out, { recursive: true, force: true })
-    for (const [rel, content] of Object.entries({ ...sdk.files, ...data.files })) {
+    for (const [rel, content] of Object.entries({ ...files, ...data.files })) {
       Fs.mkdirSync(Path.dirname(Path.join(out, rel)), { recursive: true })
       Fs.writeFileSync(Path.join(out, rel), content)
     }
@@ -81,10 +118,47 @@ async function generate(out) {
 
   Fs.copyFileSync(Path.join(csg, SCAFFOLD, 'test', 'test.json'),
     Path.join(out, '.sdk', 'test', 'test.json'))
+  Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ without }, null, 2) + '\n')
 
   for (const target of TARGETS) {
     if (!Fs.existsSync(Path.join(out, target))) throw new Error(target + ': nothing generated')
   }
+}
+
+
+async function sdkFiles(consumer, model) {
+  const sdk = await generateInto(consumer, { model })
+  if (0 < sdk.leaks.length) {
+    throw new Error('placeholders survived generation: ' + sdk.leaks.join(', '))
+  }
+  return { ...sdk.files }
+}
+
+
+// The C compiler the lean Makefile runs, as make picks it.
+function cc(env) {
+  return String(env.CC || 'cc').trim()
+}
+
+
+// Where libcurl is, asked of the C compiler as the lean Makefile asks it, or
+// null when it names no file.
+function libcurl(env = process.env) {
+  const [bin, ...flags] = cc(env).split(/\s+/)
+  const res = spawnSync(bin, [...flags, '-print-file-name=libcurl.so'], { env, encoding: 'utf8' })
+  const file = String(res.stdout || '').trim()
+  return 0 === res.status && '' !== file && 'libcurl.so' !== file ? file : null
+}
+
+
+// What generate left out of a target, and why, for run to report.
+function leftOut(target, out) {
+  const file = Path.join(out, RECORD)
+  if (!Fs.existsSync(file)) return null
+  const reason = (JSON.parse(Fs.readFileSync(file, 'utf8')).without || {})[target]
+  return null == reason ? null :
+    target + ': built without its secrets plugin groups, so their vendored sources ' +
+    'were not compiled: ' + reason
 }
 
 
@@ -137,7 +211,10 @@ async function run(target, out, env = process.env) {
   console.log('\n' + target + ': ' + tallies.map((t) => t.line).join('; ') +
     '\n' + target + ': under ' + tc.describe)
 
-  return { toolchain: tc.describe, version: tc.version, bin: tc.bin, tallies, output }
+  return {
+    toolchain: tc.describe, version: tc.version, bin: tc.bin, tallies, output,
+    note: leftOut(target, out),
+  }
 }
 
 
@@ -302,8 +379,8 @@ function exec(cmd, args, cwd, env, relay = true) {
 }
 
 
-function createSdkgen() {
-  const dir = process.env.CREATE_SDKGEN
+function createSdkgen(env = process.env) {
+  const dir = env.CREATE_SDKGEN
   if (null == dir || '' === dir) {
     throw new Error('set CREATE_SDKGEN to a @voxgig/create-sdkgen package root')
   }
@@ -314,7 +391,10 @@ function createSdkgen() {
 async function main([verb, ...args]) {
   const out = (i) => Path.resolve(args[i])
   if ('generate' === verb && 1 === args.length) return generate(out(0))
-  if ('run' === verb && 2 === args.length) return run(args[0], out(1))
+  if ('run' === verb && 2 === args.length) {
+    const { note } = await run(args[0], out(1))
+    return null == note ? null : console.log('::warning::' + note)
+  }
   if ('install' === verb && 2 === args.length) return install(args[0], out(1))
   if ('compare' === verb && 4 === args.length) {
     const { level, message } = await compare(args[0], out(1), out(2), args[3])
@@ -334,5 +414,6 @@ if (require.main === module) {
 
 
 module.exports = {
-  SUITES, TALLY, FEATURES, generate, run, install, toolchain, compare, leanPin, leanRelease,
+  SUITES, TALLY, FEATURES, GROUPS, RECORD, generate, run, install, toolchain, compare, leanPin,
+  leanRelease, libcurl,
 }

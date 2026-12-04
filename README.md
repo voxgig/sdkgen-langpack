@@ -205,6 +205,13 @@ npm run sdks -- run haskell /tmp/sdk   # or dart, or lean
 counts or a count of no passes, since a suite that runs nothing exits cleanly.
 It reports the toolchain it ran under.
 
+`generate` turns every feature and every secrets plugin group on, and
+declares a Bearer credential, so each suite compiles the vendored sekreto and
+plugin sources its groups ship and places a credential. lean's groups compile
+C against libcurl: where the C compiler finds no `libcurl.so`, `generate`
+builds lean without them and says so, and `run lean` warns that their sources
+went uncompiled. `SDKS_LIBCURL=required` makes that a failure instead.
+
 A lean SDK pins its release in the generated `lean-toolchain`, and `run`
 builds it under that release and no other, read from the SDK root it is given.
 The release is looked for unpacked under `LEAN_TOOLCHAINS`, a directory that
