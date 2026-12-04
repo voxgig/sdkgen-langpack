@@ -945,7 +945,6 @@ def run (ent : String) : SIO Unit := do
   -- from the first.
   let ep ← mkEndpoint
   let bought := ep.bought
-  let tokenSeq := ep.seq
   let endpointStatus := ep.status
   let xClient := endpointClient ep
   let resetExchange : SIO Unit := resetEndpoint ep

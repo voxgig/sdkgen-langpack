@@ -1017,7 +1017,7 @@ private def hasSub (hay needle : String) : Bool :=
 
 /-- Whether a comma-separated allow option names the item: whole names, any case. -/
 def allowListHas (names item : String) : Bool :=
-  item != "" && (names.splitOn ",").any (fun name => name.trim.toUpper == item.toUpper)
+  item != "" && (names.splitOn ",").any (fun name => (trimS name).toUpper == item.toUpper)
 
 /-- Whether `options.allow.<key>` refuses the item. A string refuses what it does
 not name, an empty one included, as the ts reference's `allowed` does, and any

@@ -153,6 +153,15 @@ is built and run with `make build`, `make test`, `make exe EXE=secrets`, not
 bare `lake exe`, which fails at link. Secrets on with no group, off, or
 absent: no libcurl, and the target's zero-dependency promise holds.
 
+**A lean build warns only in vendored files.** sekreto's, plugin's and
+omni's Lean ports use names the Lean release a generated SDK pins
+deprecates: `String.mk` and `List.asString` for `String.ofList`,
+`String.dropRight` and `String.dropRightWhile` for `String.dropEnd` and
+`String.dropEndWhile`, and `String.trim` and `String.Slice.trim` for their
+`trimAscii`. A vendored file is never edited here, so those warnings stay
+until upstream renames them and a resync brings the change. Every other file
+of a generated lean SDK builds without a warning.
+
 **Vendoring is tag-pinned and guarded.** `vendor/routes.json` is this pack's
 own route table — which upstream file, from which repository at the shared
 tag, lands where, and how it is adapted on the way in. `make vendor` executes
