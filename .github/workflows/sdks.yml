@@ -58,7 +58,20 @@ jobs:
         run: |
           node -p "['@voxgig/sdkgen','@voxgig/apidef','@voxgig/struct'].map(n=>n+' '+require(n+'/package.json').version).join('\n')"
 
+      # lean's secrets plugin groups compile C against libcurl and OpenSSL,
+      # and the runner image carries libcurl's runtime alone.
+      - name: Install libcurl
+        if: ${{ matrix.target == 'lean' }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q libcurl4-openssl-dev libssl-dev
+
+      # The lean job builds the plugin groups or fails: without this, a
+      # machine with no libcurl builds lean without them, and only warns.
       - name: Generate
+        env:
+          SDKS_LIBCURL: ${{ matrix.target == 'lean' && 'required' || '' }}
         run: npm run sdks -- generate "$RUNNER_TEMP/sdk"
 
       - name: Install dart
