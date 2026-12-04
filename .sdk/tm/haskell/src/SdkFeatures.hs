@@ -1130,6 +1130,192 @@ graphqlPreRequest opts specV point paging = do
     _ -> pure ()
 
 -- ------------------------------------------------------------------
+-- cost
+-- ------------------------------------------------------------------
+
+-- Prices every transport ATTEMPT and commits the spend once per OPERATION.
+-- Cost must sit inside the cache, or a cached response is charged for money
+-- that was never spent.
+costFeature :: IO Feature
+costFeature = do
+  (active, fopts) <- featureBase
+  options <- newIORef =<< emptyMap
+  seqR <- newIORef (0 :: Int)
+  let pendingKey = "cost_pending"
+      numD v = case v of VNum n -> n; _ -> 0
+      numOfV v = case v of
+        VNum n -> Just n
+        VStr s -> case reads (strip s) :: [(Double, String)] of [(x, "")] -> Just x; _ -> Nothing
+        _ -> Nothing
+      truthy v = case v of
+        VNoval -> False; VNull -> False; VBool b -> b; VStr s -> not (null s); VNum n -> n /= 0; _ -> True
+      perUnitOf = do opts <- readIORef options; optNum opts "perUnit" 0
+      costOf ctx = do cl <- cc ctx; trackGet cl "cost"
+      newPending = jo [ ("attempts", VNum 0), ("amount", VNum 0), ("reported", VNum 0)
+                      , ("estimated", VNum 0), ("source", VStr "none"), ("piped", VBool False) ]
+      pendingOf ctx = do
+        p <- scratchGet ctx pendingKey
+        case p of VMap _ -> pure p; _ -> do np <- newPending; scratchSet ctx pendingKey np; pure np
+      headerNum res name = case res of
+        VMap _ -> do
+          h <- getp res "headers"
+          case h of VMap _ -> numOfV <$> headerCI h name; _ -> pure Nothing
+        _ -> pure Nothing
+      -- The rate table reads rbac's keys: '<entity>.<op>', then '<op>', then '*'.
+      rateOf ctx = do
+        opts <- readIORef options
+        rates <- getp opts "rates"
+        ment <- readIORef (cEntity ctx); op <- readIORef (cOp ctx)
+        let entity = case ment of Just e -> eName e; Nothing -> opEntity op
+            firstRate [] = pure Nothing
+            firstRate (k : ks) = do
+              v <- getp rates k
+              case v of VNum n -> pure (Just n); _ -> firstRate ks
+        case rates of
+          VMap _ -> firstRate [entity ++ "." ++ opName op, opName op, "*"]
+          _ -> pure Nothing
+      priceOf ctx res = do
+        opts <- readIORef options
+        hname <- optStr opts "header" ""
+        hv <- if null hname then pure Nothing else headerNum res hname
+        pu <- perUnitOf
+        case hv of
+          Just v -> pure (v * pu, "header")
+          Nothing -> do
+            r <- rateOf ctx
+            case r of
+              Just rate -> pure (rate, "table")
+              Nothing -> do
+                unit <- optNum opts "unit" 0
+                pure (if unit /= 0 then (unit, "unit") else (0, "none"))
+      -- Read from the parsed result, because the response body is one-shot.
+      bodyOf ctx = do
+        opts <- readIORef options
+        path <- optStr opts "path" ""
+        rv <- readIORef (cResult ctx)
+        body <- case rv of VMap _ -> getp rv "body"; _ -> pure VNoval
+        let readable = case body of VMap _ -> True; VList _ -> True; _ -> False
+        if null path || not readable then pure Nothing else do
+          v <- getpathS body path
+          pu <- perUnitOf
+          pure ((* pu) <$> numOfV v)
+      bump bucket key amount = do
+        bv <- getp bucket key
+        b <- case bv of
+          VMap _ -> pure bv
+          _ -> do nb <- jo [("calls", VNum 0), ("amount", VNum 0)]; setp bucket key nb; pure nb
+        bumpNum b "calls" 1; bumpNum b "amount" amount
+      spend cost amount reported estimated = do
+        total <- getp cost "total"
+        bumpNum total "amount" amount; bumpNum total "reported" reported; bumpNum total "estimated" estimated
+        budget <- getp cost "budget"
+        lim <- numD <$> getp budget "limit"
+        spent <- numD <$> getp total "amount"
+        setp budget "spent" (VNum spent)
+        setp budget "remaining" (VNum (if lim > 0 then max 0 (lim - spent) else 0))
+        when (lim > 0 && spent >= lim) (setp budget "exceeded" (VBool True))
+      commit ctx pending entity opname = do
+        cost <- costOf ctx
+        amt <- numD <$> getp pending "amount"
+        rep <- numD <$> getp pending "reported"
+        est <- numD <$> getp pending "estimated"
+        src <- getp pending "source"
+        -- A body figure prices the whole call, so it replaces the per-attempt
+        -- estimate, and being server-stated it is all reported.
+        body <- bodyOf ctx
+        let (amount, reported, estimated, source) = case body of
+              Just b -> (b, b, 0, VStr "body")
+              Nothing -> (amt, rep, est, src)
+        spend cost amount reported estimated
+        opts <- readIORef options
+        ctrl <- readIORef (cCtrl ctx)
+        ca <- case ctrl of VMap _ -> getp ctrl "actor"; _ -> pure VNoval
+        oa <- getp opts "actor"
+        let actor = case [a | a <- [ca, oa], truthy a] of (a : _) -> a; [] -> VStr "anonymous"
+        total <- getp cost "total"; bumpNum total "calls" 1
+        ops <- getp cost "ops"; bump ops (entity ++ "." ++ opname) amount
+        actors <- getp cost "actors"; bump actors (vstring actor) amount
+        modifyIORef seqR (+ 1); sq <- readIORef seqR
+        attempts <- getp pending "attempts"
+        currency <- getp cost "currency"
+        record <- cleanUtil ctx =<< jo
+                    [ ("seq", vint sq), ("entity", VStr entity), ("op", VStr opname)
+                    , ("actor", actor), ("amount", VNum amount), ("currency", currency)
+                    , ("source", source), ("attempts", attempts) ]
+        setp cost "last" record
+        sink <- getp opts "sink"
+        case sink of VFunc _ -> quietly (() <$ callVfn sink record); _ -> pure ()
+      -- A failing attempt still costs: under retry, a run of transport
+      -- failures would otherwise be free and a deny budget could not stop it.
+      charge ctx url fd inner = do
+        r <- try (inner ctx url fd) :: IO (Either SomeException (Value, Maybe Value))
+        (amount, source) <- priceOf ctx (either (const VNoval) fst r)
+        pending <- pendingOf ctx
+        bumpNum pending "attempts" 1
+        bumpNum pending "amount" amount
+        bumpNum pending (if source == "header" then "reported" else "estimated") amount
+        setp pending "source" (VStr source)
+        cost <- costOf ctx
+        total <- getp cost "total"; bumpNum total "attempts" 1
+        -- direct and graphql run no hooks, so PreDone never commits for them.
+        piped <- getp pending "piped"
+        unless (isTrueV piped) $ do commit ctx pending "_" "direct"; scratchDel ctx pendingKey
+        either throwIO pure r
+      -- Once per call, by whichever of PreDone and PreUnexpected runs first. A
+      -- call that failed having made no attempt never reached the network.
+      finish ctx done = do
+        pending <- scratchGet ctx pendingKey
+        case pending of
+          VMap _ -> do
+            scratchDel ctx pendingKey
+            attempts <- numD <$> getp pending "attempts"
+            when (done || attempts > 0) $ do
+              op <- readIORef (cOp ctx)
+              let orUnder s = if null s then "_" else s
+              commit ctx pending (orUnder (opEntity op)) (orUnder (opName op))
+          _ -> pure ()
+      gate ctx = do
+        pending <- pendingOf ctx
+        setp pending "piped" (VBool True)
+        opts <- readIORef options
+        lim <- optNum opts "budget" 0
+        when (lim > 0) $ do
+          cost <- costOf ctx
+          spent <- numD <$> getpathS cost "total.amount"
+          when (spent >= lim) $ do
+            budget <- getp cost "budget"; setp budget "exceeded" (VBool True)
+            onBudget <- optStr opts "onBudget" "warn"
+            when (onBudget == "deny") $ do
+              cur <- getStrD cost "currency" "USD"
+              e <- mkErr "cost_budget" ("Cost budget of " ++ numToStr lim ++ " " ++ cur
+                                         ++ " is spent (" ++ numToStr spent ++ " " ++ cur ++ " used)")
+              out <- readIORef (cOut ctx); setp out "point" e
+      hookFn name ctx = do
+        a <- readIORef active
+        when a $ case name of
+          "PrePoint" -> gate ctx
+          "PreDone" -> finish ctx True
+          "PreUnexpected" -> finish ctx False
+          _ -> pure ()
+      initFn ctx opts = do
+        om <- toOptsMap opts; writeIORef options om
+        a <- optActive opts; writeIORef active a
+        writeIORef seqR 0
+        lim <- optNum om "budget" 0
+        cur <- optStr om "currency" "USD"
+        cl <- cc ctx
+        _ <- trackBucket cl "cost" (do
+          total <- jo [ ("calls", VNum 0), ("attempts", VNum 0), ("amount", VNum 0)
+                      , ("reported", VNum 0), ("estimated", VNum 0) ]
+          ops <- emptyMap; actors <- emptyMap
+          budget <- jo [ ("limit", VNum lim), ("spent", VNum 0), ("remaining", VNum lim)
+                       , ("exceeded", VBool False) ]
+          jo [ ("currency", VStr (if null cur then "USD" else cur)), ("total", total), ("ops", ops)
+             , ("actors", actors), ("budget", budget), ("last", VNoval) ])
+        when a $ do u <- cu ctx; inner <- readIORef (uFetcher u); writeIORef (uFetcher u) (\c ur f -> charge c ur f inner)
+  pure Feature { fName = "cost", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = hookFn }
+
+-- ------------------------------------------------------------------
 -- streaming
 -- ------------------------------------------------------------------
 

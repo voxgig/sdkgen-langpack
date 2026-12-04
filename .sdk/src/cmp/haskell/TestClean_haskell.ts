@@ -202,6 +202,7 @@ makeSdk sc sinks cleanopts extras = do
   addFeature "debug" [("onEntry", capture "debug")]
   addFeature "audit" [("sink", capture "audit")]
   addFeature "telemetry" [("exporter", capture "telemetry")]
+  addFeature "cost" [("sink", capture "cost")]
   addFeature "metrics" []
   addFeature "clienttrack" []
   clean <- mapM (\\more -> jo (("values", VStr canaryValue) : more)) cleanopts
