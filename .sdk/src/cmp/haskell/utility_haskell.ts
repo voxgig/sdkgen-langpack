@@ -8,10 +8,12 @@ import {
 import {
   canonKey,
   clientOptions,
+  each,
   entityIdField,
   fact,
   opRequestShape,
   requiredItems,
+  targetFeatures,
 } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
@@ -235,11 +237,63 @@ function hsClient(model: any): { imports: string, lines: string } {
 }
 
 
+// The secrets feature's selected plugin groups: the module each definition
+// lives in, the definitions, and the C each needs. Every fetching group
+// reaches sekreto's HTTP client, which binds OpenSSL through tls.c.
+function hsSecrets(model: any, target: any): {
+  active: boolean, imports: string[], defs: string[], csrc: string[], libs: string[],
+} {
+  const secrets = targetFeatures(model, target).secrets
+
+  if (null == secrets) {
+    return { active: false, imports: [], defs: [], csrc: [], libs: [] }
+  }
+
+  const imports = new Set<string>()
+  const defs: string[] = []
+  const csrc = new Set<string>()
+  let ssl = false
+  let crypto = false
+
+  each(secrets.plugin, (plugin: any) => {
+    if (true !== plugin.active) return
+
+    for (const [sym, one] of Object.entries(plugin.def?.haskell || {})) {
+      imports.add(String(one)
+        .replace(/^src\/feature\/secrets\/sekreto\/plugins\//, '')
+        .replace(/\.hs$/, '')
+        .replace(/\//g, '.'))
+      defs.push(sym)
+    }
+
+    if (true === plugin.needs?.fetch) {
+      csrc.add('src/feature/secrets/sekreto/plugins/tls.c')
+      ssl = true
+      crypto = true
+    }
+
+    for (const one of plugin.stub?.haskell || []) {
+      csrc.add(String(one))
+      crypto = true
+    }
+  })
+
+  return {
+    active: true,
+    imports: Array.from(imports).sort(),
+    defs: defs.sort(),
+    csrc: Array.from(csrc).sort(),
+    libs: [...(ssl ? ['-optl-lssl'] : []), ...(crypto ? ['-optl-lcrypto'] : [])],
+  }
+}
+
+
 export {
   clean,
   formatHsValue,
   hsClient,
   hsOptionRows,
+  hsSecrets,
   hsLit,
   hsString,
   hsTestCall,

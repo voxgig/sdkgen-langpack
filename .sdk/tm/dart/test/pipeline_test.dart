@@ -1030,6 +1030,15 @@ void tests() {
         equal('fetch_getonly_block', out['exchange']['code'],
             'the token purchase was not refused: ' + line);
       }
+      if (null != out['vault']) {
+        equal('fetch_getonly_block', out['vault']['code'],
+            'the vault login was not refused: ' + line);
+        ok(out['vault']['message'].toString().contains(
+            '[GET-ONLY GUARD] blocked POST /v1/auth/approle/login'));
+      } else if (null != out['exchange']) {
+        print('skip - a GET-only run refuses a vault provider\'s login '
+            '(no vault plugin group)');
+      }
     });
   });
 

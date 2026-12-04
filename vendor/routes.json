@@ -41,7 +41,13 @@
   "sdkgen then vendored its own twenty targets at. lean's plugin and sekreto ports",
   "had no route either, though they carry the header sdkgen's own table",
   "stamped at sdk-20260908-1556-0 before lean left it; routed at the same",
-  "checkpoint."
+  "checkpoint.",
+  "",
+  "haskell's plugin and sekreto ports arrived with its secrets feature, at",
+  "sdk-20261130-1801-0. AllPlugins.hs, the full-set barrel, is left out, as",
+  "sdkgen leaves its targets' barrels out. tls.c and minivault.c are stamped",
+  "with the haskell header like the rest; Main_haskell writes each into an",
+  "SDK that compiles it, with that header as C comments."
  ],
  "tag": "sdk-20261130-1801-0",
  "repo": {
@@ -134,6 +140,33 @@
   },
   {
    "lib": "plugin",
+   "port": "haskell",
+   "lang": "haskell",
+   "version": "sdk-20261130-1801-0",
+   "dir": [
+    "tm/haskell/src/feature/secrets/plugin"
+   ],
+   "file": {
+    "haskell/src/Capability.hs": "tm/haskell/src/feature/secrets/plugin/Capability.hs",
+    "haskell/src/Catalog.hs": "tm/haskell/src/feature/secrets/plugin/Catalog.hs",
+    "haskell/src/Config.hs": "tm/haskell/src/feature/secrets/plugin/Config.hs",
+    "haskell/src/Defs.hs": "tm/haskell/src/feature/secrets/plugin/Defs.hs",
+    "haskell/src/Depend.hs": "tm/haskell/src/feature/secrets/plugin/Depend.hs",
+    "haskell/src/Env.hs": "tm/haskell/src/feature/secrets/plugin/Env.hs",
+    "haskell/src/Export.hs": "tm/haskell/src/feature/secrets/plugin/Export.hs",
+    "haskell/src/Graph.hs": "tm/haskell/src/feature/secrets/plugin/Graph.hs",
+    "haskell/src/Host.hs": "tm/haskell/src/feature/secrets/plugin/Host.hs",
+    "haskell/src/Order.hs": "tm/haskell/src/feature/secrets/plugin/Order.hs",
+    "haskell/src/Point.hs": "tm/haskell/src/feature/secrets/plugin/Point.hs",
+    "haskell/src/Ref.hs": "tm/haskell/src/feature/secrets/plugin/Ref.hs",
+    "haskell/src/Resolve.hs": "tm/haskell/src/feature/secrets/plugin/Resolve.hs",
+    "haskell/src/Types.hs": "tm/haskell/src/feature/secrets/plugin/Types.hs",
+    "haskell/src/Value.hs": "tm/haskell/src/feature/secrets/plugin/Value.hs",
+    "haskell/src/Version.hs": "tm/haskell/src/feature/secrets/plugin/Version.hs"
+   }
+  },
+  {
+   "lib": "plugin",
    "port": "lean",
    "lang": "lean",
    "version": "sdk-20261130-1801-0",
@@ -198,6 +231,43 @@
      "to": "'../../plugin/plugin.dart'"
     }
    ]
+  },
+  {
+   "lib": "sekreto",
+   "port": "haskell",
+   "lang": "haskell",
+   "version": "sdk-20261130-1801-0",
+   "dir": [
+    "tm/haskell/src/feature/secrets/sekreto",
+    "tm/haskell/src/feature/secrets/sekreto/src",
+    "tm/haskell/src/feature/secrets/sekreto/plugins"
+   ],
+   "file": {
+    "haskell/src/Bytes.hs": "tm/haskell/src/feature/secrets/sekreto/src/Bytes.hs",
+    "haskell/src/Names.hs": "tm/haskell/src/feature/secrets/sekreto/src/Names.hs",
+    "haskell/src/Provider.hs": "tm/haskell/src/feature/secrets/sekreto/src/Provider.hs",
+    "haskell/src/Providers.hs": "tm/haskell/src/feature/secrets/sekreto/src/Providers.hs",
+    "haskell/src/Sekreto.hs": "tm/haskell/src/feature/secrets/sekreto/src/Sekreto.hs",
+    "haskell/plugins/Aws.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Aws.hs",
+    "haskell/plugins/Azuresecrets.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Azuresecrets.hs",
+    "haskell/plugins/Boru.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Boru.hs",
+    "haskell/plugins/Crypto.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Crypto.hs",
+    "haskell/plugins/Doppler.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Doppler.hs",
+    "haskell/plugins/Gcpsecrets.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Gcpsecrets.hs",
+    "haskell/plugins/Hashicorp.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Hashicorp.hs",
+    "haskell/plugins/Http.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Http.hs",
+    "haskell/plugins/Httpjson.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Httpjson.hs",
+    "haskell/plugins/Infisical.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Infisical.hs",
+    "haskell/plugins/Json.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Json.hs",
+    "haskell/plugins/Minivault.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Minivault.hs",
+    "haskell/plugins/Onepassword.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Onepassword.hs",
+    "haskell/plugins/Secretspec.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Secretspec.hs",
+    "haskell/plugins/Sigv4.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Sigv4.hs",
+    "haskell/plugins/Subproc.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Subproc.hs",
+    "haskell/plugins/Tls.hs": "tm/haskell/src/feature/secrets/sekreto/plugins/Tls.hs",
+    "haskell/plugins/minivault.c": "tm/haskell/src/feature/secrets/sekreto/plugins/minivault.c",
+    "haskell/plugins/tls.c": "tm/haskell/src/feature/secrets/sekreto/plugins/tls.c"
+   }
   },
   {
    "lib": "sekreto",

@@ -10,7 +10,7 @@ voxgig-sdkgen package add @voxgig/sdkgen-langpack
 npm run generate
 ```
 
-That installs all three targets. The pack needs `@voxgig/sdkgen` 4.59.0 or
+That installs all three targets. The pack needs `@voxgig/sdkgen` 4.60.0 or
 later, so a project updates sdkgen before it updates the pack. To take just
 one:
 
@@ -108,11 +108,12 @@ recording transport: the url, the method, the headers and the body that
 reach the wire, the stages a failure dispatches, and each stage's
 `ctx.out` short-circuit.
 
-## dart and lean carry the secrets feature
+## dart, haskell and lean carry the secrets feature
 
-Both declare `provides: { sekreto: true }` and ship a vendored
+All three declare `provides: { sekreto: true }` and ship a vendored
 [sekreto](https://github.com/voxgig/sekreto) port — dart under
-`.sdk/tm/dart/lib/feature/secrets/` (34 files), lean under
+`.sdk/tm/dart/lib/feature/secrets/` (34 files), haskell under
+`.sdk/tm/haskell/src/feature/secrets/{sekreto,plugin}` (40 files), lean under
 `.sdk/tm/lean/src/feature/secrets/{sekreto,plugin}` (38 files). Every file
 keeps the `VENDORED:` provenance header naming its upstream tag. A project
 that turns the feature on in its own model —
@@ -128,11 +129,21 @@ groups' files trimmed from the tree, the secrets suite registered, and a
 
 **The feature MODEL is sdkgen's, not this package's.**
 `model/feature/secrets.aontu` in `@voxgig/sdkgen` carries the `path` lists and
-the `def: dart:` and `def: lean:` maps; packs consume core feature models
-rather than copying them. Those entries ship from 4.10.0 on;
-`engines.sdkgen` here requires `>=4.59.0`, comfortably past that. Against an
-sdkgen older than 4.10.0 the feature emits no plugin definitions at all, and
-each target's secrets test says so by name.
+the `def: dart:`, `def: haskell:` and `def: lean:` maps; packs consume core
+feature models rather than copying them. The dart and lean entries ship from
+4.10.0 on and the haskell ones from 4.60.0; `engines.sdkgen` here requires
+`>=4.60.0`. Against an sdkgen without a target's entries the feature emits no
+plugin definitions for it, and that target's secrets test says so by name.
+
+**Haskell links OpenSSL for a group that needs it.** sekreto's haskell
+plugins reach the network through `tls.c`, and the mini vault through
+`minivault.c`. A generated SDK carries one of them only when a group on needs
+it, its provenance header rewritten as C comments, and both the Makefile and
+the cabal manifest compile it and link the OpenSSL libraries it needs
+(`-lssl -lcrypto` for `tls.c`, `-lcrypto` for `minivault.c`). The cabal
+manifest also names the secrets modules the build compiles and the boot
+packages they import. Secrets on with no group, off, or absent: no C, and the
+build takes the GHC boot libraries alone.
 
 **Lean builds through make.** A plugin GROUP (vault, aws, ...) binds libcurl
 through two sdkgen-owned C stubs under `src/feature/secrets/ffi/`. Lake TOML

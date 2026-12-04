@@ -289,11 +289,11 @@ def exchangeTransportCases (ent : String) : SIO Unit := do
       "exchange: the purchase goes through the base transport, bounded at 30 seconds, following no redirect")
 
   (do
-    SdkRuntime.getOnlyOverride.set (some "TRUE")
+    SdkUtility.getOnlyOverride.set (some "TRUE")
     let c ← SdkRuntime.mkClientV (← optsWith #[("base", .str base)] (← xsecrets #[]))
       SdkConfig.configJson
     let err ← attempt c ent
-    SdkRuntime.getOnlyOverride.set none
+    SdkUtility.getOnlyOverride.set none
     check (match err with
         | some m => hasText m "[GET-ONLY GUARD] blocked POST /auth/token"
         | none => false)
@@ -580,10 +580,10 @@ def grantCases (ent : String) : SIO Unit := do
       s!"grant: no client credentials anywhere is an error, not an unauthenticated call ({err})")
 
   (do
-    SdkRuntime.getOnlyOverride.set (some "TRUE")
+    SdkUtility.getOnlyOverride.set (some "TRUE")
     let c ← SdkRuntime.mkClientV (← grantOpts #[← clients]) SdkConfig.configJson
     let err ← attempt c ent
-    SdkRuntime.getOnlyOverride.set none
+    SdkUtility.getOnlyOverride.set none
     let refused := match err with
       | some m => hasText m "[GET-ONLY GUARD] blocked POST /api/auth/token"
       | none => false
@@ -913,6 +913,29 @@ def run (ent : String) : SIO Unit := do
         | .ok (), .error m => hasText m "is a sekreto plugin, not built in"
         | _, _ => false)
         ("active: a selected plugin kind (" ++ first.name ++ ") is in the SDK vocabulary"))
+
+  -- A vault provider's own login, a POST of sekreto's, meets the guard too.
+  (do
+    if !(SecretsFeature.featurePlugins.any (·.name == "hashicorp")) then
+      IO.println "skip - a GET-only run refuses a vault provider's login (no vault plugin group)"
+    else
+      let creds ← newMap #[("method", .str "approle"), ("roleid", .str "ROLE01"),
+        ("secretid", .str "SECRET01")]
+      let vault ← newMap #[("kind", .str "hashicorp"), ("addr", .str "http://127.0.0.1:9"),
+        ("auth", creds)]
+      SdkUtility.getOnlyOverride.set (some "TRUE")
+      let c ← SdkRuntime.mkClientV
+        (← optsWith #[("base", .str "http://127.0.0.1:9")] (← secretsOpts #[vault]))
+        SdkConfig.configJson
+      let ctrl ← newMap #[("throw", .bool false)]
+      let _ ← SdkRuntime.opList c ent (← emptyMap) ctrl
+      SdkUtility.getOnlyOverride.set none
+      let err ← gp ctrl "err"
+      let code ← gpS err "code"
+      let msg ← gpS err "message"
+      check (code == "fetch_getonly_block" &&
+          hasText msg "[GET-ONLY GUARD] blocked POST /v1/auth/approle/login")
+        s!"active: a GET-only run refuses a vault provider's login with the guard's own error ({code}: {msg})")
 
   -- ---- the exchange ----------------------------------------------------
   --

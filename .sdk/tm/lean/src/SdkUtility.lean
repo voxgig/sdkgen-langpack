@@ -67,6 +67,28 @@ def isErrV (v : Value) : SIO Bool := do
   | .map _ => pure (truthy (← gp v "__sdkerr__"))
   | _ => pure false
 
+/-- What `VOXGIG_GETONLY_GUARD` reads, for a test: lean cannot set its own
+    environment, so `some` stands in for it. -/
+initialize getOnlyOverride : IO.Ref (Option String) ← IO.mkRef none
+
+/-- A GET-only live run refuses any other method before it is sent. The
+    error names the path alone: the query can carry a credential. -/
+def getOnlyRefusal (url method : String) : SIO (Option Value) := do
+  let override ← getOnlyOverride.get
+  let env ← IO.getEnv "VOXGIG_GETONLY_GUARD"
+  let guard := match override with
+    | some v => some v
+    | none => env
+  let m := if method == "" then "GET" else method.toUpper
+  if guard != some "TRUE" || m == "GET" then return none
+  let rest := match url.splitOn "://" with
+    | _ :: after :: more => String.ofList (("://".intercalate (after :: more)).toList.dropWhile
+        (fun c => c != '/' && c != '?' && c != '#'))
+    | _ => url
+  let path := String.ofList (rest.toList.takeWhile (fun c => c != '?' && c != '#'))
+  return some (← mkErr "fetch_getonly_block"
+    ("[GET-ONLY GUARD] blocked " ++ m ++ " " ++ (if path == "" then "/" else path)))
+
 -- ---------------------------------------------------------------------------
 -- clean: what leaves the pipeline is masked
 --

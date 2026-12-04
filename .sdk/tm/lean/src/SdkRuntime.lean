@@ -201,34 +201,12 @@ def readBody (headers : Value) (body : String) : SIO Value := do
     SdkJson.jsonRead body
   else pure (.str body)
 
-/-- What `VOXGIG_GETONLY_GUARD` reads, for a test: lean cannot set its own
-    environment, so `some` stands in for it. -/
-initialize getOnlyOverride : IO.Ref (Option String) ← IO.mkRef none
-
-/-- A GET-only live run refuses any other method before it is sent. The
-    error names the path alone: the query can carry a credential. -/
-def getOnlyRefusal (url method : String) : SIO (Option Value) := do
-  let override ← getOnlyOverride.get
-  let env ← IO.getEnv "VOXGIG_GETONLY_GUARD"
-  let guard := match override with
-    | some v => some v
-    | none => env
-  let m := if method == "" then "GET" else method.toUpper
-  if guard != some "TRUE" || m == "GET" then return none
-  let rest := match url.splitOn "://" with
-    | _ :: after :: more => String.ofList (("://".intercalate (after :: more)).toList.dropWhile
-        (fun c => c != '/' && c != '?' && c != '#'))
-    | _ => url
-  let path := String.ofList (rest.toList.takeWhile (fun c => c != '?' && c != '#'))
-  return some (← SdkUtility.mkErr "fetch_getonly_block"
-    ("[GET-ONLY GUARD] blocked " ++ m ++ " " ++ (if path == "" then "/" else path)))
-
 /-- The base transport: curl for a live client. `timeout` and `proxy` are
     the fetchdef fields the timeout and proxy features set. A failed curl is
     a transport error, not a thrown exception, so retry sees it. -/
 def liveFetcher : SdkFeature.Fetcher := fun ctx url fetchdef => do
   let method := asStr (← gp fetchdef "method")
-  if let some refusal := (← getOnlyRefusal url method) then
+  if let some refusal := (← SdkUtility.getOnlyRefusal url method) then
     return (.noval, some refusal)
   let bodyStr ← SdkUtility.bodyText (← gp ctx "point") (← gp fetchdef "body")
   let headers ← sentHeaders fetchdef
