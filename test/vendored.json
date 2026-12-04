@@ -112,6 +112,78 @@
     }
    }
   },
+  "plugin/haskell": {
+   "repo": "https://github.com/voxgig/plugin",
+   "commit": "8605cdc5e68a691130ae9b585baf8c0091a66351",
+   "version": "sdk-20261130-1801-0",
+   "tag": "sdk-20261130-1801-0",
+   "file": {
+    "tm/haskell/src/feature/secrets/plugin/Capability.hs": {
+     "sha256": "26eeaf0c88719da62aeb60eb45610b329f56cabdd9cf3b9ed4d0d4cceb7cb333",
+     "upstream": "haskell/src/Capability.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Catalog.hs": {
+     "sha256": "1e19d7d1d9a2505da6d08059d40775b9f9fce70585139e94b929d8af88465e5a",
+     "upstream": "haskell/src/Catalog.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Config.hs": {
+     "sha256": "8da9fa81f29cf280f4814a372e68bf6fac659156da213204aecc27cf36c34ea4",
+     "upstream": "haskell/src/Config.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Defs.hs": {
+     "sha256": "a7b4c0eaf7eaf0bd229fbc8017a5f8a83f0fc9613284a59103d623b3b175d98f",
+     "upstream": "haskell/src/Defs.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Depend.hs": {
+     "sha256": "eaf62a8d887d6b73f9124928f75762bcb1ca6144679d1edfc1eed138c13cc4a1",
+     "upstream": "haskell/src/Depend.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Env.hs": {
+     "sha256": "e705d8708abcc706729fe5c83b62e0be1bb1e23fc09caaea677eeb8cfb1dd7e7",
+     "upstream": "haskell/src/Env.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Export.hs": {
+     "sha256": "96fa5c852be031d6f78c9c5baea9f370ef2623517fef628b14bfa5cd5baaaf5e",
+     "upstream": "haskell/src/Export.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Graph.hs": {
+     "sha256": "4dcc8e5fe400bcf9fd12db1b5f29f9159f717124e6ef7d9212615ee9764b670a",
+     "upstream": "haskell/src/Graph.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Host.hs": {
+     "sha256": "ccbea58ad2b4f3956dc6f5f2977fa075bc78a9196845ec29079791fb3bff0abf",
+     "upstream": "haskell/src/Host.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Order.hs": {
+     "sha256": "3845c4662c6744709ef69b17a725e54168913032378803ee62e52fe1750cf771",
+     "upstream": "haskell/src/Order.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Point.hs": {
+     "sha256": "a2ac1a8f5e5ea0ec42acafbf59ec64c468b787532b4f5458b4bdaeb3a861997b",
+     "upstream": "haskell/src/Point.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Ref.hs": {
+     "sha256": "93f3560b8c064a5b4e04b799b726f3e38c79be75d5e4f26860dd98e238117d99",
+     "upstream": "haskell/src/Ref.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Resolve.hs": {
+     "sha256": "c7cbd4af80034b9f44fe100e5b9bc0a1b0eb970500aa08b1850156200c2dded5",
+     "upstream": "haskell/src/Resolve.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Types.hs": {
+     "sha256": "fac13ea6c4ff03310d9ef0136ed4c11ca524720e65ab78eeb54c359f7c1ce975",
+     "upstream": "haskell/src/Types.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Value.hs": {
+     "sha256": "ec2d9dc7c9eeb6dd89c4641e13d44c71e6401604e23c20ec508ad6b1625285ad",
+     "upstream": "haskell/src/Value.hs"
+    },
+    "tm/haskell/src/feature/secrets/plugin/Version.hs": {
+     "sha256": "f9890343e70a1a0a79849bd7809e082b22ac46a40f5c129dc5251a60171796b0",
+     "upstream": "haskell/src/Version.hs"
+    }
+   }
+  },
   "plugin/lean": {
    "repo": "https://github.com/voxgig/plugin",
    "commit": "8605cdc5e68a691130ae9b585baf8c0091a66351",
@@ -277,6 +349,110 @@
        "to": "'../../plugin/plugin.dart'"
       }
      ]
+    }
+   }
+  },
+  "sekreto/haskell": {
+   "repo": "https://github.com/voxgig/sekreto",
+   "commit": "82e890eeebd9c3f6f8bbe9926cf350d7be310f6f",
+   "version": "sdk-20261130-1801-0",
+   "tag": "sdk-20261130-1801-0",
+   "file": {
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Aws.hs": {
+     "sha256": "e1e227a9be0795a7917a53b7ba3329fb0af8a0f93e367d23da345f3f3ddf5a84",
+     "upstream": "haskell/plugins/Aws.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Azuresecrets.hs": {
+     "sha256": "bdbba204a340412443f5e106221c698c0903c13c0b59760e5db75cb4c94f10e3",
+     "upstream": "haskell/plugins/Azuresecrets.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Boru.hs": {
+     "sha256": "b38c2589305edccb5a3e06edc4cd42702b235cd94e9cfe709a29c7e9c7767c7b",
+     "upstream": "haskell/plugins/Boru.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Crypto.hs": {
+     "sha256": "e022ff35ec88f3bd4b552989dd02aea2aaf37f94a2e9939ae68a667dcb407691",
+     "upstream": "haskell/plugins/Crypto.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Doppler.hs": {
+     "sha256": "f7a36139c1d7ee52f409ea28c8746ef85369a5ba477a81ec43587085162ec61d",
+     "upstream": "haskell/plugins/Doppler.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Gcpsecrets.hs": {
+     "sha256": "e9462589eddb50ef565abb2f75f5f939dc13b5897e64249e94e1542a72be7d67",
+     "upstream": "haskell/plugins/Gcpsecrets.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Hashicorp.hs": {
+     "sha256": "69671cc1c4f3e930e40ab737bae015799ae6de1b981d19984b011860c4f5bce8",
+     "upstream": "haskell/plugins/Hashicorp.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Http.hs": {
+     "sha256": "38966d1580c393fd753c10044e8a0f511b8b0397c847e95f0c50f63e707292de",
+     "upstream": "haskell/plugins/Http.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Httpjson.hs": {
+     "sha256": "82c5b485c4ac4cfb9e8d50338c3cd08d83dc5b0331e5a994946bd958111c74a5",
+     "upstream": "haskell/plugins/Httpjson.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Infisical.hs": {
+     "sha256": "29a313d973ffe2d96816573fcdbf7dd9755ef74b9324efa0f31f7ae944500caa",
+     "upstream": "haskell/plugins/Infisical.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Json.hs": {
+     "sha256": "5ec5ef289acee63f0b2d6ff6fa7d5495371d216472cbbec7c4669ca151970abd",
+     "upstream": "haskell/plugins/Json.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/minivault.c": {
+     "sha256": "6a81db9265ad8789a56db2342bcfd34c6ae6712df8ad8f0a588591e45f51eb05",
+     "upstream": "haskell/plugins/minivault.c"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Minivault.hs": {
+     "sha256": "e4094df105f7221503b582ca4ca202eba87b8f67274b0e6a8906cf72f9d10aa8",
+     "upstream": "haskell/plugins/Minivault.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Onepassword.hs": {
+     "sha256": "8c0bfee9e59d4cc38e16f41e66ed4bc5068cb30857a3249a9e24eb4ef53dc687",
+     "upstream": "haskell/plugins/Onepassword.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Secretspec.hs": {
+     "sha256": "8749a24db0e8618723118c20e9f21ac5f8525e43bc7508da78a9d601af3597f8",
+     "upstream": "haskell/plugins/Secretspec.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Sigv4.hs": {
+     "sha256": "5016211a0b0494dba1fa8aecca4bd52d39ef4b52bb7618e7f00e10388df98a72",
+     "upstream": "haskell/plugins/Sigv4.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Subproc.hs": {
+     "sha256": "21c408477b95355fecc7fafab31f6ff4756a7bb1efba6c03ab71c2355ba9e1b6",
+     "upstream": "haskell/plugins/Subproc.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/tls.c": {
+     "sha256": "5263b6ad271f3be21946d50ff070e24ba26ad7c58e08e39f45e69fc27e35d0be",
+     "upstream": "haskell/plugins/tls.c"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/plugins/Tls.hs": {
+     "sha256": "548db9c362898936d79bd07f1a418a227384a4c87e398ef7b4a3b5b3b5e9f81d",
+     "upstream": "haskell/plugins/Tls.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/src/Bytes.hs": {
+     "sha256": "f53b4b3b4e68ac9c24e58daff9774abd55c888d70cc01065334b56d260c8a861",
+     "upstream": "haskell/src/Bytes.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/src/Names.hs": {
+     "sha256": "02295aec4a78ca80dba54a9f5931c694fcbc41858f10f7f2cc1abe92b08165c0",
+     "upstream": "haskell/src/Names.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/src/Provider.hs": {
+     "sha256": "38dec66fb6d4c7ac1c483f31e544dccfe4eb2be2e01712b327ec98f7f3b412b8",
+     "upstream": "haskell/src/Provider.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/src/Providers.hs": {
+     "sha256": "bb99b5877397ddbb4ad10660481f873f2a0e4294ae387b892f42cea57678d637",
+     "upstream": "haskell/src/Providers.hs"
+    },
+    "tm/haskell/src/feature/secrets/sekreto/src/Sekreto.hs": {
+     "sha256": "cd7b7d8a4986ae98ca1b2a7f8085a56843358eae61a5f18864ac12766f19b5d8",
+     "upstream": "haskell/src/Sekreto.hs"
     }
    }
   },
