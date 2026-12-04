@@ -1066,10 +1066,21 @@ graphqlErrorsUtil ctx = do
           pure True
     _ -> pure False
 
+-- Whether the config declares auth, without which no credential is placed.
+authDeclared :: Context -> IO Bool
+authDeclared ctx = do
+  cfg <- readIORef (cConfig ctx)
+  a <- getpathS cfg "options.auth"
+  pure (case a of VNoval -> False; VNull -> False; _ -> True)
+
 prepareAuthUtil :: Context -> UResult
 prepareAuthUtil ctx = do
   specV <- readIORef (cSpec ctx)
+  declared <- authDeclared ctx
   case specV of
+    -- A config that declares no auth is an SDK configured with
+    -- authentication off: it places no credential and clears none.
+    VMap _ | not declared -> pure (specV, Nothing)
     VMap _ -> do
       cl <- cc ctx
       options <- clientOptionsMap cl

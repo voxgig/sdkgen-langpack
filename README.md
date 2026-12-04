@@ -153,6 +153,15 @@ is built and run with `make build`, `make test`, `make exe EXE=secrets`, not
 bare `lake exe`, which fails at link. Secrets on with no group, off, or
 absent: no libcurl, and the target's zero-dependency promise holds.
 
+**A lean build warns only in vendored files.** sekreto's, plugin's and
+omni's Lean ports use names the Lean release a generated SDK pins
+deprecates: `String.mk` and `List.asString` for `String.ofList`,
+`String.dropRight` and `String.dropRightWhile` for `String.dropEnd` and
+`String.dropEndWhile`, and `String.trim` and `String.Slice.trim` for their
+`trimAscii`. A vendored file is never edited here, so those warnings stay
+until upstream renames them and a resync brings the change. Every other file
+of a generated lean SDK builds without a warning.
+
 **Vendoring is tag-pinned and guarded.** `vendor/routes.json` is this pack's
 own route table — which upstream file, from which repository at the shared
 tag, lands where, and how it is adapted on the way in. `make vendor` executes
@@ -195,6 +204,13 @@ npm run sdks -- run haskell /tmp/sdk   # or dart, or lean
 `run` fails when a command fails, and when the suite prints no pass and fail
 counts or a count of no passes, since a suite that runs nothing exits cleanly.
 It reports the toolchain it ran under.
+
+`generate` turns every feature and every secrets plugin group on, and
+declares a Bearer credential, so each suite compiles the vendored sekreto and
+plugin sources its groups ship and places a credential. lean's groups compile
+C against libcurl: where the C compiler finds no `libcurl.so`, `generate`
+builds lean without them and says so, and `run lean` warns that their sources
+went uncompiled. `SDKS_LIBCURL=required` makes that a failure instead.
 
 A lean SDK pins its release in the generated `lean-toolchain`, and `run`
 builds it under that release and no other, read from the SDK root it is given.

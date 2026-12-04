@@ -258,20 +258,33 @@ getonly act = do
 
 -- ----- the cases -----
 
+-- Read from the config, never from a probe: an SDK whose config declares no
+-- auth places no credential, and the auth-on cases assert on the one it
+-- places.
+noAuth :: IO Bool
+noAuth = do
+  cfg <- Cfg.makeConfig
+  a <- getpathS cfg "options.auth"
+  pure (case a of VNoval -> True; VNull -> True; _ -> False)
+
 tests :: Counters -> IO ()
 tests c = do
   ment <- findListEntity
+  noauth <- noAuth
   case ment of
     Nothing -> check c "secrets: no entity with a parameterless list op to drive" False
     Just ent -> do
-      chainCases c ent
-      exchangeCases c ent
-      exchangeTransportCases c ent
-      expiryCases c ent
-      urlCases c ent
-      placementCases c ent
-      grantCases c ent
-      authOffCases c ent
+      if noauth
+        then putStrLn "skip: secrets with auth on (this SDK's config declares no auth, so it places no credential)"
+        else do
+          chainCases c ent
+          exchangeCases c ent
+          exchangeTransportCases c ent
+          expiryCases c ent
+          urlCases c ent
+          placementCases c ent
+          grantCases c ent
+      authOffCases c ent noauth
 
 chainCases :: Counters -> String -> IO ()
 chainCases c ent = do
@@ -866,8 +879,10 @@ grantCases c ent = do
     ++ show e ++ " on expiry, refused " ++ show g ++ " under GET-only, " ++ show l ++ " leak(s)")
   check c "grant: every part of the grant ran" (0 < b && 0 < r && 0 < e && 0 < g && 0 == l)
 
-authOffCases :: Counters -> String -> IO ()
-authOffCases c ent = do
+-- Off by the config where it declares no auth, else by `auth: null`: either
+-- way the feature places no credential, buys no token and retries nothing.
+authOffCases :: Counters -> String -> Bool -> IO ()
+authOffCases c ent byConfig = do
   ep <- mkEndpoint
   let secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01"]
   sentR <- newIORef (0 :: Int)
@@ -881,7 +896,8 @@ authOffCases c ent = do
           au <- getp h "authorization"
           let has = (case au of VNoval -> False; _ -> True) || any (\v -> any (hasText v) secrets) vals
           when has (modifyIORef' carried (+ 1))
-      off top s = optsWith ([("base", VStr "http://api.test"), ("auth", VNull)] ++ top) s
+      off top s = optsWith ([("base", VStr "http://api.test")] ++
+        [("auth", VNull) | not byConfig] ++ top) s
 
   do
     w <- mkWire 200 Nothing
@@ -891,7 +907,9 @@ authOffCases c ent = do
     n <- readIORef (wSent w)
     check c "auth off: a key the chain resolves is not placed" (1 == n)
 
-  do
+  -- Off by the config, no client of this SDK asks the chain, so no control
+  -- can show the store fails when asked.
+  unless byConfig $ do
     broken <- jo [("kind", VStr "dotenv"), ("name", VStr "broken"), ("file", VStr ".")]
     cw <- mkWire 200 Nothing
     control <- flip attempt ent =<< endpointClient ep cw =<< optsWith [("base", VStr "http://api.test")] =<< secretsOpts [broken] []
@@ -920,5 +938,5 @@ authOffCases c ent = do
     check c "auth off: a refusal buys no token and is not retried" (null b && 1 == n)
 
   s <- readIORef sentR; cr <- readIORef carried; t <- length <$> readIORef (epBought ep)
-  putStrLn ("secrets: auth off by option: " ++ show s ++ " request(s), " ++ show cr ++ " credential(s), " ++ show t ++ " token(s)")
+  putStrLn ("secrets: auth off by " ++ (if byConfig then "config" else "option") ++ ": " ++ show s ++ " request(s), " ++ show cr ++ " credential(s), " ++ show t ++ " token(s)")
   check c "auth off: no request carried a credential, and no token was bought" (0 < s && 0 == cr && 0 == t)

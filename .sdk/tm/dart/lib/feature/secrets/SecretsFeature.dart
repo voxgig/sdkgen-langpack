@@ -93,6 +93,10 @@ class SecretsFeature extends BaseFeature {
   dynamic _liveopts;
   dynamic _initctx;
 
+  // Whether the config declares auth: where it does not, prepareAuth places
+  // no credential, and neither does this feature.
+  bool _declared = false;
+
   Sekreto? _sekreto;
   String _secretname = 'apikey';
   bool _cache = true;
@@ -137,6 +141,8 @@ class SecretsFeature extends BaseFeature {
     _client = ctx.client;
     _liveopts = ctx.options;
     _initctx = ctx;
+    final cfgopts = ctx.config is Map ? ctx.config['options'] : null;
+    _declared = cfgopts is Map && null != cfgopts['auth'];
     options = opts is Map ? Map<String, dynamic>.from(opts) : {};
     active = true == options['active'];
 
@@ -378,8 +384,9 @@ class SecretsFeature extends BaseFeature {
     } catch (_err) {}
   }
 
-  // PrepareAuth's decision: auth not suppressed by `auth: null`.
-  bool _authon() => null != _rawauth();
+  // PrepareAuth's decision: auth the config declares, not suppressed by
+  // `auth: null`.
+  bool _authon() => _declared && null != _rawauth();
 
   // The transport wrapper: the ONE seam every wire path crosses.
   //

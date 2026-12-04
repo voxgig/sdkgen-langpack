@@ -28,6 +28,14 @@ mkCtx cl opname = do
   root <- readIORef (clRootctx cl)
   makeContextImpl (defaultCtxSpec { csOpname = Just opname, csClient = Just cl, csUtility = Just (clUtility cl) }) root
 
+-- A config that declares auth, as one generated for an API with a scheme
+-- does: prepareAuth places a credential only under one.
+declareAuth :: Context -> IO ()
+declareAuth ctx = do
+  a <- jo [("prefix", VStr "Bearer")]
+  o <- jo [("auth", a)]
+  writeIORef (cConfig ctx) =<< jo [("options", o)]
+
 mkCtxCtrl :: Client -> String -> Value -> IO Context
 mkCtxCtrl cl opname ctrl = do
   root <- readIORef (clRootctx cl)
@@ -586,15 +594,33 @@ tests c = do
     pure (o == ["second", "first", "server"])
 
   runTest c "prepare_auth.apikey_prefix_space_joined" $ do
-    cl <- client; ctx <- mkCtx cl "load"
+    cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", VStr "Bearer")]; o <- jo [("apikey", VStr "K"), ("auth", ap)]; writeIORef (clOptions cl) o
     hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
     pure (vstring av == "Bearer K")
 
-  runTest c "prepare_auth.empty_apikey_drops_header" $ do
+  runTest c "prepare_auth.undeclared_auth_places_no_credential" $ do
     cl <- client; ctx <- mkCtx cl "load"
+    writeIORef (cConfig ctx) =<< jo [("options", VNoval)]
+    ap <- jo [("prefix", VStr "Bearer")]; o <- jo [("apikey", VStr "K"), ("auth", ap)]; writeIORef (clOptions cl) o
+    hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
+    _ <- prepareAuthUtil ctx
+    spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
+    pure (isNoval av)
+
+  runTest c "prepare_auth.undeclared_auth_leaves_the_requests_own_header" $ do
+    cl <- client; ctx <- mkCtx cl "load"
+    writeIORef (cConfig ctx) =<< jo [("options", VNoval)]
+    ap <- jo [("prefix", VStr "Bearer")]; o <- jo [("apikey", VStr "K"), ("auth", ap)]; writeIORef (clOptions cl) o
+    own <- jo [("authorization", VStr "mine")]; sp <- newSpec =<< jo [("headers", own)]; writeIORef (cSpec ctx) sp
+    _ <- prepareAuthUtil ctx
+    spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
+    pure (vstring av == "mine")
+
+  runTest c "prepare_auth.empty_apikey_drops_header" $ do
+    cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", VStr "Bearer")]; o <- jo [("apikey", VStr ""), ("auth", ap)]; writeIORef (clOptions cl) o
     stale <- jo [("authorization", VStr "stale")]; sp <- newSpec =<< jo [("headers", stale)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
@@ -602,7 +628,7 @@ tests c = do
     pure (isNoval av)
 
   runTest c "prepare_auth.query_placement_named_key_no_header" $ do
-    cl <- client; ctx <- mkCtx cl "load"
+    cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", VStr ""), ("in", VStr "query"), ("name", VStr "api_key")]
     o <- jo [("apikey", VStr "K"), ("auth", ap)]; writeIORef (clOptions cl) o
     hm <- emptyMap; qm <- emptyMap; sp <- newSpec =<< jo [("headers", hm), ("query", qm)]; writeIORef (cSpec ctx) sp
@@ -612,7 +638,7 @@ tests c = do
     pure (isNoval av && vstring kv == "K")
 
   runTest c "prepare_auth.basic_header_joins_key_and_secret" $ do
-    cl <- client; ctx <- mkCtx cl "load"
+    cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", VStr "Basic"), ("basic", VBool True)]
     o <- jo [("apikey", VStr "user"), ("secret", VStr "pass"), ("auth", ap)]; writeIORef (clOptions cl) o
     hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
@@ -621,7 +647,7 @@ tests c = do
     pure (vstring av == "Basic dXNlcjpwYXNz")
 
   runTest c "prepare_auth.basic_in_query_sets_no_authorization_header" $ do
-    cl <- client; ctx <- mkCtx cl "load"
+    cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", VStr "Basic"), ("basic", VBool True), ("in", VStr "query"), ("name", VStr "api_key")]
     o <- jo [("apikey", VStr "user"), ("secret", VStr "pass"), ("auth", ap)]; writeIORef (clOptions cl) o
     hm <- emptyMap; qm <- emptyMap; sp <- newSpec =<< jo [("headers", hm), ("query", qm)]; writeIORef (cSpec ctx) sp
@@ -631,7 +657,7 @@ tests c = do
     pure (isNoval av && vstring kv == "user")
 
   runTest c "prepare_auth.cookie_placement_keeps_other_cookies" $ do
-    cl <- client; ctx <- mkCtx cl "load"
+    cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", VStr ""), ("in", VStr "cookie"), ("name", VStr "session")]
     o <- jo [("apikey", VStr "K"), ("auth", ap)]; writeIORef (clOptions cl) o
     hm <- jo [("cookie", VStr "a=1; session=old")]; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
@@ -640,7 +666,7 @@ tests c = do
     pure (isNoval av && vstring cv == "a=1; session=K")
 
   runTest c "prepare_auth.named_header_lower_cased" $ do
-    cl <- client; ctx <- mkCtx cl "load"
+    cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", VStr ""), ("name", VStr "X-Api-Key")]
     o <- jo [("apikey", VStr "K"), ("auth", ap)]; writeIORef (clOptions cl) o
     hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp

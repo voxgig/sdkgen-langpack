@@ -24,7 +24,7 @@ import {
 const FEATURE_NAMES = [
   'log', 'test', 'retry', 'timeout', 'ratelimit', 'cache', 'idempotency',
   'paging', 'streaming', 'proxy', 'telemetry', 'metrics', 'debug', 'audit',
-  'clienttrack', 'rbac', 'netsim',
+  'clienttrack', 'rbac', 'netsim', 'cost',
 ]
 
 
@@ -41,7 +41,7 @@ const Config = cmp(async function Config(props: any) {
   // literal and the data that replaces it above the threshold are the same
   // config by construction. The JSON is what the threshold is measured on -
   // emitted source size varies by language, the model does not.
-  const { def: configDef, json: configJson } = configDefinition(model)
+  const { def: configDef, json: configJson } = configDefinition(model, target.name)
   const secrets = hsSecrets(model, target).active
   const asData = isConfigData(configJson, configReprSetting(model))
 

@@ -75,6 +75,9 @@ dynamic base([Map<String, dynamic>? over]) {
       case 'client':
         ctx.client = v;
         break;
+      case 'config':
+        ctx.config = v;
+        break;
     }
   });
   return ctx;
@@ -97,6 +100,14 @@ class _FakeEnt {
     made.add(d);
   }
 }
+
+// A config that declares auth, as one generated for an API with a scheme
+// does (prepareAuth tests).
+const _declaredAuth = {
+  'options': {
+    'auth': {'prefix': 'Bearer'}
+  }
+};
 
 // Client fake exposing only options() (prepareAuth tests).
 class _OptClient {
@@ -980,7 +991,7 @@ void tests() {
       ctx.reqdata = reqdata;
       ctx.match = match ?? {};
       ctx.data = {};
-      final res = await Future.value(u.fetcher(ctx, 'http://x/', {}));
+      final dynamic res = await Future.value(u.fetcher(ctx, 'http://x/', {}));
       return {'status': res['status'], 'data': res['json']()};
     }
 
@@ -1039,15 +1050,21 @@ void tests() {
         print('skip - a GET-only run refuses a vault provider\'s login '
             '(no vault plugin group)');
       }
+      if (config.hasFeature('secrets') && null == config.options['auth']) {
+        print('skip - a GET-only run refuses a token purchase '
+            '(this SDK\'s config declares no auth, so it buys none)');
+      }
     });
   });
 
   describe('pipeline:prepareAuth', () {
     // Fake client so the exact options.auth / apikey shape is controlled.
-    dynamic authCtx(dynamic options, dynamic headers) {
+    dynamic authCtx(dynamic options, dynamic headers,
+        [dynamic config = _declaredAuth]) {
       return base({
         'client': _OptClient(options),
-        'spec': null == headers ? null : {'headers': headers}
+        'spec': null == headers ? null : {'headers': headers},
+        'config': config
       });
     }
 
@@ -1087,6 +1104,29 @@ void tests() {
       });
       stdutil.prepareAuth(ctx);
       equal(null, ctx.spec.headers['authorization']);
+    });
+
+    test('a config that declares no auth places no credential', (t) {
+      final ctx = authCtx({
+        'apikey': 'K',
+        'auth': {'prefix': 'Bearer'}
+      }, {}, {'options': {}});
+      stdutil.prepareAuth(ctx);
+      equal(null, ctx.spec.headers['authorization']);
+    });
+
+    test('a config that declares no auth leaves the request\'s own header',
+        (t) {
+      final ctx = authCtx({
+        'apikey': 'K',
+        'auth': {'prefix': 'Bearer'}
+      }, {
+        'authorization': 'mine'
+      }, {
+        'options': {}
+      });
+      stdutil.prepareAuth(ctx);
+      equal('mine', ctx.spec.headers['authorization']);
     });
 
     test('a public API (no auth block) drops the header', (t) {

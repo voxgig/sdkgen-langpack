@@ -210,9 +210,14 @@ tests c alltests = do
   -- Sections configured by their own DEF.setup block get their own client.
   clSpec <- clientFor r "makeSpec"
   runsetCtxWith clSpec "makeSpec" (\ctx -> ures (makeSpecUtil ctx))
+  -- Read from the config, never from a probe: a probe that finds no
+  -- credential is the regression this section exists to catch.
   clAuth <- clientFor r "prepareAuth"
-  runsetCtxWith clAuth "prepareAuth"
-    (\ctx -> ures (prepareAuthUtil ctx) >> readIORef (cSpec ctx))
+  declared <- maybe (pure False) authDeclared =<< readIORef (clRootctx clAuth)
+  if declared
+    then runsetCtxWith clAuth "prepareAuth"
+      (\ctx -> ures (prepareAuthUtil ctx) >> readIORef (cSpec ctx))
+    else putStrLn "skip: prepareAuth (this SDK's config declares no auth, so it places no credential)"
 
   -- Sections that take a bare map or explicit args rather than a ctx.
   runsetVals "makeContext" $ \args -> do

@@ -119,12 +119,20 @@ void tests() {
       await _sec('prepareHeaders.basic', _utility.prepareHeaders);
     });
 
+    // Read from the config, never from a probe: a probe that finds no
+    // credential is the regression this section exists to catch.
     test('auth-basic', (t) async {
+      final cfg = config.toMap();
+      if (null == vs.getpath(cfg, 'options.auth')) {
+        t.skip("this SDK's config declares no auth, so it places no credential");
+        return;
+      }
       await _setup();
       final sdkopts = vs.getpath(_spec, 'prepareAuth.DEF.setup.a') ?? {};
       final authClient = ProjectNameSDK.test({}, sdkopts);
       await _sec('prepareAuth.basic', (dynamic ctx) {
         ctx.client = authClient;
+        ctx.config = cfg;
         _fixctx(ctx);
         return _utility.prepareAuth(ctx);
       });

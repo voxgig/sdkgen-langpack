@@ -13,12 +13,12 @@ import Control.Monad (forM_, when)
 import Data.IORef
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 
-import VoxgigStruct (Value (..), emptyMap, emptyList, isNoval)
+import VoxgigStruct (Value (..), emptyMap, emptyList, isNoval, keysof)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (cleanUtil)
 import qualified SdkClient as C
-import SdkFeatures (siphash24, hex64)
+import SdkFeatures (direct, siphash24, hex64)
 import Harness
 import Testutil
 
@@ -1025,7 +1025,8 @@ tests c = do
   runTest c "feature.failing_sinks_never_change_the_outcome" $ do
     let failing = VFunc (\_ _ _ _ -> ioError (userError "sink down"))
     mopts <- jo [("sink", failing)]; aopts <- jo [("sink", failing)]; topts <- jo [("exporter", failing)]; dopts <- jo [("onEntry", failing)]
-    h <- makeClientH [("metrics", mopts), ("audit", aopts), ("telemetry", topts), ("debug", dopts)] Nothing []
+    copts <- jo [("sink", failing), ("unit", VNum 1)]
+    h <- makeClientH [("metrics", mopts), ("audit", aopts), ("telemetry", topts), ("debug", dopts), ("cost", copts)] Nothing []
     r <- runOpH h defaultOpArgs
     recs <- flip getp "records" =<< trackGet (hClient h) "audit"
     nrecs <- blen' recs
@@ -1042,5 +1043,191 @@ tests c = do
         let hex s n = length s == n && all (`elem` "0123456789abcdef") s && any (/= '0') s
         pure (hex tid 32 && hex sid 16)
       [] -> pure False
+
+  ---------------------------------------------------------------- cost
+  runTest c "feature.cost_prices_each_op_and_keeps_no_pending_state" $ do
+    copts <- jo [("unit", VNum 1)]
+    h <- makeClientH [("cost", copts)] Nothing []
+    r1 <- runOpH h defaultOpArgs
+    r2 <- runOpH h (defaultOpArgs { oaOp = "list" })
+    cost <- costOf h; total <- getp cost "total"
+    calls <- bnum total "calls"; attempts <- bnum total "attempts"; amount <- bnum total "amount"
+    est <- bnum total "estimated"; rep <- bnum total "reported"
+    lo <- opBucket cost "widget.load"; li <- opBucket cost "widget.list"
+    lastR <- getp cost "last"; lastOp <- getStrD lastR "op" ""; src <- getStrD lastR "source" ""
+    sq <- bnum lastR "seq"; spent <- flip bnum "spent" =<< getp cost "budget"
+    p1 <- scratchGet (orCtx r1) "cost_pending"; p2 <- scratchGet (orCtx r2) "cost_pending"
+    pure (orOk r1 && orOk r2 && calls == 2 && attempts == 2 && amount == 2 && est == 2 && rep == 0
+          && lo == (1, 1) && li == (1, 1) && lastOp == "list" && src == "unit" && sq == 2
+          && spent == 2 && isNoval p1 && isNoval p2)
+
+  runTest c "feature.cost_charges_every_retried_attempt" $ do
+    n <- newIORef (0 :: Int)
+    let srv _ _ _ = do
+          modifyIORef n (+ 1); k <- readIORef n
+          r <- if k < 2 then makeResponse 503 VNoval [] else do d <- jo [("ok", VBool True)]; makeResponse 200 d []
+          pure (r, Nothing)
+    copts <- jo [("unit", VNum 1)]
+    ropts <- jo [("retries", VNum 2), ("minDelay", VNum 0), ("jitter", VBool False)]
+    h <- makeClientH [("cost", copts), ("retry", ropts)] (Just srv) []
+    r <- runOpH h defaultOpArgs
+    cost <- costOf h; total <- getp cost "total"
+    calls <- bnum total "calls"; amount <- bnum total "amount"
+    lastAttempts <- flip bnum "attempts" =<< getp cost "last"
+    pure (orOk r && calls == 1 && amount == 2 && lastAttempts == 2)
+
+  runTest c "feature.cost_header_is_reported_and_priced_by_per_unit" $ do
+    n <- newIORef (0 :: Int)
+    let srv _ _ _ = do
+          modifyIORef n (+ 1); k <- readIORef n
+          d <- jo [("ok", VBool True)]
+          r <- makeResponse 200 d [("X-Cost", VStr (if k == 1 then "3" else "n/a"))]
+          pure (r, Nothing)
+    copts <- jo [("header", VStr "X-Cost"), ("perUnit", VNum 2), ("unit", VNum 1)]
+    h <- makeClientH [("cost", copts)] (Just srv) []
+    _ <- runOpH h defaultOpArgs
+    cost <- costOf h
+    firstSrc <- lastSource cost
+    _ <- runOpH h defaultOpArgs
+    total <- getp cost "total"
+    rep <- bnum total "reported"; est <- bnum total "estimated"; amount <- bnum total "amount"
+    secondSrc <- lastSource cost
+    pure (firstSrc == "header" && secondSrc == "unit" && rep == 6 && est == 1 && amount == 7)
+
+  runTest c "feature.cost_rate_table_reads_entity_op_then_op_then_star" $ do
+    rates <- jo [("widget.load", VNum 0.25), ("load", VNum 0.5), ("*", VNum 0.01)]
+    copts <- jo [("rates", rates), ("unit", VNum 9)]
+    h <- makeClientH [("cost", copts)] Nothing []
+    _ <- runOpH h defaultOpArgs
+    _ <- runOpH h (defaultOpArgs { oaOp = "list" })
+    cost <- costOf h
+    lo <- opBucket cost "widget.load"; li <- opBucket cost "widget.list"
+    rates2 <- jo [("load", VNum 0.5), ("*", VNum 0.01)]
+    copts2 <- jo [("rates", rates2)]
+    h2 <- makeClientH [("cost", copts2)] Nothing []
+    _ <- runOpH h2 defaultOpArgs
+    lo2 <- flip opBucket "widget.load" =<< costOf h2
+    src <- lastSource cost
+    pure (lo == (1, 0.25) && li == (1, 0.01) && lo2 == (1, 0.5) && src == "table")
+
+  runTest c "feature.cost_body_figure_replaces_the_estimate" $ do
+    let srv _ _ _ = do
+          usage <- jo [("total", VNum 10)]; d <- jo [("usage", usage)]
+          r <- makeResponse 200 d []; pure (r, Nothing)
+    copts <- jo [("path", VStr "usage.total"), ("perUnit", VNum 0.5), ("unit", VNum 1)]
+    h <- makeClientH [("cost", copts)] (Just srv) []
+    r <- runOpH h defaultOpArgs
+    cost <- costOf h; total <- getp cost "total"
+    amount <- bnum total "amount"; rep <- bnum total "reported"; est <- bnum total "estimated"
+    src <- lastSource cost
+    pure (orOk r && amount == 5 && rep == 5 && est == 0 && src == "body")
+
+  runTest c "feature.cost_deny_budget_refuses_before_the_network" $ do
+    (srv, calls) <- recordingServer Nothing
+    copts <- jo [("unit", VNum 1), ("budget", VNum 2), ("onBudget", VStr "deny")]
+    h <- makeClientH [("cost", copts)] (Just srv) []
+    r1 <- runOpH h defaultOpArgs
+    r2 <- runOpH h defaultOpArgs
+    r3 <- runOpH h defaultOpArgs
+    sent <- length <$> readIORef calls
+    cost <- costOf h; budget <- getp cost "budget"
+    exceeded <- getp budget "exceeded"; remaining <- bnum budget "remaining"
+    ncalls <- flip bnum "calls" =<< getp cost "total"
+    (code, msg) <- case orErr r3 of
+      Just e -> do cd <- errCode e; m <- errMsg e; pure (cd, m)
+      Nothing -> pure ("", "")
+    pure (orOk r1 && orOk r2 && not (orOk r3) && sent == 2 && ncalls == 2
+          && isTrueV exceeded && remaining == 0 && code == "cost_budget"
+          && msg == "Cost budget of 2 USD is spent (2 USD used)")
+
+  runTest c "feature.cost_warn_budget_records_the_overrun_and_proceeds" $ do
+    copts <- jo [("unit", VNum 1), ("budget", VNum 1)]
+    h <- makeClientH [("cost", copts)] Nothing []
+    r1 <- runOpH h defaultOpArgs
+    r2 <- runOpH h defaultOpArgs
+    cost <- costOf h
+    exceeded <- flip getp "exceeded" =<< getp cost "budget"
+    ncalls <- flip bnum "calls" =<< getp cost "total"
+    pure (orOk r1 && orOk r2 && isTrueV exceeded && ncalls == 2)
+
+  runTest c "feature.cost_failed_call_is_committed_once" $ do
+    let srvErr _ _ _ = do e <- mkErr "boom" "boom"; pure (VNoval, Just e)
+        srv500 _ _ _ = do r <- makeResponse 500 VNoval []; pure (r, Nothing)
+    copts <- jo [("unit", VNum 1)]
+    h1 <- makeClientH [("cost", copts)] (Just srvErr) []
+    r1 <- runOpH h1 defaultOpArgs
+    t1 <- flip getp "total" =<< costOf h1
+    c1 <- bnum t1 "calls"; a1 <- bnum t1 "attempts"; m1 <- bnum t1 "amount"
+    h2 <- makeClientH [("cost", copts)] (Just srv500) []
+    r2 <- runOpH h2 defaultOpArgs
+    t2 <- flip getp "total" =<< costOf h2
+    c2 <- bnum t2 "calls"
+    p1 <- scratchGet (orCtx r1) "cost_pending"
+    pure (not (orOk r1) && not (orOk r2) && c1 == 1 && a1 == 1 && m1 == 1 && c2 == 1 && isNoval p1)
+
+  runTest c "feature.cost_attributes_the_actor" $ do
+    copts <- jo [("unit", VNum 1), ("actor", VStr "svc")]
+    h <- makeClientH [("cost", copts)] Nothing []
+    forM_ ["alice", "__proto__", "constructor"] $ \actor -> do
+      ctrl <- jo [("actor", VStr actor)]
+      runOpH h (defaultOpArgs { oaCtrl = ctrl })
+    _ <- runOpH h defaultOpArgs
+    actors <- flip getp "actors" =<< costOf h
+    names <- keysof actors
+    perActor <- mapM (\nm -> flip bnum "calls" =<< getp actors nm) ["alice", "__proto__", "constructor", "svc"]
+    h2 <- makeClientH [("cost", VNoval)] Nothing []
+    _ <- runOpH h2 defaultOpArgs
+    anon <- flip bnum "calls" =<< flip getp "anonymous" =<< flip getp "actors" =<< costOf h2
+    pure (length names == 4 && all (== 1) perActor && anon == 1)
+
+  runTest c "feature.cost_sink_gets_the_cleaned_record" $ do
+    seen <- newIORef ([] :: [Value])
+    let sink = VFunc (\_ v _ _ -> do modifyIORef seen (++ [v]); pure VNoval)
+    copts <- jo [("unit", VNum 1), ("sink", sink)]
+    h <- makeClientH [("cost", copts)] Nothing []
+    _ <- runOpH h defaultOpArgs
+    ss <- readIORef seen
+    case ss of
+      [rec0] -> do
+        ent <- getStrD rec0 "entity" ""; op <- getStrD rec0 "op" ""; actor <- getStrD rec0 "actor" ""
+        cur <- getStrD rec0 "currency" ""; src <- getStrD rec0 "source" ""
+        amount <- bnum rec0 "amount"; attempts <- bnum rec0 "attempts"; sq <- bnum rec0 "seq"
+        pure (ent == "widget" && op == "load" && actor == "anonymous" && cur == "USD"
+              && src == "unit" && amount == 1 && attempts == 1 && sq == 1)
+      _ -> pure False
+
+  runTest c "feature.cost_direct_is_charged_without_hooks" $ do
+    let fetchFn = VFunc (\_ _ _ _ -> do
+          hm <- jo [("content-type", VStr "application/json")]
+          d <- jo [("ok", VBool True)]
+          jo [ ("status", VNum 200), ("statusText", VStr "OK"), ("headers", hm)
+             , ("body", VStr "{}"), ("json", jsonThunk d) ])
+    sys <- jo [("fetch", fetchFn)]
+    co <- jo [("active", VBool True), ("unit", VNum 1)]
+    fm <- jo [("cost", co)]
+    sdk <- C.newSdk =<< jo [("base", VStr "http://cost.test"), ("feature", fm), ("system", sys)]
+    fa1 <- jo [("path", VStr "/a")]; res1 <- direct sdk fa1
+    fa2 <- jo [("path", VStr "/b")]; res2 <- direct sdk fa2
+    cost <- trackGet sdk "cost"; total <- getp cost "total"
+    calls <- bnum total "calls"; attempts <- bnum total "attempts"
+    db <- opBucket cost "_.direct"
+    lastR <- getp cost "last"; op <- getStrD lastR "op" ""; ent <- getStrD lastR "entity" ""
+    ok1 <- getp res1 "ok"; ok2 <- getp res2 "ok"
+    pure (isTrueV ok1 && isTrueV ok2 && calls == 2 && attempts == 2 && db == (2, 2)
+          && op == "direct" && ent == "_")
+
+  runTest c "feature.cost_inactive_charges_nothing" $ do
+    copts <- jo [("active", VBool False), ("unit", VNum 1)]
+    h <- makeClientH [("cost", copts)] Nothing []
+    r <- runOpH h defaultOpArgs
+    total <- flip getp "total" =<< costOf h
+    calls <- bnum total "calls"; attempts <- bnum total "attempts"
+    pure (orOk r && calls == 0 && attempts == 0)
   where
     blen' v = case v of VList r -> length <$> readIORef r; _ -> pure (0 :: Int)
+    costOf h = trackGet (hClient h) "cost"
+    opBucket cost key = do
+      ops <- getp cost "ops"; b <- getp ops key
+      calls <- bnum b "calls"; amount <- bnum b "amount"
+      pure (calls, amount)
+    lastSource cost = do l <- getp cost "last"; getStrD l "source" ""

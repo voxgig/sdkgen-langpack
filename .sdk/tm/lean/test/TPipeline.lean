@@ -337,25 +337,37 @@ def main : IO UInt32 := do
         "makeUrl: a placeholder in the base is a server variable")
 
     (do
-      let authCtx (auth headers : Array (String × Value)) : SIO Value := do
+      -- `declared` stands for a config generated for an API with a scheme:
+      -- prepareAuth places a credential only under one.
+      let authCtx (auth headers : Array (String × Value)) (declared : Bool) : SIO Value := do
         let opts ← newMap #[("apikey", .str "user"), ("secret", .str "pass"), ("auth", ← newMap auth)]
         let spec ← newMap #[("headers", ← newMap headers), ("query", ← emptyMap)]
-        newMap #[("options", opts), ("spec", spec)]
-      let c1 ← authCtx #[("prefix", .str "Basic"), ("basic", .bool true)] #[]
+        let copts ← if declared then newMap #[("auth", ← newMap #[("prefix", .str "Bearer")])]
+          else emptyMap
+        newMap #[("options", opts), ("spec", spec), ("config", ← newMap #[("options", copts)])]
+      let c1 ← authCtx #[("prefix", .str "Basic"), ("basic", .bool true)] #[] true
       let _ ← SdkUtility.prepareAuth c1
       check ((← gpS (← gp (← gp c1 "spec") "headers") "authorization") == "Basic dXNlcjpwYXNz")
         "prepareAuth: Basic joins the key and the secret in the header"
       let c2 ← authCtx #[("prefix", .str "Basic"), ("basic", .bool true), ("in", .str "query"),
-        ("name", .str "api_key")] #[]
+        ("name", .str "api_key")] #[] true
       let _ ← SdkUtility.prepareAuth c2
       let s2 ← gp c2 "spec"
       check (isNov (← gp (← gp s2 "headers") "authorization") && (← gpS (← gp s2 "query") "api_key") == "user")
         "prepareAuth: Basic under query placement sets no authorization header"
       let c3 ← authCtx #[("prefix", .str ""), ("in", .str "cookie"), ("name", .str "session")]
-        #[("cookie", .str "a=1; session=old")]
+        #[("cookie", .str "a=1; session=old")] true
       let _ ← SdkUtility.prepareAuth c3
       check ((← gpS (← gp (← gp c3 "spec") "headers") "cookie") == "a=1; session=user")
-        "prepareAuth: a key in a cookie replaces its own piece of the cookie header")
+        "prepareAuth: a key in a cookie replaces its own piece of the cookie header"
+      let c4 ← authCtx #[("prefix", .str "Bearer")] #[] false
+      let _ ← SdkUtility.prepareAuth c4
+      check (isNov (← gp (← gp (← gp c4 "spec") "headers") "authorization"))
+        "prepareAuth: a config that declares no auth places no credential"
+      let c5 ← authCtx #[("prefix", .str "Bearer")] #[("authorization", .str "mine")] false
+      let _ ← SdkUtility.prepareAuth c5
+      check ((← gpS (← gp (← gp c5 "spec") "headers") "authorization") == "mine")
+        "prepareAuth: a config that declares no auth leaves the request's own header")
 
     (do
       let config ← newMap #[("main", ← newMap #[("name", .str "Demo")]),
