@@ -6,6 +6,10 @@
 .PHONY: test build clean
 
 BUILDDIR := .hsbuild
+# A feature may add include paths, and C sources that link a system library.
+HSPATH := -isrc -itest -itest/vendor/omni
+HSLINK :=
+# #SecretsMake
 
 # Build and run the full SDK test suite + vendored struct corpus. The runner
 # reads the shared spec at ../.sdk/test/test.json (run from this directory).
@@ -14,12 +18,12 @@ BUILDDIR := .hsbuild
 # GHCRTS=-M<size> raises the cap.
 test:
 	@mkdir -p $(BUILDDIR)
-	ghc -O0 -rtsopts -with-rtsopts=-M2g -isrc -itest -itest/vendor/omni -outputdir $(BUILDDIR) -o $(BUILDDIR)/runner test/Runner.hs
+	ghc -O0 -rtsopts -with-rtsopts=-M2g $(HSPATH) -outputdir $(BUILDDIR) -o $(BUILDDIR)/runner test/Runner.hs $(HSLINK)
 	$(BUILDDIR)/runner
 
 # Type-check only (a clean compile = pass).
 build:
-	ghc -fno-code -isrc -itest -itest/vendor/omni test/Runner.hs
+	ghc -fno-code $(HSPATH) test/Runner.hs
 
 clean:
 	rm -rf $(BUILDDIR) src/*.hi src/*.o test/*.hi test/*.o

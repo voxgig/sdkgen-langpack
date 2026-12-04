@@ -15,6 +15,7 @@ import {
 
 import {
   formatHsValue,
+  hsSecrets,
   hsString,
 } from './utility_haskell'
 
@@ -41,6 +42,7 @@ const Config = cmp(async function Config(props: any) {
   // config by construction. The JSON is what the threshold is measured on -
   // emitted source size varies by language, the model does not.
   const { def: configDef, json: configJson } = configDefinition(model)
+  const secrets = hsSecrets(model, target).active
   const asData = isConfigData(configJson, configReprSetting(model))
 
   const configBody = asData
@@ -67,7 +69,7 @@ import VoxgigStruct (Value)
 import ${asData ? 'SdkJson (jsonRead)' : 'SdkHelpers (CV (..), buildCV)'}
 import SdkTypes (Feature)
 import qualified SdkFeatures as F
-
+${secrets ? 'import qualified SecretsFeature\n' : ''}
 ${configBody}
 
 makeFeature :: String -> IO Feature
@@ -76,6 +78,10 @@ makeFeature name = case name of
 
     for (const fname of FEATURE_NAMES) {
       Content(`  "${fname}" -> F.${fname}Feature\n`)
+    }
+
+    if (secrets) {
+      Content(`  "secrets" -> SecretsFeature.secretsFeature\n`)
     }
 
     Content(`  _ -> F.baseFeature\n`)

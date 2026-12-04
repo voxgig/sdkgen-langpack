@@ -1508,6 +1508,34 @@ describe('sdkgen-langpack: dart secrets', () => {
   })
 
 
+  function cabalOf(files) {
+    const path = Object.keys(files).find((p) => /^haskell\/[^/]+\.cabal$/.test(p))
+    ok(null != path, 'haskell: no cabal manifest generated')
+    return String(files[path])
+  }
+
+
+  // The package names a cabal manifest's build-depends declares.
+  function cabalDepends(text) {
+    const lines = text.slice(text.indexOf('    build-depends:')).split('\n')
+    return lines.filter((l, i) => 0 === i || /^ {20}, /.test(l))
+      .map((l) => l.replace(/^\s*(build-depends:)?\s*(, )?/, '').split(' ')[0])
+  }
+
+
+  // A cabal list field: its first value, and each continuation line under it.
+  function cabalField(text, name) {
+    const lines = text.split('\n')
+    const at = lines.findIndex((l) => l.startsWith('    ' + name + ':'))
+    if (at < 0) return []
+    const out = [lines[at].slice(5 + name.length).trim()]
+    for (let i = at + 1; i < lines.length && /^ {22}\S/.test(lines[i]); i++) {
+      out.push(lines[i].trim())
+    }
+    return out
+  }
+
+
   // A consumer with the bundled `secrets` feature installed and `extra`
   // (its activation) in force BEFORE `package add`, generated once. The
   // model is compiled twice on purpose: the add actions read `actx.model`
@@ -1697,6 +1725,171 @@ describe('sdkgen-langpack: dart secrets', () => {
     // clean there too. (In sdkgen this was the whole-suite consumer, which
     // had no feature added at all; here the stronger case is the one that
     // has the sources on disk and still must emit none of them.)
+    offclean(plain, 'a model without the feature')
+  })
+
+
+  // HASKELL CARRIES IT TOO. Its feature factory is generated (SdkConfig.hs),
+  // so the registration is emitted; the plugin imports and definitions, the
+  // suite and the C a selected group binds reach the build through marker
+  // slots Main_haskell fills only when the feature is active. Every fetching
+  // group links sekreto's tls.c against OpenSSL, minivault its own stub.
+  test('haskell: active secrets emits plugin defs and trims inactive groups', async () => {
+    const F = 'haskell/src/feature/secrets/'
+    const P = F + 'sekreto/plugins/'
+
+    {
+      const probe = stageConsumer()
+      try {
+        await probe.add('feature', 'secrets')
+        const vault = consumerModel(probe.sdk).main.kit.feature.secrets.plugin.vault
+        ok(null != vault.def && null != vault.def.haskell,
+          'the installed @voxgig/sdkgen ships a core secrets model with no ' +
+          'haskell plugin definitions (`def: haskell:`), so haskell\'s secrets ' +
+          'feature cannot emit any — it needs the sdkgen release that carries them')
+      }
+      finally {
+        probe.cleanup()
+      }
+    }
+
+    // VAULT AND MINIVAULT ON.
+    const { files: out, leaks } = await generateSecrets(
+      'main: kit: feature: secrets: { active: true ' +
+      'plugin: { vault: active: true minivault: active: true } }')
+    deepStrictEqual(leaks.filter((l) => l.startsWith('haskell/')), [],
+      'haskell: a placeholder survived into the secrets output')
+
+    const feature = out[F + 'SecretsFeature.hs']
+    ok(null != feature, 'haskell: the secrets feature source was not generated')
+    for (const mod of ['Boru', 'Hashicorp', 'Minivault']) {
+      ok(new RegExp('^import qualified ' + mod + '$', 'm').test(feature),
+        'haskell: the selected plugin module ' + mod + ' is not imported')
+    }
+    ok(/^    Boru\.boru, Hashicorp\.hashicorp, Minivault\.minivault$/m.test(feature),
+      'haskell: featurePlugins is missing the selected definitions')
+    ok(!/^import qualified (Aws|Gcpsecrets|Azuresecrets|Doppler|Infisical|Onepassword|Secretspec)$/m
+      .test(feature),
+      'haskell: an INACTIVE group\'s module reached SecretsFeature.hs')
+    ok(!/#Secrets|ProjectName|PROJECTENV/.test(feature),
+      'haskell: a marker or placeholder survived in SecretsFeature.hs')
+
+    // THE TRIM, from the file list: ghc --make compiles an import closure,
+    // so a file the trim left behind compiles nowhere and only this sees it.
+    for (const kind of ['Hashicorp.hs', 'Boru.hs', 'Minivault.hs', 'minivault.c',
+      'Http.hs', 'Httpjson.hs', 'Json.hs', 'Tls.hs', 'tls.c', 'Subproc.hs']) {
+      ok(null != out[P + kind],
+        'haskell: an ACTIVE group (or a shared helper) lost ' + kind)
+    }
+    for (const kind of ['Aws.hs', 'Sigv4.hs', 'Crypto.hs', 'Gcpsecrets.hs', 'Azuresecrets.hs',
+      'Onepassword.hs', 'Doppler.hs', 'Infisical.hs', 'Secretspec.hs']) {
+      ok(null == out[P + kind], 'haskell: an INACTIVE group still ships ' + kind)
+    }
+    ok(null == out[P + 'AllPlugins.hs'],
+      'haskell: the full-set barrel AllPlugins.hs must never ship')
+    for (const c of ['tls.c', 'minivault.c']) {
+      ok(/^\/\/ VENDORED: @voxgig\/sekreto /.test(out[P + c]) && !/^-- /m.test(out[P + c]),
+        'haskell: ' + c + ' must carry its provenance header as C comments')
+    }
+    for (const core of ['sekreto/src/Sekreto.hs', 'sekreto/src/Providers.hs', 'plugin/Host.hs']) {
+      ok(null != out[F + core], 'haskell: ' + core + ' did not reach the SDK')
+    }
+
+    // REGISTERED in the generated factory, and run by the suite.
+    const config = out['haskell/src/SdkConfig.hs']
+    ok(null != config && /^import qualified SecretsFeature$/m.test(config) &&
+      /^  "secrets" -> SecretsFeature\.secretsFeature$/m.test(config),
+      'haskell: SdkConfig.hs does not import and construct the secrets feature')
+    const runner = out['haskell/test/Runner.hs']
+    ok(null != runner && /^import qualified TSecrets$/m.test(runner) &&
+      /^  TSecrets\.tests c$/m.test(runner) && !/#Secrets/.test(runner),
+      'haskell: test/Runner.hs does not run the secrets suite')
+    const suite = out['haskell/test/feature/secrets/TSecrets.hs']
+    ok(null != suite && !/ProjectName|PROJECTENV/.test(suite),
+      'haskell: the secrets suite was not generated, or a placeholder survived in it')
+
+    // The build: the feature's include paths, and the C the selected groups
+    // bind, linked against OpenSSL.
+    const mk = out['haskell/Makefile']
+    ok(null != mk && /^HSPATH \+= -isrc\/feature\/secrets /m.test(mk) &&
+      /-itest\/feature\/secrets$/m.test(mk) && !/#Secrets/.test(mk),
+      'haskell: the Makefile lacks the secrets include paths')
+    ok(/^HSLINK \+= src\/feature\/secrets\/sekreto\/plugins\/minivault\.c src\/feature\/secrets\/sekreto\/plugins\/tls\.c -optl-lssl -optl-lcrypto$/m.test(mk),
+      'haskell: the Makefile does not link the selected groups\' C:\n' +
+      mk.split('\n').filter((l) => /^HS/.test(l)).join('\n'))
+
+    // The cabal manifest builds what the Makefile builds: the feature's
+    // directories, the import closure of the selected modules, and the C.
+    const cabal = cabalOf(out)
+    deepStrictEqual(cabalField(cabal, 'hs-source-dirs'), ['src', 'src/feature/secrets',
+      'src/feature/secrets/plugin', 'src/feature/secrets/sekreto/src',
+      'src/feature/secrets/sekreto/plugins'],
+    'haskell: the cabal manifest lacks the secrets source directories')
+    const others = cabalField(cabal, 'other-modules')
+    for (const mod of ['SecretsFeature', 'Sekreto', 'Providers', 'Host', 'Hashicorp', 'Boru',
+      'Minivault', 'Httpjson', 'Tls', 'Subproc']) {
+      ok(others.includes(mod), 'haskell: the cabal manifest does not build ' + mod)
+    }
+    for (const mod of ['Aws', 'Sigv4', 'Crypto', 'Secretspec', 'Gcpsecrets']) {
+      ok(!others.includes(mod), 'haskell: the cabal manifest builds the unselected ' + mod)
+    }
+    deepStrictEqual(others.filter((mod) => !Object.keys(out).some((p) =>
+      p.startsWith(F) && p.endsWith('/' + mod + '.hs'))), [],
+    'haskell: the cabal manifest names a module the SDK does not ship')
+    deepStrictEqual([cabalField(cabal, 'c-sources'), cabalField(cabal, 'extra-libraries')],
+      [[P + 'minivault.c', P + 'tls.c'].map((p) => p.replace(/^haskell\//, '')), ['ssl', 'crypto']],
+      'haskell: the cabal manifest does not compile and link the selected groups\' C')
+    deepStrictEqual(cabalDepends(cabal), ['base', 'containers', 'array', 'time',
+      'bytestring', 'directory', 'filepath', 'process', 'unix'],
+    'haskell: the cabal manifest does not depend on the packages the secrets modules import')
+
+    deepStrictEqual(Object.keys(out).filter((p) => p.startsWith('haskell/') &&
+      /\.gitkeep$|src\/feature\/README\.md$/.test(p)), [],
+    'haskell: .gitkeep placeholders or the container README leaked into the SDK')
+
+    // BUILT-INS ONLY: secrets on, no group. The feature, its suite and the
+    // cores ship; nothing is imported or linked.
+    const { files: bout } = await generateSecrets('main: kit: feature: secrets: { active: true }')
+    const bfeature = bout[F + 'SecretsFeature.hs']
+    ok(null != bfeature && !/^import qualified (Boru|Hashicorp|Minivault|Aws)$/m.test(bfeature) &&
+      /^featurePlugins =\n  \[\n\n  \]$/m.test(bfeature),
+      'haskell: built-ins only must import no plugin module and list no definition')
+    ok(null != bout[P + 'Httpjson.hs'] && null == bout[P + 'Hashicorp.hs'],
+      'haskell: built-ins only keeps the shared helpers and trims every kind')
+    ok(null == bout[P + 'tls.c'] && null == bout[P + 'minivault.c'],
+      'haskell: built-ins only must ship no C, since none is compiled')
+    const bmk = bout['haskell/Makefile']
+    ok(/^HSPATH \+= /m.test(bmk) && !/^HSLINK \+=/m.test(bmk),
+      'haskell: built-ins only must take the include paths and link no C')
+    const bcabal = cabalOf(bout)
+    const bothers = cabalField(bcabal, 'other-modules')
+    ok(bothers.includes('SecretsFeature') && bothers.includes('Sekreto') &&
+      !bothers.includes('Tls') && !bothers.includes('Hashicorp') &&
+      0 === cabalField(bcabal, 'c-sources').length,
+    'haskell: built-ins only must build the feature and its cores, and no plugin or C')
+
+    // DECLARED AND OFF, and installed but off: nothing of the feature ships.
+    const { files: off } = await generateSecrets('', true)
+    const offclean = (files, label) => {
+      deepStrictEqual(Object.keys(files).filter((p) =>
+        /^haskell\/(src|test)\/feature\/secrets\//.test(p)), [],
+      'haskell: ' + label + ' still ships the secrets container')
+      const cfg = files['haskell/src/SdkConfig.hs']
+      ok(null != cfg && !/SecretsFeature|"secrets"/.test(cfg),
+        'haskell: ' + label + ' still registers the secrets feature in SdkConfig.hs')
+      const m = files['haskell/Makefile']
+      ok(null != m && !/^HSPATH \+=|^HSLINK \+=|#Secrets/m.test(m),
+        'haskell: ' + label + ' still builds the secrets feature')
+      const r = files['haskell/test/Runner.hs']
+      ok(null != r && !/TSecrets|#Secrets/.test(r),
+        'haskell: ' + label + ' still runs the secrets suite')
+      const c = cabalOf(files)
+      ok(!/secrets|other-modules|c-sources/.test(c),
+        'haskell: ' + label + ' still names the secrets feature in the cabal manifest')
+      deepStrictEqual(cabalDepends(c), ['base', 'containers', 'array', 'time'],
+        'haskell: ' + label + ' still depends on a package only the secrets modules need')
+    }
+    offclean(off, 'an inactive model')
     offclean(plain, 'a model without the feature')
   })
 })

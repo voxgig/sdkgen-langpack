@@ -26,7 +26,7 @@ import Text.Read (readMaybe)
 
 import VoxgigStruct
   ( Value (..), InjArg (..), StructError (..), emptyList, emptyMap, mkList, mkMap
-  , getprop, getpropAlt, setprop, delprop, getpath, getelem, keysof, listItems
+  , getprop, getpropAlt, getpropRaw, setprop, delprop, getpath, getelem, keysof, listItems
   , items, clone, merge, validate, transform, select, size, isempty
   , isnode, ismap, islist, isfunc, isNoval, isNullish, vint
   , escurl, escre, stringify, walk, join, jsonEncode )
@@ -1792,6 +1792,9 @@ makeOptionsUtil ctx = do
     _ -> pure ()
   optsC <- clone options
   opts0 <- case optsC of VMap _ -> pure optsC; _ -> emptyMap
+  -- `auth: null` sends no credential; the optspec default would erase it.
+  authRaw <- getpropRaw opts0 "auth"
+  let authSuppressed = case authRaw of VNull -> True; _ -> False
   configV <- readIORef (cConfig ctx)
   config <- case configV of VMap _ -> pure configV; _ -> emptyMap
   cfgoptsV <- toMap <$> getp config "options"
@@ -1855,6 +1858,7 @@ makeOptionsUtil ctx = do
     -- The rejection quotes the offending value.
     Left (StructError m) -> do r <- cleanRule cleancfg; throwIO (StructError (cleanStr r m))
   opts <- case validated of VMap _ -> pure validated; _ -> emptyMap
+  when authSuppressed (setp opts "auth" VNull)
   -- Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
   -- Every placeholder must resolve to a non-empty value: from options.server
   -- (user), else the Config default. A placeholder that resolves to "" is a
@@ -1957,8 +1961,9 @@ featureDefaults cfgfeature feature = case feature of
       pure out
 
 -- The struct port does not read the feature specs, so the keys a feature
--- declares are checked here; a feature whose model says `strict: false`, and
--- a name the SDK has no class for, stay open.
+-- declares are checked here, and the values its `optspec` types; a feature
+-- whose model says `strict: false`, and a name the SDK has no class for, stay
+-- open.
 strayKeys :: Value -> Value -> IO (Maybe String)
 strayKeys opts cfgfeature = do
   feature <- getp opts "feature"
@@ -1976,9 +1981,26 @@ strayKeys opts cfgfeature = do
           declared <- concat <$> mapM (\part -> do d <- getp fdef part; case d of VMap _ -> keysof d; _ -> pure []) ["options", "optspec"]
           given <- keysof fopts
           let stray = filter (`notElem` ("active" : declared)) given
-          pure (if null stray then Nothing
-                else Just ("Unexpected keys at field feature." ++ name ++ ": " ++ intercalate ", " stray))
+          if not (null stray)
+            then pure (Just ("Unexpected keys at field feature." ++ name ++ ": " ++ intercalate ", " stray))
+            else typedValues name fdef fopts
         _ -> pure Nothing
+    -- Absent or null passes, as the generated option spec widens every slot.
+    optional spec = do m <- mkMap [("min", VNum 1)]; mkList [VStr "`$NOF`", m, spec, VStr "`$NIL`"]
+    typedValues name fdef fopts = do
+      optspec <- getp fdef "optspec"
+      typed <- case optspec of VMap _ -> keysof optspec; _ -> pure []
+      if null typed then pure Nothing else do
+        tspec <- mkMap [("`$OPEN`", VBool True)]
+        forM_ typed $ \k -> getp optspec k >>= clone >>= optional >>= setp tspec k
+        inner <- optional tspec
+        fspec <- mkMap [("`$OPEN`", VBool True), (name, inner)]
+        spec <- mkMap [("`$OPEN`", VBool True), ("feature", fspec)]
+        held <- clone fopts
+        fdata <- mkMap [(name, held)]
+        dat <- mkMap [("feature", fdata)]
+        r <- try (validate INone dat spec) :: IO (Either StructError Value)
+        pure (case r of Left (StructError m) -> Just m; Right _ -> Nothing)
 
 -- ------------------------------------------------------------------
 -- struct api exposure (utility.struct)

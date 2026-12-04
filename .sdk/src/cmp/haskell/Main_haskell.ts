@@ -1,6 +1,9 @@
+import * as Fs from 'node:fs'
+
 import {
   cmp, each,
   File, Content, Copy, Folder,
+  srcFeatureExcludes, pluginExcludes,
 } from '@voxgig/sdkgen'
 
 
@@ -19,7 +22,7 @@ import { Package } from './Package_haskell'
 import { Config } from './Config_haskell'
 import { Schema } from './Schema_haskell'
 import { Gitignore } from './Gitignore_haskell'
-import { hsVarName } from './utility_haskell'
+import { hsSecrets, hsVarName, projectPath } from './utility_haskell'
 
 
 const Main = cmp(async function Main(props: any) {
@@ -33,13 +36,50 @@ const Main = cmp(async function Main(props: any) {
 
   Gitignore({})
 
+  const secrets = hsSecrets(model, target)
+
+  const secretsMake = !secrets.active ? '' : [
+    'HSPATH += -isrc/feature/secrets -isrc/feature/secrets/plugin ' +
+      '-isrc/feature/secrets/sekreto/src -isrc/feature/secrets/sekreto/plugins ' +
+      '-itest/feature/secrets',
+    ...(0 === secrets.csrc.length ? [] :
+      ['HSLINK += ' + [...secrets.csrc, ...secrets.libs].join(' ')]),
+  ].join('\n')
+
+  const secretsMarkers = {
+    '-- #SecretsPluginImports': secrets.imports
+      .map((m: string) => 'import qualified ' + m).join('\n'),
+    '-- #SecretsPluginDefs': 0 === secrets.defs.length ? '' :
+      '    ' + secrets.defs.join(', '),
+    '-- #SecretsTestImport': secrets.active ? 'import qualified TSecrets' : '',
+    '-- #SecretsTests': secrets.active ? '  TSecrets.tests c' : '',
+    '# #SecretsMake': secretsMake,
+  }
+
+  // Every other feature lives in SdkFeatures.hs: its folder holds a
+  // placeholder alone.
   Copy({
     from: 'tm/' + target.name,
-    exclude: [/src\/feature\//],
+    exclude: [
+      /\.gitkeep$/, /src\/feature\/README\.md$/,
+      /src\/feature\/secrets\/sekreto\/plugins\/[^/]+\.c$/,
+      ...(secrets.active ? [] : [/(^|\/)(src|test)\/feature\/secrets\//]),
+      ...srcFeatureExcludes(model), ...pluginExcludes(model),
+    ],
     replace: {
       ...props.ctx$.stdrep,
+      ...secretsMarkers,
     }
   })
+
+  // A vendored C source opens with its provenance in Haskell comments, which
+  // no C compiler reads: it is written with C ones, and only when compiled.
+  for (const csrc of secrets.csrc) {
+    const text = Fs.readFileSync(projectPath('tm/' + target.name + '/' + csrc), 'utf8')
+    File({ name: csrc }, () => {
+      Content({ raw: true, src: text.replace(/^-- (?=(VENDORED|Source|License): )/gm, '// ') })
+    })
+  }
 
   // Generated modules under src/: the API config + feature factory, and the
   // public client (SDK constructors + entity accessors).

@@ -1,3 +1,6 @@
+import * as Fs from 'node:fs'
+import * as Path from 'node:path'
+
 import {
   Content,
   File,
@@ -10,7 +13,66 @@ import type {
   Model,
 } from '@voxgig/apidef'
 
-import { pkgName } from './utility_haskell'
+import { hsSecrets, pkgName, projectPath } from './utility_haskell'
+
+
+const SECRETS_DIRS = [
+  'src/feature/secrets',
+  'src/feature/secrets/plugin',
+  'src/feature/secrets/sekreto/src',
+  'src/feature/secrets/sekreto/plugins',
+]
+
+
+// The boot packages beyond the library's own that a secrets module imports.
+const PACKAGES: [RegExp, string][] = [
+  [/^Data\.ByteString(\.|$)/, 'bytestring >=0.10 && <0.13'],
+  [/^System\.Directory$/, 'directory >=1.3 && <1.4'],
+  [/^System\.FilePath(\.|$)/, 'filepath >=1.4 && <1.6'],
+  [/^System\.Posix(\.|$)/, 'unix >=2.7 && <2.9'],
+  [/^System\.Process(\.|$)/, 'process >=1.6 && <1.7'],
+]
+
+
+// The secrets modules the library compiles: the import closure of
+// SecretsFeature and the selected plugin modules, within the feature's own
+// directories, and the packages they import. Modules no selected group
+// imports ship and stay uncompiled.
+function secretsModules(target: any, selected: string[]):
+  { modules: string[], packages: string[] } {
+  const root = projectPath('tm/' + target.name)
+  const where: Record<string, string> = {}
+  for (const dir of SECRETS_DIRS) {
+    const abs = Path.join(root, dir)
+    if (!Fs.existsSync(abs)) continue
+    for (const file of Fs.readdirSync(abs)) {
+      if (file.endsWith('.hs')) where[file.slice(0, -3)] = Path.join(abs, file)
+    }
+  }
+
+  const seen = new Set<string>()
+  const packages = new Set<string>()
+  const queue = ['SecretsFeature', ...selected]
+  while (0 < queue.length) {
+    const mod = String(queue.shift())
+    if (seen.has(mod) || null == where[mod]) continue
+    seen.add(mod)
+    const src = Fs.readFileSync(where[mod], 'utf8')
+    for (const m of src.matchAll(/^import\s+(?:qualified\s+)?([A-Z][\w.]*)/gm)) {
+      queue.push(m[1])
+      const pkg = PACKAGES.find(([re]) => re.test(m[1]))
+      if (null != pkg) packages.add(pkg[1])
+    }
+  }
+  return { modules: Array.from(seen).sort(), packages: Array.from(packages).sort() }
+}
+
+
+// A cabal list field, one value per line under the first.
+function field(name: string, values: string[]): string {
+  return '    ' + (name + ':').padEnd(18) +
+    values.join('\n' + ' '.repeat(22)) + '\n'
+}
 
 
 const Package = cmp(async function Package(props: any) {
@@ -18,6 +80,16 @@ const Package = cmp(async function Package(props: any) {
   const target = props.target
 
   const model: Model = ctx$.model
+
+  const secrets = hsSecrets(model, target)
+  const dirs = ['src', ...(secrets.active ? SECRETS_DIRS : [])]
+  const closure = secrets.active ? secretsModules(target, secrets.imports) :
+    { modules: [], packages: [] }
+  const secretsFields = !secrets.active ? '' :
+    field('other-modules', closure.modules) +
+    (0 === secrets.csrc.length ? '' :
+      field('c-sources', secrets.csrc) +
+      field('extra-libraries', secrets.libs.map((l: string) => l.replace(/^-optl-l/, ''))))
 
   File({ name: pkgName(model) + '.cabal' }, () => {
     Content(`cabal-version:      2.4
@@ -29,8 +101,7 @@ build-type:         Simple
 
 library
     default-language: Haskell2010
-    hs-source-dirs:   src
-    exposed-modules:  VoxgigStruct
+${field('hs-source-dirs', dirs)}    exposed-modules:  VoxgigStruct
                       Vregex
                       SdkJson
                       SdkSchema
@@ -40,11 +111,11 @@ library
                       SdkFeatures
                       SdkConfig
                       SdkClient
-    build-depends:    base >=4.14 && <5
+${secretsFields}    build-depends:    base >=4.14 && <5
                     , containers >=0.6 && <0.8
                     , array >=0.5 && <0.6
                     , time >=1.9 && <1.15
-`)
+${closure.packages.map((p: string) => '                    , ' + p + '\n').join('')}`)
   })
 })
 
