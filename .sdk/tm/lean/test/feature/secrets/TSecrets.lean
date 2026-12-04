@@ -56,18 +56,20 @@ def sp := SdkUtility.sp
 -- the wire
 -- ---------------------------------------------------------------------------
 
-/-- A transport that records every call it is handed: how many, and the
-    authorization header each carried (`none` when absent). Answers the
-    status in `status`, and `next` after the first call when set - the two
-    statuses an expiry-then-success needs. -/
+/-- A transport that records every call it is handed: how many, the
+    authorization header each carried (`none` when absent), and its headers
+    as they left, since a retry rewrites the same map. Answers the status in
+    `status`, and `next` after the first call when set - the two statuses an
+    expiry-then-success needs. -/
 structure Wire where
   sent : IO.Ref Nat
   auth : IO.Ref (Array (Option String))
+  headers : IO.Ref (Array Value)
   status : IO.Ref Float
   next : IO.Ref (Option Float)
 
 def mkWire (status : Float := 200.0) (next : Option Float := none) : SIO Wire := do
-  pure { sent := ← IO.mkRef 0, auth := ← IO.mkRef #[],
+  pure { sent := ← IO.mkRef 0, auth := ← IO.mkRef #[], headers := ← IO.mkRef #[],
          status := ← IO.mkRef status, next := ← IO.mkRef next }
 
 def wireFetcher (w : Wire) : SdkFeature.Fetcher := fun _ _ f => do
@@ -79,6 +81,10 @@ def wireFetcher (w : Wire) : SdkFeature.Fetcher := fun _ _ f => do
       | _ => pure none
     | _ => pure none
   w.auth.modify (·.push a)
+  let hs ← match (← gp f "headers") with
+    | .map _ => clone (← gp f "headers")
+    | _ => emptyMap
+  w.headers.modify (·.push hs)
   let st ← w.status.get
   match ← w.next.get with
   | some n => w.status.set n
@@ -207,10 +213,16 @@ structure Endpoint where
   status : IO.Ref Nat
   -- When set, the token URL answers this status and Location instead.
   redirect : IO.Ref (Option (Float × String))
+  -- The `expires_in` each token is bought with, the purchases that succeed
+  -- before the endpoint answers 500, and what each token starts with.
+  expires : IO.Ref (Option Float)
+  okFor : IO.Ref (Option Nat)
+  tokenPrefix : IO.Ref String
 
 def mkEndpoint : SIO Endpoint := do
   pure { bought := ← IO.mkRef #[], fetchdefs := ← IO.mkRef #[], seq := ← IO.mkRef 0,
-         status := ← IO.mkRef 200, redirect := ← IO.mkRef none }
+         status := ← IO.mkRef 200, redirect := ← IO.mkRef none,
+         expires := ← IO.mkRef none, okFor := ← IO.mkRef none, tokenPrefix := ← IO.mkRef "AT" }
 
 def resetEndpoint (ep : Endpoint) : SIO Unit := do
   ep.bought.set #[]
@@ -218,6 +230,9 @@ def resetEndpoint (ep : Endpoint) : SIO Unit := do
   ep.seq.set 0
   ep.status.set 200
   ep.redirect.set none
+  ep.expires.set none
+  ep.okFor.set none
+  ep.tokenPrefix.set "AT"
 
 def endpointFetcher (ep : Endpoint) : SdkFeature.Fetcher := fun _ u f => do
   let shown ← jsonify (← gp f "body") (← newMap #[("indent", .num 0.0)])
@@ -228,10 +243,16 @@ def endpointFetcher (ep : Endpoint) : SdkFeature.Fetcher := fun _ u f => do
       let resp ← newMap #[("status", .num st), ("statusText", .str "Moved"),
                           ("body", ← emptyMap), ("headers", ← newMap #[("Location", .str loc)])]
       return (resp, none)
+  if let some ok := (← ep.okFor.get) then
+    if ok <= (← ep.seq.get) then
+      let resp ← newMap #[("status", .num 500.0), ("statusText", .str "Error"),
+                          ("body", ← emptyMap), ("headers", ← emptyMap)]
+      return (resp, none)
   let n ← ep.seq.modifyGet (fun n => (n + 1, n + 1))
+  let body ← newMap #[("access_token", .str ((← ep.tokenPrefix.get) ++ toString n))]
+  if let some e := (← ep.expires.get) then sp body "expires_in" (.num e)
   let resp ← newMap #[("status", .num (← ep.status.get).toFloat), ("statusText", .str "OK"),
-                      ("body", ← newMap #[("access_token", .str ("AT" ++ toString n))]),
-                      ("headers", ← emptyMap)]
+                      ("body", body), ("headers", ← emptyMap)]
   pure (resp, none)
 
 /-- A LIVE client whose base transport answers the token endpoint and hands
@@ -294,21 +315,373 @@ def exchangeTransportCases (ent : String) : SIO Unit := do
       | some m => hasText m ("token exchange failed: " ++ st)
       | none => false)
 
-  let refused ← redirected 307.0 "/auth/token2" false
-  check (failed refused "307" 1) s!"exchange: a redirect is a failed purchase by default ({refused.1})"
-  let followed ← redirected 307.0 "/auth/token2" true
-  check (followed.1.isNone && followed.2.1 == #[base ++ "/auth/token", base ++ "/auth/token2"] &&
-      credentialIs followed.2.2 "AT1")
-    s!"exchange: same-origin follows a 307 on the exchange's origin ({followed.2.1})"
-  let relative ← redirected 308.0 "token2" true
-  check (relative.1.isNone && relative.2.1 == #[base ++ "/auth/token", base ++ "/auth/token2"])
-    s!"exchange: a relative Location resolves against the exchange URL ({relative.2.1})"
-  let foreign ← redirected 307.0 "http://elsewhere.test/auth/token" true
-  check (failed foreign "307" 1) s!"exchange: a redirect to another origin is not followed ({foreign.2.1})"
-  let found ← redirected 302.0 "/auth/token2" true
-  check (failed found "302" 1) s!"exchange: a 302 is not followed, as it would drop the token ({found.2.1})"
-  let looped ← redirected 307.0 "/auth/token" true
-  check (failed looped "307" 6) s!"exchange: five redirects at most ({looped.2.1.size})"
+  let away := "http://elsewhere.test/auth/token"
+  let mut refused := 0
+  let mut followed := 0
+  for (st, sts, loc) in [(307.0, "307", away), (308.0, "308", away), (302.0, "302", away),
+      (307.0, "307", "/auth/token2")] do
+    let r ← redirected st loc false
+    followed := followed + (r.2.1.size - 1)
+    if failed r sts 1 then refused := refused + 1
+    else fail s!"exchange: a {sts} to {loc} is a failed purchase by default ({r.1}, {r.2.1})"
+  check (refused == 4 && followed == 0)
+    s!"exchange: a redirect answering the exchange is a failed purchase, and nothing follows it ({refused}, {followed})"
+  IO.println s!"secrets: exchange refused {refused} redirect(s), {followed} followed"
+
+  -- Each case: the Location, and the URL the exchange is asked again at, or
+  -- `none` where the redirect is refused.
+  let cases : List (Float × String × String × Option String) := [
+    (307.0, "307", "/auth/token2", some (base ++ "/auth/token2")),
+    (308.0, "308", "token2", some (base ++ "/auth/token2")),
+    -- A Location of a query alone keeps the path that answered.
+    (307.0, "307", "?step=2", some (base ++ "/auth/token?step=2")),
+    (307.0, "307", away, none),
+    -- A 302 would drop the token.
+    (302.0, "302", "/auth/token2", none),
+    -- A redirect to itself stops at the hop limit.
+    (307.0, "307", "/auth/token", none)]
+  let mut wrong : Array String := #[]
+  let mut optFollowed := 0
+  let mut optRefused := 0
+  let mut elsewhere := 0
+  for (st, sts, loc, next) in cases do
+    let r ← redirected st loc true
+    elsewhere := elsewhere + (r.2.1.filter (fun u => !u.startsWith base)).size
+    let seen := s!"{sts} to {loc}: {r.1} {r.2.1}"
+    match next with
+    | some at2 =>
+      if r.1.isNone && r.2.1 == #[base ++ "/auth/token", at2] && credentialIs r.2.2 "AT1" then
+        optFollowed := optFollowed + 1
+      else wrong := wrong.push seen
+    | none =>
+      if failed r sts (if loc == "/auth/token" then 6 else 1) then optRefused := optRefused + 1
+      else wrong := wrong.push seen
+  check (wrong.isEmpty && optFollowed == 3 && optRefused == 3 && elsewhere == 0)
+    s!"exchange: same-origin follows a 307 or 308 on the exchange's own origin, five hops at most, and no other ({wrong})"
+  IO.println s!"secrets: exchange opt-in followed {optFollowed} redirect(s) on its own origin, refused {optRefused}, {elsewhere} elsewhere"
+
+  -- With exchange.url, the own origin is that url's, not the base's.
+  let idp := "http://idp.test/auth/token"
+  let idpOpts : SIO Value := do
+    let x ← newMap #[("active", .bool true), ("url", .str idp), ("redirect", .str "same-origin")]
+    optsWith #[("base", .str base)] (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
+      #[("name", .str "refresh_token"), ("exchange", x)])
+  resetEndpoint ep
+  ep.redirect.set (some (307.0, "/auth/token2"))
+  let err ← attempt (← endpointClient ep (← mkWire) (← idpOpts)) ent
+  let asked := (← ep.bought.get).map (·.2.1)
+  resetEndpoint ep
+  ep.redirect.set (some (307.0, base ++ "/auth/token2"))
+  let err2 ← attempt (← endpointClient ep (← mkWire) (← idpOpts)) ent
+  let asked2 := (← ep.bought.get).map (·.2.1)
+  check (err.isNone && asked == #[idp, "http://idp.test/auth/token2"] && asked2 == #[idp] &&
+      (match err2 with
+        | some m => hasText m ("token exchange failed: 307 from " ++ idp)
+        | none => false))
+    s!"exchange: with exchange.url, the own origin is that url's, not the base's ({asked}, {asked2}, {err2})"
+
+/-- The refresh grant buys again when the token it holds is past its
+    `expires_in`, before the request rather than on its refusal. -/
+def expiryCases (ent : String) : SIO Unit := do
+  let ep ← mkEndpoint
+  let opts : SIO Value := do
+    optsWith #[("base", .str "http://api.test")]
+      (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
+        #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])])
+
+  ep.expires.set (some 3600.0)
+  let lasting ← endpointClient ep (← mkWire) (← opts)
+  let _ ← attempt lasting ent
+  let _ ← attempt lasting ent
+  check ((← ep.bought.get).size == 1) "expiry: a token still in its life is not bought again"
+
+  resetEndpoint ep
+  ep.expires.set (some 1.0)
+  let w ← mkWire
+  let c ← endpointClient ep w (← opts)
+  let _ ← attempt c ent
+  let before := (← ep.bought.get).size
+  SdkFeature.sleepMs 1100.0
+  let _ ← attempt c ent
+  let b ← ep.bought.get
+  let renewed := b.size - before
+  let auths ← w.auth.get
+  check (renewed == 1 && auths.size == 2 && credentialIs auths[1]! "AT2" &&
+      b.all (fun p => hasText p.2.2 "\"refresh_token\":\"r1\""))
+    s!"expiry: a token past its expires_in is renewed before it is sent ({renewed}, {← onwire w})"
+  IO.println s!"secrets: refresh grant renewed {renewed} token(s) on expiry"
+
+/-- exchange.url is the token endpoint itself, and construction refuses one
+    that is not an absolute http(s) URL. -/
+def urlCases (ent : String) : SIO Unit := do
+  let ep ← mkEndpoint
+  let url := "https://auth.example.com/auth/token"
+  let opts (u : String) (extra : Array (String × Value) := #[]) : SIO Value := do
+    let x ← newMap (#[("active", .bool true), ("url", .str u)] ++ extra)
+    optsWith #[("base", .str "http://api.test")]
+      (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
+        #[("name", .str "refresh_token"), ("exchange", x)])
+  let w ← mkWire
+  let err ← attempt (← endpointClient ep w (← opts url #[("path", .str "not/here")])) ent
+  let asked := (← ep.bought.get).map (·.2.1)
+  check (err.isNone && asked == #[url] && (← w.sent.get) == 1 && credentialIs (← lastAuth w) "AT1")
+    s!"exchange: exchange.url is the token endpoint, and path is not read ({asked}, {err})"
+  let mut refused := 0
+  for bad in ["auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+      "auth.example.com/token", "http://?x"] do
+    let msg ← try (do
+        let _ ← endpointClient ep (← mkWire) (← opts bad)
+        pure "")
+      catch e => pure (toString e)
+    if hasText msg "feature.secrets" && hasText msg ("url:" ++ bad) then refused := refused + 1
+    else fail s!"exchange: construction refuses exchange.url {bad} ({msg})"
+  check (refused == 6) s!"exchange: construction refuses a url that is not absolute http(s) ({refused})"
+  IO.println s!"secrets: exchange.url bought {asked.size} token(s) at its endpoint, and construction refused {refused} url(s)"
+
+/-- A token bought on a refusal is placed as prepareAuth places the apikey:
+    under auth.name, as the Basic pair with the secret, behind the prefix. -/
+def placementCases (ent : String) : SIO Unit := do
+  let ep ← mkEndpoint
+  let w ← mkWire 401.0 (some 200.0)
+  let auth ← newMap #[("basic", .bool true), ("prefix", .str "Basic"), ("name", .str "X-Credential")]
+  let c ← endpointClient ep w (← optsWith #[("base", .str "http://api.test"),
+      ("secret", .str "PASS01"), ("auth", auth)]
+    (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
+      #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])]))
+  let _ ← attempt c ent
+  let hs ← w.headers.get
+  let placed ← hs.mapM fun h => gpS h "x-credential"
+  let bare ← hs.mapM fun h => gp h "authorization"
+  check (placed == #["Basic " ++ SdkUtility.base64Encode "AT1:PASS01",
+      "Basic " ++ SdkUtility.base64Encode "AT2:PASS01"] && bare.all (· == .noval))
+    s!"exchange: a token bought on a refusal is placed as prepareAuth places it, the secret kept ({placed})"
+
+  -- Held by the feature, never written into the options.
+  resetEndpoint ep
+  ep.tokenPrefix.set "ACCESS0"
+  dropSecret "REFRESH_TOKEN"
+  writeSecret "REFRESH_TOKEN" "REFRESH01"
+  let fileSpec ← newMap #[("kind", .str "file"), ("name", .str "disk"), ("dir", .str SCRATCH)]
+  let w2 ← mkWire 401.0 (some 200.0)
+  let c2 ← endpointClient ep w2 (← optsWith #[("base", .str "http://api.test")]
+    (← secretsOpts #[fileSpec]
+      #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])]))
+  let _ ← attempt c2 ent
+  dropSecret "REFRESH_TOKEN"
+  let held ← jsonify (← gp c2 "options")
+  let said := SdkUtility.vs (← SdkUtility.clean (← newMap #[("client", c2)])
+    (.str "bought ACCESS01, then ACCESS02, with REFRESH01"))
+  check (credentialIs (← lastAuth w2) "ACCESS02" &&
+      #["REFRESH01", "ACCESS01", "ACCESS02"].all (fun v => !hasText held v && !hasText said v))
+    s!"exchange: a bought token is held by the feature and registered, never written into the options ({said})"
+
+/-- The OAuth client credentials grant: a form body with Basic client
+    authentication, bought again on a refusal and on expiry, refused under
+    GET-only, and nothing of the client's credentials carried out. -/
+def grantCases (ent : String) : SIO Unit := do
+  let ep ← mkEndpoint
+  let base := "http://grant.test/api"
+  let clientid := "CLIENT01"
+  -- Each half is form-encoded before the pair is joined: the colon, the
+  -- slash and the space must not reach the Basic value as they are.
+  let clientsecret := "S3CR:ET/01 x"
+  let pair := SdkUtility.base64Encode "CLIENT01:S3CR%3AET%2F01+x"
+  let grantBody := "grant_type=client_credentials"
+  let bought ← IO.mkRef 0
+  let onRefusal ← IO.mkRef 0
+  let onExpiry ← IO.mkRef 0
+  let getonly ← IO.mkRef 0
+  let leaks ← IO.mkRef 0
+  let clients : SIO Value :=
+    memoryOf #[("CLIENT_ID", .str clientid), ("CLIENT_SECRET", .str clientsecret)]
+  let grantOpts (providers : Array Value) (extra : Array (String × Value) := #[]) : SIO Value := do
+    let x ← newMap (#[("active", .bool true), ("grant", .str "client_credentials")] ++ extra)
+    optsWith #[("base", .str base)] (← secretsOpts providers #[("exchange", x)])
+  -- Every purchase was the grant: this form body, and the client's own
+  -- Basic credentials.
+  let granted (body : String) (basic : String := pair) : SIO Bool := do
+    let fds ← ep.fetchdefs.get
+    let mut good := true
+    for f in fds do
+      let h ← gp f "headers"
+      good := good && (← gpS f "method") == "POST" &&
+        (← gpS h "content-type") == "application/x-www-form-urlencoded" &&
+        (← gpS h "authorization") == "Basic " ++ basic &&
+        (← gp f "body") == .str body && (← gpS f "redirect") == "manual"
+    bought.modify (· + fds.size)
+    pure good
+
+  (do
+    resetEndpoint ep
+    let w ← mkWire
+    let err ← attempt (← endpointClient ep w
+      (← grantOpts #[← clients] #[("scope", .str "payments:read accounts")])) ent
+    let form ← granted (grantBody ++ "&scope=payments%3Aread+accounts")
+    check (err.isNone && (← ep.fetchdefs.get).size == 1 && form && (← w.sent.get) == 1 &&
+        credentialIs (← lastAuth w) "AT1")
+      s!"grant: the purchase posts a form body with Basic client authentication, and the request carries the token ({err})")
+
+  (do
+    resetEndpoint ep
+    ep.expires.set (some 3600.0)
+    let w ← mkWire
+    let c ← endpointClient ep w (← grantOpts #[← clients])
+    let _ ← attempt c ent
+    let _ ← attempt c ent
+    let form ← granted grantBody
+    check ((← ep.fetchdefs.get).size == 1 && form && (← w.sent.get) == 2 &&
+        credentialIs (← lastAuth w) "AT1")
+      "grant: without a scope the body is the grant alone, and a token with a life serves the next request")
+
+  (do
+    resetEndpoint ep
+    let w ← mkWire
+    let _ ← attempt (← endpointClient ep w (← grantOpts #[← clients]
+      #[("clientid", .str "EXPLICITID01"), ("clientsecret", .str "EXPLICITSECRET01")])) ent
+    let form ← granted grantBody (SdkUtility.base64Encode "EXPLICITID01:EXPLICITSECRET01")
+    check ((← ep.fetchdefs.get).size == 1 && form)
+      "grant: an explicit clientid and clientsecret win over the chain")
+
+  (do
+    resetEndpoint ep
+    let w ← mkWire 401.0 (some 200.0)
+    let err ← attempt (← endpointClient ep w (← grantOpts #[← clients])) ent
+    let form ← granted grantBody
+    let auths ← w.auth.get
+    let renewed := err.isNone && (← ep.fetchdefs.get).size == 2 && form && auths.size == 2 &&
+      credentialIs auths[1]! "AT2"
+    if renewed then onRefusal.modify (· + 1)
+    check renewed s!"grant: a 401 buys another token with the grant and retries the request ({err})")
+
+  (do
+    resetEndpoint ep
+    ep.expires.set (some 1.0)
+    let w ← mkWire
+    let c ← endpointClient ep w (← grantOpts #[← clients])
+    let _ ← attempt c ent
+    SdkFeature.sleepMs 1100.0
+    let _ ← attempt c ent
+    let form ← granted grantBody
+    let auths ← w.auth.get
+    let renewed := (← ep.fetchdefs.get).size == 2 && form && auths.size == 2 &&
+      credentialIs auths[1]! "AT2"
+    if renewed then onExpiry.modify (· + 1)
+    check renewed s!"grant: a token past its expires_in is renewed before it is sent ({← onwire w})")
+
+  (do
+    resetEndpoint ep
+    let w ← mkWire
+    let err ← attempt (← endpointClient ep w
+      (← grantOpts #[← memoryOf #[("CLIENT_ID", .str clientid)]])) ent
+    check ((← w.sent.get) == 0 && (← ep.fetchdefs.get).size == 0 &&
+        (match err with
+          | some m => hasText m "no client credentials: the provider chain has no 'client.secret'"
+          | none => false))
+      s!"grant: no client credentials anywhere is an error, not an unauthenticated call ({err})")
+
+  (do
+    SdkRuntime.getOnlyOverride.set (some "TRUE")
+    let c ← SdkRuntime.mkClientV (← grantOpts #[← clients]) SdkConfig.configJson
+    let err ← attempt c ent
+    SdkRuntime.getOnlyOverride.set none
+    let refused := match err with
+      | some m => hasText m "[GET-ONLY GUARD] blocked POST /api/auth/token"
+      | none => false
+    if refused then getonly.modify (· + 1)
+    check refused s!"grant: a GET-only run refuses the purchase before anything is sent ({err})")
+
+  (do
+    -- Out of the options: a file store, not a memory spec.
+    writeSecret "CLIENT_ID" clientid
+    writeSecret "CLIENT_SECRET" clientsecret
+    let fileSpec ← newMap #[("kind", .str "file"), ("name", .str "disk"), ("dir", .str SCRATCH)]
+    -- Bought, refused, and the second purchase fails: the refusal is the
+    -- answer.
+    resetEndpoint ep
+    ep.okFor.set (some 1)
+    let c ← endpointClient ep (← mkWire 401.0) (← grantOpts #[fileSpec])
+    let failed ← attempt c ent
+    let twice := (← ep.fetchdefs.get).size == 2
+    -- The first purchase fails: that error is the answer.
+    resetEndpoint ep
+    ep.okFor.set (some 0)
+    let broken ← attempt (← endpointClient ep (← mkWire) (← grantOpts #[fileSpec])) ent
+    dropSecret "CLIENT_ID"
+    dropSecret "CLIENT_SECRET"
+    let surfaces := #[← jsonify (← gp c "options"), failed.getD "", broken.getD "",
+      SdkUtility.vs (← SdkUtility.clean (← newMap #[("client", c)])
+        (.str ("id " ++ clientid ++ ", secret " ++ clientsecret ++ ", basic " ++ pair)))]
+    let leaked := surfaces.filter (fun t => #[clientid, clientsecret, pair].any (hasText t ·))
+    leaks.modify (· + leaked.size)
+    check (twice && failed.isSome &&
+        (match broken with | some m => hasText m "token exchange failed: 500" | none => false) &&
+        leaked.isEmpty)
+      s!"grant: the client credentials stay in the feature: the options and an error hold none of them ({leaked})")
+
+  IO.println s!"secrets: client credentials grant bought {← bought.get} token(s), renewed {← onRefusal.get} on a refusal and {← onExpiry.get} on expiry, refused {← getonly.get} under GET-only, {← leaks.get} leak(s)"
+  check (0 < (← bought.get) && 0 < (← onRefusal.get) && 0 < (← onExpiry.get) &&
+      0 < (← getonly.get) && (← leaks.get) == 0)
+    "grant: every part of the grant ran"
+
+/-- Off by `auth: null`, the way prepareAuth is switched off: the feature
+    places no credential, asks the chain for nothing, buys no token and
+    retries nothing. -/
+def authOffCases (ent : String) : SIO Unit := do
+  let ep ← mkEndpoint
+  let secrets := #["OFFKEY01", "OFFKEY02", "OFFREFRESH01"]
+  let sent ← IO.mkRef 0
+  let carried ← IO.mkRef 0
+  -- The header prepareAuth writes, or any header holding one of the secrets.
+  let tally (w : Wire) : SIO Unit := do
+    for h in (← w.headers.get) do
+      sent.modify (· + 1)
+      let vals ← (← keysof h).mapM fun k => gpS h k
+      if (← gp h "authorization") != .noval ||
+          vals.any (fun v => secrets.any (hasText v ·)) then
+        carried.modify (· + 1)
+  let off (top : Array (String × Value)) (secrets : Value) : SIO Value :=
+    optsWith (#[("base", .str "http://api.test"), ("auth", .null)] ++ top) secrets
+
+  (do
+    let w ← mkWire
+    let _ ← attempt (← endpointClient ep w (← off #[]
+      (← secretsOpts #[← memoryOf #[("APIKEY", .str "OFFKEY01")]]))) ent
+    tally w
+    check ((← w.sent.get) == 1) "auth off: a key the chain resolves is not placed")
+
+  (do
+    -- A store that fails when asked: with auth on the op refuses, so a
+    -- request that goes out with auth off is one the chain was not asked for.
+    let broken ← newMap #[("kind", .str "dotenv"), ("name", .str "broken"), ("file", .str ".")]
+    let cw ← mkWire
+    let control ← attempt (← endpointClient ep cw (← optsWith #[("base", .str "http://api.test")]
+      (← secretsOpts #[broken]))) ent
+    let w ← mkWire
+    let err ← attempt (← endpointClient ep w (← off #[] (← secretsOpts #[broken]))) ent
+    tally w
+    check (control.isSome && (← cw.sent.get) == 0 && err.isNone && (← w.sent.get) == 1)
+      s!"auth off: the chain is not asked for a credential nothing will place ({err})")
+
+  (do
+    let w ← mkWire
+    let _ ← attempt (← endpointClient ep w (← off #[("apikey", .str "OFFKEY02")]
+      (← secretsOpts #[]))) ent
+    tally w
+    check ((← w.sent.get) == 1) "auth off: an explicit apikey is not placed")
+
+  (do
+    resetEndpoint ep
+    let w ← mkWire 401.0
+    let _ ← attempt (← endpointClient ep w (← off #[]
+      (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "OFFREFRESH01")]]
+        #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])]))) ent
+    tally w
+    check ((← ep.bought.get).size == 0 && (← w.sent.get) == 1)
+      "auth off: a refusal buys no token and is not retried")
+
+  IO.println s!"secrets: auth off by option: {← sent.get} request(s), {← carried.get} credential(s), {(← ep.bought.get).size} token(s)"
+  check (0 < (← sent.get) && (← carried.get) == 0 && (← ep.bought.get).size == 0)
+    "auth off: no request carried a credential, and no token was bought"
 
 def run (ent : String) : SIO Unit := do
 
@@ -738,6 +1111,11 @@ def run (ent : String) : SIO Unit := do
       "exchange: test mode buys nothing and needs no token endpoint")
 
   exchangeTransportCases ent
+  expiryCases ent
+  urlCases ent
+  placementCases ent
+  grantCases ent
+  authOffCases ent
 
 def main : IO UInt32 := do
   let sctx ← mkCtx

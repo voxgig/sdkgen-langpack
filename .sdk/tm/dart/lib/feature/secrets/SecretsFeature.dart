@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 
 import '../../ProjectNameError.dart';
 import '../../utility/ErrUtility.dart';
@@ -75,9 +76,11 @@ import 'sekreto/src/support.dart';
 // with the provider's OWN message.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
-// the chain resolves is then a REFRESH token, which buys a short-lived
-// ACCESS token from a token endpoint (`exchange.path`, relative to
-// options.base); the access token is what every request carries, and when
+// the chain resolves is then a REFRESH token, or under `exchange.grant:
+// 'client_credentials'` the client's id and secret, which buys a
+// short-lived ACCESS token from a token endpoint (`exchange.url`, else
+// `exchange.path` relative to options.base); the access token is what every
+// request carries. It is renewed once its `expires_in` has passed, and when
 // a response status in `exchange.statuses` (401) says it is spent the
 // wrapper buys another and retries the same request once. Concurrent
 // purchases share the one in-flight exchange; test mode buys nothing and
@@ -110,11 +113,16 @@ class SecretsFeature extends BaseFeature {
   // channel machinery collapses to.
   Future<void>? _resolving;
 
-  // Exchange state: null config when off; the refresh credential the chain
-  // resolved; the single in-flight purchase.
+  // Exchange state: null config when off; the refresh credential or the
+  // client pair the chain resolved; the single in-flight purchase.
   _Exchange? _exchange;
   String _refresh = '';
+  String _clientid = '';
+  String _clientsecret = '';
   Future<String>? _buying;
+
+  // Epoch milliseconds; zero when the token bought stated no life.
+  int _renewat = 0;
 
   SecretsFeature() {
     version = '0.1.0';
@@ -146,52 +154,54 @@ class SecretsFeature extends BaseFeature {
     final xopts = options['exchange'];
     if (xopts is Map && true == xopts['active']) {
       _exchange = _Exchange(
+        grant: GRANT_CLIENT == xopts['grant'] ? GRANT_CLIENT : 'refresh_token',
         path: _str(xopts['path'], 'auth/token'),
+        url: _str(xopts['url'], ''),
         method: _str(xopts['method'], 'POST'),
         request: _str(xopts['request'], 'refresh_token'),
         response: _str(xopts['response'], 'access_token'),
+        scope: _str(xopts['scope'], ''),
         statuses: _ints(xopts['statuses'], const [401]),
         retries: xopts['retries'] is num ? (xopts['retries'] as num).toInt() : 1,
         redirect: _str(xopts['redirect'], 'refuse'),
       );
     }
 
-    // The explicit credential, when set, is the first store in the chain.
-    //
-    // WHICH option that is depends on the exchange. Without one, the secret
-    // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token and `apikey` means the
-    // opposite thing - an access token the caller already holds - so the
-    // explicit seat belongs to `exchange.refresh`, and apikey is left alone
-    // to serve as the starting access token (see _resolveonce).
-    final explicit = null == _exchange
-        ? _optstr('apikey')
-        : (xopts is Map ? _str(xopts['refresh'], '') : '');
-
-    final providers = <Object?>[];
-
-    if (explicit.isNotEmpty) {
-      _register(explicit);
-      // `envkey` VALIDATES the name, and a bad one (`Api.Token`, `api..token`)
-      // raises. Held rather than thrown: init runs inside the SDK
-      // constructor, where a throw is a stack trace from `ProjectNameSDK(...)`
-      // naming nothing the caller can act on. The transport gate reports it
-      // instead - with sekreto's own message - and refuses to send, which is
-      // the same fail-closed answer a broken store gets.
-      try {
-        providers.add(ProviderSpec(
-          kind: 'memory',
-          name: 'options',
-          values: <String, String>{envkey(_secretname): explicit},
-        ));
-      } catch (err) {
-        _initerr = err;
+    // The explicit credentials, when set, are the first store in the chain.
+    // Without an exchange that is `apikey`; with one, `apikey` is an access
+    // token the caller already holds, and the seat belongs to what buys one.
+    final given = <String, String>{};
+    void give(String name, dynamic value) {
+      if (value is String && value.isNotEmpty) {
+        _register(value);
+        given[envkey(name)] = value;
       }
     }
 
-    final given = options['providers'];
-    if (given is List) {
-      for (final p in given) {
+    final providers = <Object?>[];
+
+    // `envkey` raises on a bad name. Held rather than thrown: the transport
+    // gate refuses with sekreto's own message, as for a broken store.
+    try {
+      if (null == _exchange) {
+        give(_secretname, _optstr('apikey'));
+      } else if (GRANT_CLIENT == _exchange!.grant) {
+        give(CLIENT_ID, (xopts as Map)['clientid']);
+        give(CLIENT_SECRET, xopts['clientsecret']);
+      } else {
+        give(_secretname, (xopts as Map)['refresh']);
+      }
+      if (given.isNotEmpty) {
+        providers.add(
+            ProviderSpec(kind: 'memory', name: 'options', values: given));
+      }
+    } catch (err) {
+      _initerr = err;
+    }
+
+    final listed = options['providers'];
+    if (listed is List) {
+      for (final p in listed) {
         // A live Provider or a built ProviderSpec joins the chain as it is.
         // A declarative MAP - `{ kind: 'env', prefix: 'X' }`, the shape a
         // config file and the docs use - goes through sekreto's own
@@ -281,23 +291,21 @@ class SecretsFeature extends BaseFeature {
       return Future<void>.error(err);
     }
 
-    final current = _resolving;
-    if (null != current) {
-      return current;
+    var resolving = _resolving;
+    if (null == resolving) {
+      resolving = _resolveonce().then((bool hit) {
+        if (!_cache || !hit) {
+          _resolving = null;
+        }
+      }, onError: (Object e) {
+        _resolving = null;
+        throw e;
+      });
+
+      _resolving = resolving;
     }
 
-    final inflight = _resolveonce().then((bool hit) {
-      if (!_cache || !hit) {
-        _resolving = null;
-      }
-    }, onError: (Object e) {
-      _resolving = null;
-      throw e;
-    });
-
-    _resolving = inflight;
-
-    return inflight;
+    return _expired() ? resolving.then((_) => _renew()) : resolving;
   }
 
   // Resolve once, reporting whether a credential came out of it. That bool
@@ -305,8 +313,14 @@ class SecretsFeature extends BaseFeature {
   // it must not keep.
   Future<bool> _resolveonce() async {
     final sek = _sekreto;
-    if (null == sek) {
+    if (null == sek || !_authon()) {
       return false;
+    }
+
+    if (null != _exchange && GRANT_CLIENT == _exchange!.grant) {
+      _clientid = await _secret(CLIENT_ID);
+      _clientsecret = await _secret(CLIENT_SECRET);
+      return _hold();
     }
 
     // `tryget` is FutureOr: a chain of purely local stores answers without
@@ -317,11 +331,7 @@ class SecretsFeature extends BaseFeature {
     _register(found);
 
     if (null == _exchange) {
-      // An UNCACHED miss after an earlier hit is a revocation: the chain
-      // now says no provider has the secret, so the resolved value must not
-      // keep going out on the wire. (An explicit apikey OPTION is never
-      // lost here - it seats FIRST in the chain as a memory provider, so
-      // the chain HITS while one is set and this branch writes it back.)
+      // A miss after a hit, with caching off, withdraws the credential.
       _cred = found ?? '';
       return null != found;
     }
@@ -332,33 +342,41 @@ class SecretsFeature extends BaseFeature {
     // say whether it does.
     _refresh = found ?? '';
 
+    return _hold();
+  }
+
+  Future<String> _secret(String name) async {
+    final found = await _sekreto!.tryget(name);
+    _register(found);
+    return found ?? '';
+  }
+
+  // A starting access token is spent before one is bought: if it is stale
+  // the API answers 401 and the transport wrapper buys another.
+  Future<bool> _hold() async {
     if (_cred.isEmpty) {
-      // A starting access token supplied as the OPTION.
-      _cred = _optstr('apikey');
+      final apikey = _optstr('apikey');
+      _cred = apikey.isNotEmpty ? apikey : await _buy();
     }
-
-    if (_cred.isNotEmpty) {
-      // Spend it: if it is stale the API answers with an expiry status and
-      // the transport wrapper buys another, which is the same path expiry
-      // takes anyway.
-      return true;
-    }
-
-    // `auth: null` is the documented way to send NO credential, and a
-    // purchase is a credential-bearing call: the refresh token goes to the
-    // token endpoint in the request body. _withRefresh honours suppression
-    // for the RETRY, but it runs after this - by then the refresh token has
-    // already left the process, and no later check can call it back. The
-    // suppression has to be honoured here, before the first purchase, or it
-    // only ever half-held.
-    if (null == _rawauth()) {
-      return false;
-    }
-
-    _cred = await _buy();
-
     return true;
   }
+
+  bool _expired() =>
+      0 != _renewat && DateTime.now().millisecondsSinceEpoch >= _renewat;
+
+  // A failed renewal leaves the token held for the API to judge, as a failed
+  // purchase on a refusal does.
+  Future<void> _renew() async {
+    if (!_expired()) {
+      return;
+    }
+    try {
+      _cred = await _buy();
+    } catch (_err) {}
+  }
+
+  // PrepareAuth's decision: auth not suppressed by `auth: null`.
+  bool _authon() => null != _rawauth();
 
   // The transport wrapper: the ONE seam every wire path crosses.
   //
@@ -417,7 +435,7 @@ class SecretsFeature extends BaseFeature {
     // deliberately unauthenticated request is not an expired token and
     // cannot be fixed by buying one - retrying would transmit exactly the
     // credential the caller suppressed.
-    if (null == _rawauth()) {
+    if (!_authon()) {
       return Future.value(inner(ctx, url, fetchdef));
     }
 
@@ -510,31 +528,53 @@ class SecretsFeature extends BaseFeature {
 
   Future<String> _buyonce() async {
     final x = _exchange!;
+    final client = GRANT_CLIENT == x.grant;
 
-    if (_refresh.isEmpty) {
+    if (client) {
+      for (final held in [
+        [_clientid, CLIENT_ID, 'clientid'],
+        [_clientsecret, CLIENT_SECRET, 'clientsecret'],
+      ]) {
+        if ('' == held[0]) {
+          throw SekretoError(
+              "secrets: no client credentials: the provider chain has no '"
+              "${held[1]}', and feature.secrets.exchange.${held[2]} is unset");
+        }
+      }
+    } else if (_refresh.isEmpty) {
       throw SekretoError(
           "secrets: no refresh token: the provider chain has no '"
           "$_secretname', and feature.secrets.exchange.refresh is unset");
     }
 
-    // The token endpoint is RELATIVE to the base, which already carries
-    // whatever account or tenant segment the server URL declares.
-    var base = _optstr('base');
-    while (base.endsWith('/')) {
-      base = base.substring(0, base.length - 1);
+    // Relative to the base, which carries any account or tenant segment the
+    // server URL declares, unless `exchange.url` names the endpoint whole.
+    var url = x.url;
+    if (url.isEmpty) {
+      var base = _optstr('base');
+      while (base.endsWith('/')) {
+        base = base.substring(0, base.length - 1);
+      }
+      var path = x.path;
+      while (path.startsWith('/')) {
+        path = path.substring(1);
+      }
+      url = '$base/$path';
     }
-    var path = x.path;
-    while (path.startsWith('/')) {
-      path = path.substring(1);
-    }
-    final url = '$base/$path';
 
     final fetchdef = <String, dynamic>{
       'method': x.method,
-      'headers': <String, dynamic>{'content-type': 'application/json'},
+      'headers': client
+          ? <String, dynamic>{
+              'content-type': 'application/x-www-form-urlencoded',
+              'authorization': 'Basic ' + _clientpair(),
+            }
+          : <String, dynamic>{'content-type': 'application/json'},
       // MARSHALLED, never concatenated: a refresh token carrying a quote,
       // backslash or newline must arrive as that literal value.
-      'body': jsonEncode(<String, String>{x.request: _refresh}),
+      'body': client
+          ? _grantbody()
+          : jsonEncode(<String, String>{x.request: _refresh}),
       // Never followed by the client: a redirect would carry the refresh
       // token on.
       'redirect': 'manual',
@@ -595,8 +635,23 @@ class SecretsFeature extends BaseFeature {
     }
 
     _register(token);
+    _renewat = _expiry((decoded as Map)['expires_in']);
 
     return token;
+  }
+
+  // RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
+  String _clientpair() {
+    final pair = base64Encode(
+        utf8.encode(_formPart(_clientid) + ':' + _formPart(_clientsecret)));
+    _register(pair);
+    return pair;
+  }
+
+  String _grantbody() {
+    final scope = _exchange!.scope;
+    return 'grant_type=$GRANT_CLIENT' +
+        ('' == scope ? '' : '&scope=' + _formPart(scope));
   }
 
   // Every value this feature resolves or buys is a secret the SDK handles:
@@ -628,15 +683,33 @@ class SecretsFeature extends BaseFeature {
     // retry at all when auth is null - but this is the function that writes
     // the credential, so it is where the rule has to hold.
     final auth = _rawauth();
-    if (auth is! Map) {
+    if (!_authon() || auth is! Map) {
       headers.remove('authorization');
       return;
     }
 
+    // The header prepareAuth wrote: auth.name, lower-cased.
+    final rawname = auth['name'];
+    final name = rawname is String && rawname.isNotEmpty
+        ? rawname.toLowerCase()
+        : 'authorization';
+
+    // prepareAuth's Basic: a header scheme, whatever else `auth.in` names.
+    final place = '${auth['in'] ?? ''}'.toLowerCase();
+    final basic =
+        true == auth['basic'] && 'query' != place && 'cookie' != place;
+
+    final value = basic ? _pair(token) : token;
     final prefix = auth['prefix'];
-    headers['authorization'] = (prefix is String && prefix.isNotEmpty)
-        ? '$prefix $token'
-        : token;
+    headers[name] =
+        (prefix is String && prefix.isNotEmpty) ? '$prefix $value' : value;
+  }
+
+  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
+  String _pair(String token) {
+    final pair = base64Encode(utf8.encode(token + ':' + _optstr('secret')));
+    _register(pair);
+    return pair;
   }
 
   String _optstr(String key) {
@@ -674,19 +747,25 @@ class SecretsFeature extends BaseFeature {
 
 
 class _Exchange {
+  final String grant;
   final String path;
+  final String url;
   final String method;
   final String request;
   final String response;
+  final String scope;
   final List<int> statuses;
   final int retries;
   final String redirect;
 
   _Exchange({
+    required this.grant,
     required this.path,
+    required this.url,
     required this.method,
     required this.request,
     required this.response,
+    required this.scope,
     required this.statuses,
     required this.retries,
     required this.redirect,
@@ -696,6 +775,42 @@ class _Exchange {
 const EXCHANGE_TIMEOUT = 30000;
 
 const REDIRECT_MAX = 5;
+
+const GRANT_CLIENT = 'client_credentials';
+
+// An env store holds these as CLIENT_ID and CLIENT_SECRET.
+const CLIENT_ID = 'client.id';
+const CLIENT_SECRET = 'client.secret';
+
+// Renewed a minute early, as sekreto renews its own tokens, and never within
+// a second of the purchase. A response without expires_in sets no expiry.
+int _expiry(dynamic expires) {
+  final seconds = expires is num
+      ? expires.toInt()
+      : (expires is String ? int.tryParse(expires.trim()) ?? 0 : 0);
+  return 0 < seconds
+      ? DateTime.now().millisecondsSinceEpoch + max(seconds - 60, 1) * 1000
+      : 0;
+}
+
+// The form codec ships only with a model whose points send a form body, and
+// the grant is chosen at run time, so its serialisation is repeated here.
+String _formPart(String value) {
+  final out = StringBuffer();
+  for (final byte in utf8.encode(value)) {
+    if ((0x30 <= byte && byte <= 0x39) ||
+        (0x41 <= byte && byte <= 0x5a) ||
+        (0x61 <= byte && byte <= 0x7a) ||
+        0x2a == byte || 0x2d == byte || 0x2e == byte || 0x5f == byte) {
+      out.writeCharCode(byte);
+    } else if (0x20 == byte) {
+      out.write('+');
+    } else {
+      out.write('%' + byte.toRadixString(16).toUpperCase().padLeft(2, '0'));
+    }
+  }
+  return out.toString();
+}
 
 // A 307 or 308 that stays on the exchange's own origin: where to ask again.
 // A 301, 302 or 303 would drop the token from the request, so none is.

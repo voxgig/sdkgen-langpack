@@ -82,7 +82,7 @@ def CLEAN_MAXDEPTH : Nat := 32
     Numbers are strings, like every optspec value. -/
 def cleanOptSpec : SIO Value :=
   newMap #[("active", .bool true),
-           ("keys", .str "key,secret,token,password,passwd,authorization,cookie,credential,signature"),
+           ("keys", .str "key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature"),
            ("values", .str ""), ("mask", .str "[redacted]"), ("hint", .str "0"), ("min", .str "4")]
 
 def normkey (k : String) : String :=
@@ -415,21 +415,35 @@ def fillAllowDefaults (opts : Value) : SIO Unit := do
     for k in (← keysof defaults) do
       if isNullish (← lookupRaw allow (.str k)) then sp allow k (← gp defaults k)
 
-/-- The struct port does not read the feature specs, so the keys a feature's
-    model declares (`config.feature.<name>.options` and `.optspec`) are
-    checked here; a feature whose model says `strict: false`, and a name the
-    model has no feature for, stay open. -/
-def strayKeys (feature cfgfeature : Value) : SIO (Option String) := do
+/-- Absent or null passes, as the generated option spec widens every slot. -/
+def optionalSpec (spec : Value) : SIO Value := do
+  newList #[.str "`$NOF`", ← newMap #[("min", .num 1.0)], spec, .str "`$NIL`"]
+
+/-- No option spec covers a feature's options, so the keys its model
+    declares (`config.feature.<name>.options` and `.optspec`) are checked
+    here, and the values its `optspec` types; a feature whose model says
+    `strict: false`, and a name the model has no feature for, stay open. -/
+def checkFeatureOptions (feature cfgfeature : Value) : SIO (Option String) := do
   if !(isMapV feature) || !(isMapV cfgfeature) then return none
   for name in (← keysof feature) do
     let fdef ← gp cfgfeature name
     let fopts ← gp feature name
     if isMapV fdef && isMapV fopts && !((← gp fdef "strict") == .bool false) then
-      let declared := #["active"] ++ (← keysof (← gp fdef "options")) ++
-        (← keysof (← gp fdef "optspec"))
+      let optspec ← gp fdef "optspec"
+      let declared := #["active"] ++ (← keysof (← gp fdef "options")) ++ (← keysof optspec)
       let stray := (← keysof fopts).filter (fun k => !declared.contains k)
       if !stray.isEmpty then
         return some ("Unexpected keys at field feature." ++ name ++ ": " ++ ", ".intercalate stray.toList)
+      if isMapV optspec && !(← keysof optspec).isEmpty then
+        let typed ← newMap #[("`$OPEN`", .bool true)]
+        for k in (← keysof optspec) do sp typed k (← optionalSpec (← gp optspec k))
+        let spec ← newMap #[("`$OPEN`", .bool true), ("feature",
+          ← newMap #[("`$OPEN`", .bool true), (name, ← optionalSpec typed)])]
+        let data ← newMap #[("feature", ← newMap #[(name, fopts)])]
+        try
+          let _ ← validate data spec
+        catch e =>
+          return some (toString e)
   return none
 
 /-- Defaults <- config.options <- options, then a nullish or missing allow list
@@ -452,8 +466,9 @@ def makeOptionsCfg (config options : Value) : SIO (Value × Value) := do
   cleanAddSensitiveOptions cleancfg uopts #["clean"]
   for v in (← splitvalues (← gp cfgclean "values")) ++ (← splitvalues (← gp rawclean "values")) do
     cleanAddCfg cleancfg (.str v)
-  -- A key a feature does not declare refuses the client, naming it.
-  if let some msg := (← strayKeys (← gp uopts "feature") (← gp config "feature")) then
+  -- A key a feature does not declare, or a value its optspec refuses,
+  -- refuses the client, naming it.
+  if let some msg := (← checkFeatureOptions (← gp uopts "feature") (← gp config "feature")) then
     throw (IO.userError (vs (← cleanWithCfg cleancfg (.str msg))))
   let parts ← newList #[base, copts, uopts]
   let out ← merge parts
