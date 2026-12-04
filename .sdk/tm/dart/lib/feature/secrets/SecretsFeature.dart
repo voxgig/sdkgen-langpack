@@ -6,7 +6,7 @@ import 'dart:math' show max;
 
 import '../../ProjectNameError.dart';
 import '../../utility/ErrUtility.dart';
-import '../../utility/FetcherUtility.dart' show fetcher;
+import '../../utility/FetcherUtility.dart' show fetcher, getOnlyRefusal;
 
 import '../base/BaseFeature.dart';
 
@@ -228,6 +228,9 @@ class SecretsFeature extends BaseFeature {
         providers: providers,
         plugins: FEATURE_PLUGINS[name] ?? const <Object?>[],
         cache: _cache,
+        // A vault provider's own requests meet the GET-only guard too.
+        refuse: (method, url) =>
+            getOnlyRefusal(ctx, url, <String, dynamic>{'method': method}),
       );
     } catch (err) {
       _initerr = err;

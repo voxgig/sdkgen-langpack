@@ -69,6 +69,33 @@ Future<void> main() async {
     });
     final granted = await grant.direct(<String, dynamic>{'path': '/planet'});
     out['grant'] = {'code': code(granted), 'message': message(granted)};
+
+    // A vault provider's own login, a POST of sekreto's, where the model
+    // carries the vault group.
+    final kinds = FEATURE_PLUGINS['secrets'] ?? const <dynamic>[];
+    if (kinds.any((d) => d is Map && 'hashicorp' == d['name'])) {
+      final vault = ProjectNameSDK(<String, dynamic>{
+        'base': 'http://127.0.0.1:9',
+        'feature': <String, dynamic>{
+          'secrets': <String, dynamic>{
+            'active': true,
+            'providers': [
+              <String, dynamic>{
+                'kind': 'hashicorp',
+                'addr': 'http://127.0.0.1:9',
+                'auth': <String, dynamic>{
+                  'method': 'approle',
+                  'roleid': 'ROLE01',
+                  'secretid': 'SECRET01',
+                },
+              }
+            ],
+          },
+        },
+      });
+      final login = await vault.direct(<String, dynamic>{'path': '/planet'});
+      out['vault'] = {'code': code(login), 'message': message(login)};
+    }
   }
 
   print(jsonEncode(out));

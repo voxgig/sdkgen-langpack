@@ -291,6 +291,10 @@ def secretsFeature : SIO Feature := do
   let exchangeR ← IO.mkRef (none : Option Exchange)
   let nameR ← IO.mkRef "apikey"
   let cacheR ← IO.mkRef true
+  -- A vault provider's own request meets the GET-only guard too. sekreto
+  -- raises the refusal as an IO.Error, which carries only a message, so the
+  -- guard's error is kept here and the lookup answers with it.
+  let guardR ← IO.mkRef (none : Option Value)
 
   -- Observable state, in the client's `track.secrets` bucket like every
   -- other lean feature: how many tokens were bought, and the init failure
@@ -388,16 +392,22 @@ def secretsFeature : SIO Feature := do
       renewatR.set (← expiry (← gp parsed "expires_in"))
       return .ok token
 
-  -- The value or a miss, or the provider's own error. Every value this
-  -- feature resolves is a secret the SDK handles: registered so no
-  -- diagnostic can carry it.
+  -- The value or a miss, or the provider's own error: the guard's, where it
+  -- refused a provider's request. Every value this feature resolves is a
+  -- secret the SDK handles: registered so no diagnostic can carry it.
   let lookup (client : Value) (sek : Sekreto) (name : String)
-      : SIO (Except String (Option String)) := do
+      : SIO (Except Value (Option String)) := do
+    guardR.set none
     let found : Except String (Option String) ← try (do pure (Except.ok (← sek.tryget name)))
       catch e => pure (Except.error (Sekreto.why e))
-    if let .ok (some f) := found then
-      SdkUtility.cleanAddClient client (.str f)
-    pure found
+    match found with
+    | .ok f =>
+      if let some v := f then SdkUtility.cleanAddClient client (.str v)
+      pure (.ok f)
+    | .error msg =>
+      match ← guardR.get with
+      | some e => pure (.error e)
+      | none => pure (.error (← refusal msg))
 
   -- A starting access token is spent before one is bought: if it is stale
   -- the API answers 401 and the transport wrapper buys another.
@@ -420,14 +430,14 @@ def secretsFeature : SIO Feature := do
     if let some x := exchange then
       if x.grant == GRANT_CLIENT then
         match ← lookup client sek CLIENT_ID with
-        | .error msg => return some (← refusal msg)
+        | .error e => return some e
         | .ok id => clientidR.set (id.getD "")
         match ← lookup client sek CLIENT_SECRET with
-        | .error msg => return some (← refusal msg)
+        | .error e => return some e
         | .ok secret => clientsecretR.set (secret.getD "")
         return ← hold client
     match ← lookup client sek (← nameR.get) with
-    | .error msg => return some (← refusal msg)
+    | .error e => return some e
     | .ok found =>
       match exchange with
       | none =>
@@ -607,10 +617,19 @@ def secretsFeature : SIO Feature := do
            -- request with the constructor's own message. Construction
            -- contacts nothing; the first network call is the first lookup.
            if (← initerrR.get).isNone then
+             let sctx ← read
+             let refuse : Sekreto.Refuse := fun method url =>
+               let guarded : SIO (Option IO.Error) := do
+                 match ← SdkUtility.getOnlyRefusal url method with
+                 | some e =>
+                   guardR.set (some e)
+                   pure (some (IO.userError (← gpS e "message")))
+                 | none => pure none
+               guarded.run sctx
              let built ← try (do
                  pure (Except.ok (← Sekreto.sekreto {
                    providers := specs, plugins := featurePlugins,
-                   cache := ← cacheR.get })))
+                   cache := ← cacheR.get, refuse := some refuse })))
                catch e => pure (Except.error (Sekreto.why e))
              match built with
              | .ok s => sekR.set (some s)

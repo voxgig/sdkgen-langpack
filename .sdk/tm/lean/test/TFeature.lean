@@ -731,12 +731,12 @@ def mockRouteCases : SIO Unit := do
 /-- The GET-only guard on the SDK's own transport, and a query credential:
     sent, never recorded as the match, and kept on a followed link. -/
 def guardCases : SIO Unit := do
-  SdkRuntime.getOnlyOverride.set (some "TRUE")
-  let refusal ← SdkRuntime.getOnlyRefusal "http://api.test/x/y?api_key=K1#f" "delete"
-  let get ← SdkRuntime.getOnlyRefusal "http://api.test/x" "get"
+  SdkUtility.getOnlyOverride.set (some "TRUE")
+  let refusal ← SdkUtility.getOnlyRefusal "http://api.test/x/y?api_key=K1#f" "delete"
+  let get ← SdkUtility.getOnlyRefusal "http://api.test/x" "get"
   let c ← SdkRuntime.mkClientV (← emptyMap) pipeConfig
   let msg ← thrown (SdkRuntime.opCreate c "widget" (← newMap #[("title", .str "T")]) (← emptyMap))
-  SdkRuntime.getOnlyOverride.set none
+  SdkUtility.getOnlyOverride.set none
   let said ← match refusal with
     | some e => gpS e "message"
     | none => pure ""
