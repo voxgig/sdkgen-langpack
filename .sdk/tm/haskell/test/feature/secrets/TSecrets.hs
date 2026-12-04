@@ -414,6 +414,20 @@ chainCases c ent = do
         (case (known, unknown') of
           (Right _, Left e) -> hasText (show e) "is a sekreto plugin, not built in"
           _ -> False)
+
+  -- A vault provider's own login, a POST of sekreto's, meets the guard too.
+  if not (any (("hashicorp" ==) . dName) SecretsFeature.featurePlugins)
+    then putStrLn "skip - a GET-only run refuses a vault provider's login (no vault plugin group)"
+    else do
+      creds <- jo [("method", VStr "approle"), ("roleid", VStr "ROLE01"), ("secretid", VStr "SECRET01")]
+      vault <- jo [("kind", VStr "hashicorp"), ("addr", VStr "http://127.0.0.1:9"), ("auth", creds)]
+      err <- getonly (do
+        cl <- C.newSdk =<< optsWith [("base", VStr "http://127.0.0.1:9")] =<< secretsOpts [vault] []
+        attempt cl ent)
+      check c ("active: a GET-only run refuses a vault provider's login with the guard's own error ("
+          ++ show err ++ ")")
+        (maybe False (\t -> "fetch_getonly_block: " `isPrefixOf` t
+          && t `hasText` "[GET-ONLY GUARD] blocked POST /v1/auth/approle/login") err)
   where
     withProviders mk providers = do
       ps <- sequence providers
