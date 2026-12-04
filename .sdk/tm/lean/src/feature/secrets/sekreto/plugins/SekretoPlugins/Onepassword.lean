@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (lean/plugins/SekretoPlugins/Onepassword.lean)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lean/plugins/SekretoPlugins/Onepassword.lean)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /-
 1Password, through a Connect server, as a voxgig/plugin definition.
@@ -25,7 +25,8 @@ The item titled `api.token` (titles keep their dots), in the named vault.
 The value is the field with purpose PASSWORD, or the field labelled
 `value`. A VAULT THAT CANNOT BE FOUND IS AN ERROR - config names it, so
 its absence is a broken store, not a missing secret. -/
-def onepasswordprovider (addr token vault : String := "") : IO Provider := do
+def onepasswordprovider (addr token vault : String := "")
+    (refuse : Option Refuse := none) : IO Provider := do
   let vaultid ← IO.mkRef (none : Option String)
 
   let auth : Pairs String := [("authorization", "Bearer " ++ token)]
@@ -33,7 +34,7 @@ def onepasswordprovider (addr token vault : String := "") : IO Provider := do
   let resolvevault (useaddr : String) : IO String := do
     if vault.isEmpty then fail "sekreto: onepassword: no vault"
 
-    let res ← fetchjson "GET" (useaddr ++ "/v1/vaults") auth
+    let res ← fetchjson "GET" (useaddr ++ "/v1/vaults") auth (refuse := refuse)
 
     match OptJson.asarr res.body with
     | none => fail ("sekreto: onepassword error: " ++ toString res.status ++ ": listing vaults")
@@ -63,6 +64,7 @@ def onepasswordprovider (addr token vault : String := "") : IO Provider := do
 
       let filter := uriescape ("title eq \"" ++ name ++ "\"")
       let found ← fetchjson "GET" (useaddr ++ "/v1/vaults/" ++ id ++ "/items?filter=" ++ filter) auth
+        (refuse := refuse)
 
       match OptJson.asarr found.body with
       | none => fail ("sekreto: onepassword error: " ++ toString found.status ++ ": finding " ++ name)
@@ -74,6 +76,7 @@ def onepasswordprovider (addr token vault : String := "") : IO Provider := do
         | head :: _ =>
           let itemid := (OptJson.text (head.get? "id")).getD ""
           let item ← fetchjson "GET" (useaddr ++ "/v1/vaults/" ++ id ++ "/items/" ++ itemid) auth
+            (refuse := refuse)
           if 200 != item.status then
             fail ("sekreto: onepassword error: " ++ toString item.status ++ ": reading " ++ name)
 
@@ -90,6 +93,6 @@ def onepasswordprovider (addr token vault : String := "") : IO Provider := do
 
 /-- The `onepassword` kind. -/
 def onepassword : Plugin.Definition := providerplugin "onepassword" (fun spec =>
-  onepasswordprovider spec.addr spec.token spec.vault)
+  onepasswordprovider spec.addr spec.token spec.vault (refuse := spec.refuse))
 
 end Sekreto

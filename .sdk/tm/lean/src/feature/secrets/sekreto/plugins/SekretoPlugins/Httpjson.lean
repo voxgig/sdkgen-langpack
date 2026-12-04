@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (lean/plugins/SekretoPlugins/Httpjson.lean)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lean/plugins/SekretoPlugins/Httpjson.lean)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /-
 THE SHARED PLUGIN SUPPORT: one HTTP round-trip, and the handful of
@@ -90,9 +90,17 @@ Network failure is ALWAYS an error - an unreachable store is a store
 that could not answer, and returning a miss there would fall through to
 a weaker store on an attacker's cue. So is an oversized body, and so is
 a 200 whose body does not parse. A non-200 with an unreadable body is
-fine: error statuses are decided on status alone. -/
+fine: error statuses are decided on status alone. `refuse` is asked
+first, and its error thrown as it is. -/
 def fetchjson (method url : String) (headers : Pairs String := [])
-    (body : Option String := none) : IO Answer := do
+    (body : Option String := none) (refuse : Option Refuse := none) : IO Answer := do
+  match refuse with
+  | some ask =>
+    match ← ask method url with
+    | some refused => throw refused
+    | none => pure ()
+  | none => pure ()
+
   let lines := String.intercalate "\n"
     (headers.map (fun kv => kv.1 ++ ": " ++ headervalue kv.2))
 

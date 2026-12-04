@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (lean/plugins/SekretoPlugins/Azuresecrets.lean)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lean/plugins/SekretoPlugins/Azuresecrets.lean)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /-
 Azure Key Vault, as a voxgig/plugin definition.
@@ -34,7 +34,7 @@ As with GCP, the IMDS call is plain http to a link-local host by platform
 design and carries no credential; the login and vault addresses are
 `checkaddr`-guarded. -/
 def azuresecretsprovider (vault token tenant clientid clientsecret loginaddr imdsaddr
-    apiversion : String := "") : IO Provider := do
+    apiversion : String := "") (refuse : Option Refuse := none) : IO Provider := do
   let livetoken ← IO.mkRef (none : Option String)
   let renewat ← IO.mkRef NEVER
 
@@ -51,7 +51,7 @@ def azuresecretsprovider (vault token tenant clientid clientsecret loginaddr imd
         "&scope=" ++ uriescape (AZURERESOURCE ++ "/.default")
 
       let res ← fetchjson "POST" url
-        [("content-type", "application/x-www-form-urlencoded")] (some form)
+        [("content-type", "application/x-www-form-urlencoded")] (some form) (refuse := refuse)
 
       match OptJson.text (OptJson.dig res.body ["access_token"]) with
       | some value =>
@@ -65,7 +65,7 @@ def azuresecretsprovider (vault token tenant clientid clientsecret loginaddr imd
         "/metadata/identity/oauth2/token?api-version=2018-02-01&resource=" ++
         uriescape AZURERESOURCE
 
-      let res ← fetchjson "GET" imds [("Metadata", "true")]
+      let res ← fetchjson "GET" imds [("Metadata", "true")] (refuse := refuse)
 
       match OptJson.text (OptJson.dig res.body ["access_token"]) with
       | some value =>
@@ -93,6 +93,7 @@ def azuresecretsprovider (vault token tenant clientid clientsecret loginaddr imd
         "?api-version=" ++ first [apiversion, "7.4"]
 
       let res ← fetchjson "GET" url [("authorization", "Bearer " ++ ((← livetoken.get).getD ""))]
+        (refuse := refuse)
 
       if 404 == res.status then return none
       if 200 != res.status then
@@ -104,6 +105,6 @@ def azuresecretsprovider (vault token tenant clientid clientsecret loginaddr imd
 /-- The `azuresecrets` kind. -/
 def azuresecrets : Plugin.Definition := providerplugin "azuresecrets" (fun spec =>
   azuresecretsprovider spec.vault spec.token spec.tenant spec.clientid spec.clientsecret
-    spec.loginaddr spec.imdsaddr spec.apiversion)
+    spec.loginaddr spec.imdsaddr spec.apiversion (refuse := spec.refuse))
 
 end Sekreto

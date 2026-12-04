@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (dart/plugins/doppler.dart)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Doppler, as a voxgig/plugin definition.
 //
@@ -15,6 +15,7 @@ import '../src/addr.dart';
 import '../src/json.dart';
 import '../src/provider.dart';
 import '../src/sekreto.dart';
+import '../src/spec.dart';
 import '../src/support.dart';
 
 import 'httpjson.dart';
@@ -30,10 +31,11 @@ class Doppler extends Provider {
   final String? project;
   final String? config;
   final String? addr;
+  final Refuse? refuse;
 
   Map<String, String>? _values;
 
-  Doppler({this.token, this.project, this.config, this.addr});
+  Doppler({this.token, this.project, this.config, this.addr, this.refuse});
 
   @override
   FutureOr<String?> lookup(String name) {
@@ -48,7 +50,7 @@ class Doppler extends Provider {
     return _load(useaddr).then((values) => values[envkey(name)]);
   }
 
-  Future<Map<String, String>> _load(String useaddr) async {
+  Future<Map<String, String>> _load(String useaddr) {
     var url = '$useaddr/v3/configs/config/secrets/download?format=json';
     if (null != project && project!.isNotEmpty) {
       url += '&project=${uriescape(project!)}';
@@ -57,27 +59,28 @@ class Doppler extends Provider {
       url += '&config=${uriescape(config!)}';
     }
 
-    final res = await fetchjson('GET', url,
-        headers: {'authorization': 'Bearer ${token ?? ''}'});
-
-    final body = res.body.asobj;
-    if (200 != res.status || null == body) {
-      throw SekretoError('sekreto: doppler error: ${res.status}');
-    }
-
-    final loaded = <String, String>{};
-    body.forEach((key, value) {
-      // A null value is not a secret; it is a declared name with nothing
-      // behind it.
-      final text = value.text;
-      if (null != text) {
-        loaded[key] = text;
+    return fetchjson('GET', url,
+        headers: {'authorization': 'Bearer ${token ?? ''}'}, refuse: refuse)
+        .then((res) {
+      final body = res.body.asobj;
+      if (200 != res.status || null == body) {
+        throw SekretoError('sekreto: doppler error: ${res.status}');
       }
-    });
 
-    // Only a successful load is remembered, so a failure retries.
-    _values = loaded;
-    return loaded;
+      final loaded = <String, String>{};
+      body.forEach((key, value) {
+        // A null value is not a secret; it is a declared name with nothing
+        // behind it.
+        final text = value.text;
+        if (null != text) {
+          loaded[key] = text;
+        }
+      });
+
+      // Only a successful load is remembered, so a failure retries.
+      _values = loaded;
+      return loaded;
+    });
   }
 
   @override
@@ -97,5 +100,6 @@ final Definition doppler = providerplugin(
     project: spec.project,
     config: spec.config,
     addr: spec.addr,
+    refuse: spec.refuse,
   ),
 );

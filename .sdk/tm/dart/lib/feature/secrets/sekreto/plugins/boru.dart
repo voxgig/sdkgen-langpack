@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (dart/plugins/boru.dart)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // A boru vault, as a voxgig/plugin definition.
 //
@@ -16,6 +16,7 @@ import '../src/addr.dart';
 import '../src/json.dart';
 import '../src/provider.dart';
 import '../src/sekreto.dart';
+import '../src/spec.dart';
 import '../src/support.dart';
 
 import 'httpjson.dart';
@@ -48,6 +49,7 @@ class Boru extends Provider {
   final String addr;
   final String token;
   final String mount;
+  final Refuse? refuse;
 
   Boru({
     String? command,
@@ -56,6 +58,7 @@ class Boru extends Provider {
     String? addr,
     String? token,
     String? mount,
+    this.refuse,
   })  : command = (null == command || command.isEmpty) ? 'boru' : command,
         addr = null == addr ? '' : trimslash(addr),
         token = token ?? '',
@@ -103,23 +106,24 @@ class Boru extends Provider {
     );
   }
 
-  Future<String?> _wire(String name) async {
+  Future<String?> _wire(String name) {
     // The dotted name stays one path segment: boru aliases keep dots.
     final space = namespace;
     final alias =
         (null != space && space.isNotEmpty) ? '$space/$name' : name;
     final url = '$addr/v1/$mount/data/$alias';
 
-    final res = await fetchjson('GET', url, headers: {'X-Vault-Token': token});
+    return fetchjson('GET', url, headers: {'X-Vault-Token': token}, refuse: refuse)
+        .then((res) {
+      if (404 == res.status) {
+        return null;
+      }
+      if (200 != res.status) {
+        throw SekretoError('sekreto: boru serve error: ${res.status}: $url');
+      }
 
-    if (404 == res.status) {
-      return null;
-    }
-    if (200 != res.status) {
-      throw SekretoError('sekreto: boru serve error: ${res.status}: $url');
-    }
-
-    return res.body.dig('data', 'data', 'value').text;
+      return res.body.dig('data', 'data', 'value').text;
+    });
   }
 
   @override
@@ -141,5 +145,6 @@ final Definition boru = providerplugin(
     addr: spec.addr,
     token: spec.token,
     mount: spec.mount,
+    refuse: spec.refuse,
   ),
 );

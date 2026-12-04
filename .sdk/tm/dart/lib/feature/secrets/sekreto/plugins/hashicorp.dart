@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (dart/plugins/hashicorp.dart)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // HashiCorp Vault, as a voxgig/plugin definition.
 //
@@ -41,6 +41,7 @@ class Hashicorp extends Provider {
   final int kv;
   final String? vaultnamespace;
   final AuthSpec? auth;
+  final Refuse? refuse;
 
   // The working token: a configured token is kept forever, a logged-in token
   // is renewed shortly before its lease runs out - a long-running process
@@ -55,6 +56,7 @@ class Hashicorp extends Provider {
     int? kv,
     this.vaultnamespace,
     this.auth,
+    this.refuse,
   })  : mount = (null == mount || mount.isEmpty) ? 'secret' : mount,
         kv = kv ?? 2,
         _livetoken = (null == token || token.isEmpty) ? null : token {
@@ -72,7 +74,7 @@ class Hashicorp extends Provider {
     return {};
   }
 
-  Future<String> _login() async {
+  Future<String> _login() {
     final use = auth;
     if (null == use) {
       throw SekretoError('sekreto: hashicorp: no token and no auth method');
@@ -119,21 +121,22 @@ class Hashicorp extends Provider {
         );
     }
 
-    final res = await fetchjson(
+    return fetchjson(
       'POST',
       url,
       headers: _baseheaders(),
       body: jsonstringify(body),
-    );
+      refuse: refuse,
+    ).then((res) {
+      final got = res.body.dig('auth', 'client_token').text;
+      if (200 != res.status || null == got || got.isEmpty) {
+        throw SekretoError('sekreto: hashicorp login failed: ${res.status}: $url');
+      }
 
-    final got = res.body.dig('auth', 'client_token').text;
-    if (200 != res.status || null == got || got.isEmpty) {
-      throw SekretoError('sekreto: hashicorp login failed: ${res.status}: $url');
-    }
+      _renewat = renewtime(res.body.dig('auth', 'lease_duration'));
 
-    _renewat = renewtime(res.body.dig('auth', 'lease_duration'));
-
-    return got;
+      return got;
+    });
   }
 
   @override
@@ -141,14 +144,18 @@ class Hashicorp extends Provider {
     // Refused before anything is dialled, and synchronously, so a misspelled
     // address is a configuration error rather than a network one.
     checkaddr(addr);
+
+    if (null == _livetoken || DateTime.now().millisecondsSinceEpoch >= _renewat) {
+      return _login().then((token) {
+        _livetoken = token;
+        return _read(name);
+      });
+    }
+
     return _read(name);
   }
 
-  Future<String?> _read(String name) async {
-    if (null == _livetoken || DateTime.now().millisecondsSinceEpoch >= _renewat) {
-      _livetoken = await _login();
-    }
-
+  Future<String?> _read(String name) {
     final ref = vaultref(name);
     final base = '${trimslash(addr)}/v1/$mount';
     final url = 1 == kv ? '$base/${ref.path}' : '$base/data/${ref.path}';
@@ -156,19 +163,19 @@ class Hashicorp extends Provider {
     final headers = _baseheaders();
     headers['X-Vault-Token'] = _livetoken ?? '';
 
-    final res = await fetchjson('GET', url, headers: headers);
+    return fetchjson('GET', url, headers: headers, refuse: refuse).then((res) {
+      if (404 == res.status) {
+        return null;
+      }
+      if (200 != res.status) {
+        throw SekretoError('sekreto: hashicorp error: ${res.status}: $url');
+      }
 
-    if (404 == res.status) {
-      return null;
-    }
-    if (200 != res.status) {
-      throw SekretoError('sekreto: hashicorp error: ${res.status}: $url');
-    }
+      final data =
+          1 == kv ? res.body.dig('data') : res.body.dig('data', 'data');
 
-    final data =
-        1 == kv ? res.body.dig('data') : res.body.dig('data', 'data');
-
-    return data.dig(ref.field).text;
+      return data.dig(ref.field).text;
+    });
   }
 
   @override
@@ -186,5 +193,6 @@ final Definition hashicorp = providerplugin(
     kv: spec.kv,
     vaultnamespace: spec.vaultnamespace,
     auth: spec.auth,
+    refuse: spec.refuse,
   ),
 );

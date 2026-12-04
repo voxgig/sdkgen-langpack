@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/struct 0.3.0 (dart/lib/voxgig_struct.dart)
-// Source: https://github.com/voxgig/struct @ f92879818ed0ae05c9da5e5af734e9f4892ffb6a  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 //
@@ -73,6 +73,7 @@ const S_DT = '.';
 const S_CN = ':';
 const S_KEY = 'KEY';
 const S_VIZ = ': ';
+const S_FUNCVIZ = '<function>';
 
 const S_string = 'string';
 const S_object = 'object';
@@ -590,7 +591,8 @@ void _escJson(String s, StringBuffer b) {
   b.write('"');
 }
 
-String jsonEncode(dynamic v, {bool sort = false, int? indent}) {
+// `func` is what a function value prints as; null writes JSON null.
+String jsonEncode(dynamic v, {bool sort = false, int? indent, String? func}) {
   var b = StringBuffer();
   void enc(dynamic v, int level) {
     if (v == null) {
@@ -601,6 +603,8 @@ String jsonEncode(dynamic v, {bool sort = false, int? indent}) {
       b.write(numToString(v));
     } else if (v is String) {
       _escJson(v, b);
+    } else if (v is Function && func != null) {
+      _escJson(func, b);
     } else if (v is Function || v is _Sentinel) {
       b.write('null');
     } else if (v is List) {
@@ -694,7 +698,7 @@ String stringify([dynamic v = _noarg, dynamic maxlen, dynamic pretty]) {
     valstr = '__STRINGIFY_FAILED__';
   } else {
     try {
-      valstr = jsonEncode(v, sort: true).replaceAll('"', '');
+      valstr = jsonEncode(v, sort: true, func: S_FUNCVIZ).replaceAll('"', '');
     } catch (_) {
       valstr = '__STRINGIFY_FAILED__';
     }
