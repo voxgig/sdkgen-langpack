@@ -49,7 +49,7 @@
   "with the haskell header like the rest; Main_haskell writes each into an",
   "SDK that compiles it, with that header as C comments."
  ],
- "tag": "sdk-20261130-1801-0",
+ "tag": "sdk-20261204-2100-0",
  "repo": {
   "omni": {
    "url": "https://github.com/voxgig/omni",
@@ -92,7 +92,7 @@
    "lib": "omni",
    "port": "haskell",
    "lang": "haskell",
-   "version": "sdk-20261130-1801-0",
+   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/haskell/test/vendor/omni"
    ],
@@ -104,7 +104,7 @@
    "lib": "omni",
    "port": "lean",
    "lang": "lean",
-   "version": "sdk-20261130-1801-0",
+   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/lean/test/vendor/omni"
    ],
@@ -116,7 +116,7 @@
    "lib": "plugin",
    "port": "dart",
    "lang": "dart",
-   "version": "sdk-20261130-1801-0",
+   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/dart/lib/feature/secrets/plugin"
    ],
@@ -142,7 +142,7 @@
    "lib": "plugin",
    "port": "haskell",
    "lang": "haskell",
-   "version": "sdk-20261130-1801-0",
+   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/haskell/src/feature/secrets/plugin"
    ],
@@ -169,7 +169,7 @@
    "lib": "plugin",
    "port": "lean",
    "lang": "lean",
-   "version": "sdk-20261130-1801-0",
+   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/lean/src/feature/secrets/plugin",
     "tm/lean/src/feature/secrets/plugin/Plugin"
@@ -236,7 +236,7 @@
    "lib": "sekreto",
    "port": "haskell",
    "lang": "haskell",
-   "version": "sdk-20261130-1801-0",
+   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/haskell/src/feature/secrets/sekreto",
     "tm/haskell/src/feature/secrets/sekreto/src",
@@ -273,7 +273,7 @@
    "lib": "sekreto",
    "port": "lean",
    "lang": "lean",
-   "version": "sdk-20261130-1801-0",
+   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/lean/src/feature/secrets/sekreto",
     "tm/lean/src/feature/secrets/sekreto/Sekreto",
