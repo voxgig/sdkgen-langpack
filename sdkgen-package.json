@@ -3,7 +3,7 @@
     "package": 1
   },
   "name": "@voxgig/sdkgen-langpack",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "engines": {
     "sdkgen": ">=4.60.0"
   },

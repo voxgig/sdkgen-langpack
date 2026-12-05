@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (haskell/plugins/minivault.c)
--- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
+-- VENDORED: @voxgig/sekreto sdk-20261204-2100-0 (haskell/plugins/minivault.c)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261204-2100-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* The four primitives the mini vault is made of: AES-256-GCM,
  * PBKDF2-HMAC-SHA256, HMAC-SHA256, and the entropy under them.

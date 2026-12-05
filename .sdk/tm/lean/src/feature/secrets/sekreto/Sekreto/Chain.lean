@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lean/src/Sekreto/Chain.lean)
--- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
+-- VENDORED: @voxgig/sekreto sdk-20261204-2100-0 (lean/src/Sekreto/Chain.lean)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261204-2100-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /-
 The secrets facade: a chain of providers plus a cache.

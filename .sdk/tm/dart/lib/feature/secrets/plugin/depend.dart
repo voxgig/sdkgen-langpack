@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/plugin sdk-20261130-1801-0 (dart/lib/depend.dart)
-// Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261130-1801-0]
+// VENDORED: @voxgig/plugin sdk-20261204-2100-0 (dart/lib/depend.dart)
+// Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261204-2100-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /// Dependency cardinality, policy, and the restart graph (section 11.3).
 ///
