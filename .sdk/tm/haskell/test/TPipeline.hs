@@ -302,8 +302,9 @@ tests c = do
              , ("body", VStr page), ("json", jsonThunk VNoval), ("unreadable", VBool True) ])
     sys <- jo [("fetch", fetchFn)]
     hs <- jo [("user-agent", VStr "Probe/1.0")]
-    opts <- jo [ ("base", VStr "http://nonjson.test"), ("apikey", VStr "NONJSON-SECRET-7f2c")
-               , ("headers", hs), ("system", sys) ]
+    opts <- jo =<< withCredential "NONJSON-SECRET-7f2c"
+      [ ("base", VStr "http://nonjson.test"), ("apikey", VStr "NONJSON-SECRET-7f2c")
+      , ("headers", hs), ("system", sys) ]
     cl <- C.newSdk opts
     fa <- jo [("path", VStr "/a")]
     res <- F.direct cl fa

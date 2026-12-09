@@ -51,6 +51,19 @@ def check (cond : Bool) (msg : String) : SIO Unit := do
 
 def gp := SdkUtility.gp
 def gpS := SdkUtility.gpS
+
+/-- `opts` plus each option the config's credential list names that it leaves
+    out, set to `value`. -/
+def withCredential (value : String) (opts : Array (String × Value)) :
+    SIO (Array (String × Value)) := do
+  let mut all := opts
+  match (← gp (← SdkJson.jsonRead SdkConfig.configJson) "credential") with
+  | .list i =>
+    for n in (← listItems i) do
+      if let .str s := n then
+        if !(all.any (·.1 == s)) then all := all.push (s, .str value)
+  | _ => pure ()
+  pure all
 def sp := SdkUtility.sp
 
 -- ---------------------------------------------------------------------------
@@ -701,7 +714,7 @@ def run (ent : String) : SIO Unit := do
   -- ---- inactive: nothing changes ----------------------------------------
   (do
     let w ← mkWire
-    let c ← liveClient w (← optsWith #[("apikey", .str "PLAINKEY01")])
+    let c ← liveClient w (← optsWith (← withCredential "PLAINKEY01" #[("apikey", .str "PLAINKEY01")]))
     let _ ← listAll c ent
     check ((← w.sent.get) == 1 && credentialIs (← lastAuth w) "PLAINKEY01")
       "inactive: apikey option behaves exactly as before")
@@ -726,7 +739,7 @@ def run (ent : String) : SIO Unit := do
   (do
     let w ← mkWire
     let off ← newMap #[("active", .bool false)]
-    let c ← liveClient w (← optsWith #[("apikey", .str "PLAINKEY01")] off)
+    let c ← liveClient w (← optsWith (← withCredential "PLAINKEY01" #[("apikey", .str "PLAINKEY01")]) off)
     let _ ← listAll c ent
     let feats ← match (← gp c "features") with
       | .list i => do pure (← listItems i).size

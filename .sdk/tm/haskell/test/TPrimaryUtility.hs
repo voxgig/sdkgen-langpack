@@ -238,7 +238,8 @@ tests c alltests = do
 
   runTest c "primary.make_options_derives_clean_config" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- jo [("apikey", VStr "SECRET-abcdef")]; writeIORef (cOptions ctx) raw
+    raw <- jo =<< withCredential "SECRET-abcdef" [("apikey", VStr "SECRET-abcdef")]
+    writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     -- The registry sits on the context, beside the options, not in them.
     held <- getpathS o "__derived__.clean"
@@ -252,7 +253,8 @@ tests c alltests = do
 
   runTest c "primary.clean_masks_registered_and_named" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- jo [("apikey", VStr "SECRET-abcdef")]; writeIORef (cOptions ctx) raw
+    raw <- jo =<< withCredential "SECRET-abcdef" [("apikey", VStr "SECRET-abcdef")]
+    writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     h <- jo [("authorization", VStr "Bearer SECRET-abcdef"), ("x-custom-token", VStr "tok-123456"), ("accept", VStr "json")]
@@ -281,7 +283,8 @@ tests c alltests = do
   runTest c "primary.clean_with_a_huge_hint_still_masks" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
     hc <- jo [("hint", VStr "5000000000000000000")]
-    raw <- jo [("apikey", VStr "HINT-SECRET-abcdef"), ("clean", hc)]; writeIORef (cOptions ctx) raw
+    raw <- jo =<< withCredential "HINT-SECRET-abcdef" [("apikey", VStr "HINT-SECRET-abcdef"), ("clean", hc)]
+    writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     s <- cleanUtil ctx (VStr "k HINT-SECRET-abcdef")

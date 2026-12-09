@@ -317,6 +317,8 @@ Future<_Target?> usableOp() async {
     final filled = <String, dynamic>{for (final p in c.params) p: 'p1'};
     for (final match in [<String, dynamic>{}, filled]) {
       final plain = ${Name}SDK(<String, dynamic>{
+        for (final name in config.credential)
+          '$name': CANARY['$name'] ?? CANARY['apikey'],
         'apikey': CANARY['apikey'],
         'utility': {
           'fetcher': (dynamic ctx, dynamic url, dynamic fd) async =>

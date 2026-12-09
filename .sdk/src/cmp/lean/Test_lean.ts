@@ -434,12 +434,26 @@ def candidates : Array Candidate := #[${candidateBody}
 /-- An operation and the match it completes with. -/
 abbrev Target := Candidate × Array (String × Value)
 
+/-- The options given, plus each option the config's credential list names
+    that they leave out, set to the value given. -/
+def withCredential (value : String) (opts : Array (String × Value)) :
+    SIO (Array (String × Value)) := do
+  let mut all := opts
+  match (← SdkRuntime.gp (← SdkJson.jsonRead SdkConfig.configJson) "credential") with
+  | .list i =>
+    for n in (← listItems i) do
+      if let .str s := n then
+        if !(all.any (·.1 == s)) then all := all.push (s, .str value)
+  | _ => pure ()
+  pure all
+
 /-- The first operation that completes against a plain 200: with no
     arguments, else with every path parameter its points declare filled in. -/
 def usableOp : SIO (Option Target) := do
   for c in candidates do
     for m in #[(#[] : Array (String × Value)), c.params.map (fun p => (p, Value.str "p1"))] do
-      let client ← SdkRuntime.mkClientWith (← newMap #[("apikey", .str canaryApikey)]) SdkConfig.configJson
+      let client ← SdkRuntime.mkClientWith
+        (← newMap (← withCredential canaryApikey #[("apikey", .str canaryApikey)])) SdkConfig.configJson
         (fun _ _ _ => do pure ((← responseOf 200.0 (← newMap #[("id", .str "i1")]) #[]), none))
       let ok ← try (do let _ ← c.run client (← newMap m) (← emptyMap); pure true) catch _ => pure false
       if ok then return some (c, m)
