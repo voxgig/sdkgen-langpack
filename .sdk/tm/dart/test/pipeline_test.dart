@@ -261,6 +261,117 @@ void tests() {
       equal('ok', pointCode(['purge', 'archive'], 'archive'));
     });
 
+    // The index of the point makePoint picks among `points`, after `fill`
+    // sets the call's argument and the entity's state on the context.
+    int pickPoint(String opname, List<Map<String, dynamic>> points,
+        void Function(dynamic ctx) fill) {
+      final ctx = base({
+        'op': {
+          'name': opname,
+          'input': 'create' == opname ? 'data' : 'match',
+          'points': points
+        },
+        'options': {'allow': allow}
+      });
+      ctx.match = <String, dynamic>{};
+      ctx.reqmatch = <String, dynamic>{};
+      ctx.data = <String, dynamic>{};
+      ctx.reqdata = <String, dynamic>{};
+      fill(ctx);
+      final r = stdutil.makePoint(ctx);
+      return ctx.op.points.indexWhere((p) => identical(p, r));
+    }
+
+    Map<String, dynamic> pt(List<String> parts,
+            {List<String> params = const [],
+            List<String> exist = const [],
+            Map<String, dynamic>? alias}) =>
+        {
+          'method': 'GET',
+          'parts': parts,
+          'args': {
+            'params': [
+              for (final n in params) {'name': n}
+            ]
+          },
+          'select': {'exist': exist},
+          if (null != alias) 'alias': alias,
+        };
+
+    // A path parameter satisfies a point wherever param() finds its value.
+    test('makePoint: a create reaches the route its match fills', (t) {
+      final points = [
+        pt(['pet', '{id}'], params: ['id'], exist: ['id']),
+        pt(['pet'])
+      ];
+      equal(0, pickPoint('create', points, (c) => c.match = {'id': 101}));
+      equal(0, pickPoint('create', points, (c) => c.reqmatch = {'id': 101}));
+      equal(0, pickPoint('create', points, (c) => c.reqdata = {'id': 101}));
+      equal(1, pickPoint('create', points, (c) {}));
+    });
+
+    // Only a path parameter widens: a record's other fields never steer a list.
+    test('makePoint: a key that is not a path parameter is read as before',
+        (t) {
+      final points = [
+        pt(['planet', 'search'], exist: ['q']),
+        pt(['planet'])
+      ];
+      equal(1, pickPoint('load', points, (c) => c.data = {'q': 'held'}));
+      equal(0, pickPoint('load', points, (c) => c.reqmatch = {'q': 'asked'}));
+    });
+
+    // A header every call sends must not shadow the route the call names.
+    test('makePoint: the route the call names most closely wins', (t) {
+      final points = [
+        pt(['v2', 'users'], exist: ['lw_client']),
+        pt(['v2', 'seats', '{seat_id}', 'users'],
+            params: ['seat_id'], exist: ['seat_id']),
+        pt(['v2', 'user_groups', '{user_group_id}', 'users'],
+            params: ['user_group_id'], exist: ['user_group_id']),
+      ];
+      equal(
+          1,
+          pickPoint('load', points,
+              (c) => c.reqmatch = {'seat_id': 'p1', 'lw_client': 'h1', 'page': 'v1'}));
+      equal(
+          2,
+          pickPoint('load', points,
+              (c) => c.reqmatch = {'user_group_id': 'g1', 'lw_client': 'h1'}));
+      equal(0, pickPoint('load', points, (c) => c.reqmatch = {'lw_client': 'h1'}));
+    });
+
+    test('makePoint: a path parameter named under its alias counts', (t) {
+      final points = [
+        pt(['planet']),
+        pt(['planet', '{id}'],
+            params: ['id'], exist: ['id'], alias: {'id': 'planet_id'}),
+      ];
+      equal(1, pickPoint('load', points, (c) => c.reqmatch = {'planet_id': 'p1'}));
+    });
+
+    test('makePoint: of points named equally, the first wins', (t) {
+      final one = pt(['a', '{id}'], params: ['id'], exist: ['id']);
+      final two = pt(['b', '{id}'], params: ['id'], exist: ['id']);
+      equal(0, pickPoint('load', [one, two], (c) => c.reqmatch = {'id': 'x'}));
+      equal(0, pickPoint('load', [two, one], (c) => c.reqmatch = {'id': 'x'}));
+    });
+
+    // What the entity holds satisfies a point but does not draw the call to it.
+    test('makePoint: entity state does not outrank the call', (t) {
+      final points = [
+        pt(['planet'], exist: ['x']),
+        pt(['system', '{id}', 'planet'], params: ['id'], exist: ['id', 'x']),
+      ];
+      equal(
+          0,
+          pickPoint('load', points, (c) {
+            c.reqmatch = {'x': 1};
+            c.match = {'id': 's1'};
+          }));
+      equal(1, pickPoint('load', points, (c) => c.reqmatch = {'x': 1, 'id': 's3'}));
+    });
+
     test('makePoint short-circuits a feature-supplied point', (t) {
       final preset = {'method': 'GET'};
       final ctx = base({

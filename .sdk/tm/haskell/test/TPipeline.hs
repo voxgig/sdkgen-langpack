@@ -184,6 +184,80 @@ tests c = do
       [([Just "purge", Just "archive"], Nothing), ([Just "purge", Just "archive"], Just "archive")]
     pure (codes == ["point_action_required", "ok"])
 
+  -- The label of the point makePoint picks among `points` for the op, after
+  -- `fill` sets the call's argument and the entity's state.
+  let mkPt label parts params exist alias = do
+        partsV <- ja (map VStr parts)
+        pds <- mapM (\n -> jo [("name", VStr n)]) params
+        args <- ja pds >>= \pdsV -> jo [("params", pdsV)]
+        ex <- ja (map VStr exist)
+        sel <- jo [("exist", ex)]
+        al <- jo [(k, VStr v) | (k, v) <- alias]
+        jo [("method", VStr "GET"), ("orig", VStr label), ("parts", partsV),
+            ("args", args), ("select", sel), ("alias", al)]
+      pickPoint opname points fill = do
+        cl <- client; ctx <- mkCtx cl opname
+        ptsv <- ja points
+        let input = if opname == "create" then "data" else "match"
+        op <- newOperation =<< jo [("name", VStr opname), ("input", VStr input), ("points", ptsv)]
+        writeIORef (cOp ctx) op
+        mapM_ (\r -> writeIORef r =<< emptyMap) [cMatch ctx, cReqmatch ctx, cData ctx, cReqdata ctx]
+        fill ctx
+        (out, merr) <- makePointUtil ctx
+        case merr of
+          Just e -> errCode e
+          Nothing -> getStrD out "orig" ""
+      put ref kvs ctx = writeIORef (ref ctx) =<< jo kvs
+
+  -- A path parameter satisfies a point wherever param finds its value.
+  runTest c "make_point.create_reaches_the_route_its_match_fills" $ do
+    let points = sequence [mkPt "byid" ["pet", "{id}"] ["id"] ["id"] [], mkPt "plain" ["pet"] [] [] []]
+    r1 <- points >>= \ps -> pickPoint "create" ps (put cMatch [("id", vint 101)])
+    r2 <- points >>= \ps -> pickPoint "create" ps (put cReqmatch [("id", vint 101)])
+    r3 <- points >>= \ps -> pickPoint "create" ps (put cReqdata [("id", vint 101)])
+    r4 <- points >>= \ps -> pickPoint "create" ps (\_ -> pure ())
+    pure ([r1, r2, r3, r4] == ["byid", "byid", "byid", "plain"])
+
+  -- Only a path parameter widens: a record's other fields never steer a list.
+  runTest c "make_point.non_param_key_read_as_before" $ do
+    let points = sequence [mkPt "byq" ["planet", "search"] [] ["q"] [], mkPt "plain" ["planet"] [] [] []]
+    r1 <- points >>= \ps -> pickPoint "load" ps (put cData [("q", VStr "held")])
+    r2 <- points >>= \ps -> pickPoint "load" ps (put cReqmatch [("q", VStr "asked")])
+    pure ([r1, r2] == ["plain", "byq"])
+
+  -- A header every call sends must not shadow the route the call names.
+  runTest c "make_point.closest_named_route_wins" $ do
+    let points = sequence
+          [ mkPt "users" ["v2", "users"] [] ["lw_client"] []
+          , mkPt "seat" ["v2", "seats", "{seat_id}", "users"] ["seat_id"] ["seat_id"] []
+          , mkPt "group" ["v2", "user_groups", "{user_group_id}", "users"] ["user_group_id"] ["user_group_id"] [] ]
+    r1 <- points >>= \ps -> pickPoint "load" ps
+            (put cReqmatch [("seat_id", VStr "p1"), ("lw_client", VStr "h1"), ("page", VStr "v1")])
+    r2 <- points >>= \ps -> pickPoint "load" ps
+            (put cReqmatch [("user_group_id", VStr "g1"), ("lw_client", VStr "h1")])
+    r3 <- points >>= \ps -> pickPoint "load" ps (put cReqmatch [("lw_client", VStr "h1")])
+    pure ([r1, r2, r3] == ["seat", "group", "users"])
+
+  runTest c "make_point.alias_named_param_counts" $ do
+    ps <- sequence [mkPt "plain" ["planet"] [] [] [], mkPt "own" ["planet", "{id}"] ["id"] ["id"] [("id", "planet_id")]]
+    r <- pickPoint "load" ps (put cReqmatch [("planet_id", VStr "p1")])
+    pure (r == "own")
+
+  runTest c "make_point.first_of_equals_wins" $ do
+    let one = mkPt "one" ["a", "{id}"] ["id"] ["id"] []
+        two = mkPt "two" ["b", "{id}"] ["id"] ["id"] []
+    r1 <- sequence [one, two] >>= \ps -> pickPoint "load" ps (put cReqmatch [("id", VStr "x")])
+    r2 <- sequence [two, one] >>= \ps -> pickPoint "load" ps (put cReqmatch [("id", VStr "x")])
+    pure ([r1, r2] == ["one", "two"])
+
+  -- What the entity holds satisfies a point but does not draw the call to it.
+  runTest c "make_point.entity_state_does_not_outrank_the_call" $ do
+    let points = sequence [mkPt "all" ["planet"] [] ["x"] [], mkPt "byid" ["system", "{id}", "planet"] ["id"] ["id", "x"] []]
+    r1 <- points >>= \ps -> pickPoint "load" ps
+            (\ctx -> do put cReqmatch [("x", vint 1)] ctx; put cMatch [("id", VStr "s1")] ctx)
+    r2 <- points >>= \ps -> pickPoint "load" ps (put cReqmatch [("x", vint 1), ("id", VStr "s3")])
+    pure ([r1, r2] == ["all", "byid"])
+
   runTest c "make_context.patch_takes_data" $ do
     cl <- client
     ins <- mapM (\name -> do ctx <- mkCtx cl name; opInput <$> readIORef (cOp ctx)) ["patch", "update", "load"]

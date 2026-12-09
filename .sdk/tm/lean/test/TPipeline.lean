@@ -148,6 +148,67 @@ def actionPointCases : SIO Unit := do
       && (← pointCode #[some "purge", some "archive"] (some "archive")) == "ok")
     "makePoint: a call without an action is refused when every route is one"
 
+/-- A point labelled by `orig`, with its path parameters, `select.exist` keys
+    and alias map. -/
+def selPoint (label : String) (parts params exist : Array String)
+    (alias : Array (String × String) := #[]) : SIO Value := do
+  let pds ← params.mapM (fun n => newMap #[("name", Value.str n)])
+  newMap #[("method", .str "GET"), ("orig", .str label),
+    ("parts", ← newList (parts.map Value.str)),
+    ("args", ← newMap #[("params", ← newList pds)]),
+    ("select", ← newMap #[("exist", ← newList (exist.map Value.str))]),
+    ("alias", ← newMap (alias.map fun (k, v) => (k, Value.str v)))]
+
+/-- The label of the point makePoint picks for the op, given the call's match
+    and data and the state the context holds beside them. -/
+def pickPoint (opname : String) (points : Array Value)
+    (reqmatch reqdata mtch dat : Array (String × Value)) : SIO String := do
+  let op ← newMap #[("name", .str opname), ("input", .str (SdkUtility.opInputOf opname)),
+                    ("points", ← newList points)]
+  let r ← SdkUtility.makePoint (← newMap #[("op", op),
+    ("reqmatch", ← newMap reqmatch), ("reqdata", ← newMap reqdata),
+    ("match", ← newMap mtch), ("data", ← newMap dat)])
+  let code ← gpS r "code"
+  if code != "" then pure code else gpS r "orig"
+
+def selectionCases : SIO Unit := do
+  -- A path parameter satisfies a point wherever param finds its value.
+  let pet := #[← selPoint "byid" #["pet", "{id}"] #["id"] #["id"], ← selPoint "plain" #["pet"] #[] #[]]
+  let id101 := #[("id", Value.num 101.0)]
+  check ((← pickPoint "create" pet id101 #[] #[] #[]) == "byid"
+      && (← pickPoint "create" pet #[] id101 #[] #[]) == "byid"
+      && (← pickPoint "create" pet #[] #[] #[] #[]) == "plain")
+    "makePoint: a create reaches the route its match fills"
+  -- Only a path parameter widens: a record's other fields never steer a list.
+  let search := #[← selPoint "byq" #["planet", "search"] #[] #["q"], ← selPoint "plain" #["planet"] #[] #[]]
+  check ((← pickPoint "load" search #[] #[] #[] #[("q", .str "held")]) == "plain"
+      && (← pickPoint "load" search #[("q", .str "asked")] #[] #[] #[]) == "byq")
+    "makePoint: a key that is not a path parameter is read as before"
+  -- A header every call sends must not shadow the route the call names.
+  let users := #[← selPoint "users" #["v2", "users"] #[] #["lw_client"],
+    ← selPoint "seat" #["v2", "seats", "{seat_id}", "users"] #["seat_id"] #["seat_id"],
+    ← selPoint "group" #["v2", "user_groups", "{user_group_id}", "users"] #["user_group_id"] #["user_group_id"]]
+  check ((← pickPoint "load" users #[("seat_id", .str "p1"), ("lw_client", .str "h1"), ("page", .str "v1")] #[] #[] #[]) == "seat"
+      && (← pickPoint "load" users #[("user_group_id", .str "g1"), ("lw_client", .str "h1")] #[] #[] #[]) == "group"
+      && (← pickPoint "load" users #[("lw_client", .str "h1")] #[] #[] #[]) == "users")
+    "makePoint: the route the call names most closely wins"
+  let aliased := #[← selPoint "plain" #["planet"] #[] #[],
+    ← selPoint "own" #["planet", "{id}"] #["id"] #["id"] #[("id", "planet_id")]]
+  check ((← pickPoint "load" aliased #[("planet_id", .str "p1")] #[] #[] #[]) == "own")
+    "makePoint: a path parameter named under its alias counts"
+  let one ← selPoint "one" #["a", "{id}"] #["id"] #["id"]
+  let two ← selPoint "two" #["b", "{id}"] #["id"] #["id"]
+  check ((← pickPoint "load" #[one, two] #[("id", .str "x")] #[] #[] #[]) == "one"
+      && (← pickPoint "load" #[two, one] #[("id", .str "x")] #[] #[] #[]) == "two")
+    "makePoint: of points named equally, the first wins"
+  -- What the context holds beside the call satisfies a point but does not
+  -- draw the call to it.
+  let sys := #[← selPoint "all" #["planet"] #[] #["x"],
+    ← selPoint "byid" #["system", "{id}", "planet"] #["id"] #["id", "x"]]
+  check ((← pickPoint "load" sys #[("x", .num 1.0)] #[] #[("id", .str "s1")] #[]) == "all"
+      && (← pickPoint "load" sys #[("x", .num 1.0), ("id", .str "s3")] #[] #[] #[]) == "byid")
+    "makePoint: state beside the call does not outrank the call"
+
 def patchInputCase : SIO Unit := do
   check (SdkUtility.opInputOf "patch" == "data" && SdkUtility.opInputOf "update" == "data"
       && SdkUtility.opInputOf "load" == "match")
@@ -173,6 +234,7 @@ def main : IO UInt32 := do
 
     allowEdgeCases
     actionPointCases
+    selectionCases
 
     (do
       let hdefs ← defs #[("idempotency_key", "Idempotency-Key"), ("page_size", "Page-Size")]

@@ -585,15 +585,32 @@ def done (ctx : Value) : SIO (Value × Option Value) := do
 -- param / prepare*
 -- ---------------------------------------------------------------------------
 
+/-- The value the call gives a point's parameter, under its name or the
+    point's alias for it. -/
+def paramValue (ctx point : Value) (key : String) : SIO Value := do
+  let mtch ← gp ctx "match"
+  let reqmatch ← gp ctx "reqmatch"
+  let dat ← gp ctx "data"
+  let reqdata ← gp ctx "reqdata"
+  let aliasV ← gp point "alias"
+  let akey ← match aliasV with
+    | .map _ => gpS aliasV key
+    | _ => pure ""
+  let v1 ← gp reqmatch key
+  let v2 ← if isNov v1 then gp mtch key else pure v1
+  let v3 ← if isNov v2 && akey != "" then gp reqmatch akey else pure v2
+  let v4 ← if isNov v3 then gp reqdata key else pure v3
+  let v5 ← if isNov v4 then gp dat key else pure v4
+  if isNov v5 && akey != "" then do
+    let a ← gp reqdata akey
+    if isNov a then gp dat akey else pure a
+  else pure v5
+
 /-- Resolve a parameter by name across reqmatch/match/reqdata/data, honouring
     the point's alias map (and recording the reverse alias on the spec). -/
 def param (ctx : Value) (paramdef : Value) : SIO Value := do
   let point ← gp ctx "point"
   let specV ← gp ctx "spec"
-  let mtch ← gp ctx "match"
-  let reqmatch ← gp ctx "reqmatch"
-  let dat ← gp ctx "data"
-  let reqdata ← gp ctx "reqdata"
   let key ← match paramdef with
     | .str s => pure s
     | _ => gpS paramdef "name"
@@ -601,22 +618,13 @@ def param (ctx : Value) (paramdef : Value) : SIO Value := do
   let akey ← match aliasV with
     | .map _ => gpS aliasV key
     | _ => pure ""
-  let v1 ← gp reqmatch key
-  let v2 ← if isNov v1 then gp mtch key else pure v1
-  let v3 ← if isNov v2 && akey != "" then do
-      match specV with
-      | .map _ => do
-        let sa ← gpMap specV "alias"
-        sp sa akey (.str key)
-      | _ => pure ()
-      gp reqmatch akey
-    else pure v2
-  let v4 ← if isNov v3 then gp reqdata key else pure v3
-  let v5 ← if isNov v4 then gp dat key else pure v4
-  if isNov v5 && akey != "" then do
-    let a ← gp reqdata akey
-    if isNov a then gp dat akey else pure a
-  else pure v5
+  if akey != "" && isNov (← gp (← gp ctx "reqmatch") key) && isNov (← gp (← gp ctx "match") key) then
+    match specV with
+    | .map _ => do
+      let sa ← gpMap specV "alias"
+      sp sa akey (.str key)
+    | _ => pure ()
+  paramValue ctx point key
 
 /-- Path params declared by the point's args, resolved through `param`. -/
 def prepareParams (ctx : Value) : SIO Value := do
@@ -1464,6 +1472,32 @@ def pointShape (pt : Value) : SIO (Nat × Bool) := do
     else pure (items.size, (vs items[items.size - 1]!).startsWith "{")
   | _ => pure (0, false)
 
+/-- The names of a point's path parameters, from its args.params. -/
+def pointParamNames (point : Value) : SIO (Array String) := do
+  let mut out : Array String := #[]
+  match (← gp (← gp point "args") "params") with
+  | .list i =>
+    for pd in (← listItems i) do
+      let nm ← match pd with
+        | .str s => pure s
+        | _ => gpS pd "name"
+      if nm != "" then out := out.push nm
+  | _ => pure ()
+  pure out
+
+/-- How many of a point's path parameters the call's own argument names,
+    under the parameter's name or the point's alias for it. -/
+def namedParams (reqsel point : Value) (pnames : Array String) : SIO Int := do
+  let aliasV ← gp point "alias"
+  let mut count : Int := 0
+  for nm in pnames do
+    let akey ← match aliasV with
+      | .map _ => gpS aliasV nm
+      | _ => pure ""
+    if !(isNov (← gp reqsel nm)) || (akey != "" && !(isNov (← gp reqsel akey))) then
+      count := count + 1
+  pure count
+
 /-- Select the endpoint for this operation: the single point if the call's
     `$action` agrees with its own, else the first whose `select.exist` keys are
     all present and whose `$action` agrees, else the entity's own route among
@@ -1500,19 +1534,28 @@ def makePoint (ctx : Value) : SIO Value := do
     sp ctx "point" (pts[0]!)
     pure (pts[0]!)
   else do
+    -- Of the points the call satisfies, the one whose path it names most
+    -- closely; the first of equals.
     let mut chosen : Value := .noval
+    let mut bestScore : Int := -1
     for pt in pts do
-      if isNov chosen then
-        let sel ← gp pt "select"
-        let mut ok := true
-        match (← gp sel "exist") with
-        | .list i =>
-          for ek in (← listItems i) do
-            let k := vs ek
-            if isNov (← gp reqsel k) && isNov (← gp statesel k) then ok := false
-        | _ => pure ()
-        if ok && ((← gp sel "$action") == action) then
+      let sel ← gp pt "select"
+      let pnames ← pointParamNames pt
+      let mut ok := true
+      match (← gp sel "exist") with
+      | .list i =>
+        for ek in (← listItems i) do
+          let k := vs ek
+          -- A path parameter is present wherever param finds it.
+          let missing ← if pnames.contains k then do pure (isNov (← paramValue ctx pt k))
+            else do pure (isNov (← gp reqsel k) && isNov (← gp statesel k))
+          if missing then ok := false
+      | _ => pure ()
+      if ok && ((← gp sel "$action") == action) then
+        let score ← namedParams reqsel pt pnames
+        if bestScore < score then
           chosen := pt
+          bestScore := score
     if isNov chosen then
       if !(isNov action) then
         return (← mkErr "point_action_invalid"
