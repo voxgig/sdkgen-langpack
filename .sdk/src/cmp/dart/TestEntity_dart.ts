@@ -33,7 +33,7 @@ import {
 
 
 import {
-  projectPath, dartStringLiteral} from './utility_dart'
+  projectPath, dartString, dartStringLiteral} from './utility_dart'
 
 
 // GenCtx is the per-language generation context passed to every OpGen.
@@ -77,7 +77,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const serverLiveField = 0 === svars.length ? '' : `
         'server': <String, dynamic>{${svars
       .map((v: any) => `
-          '${v.name}': env['${serverVarEnv(PROJENVNAME, v.name)}'],`).join('')}
+          ${dartString(v.name)}: env['${serverVarEnv(PROJENVNAME, v.name)}'],`).join('')}
         },`
 
   const ff = projectPath('src/cmp/dart/fragment/')
@@ -154,16 +154,16 @@ const TestEntity = cmp(function TestEntity(props: any) {
           news.isEmpty ? <String, dynamic>{} : news.values.first as Map);
 ${createParents.length ? `      final seeded = (fixture['existing']?['${entity.name}'] ?? <String, dynamic>{}) as Map;
       final rec0 = seeded.isEmpty ? <String, dynamic>{} : seeded.values.first as Map;
-` + createParents.map((n) => `      cdata['${n}'] = rec0['${n}'];
+` + createParents.map((n) => `      cdata[${dartString(n)}] = rec0[${dartString(n)}];
 `).join('') : ''}      final created = (await ent.create(cdata)).data();
       final patched = await ent.patch(<String, dynamic>{
         'id': created['id'],
-${patchParents.map((n) => `        '${n}': created['${n}'],
-`).join('')}        '${field}': 'PatchedMark',
+${patchParents.map((n) => `        ${dartString(n)}: created[${dartString(n)}],
+`).join('')}        ${dartString(field)}: 'PatchedMark',
       });
       final data = patched.data();
       ok(data is Map);
-      equal('PatchedMark', data['${field}']);
+      equal('PatchedMark', data[${dartString(field)}]);
       equal(created['id'], patched.match()['id']);
     });
 `)
@@ -417,7 +417,7 @@ const generateCreate: OpGen = (ctx, step, index) => {
   }
 
   each(step.m, (mi: any) => {
-    Content(`      ${datavar}['${mi.key$}'] = setup['idmap']['${mi.val$}'];
+    Content(`      ${datavar}[${dartString(mi.key$)}] = setup['idmap'][${dartString(mi.val$)}];
 `)
   })
 
@@ -459,7 +459,7 @@ const generateList: OpGen = (ctx, step, index) => {
 `)
 
   each(step.m, (mi: any) => {
-    Content(`      ${matchvar}['${mi.key$}'] = setup['idmap']['${mi.val$}'];
+    Content(`      ${matchvar}[${dartString(mi.key$)}] = setup['idmap'][${dartString(mi.val$)}];
 `)
   })
 
@@ -532,7 +532,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 
   each(step.d, (mi: any) => {
     if ('id' !== mi.key$) {
-      Content(`      ${updvar}['${mi.key$}'] = setup['idmap']['${mi.key$}'] ?? setup['idmap']['${mi.val$}'];
+      Content(`      ${updvar}[${dartString(mi.key$)}] = setup['idmap'][${dartString(mi.key$)}] ?? setup['idmap'][${dartString(mi.val$)}];
 `)
     }
   })
@@ -545,7 +545,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
       const fieldvalue = spec.def.mark
       Content(`
       final ${markdefvar} = <String, dynamic>{
-        'name': '${fieldname}',
+        'name': ${dartString(fieldname)},
         'value': '${fieldvalue}_' + setup['now'].toString(),
       };
       ${updvar}[${markdefvar}['name']] = ${markdefvar}['value'];
@@ -690,7 +690,7 @@ ${parentMatch(step, matchvar)}      await ${entvar}.remove(${matchvar});
 function parentMatch(step: ModelEntityFlowStep, matchvar: string): string {
   return Object.entries((step as any).m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `      ${matchvar}['${key}'] = setup['idmap']['${key}'] ?? setup['idmap']['${val}'];
+    .map(([key, val]: any) => `      ${matchvar}[${dartString(key)}] = setup['idmap'][${dartString(key)}] ?? setup['idmap'][${dartString(val)}];
 `).join('')
 }
 

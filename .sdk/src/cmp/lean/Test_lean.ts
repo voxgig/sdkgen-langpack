@@ -13,6 +13,8 @@ import {
   Model,
 } from '@voxgig/apidef'
 
+import { leanString } from './utility_lean'
+
 
 // True when an op has at least one endpoint point that needs no path params
 // (a top-level operation the live smoke test can call without an id).
@@ -83,7 +85,7 @@ function parents(e: any, op: string): string[] {
 // Each parent of the op's route, copied into a match from a record.
 function fill(e: any, op: string, mv: string, from: string, indent: string): string {
   return parents(e, op).map((n) =>
-    `${indent}SdkUtility.sp ${mv} "${n}" (← SdkUtility.gp ${from} "${n}")\n`).join('')
+    `${indent}SdkUtility.sp ${mv} ${leanString(n)} (← SdkUtility.gp ${from} ${leanString(n)})\n`).join('')
 }
 
 
@@ -177,10 +179,10 @@ ${parents(e, 'create').length ? `    let existing ← SdkRuntime.gp (← SdkRunt
 ` : ''}${createData(e, '    ')}    let created ← ${ns}.create tclient cd (← emptyMap)
     let cid ← SdkRuntime.gpS created "id"
     let m ← newMap #[("id", Value.str cid)]
-${fill(e, 'patch', 'm', 'created', '    ')}    let d ← newMap #[("id", Value.str cid), ("${field}", Value.str "PatchedMark")]
+${fill(e, 'patch', 'm', 'created', '    ')}    let d ← newMap #[("id", Value.str cid), (${leanString(field)}, Value.str "PatchedMark")]
     let patched ← ${ns}.patch tclient m d (← emptyMap)
     check (SdkUtility.isMapV patched && (← SdkRuntime.gpS patched "id") == cid
-        && (← SdkRuntime.gpS patched "${field}") == "PatchedMark")
+        && (← SdkRuntime.gpS patched ${leanString(field)}) == "PatchedMark")
       s!"${e.name}.patch offline (id={cid})"
   catch err => fail s!"${e.name}.patch offline: {err}"
 
@@ -272,7 +274,7 @@ ${fill(e, 'load', 'm', 'created', '        ')}        let back ← ${ns}.load cl
       const call = 'update' === op || 'patch' === op
         ? `${ns}.${op} c m (← emptyMap) ctrl`
         : `${ns}.${op} c m ctrl`
-      const params = pointParams(e.op[op]).map((p) => JSON.stringify(p)).join(', ')
+      const params = pointParams(e.op[op]).map(leanString).join(', ')
       candidates.push(`  { name := "${e.name}.${op}", params := #[${params}],\n` +
         `    run := fun c m ctrl => do ${call} }`)
     }

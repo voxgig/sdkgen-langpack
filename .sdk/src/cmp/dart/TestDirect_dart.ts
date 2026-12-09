@@ -27,7 +27,7 @@ import {
 
 import {
   projectPath,
-  dartValue, dartStringLiteral} from './utility_dart'
+  dartString, dartValue, dartStringLiteral} from './utility_dart'
 
 
 const TestDirect = cmp(function TestDirect(props: any) {
@@ -63,7 +63,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const serverLiveField = 0 === svars.length ? '' : `
       'server': <String, dynamic>{${svars
       .map((v: any) => `
-        '${v.name}': env['${serverVarEnv(PROJECTNAME, v.name)}'],`).join('')}
+        ${dartString(v.name)}: env['${serverVarEnv(PROJECTNAME, v.name)}'],`).join('')}
       },`
 
   const opnames = Object.keys(entity.op || {})
@@ -221,7 +221,7 @@ function generateDirectLoad(model: Model, entity: ModelEntity) {
     .filter((q: any) => q.r && undefined !== q.ex && null !== q.ex)
   const hasLiveQuery = liveQueryEntries.length > 0
   const liveQueryLines = liveQueryEntries
-    .map((q: any) => `        query['${q.n}'] = ${dartValue(q.ex)};`)
+    .map((q: any) => `        query[${dartString(q.n)}] = ${dartValue(q.ex)};`)
     .join('\n')
 
   // Get list info for live mode bootstrapping
@@ -264,12 +264,12 @@ function generateDirectLoad(model: Model, entity: ModelEntity) {
   let liveIdKeys: string[] = []
 
   const mockParamLines = loadParams.map((p: any, i: number) =>
-    `        params['${p.n}'] = 'direct0${i + 1}';`).join('\n')
+    `        params[${dartString(p.n)}] = 'direct0${i + 1}';`).join('\n')
 
   let liveParamsBlock = ''
   if (allLoadParamsHaveExamples) {
     const exampleLines = loadParams.map(
-      (p: any) => `        params['${p.n}'] = ${dartValue(p.ex)};`
+      (p: any) => `        params[${dartString(p.n)}] = ${dartValue(p.ex)};`
     ).join('\n')
     liveParamsBlock = `      if (true == setup['live']) {
 ${liveQueryPrefix}${exampleLines}
@@ -281,16 +281,16 @@ ${mockParamLines}
     // List-bootstrap pattern picks the load id from a list call's response.
     liveIdKeys = liveAncestorParams.map((lp: any) => lp.key)
     const listParamLines = liveListParams.map((lp: any) =>
-      `            '${lp.name}': setup['idmap']['${lp.key}'],`).join('\n')
+      `            ${dartString(lp.name)}: setup['idmap'][${dartString(lp.key)}],`).join('\n')
     const ancestorParamLines = liveAncestorParams.map((lp: any) =>
-      `        params['${lp.name}'] = setup['idmap']['${lp.key}'];`).join('\n')
+      `        params[${dartString(lp.name)}] = setup['idmap'][${dartString(lp.key)}];`).join('\n')
     const idParamName = loadParams.find((p: any) => p.n === 'id')
       ? 'id'
       : (loadParams[0]?.n ?? 'id')
 
     liveParamsBlock = `      if (true == setup['live']) {
 ${liveQueryPrefix}        final listResult = await client.direct({
-          'path': '${listPath}',
+          'path': ${dartString(listPath)},
           'method': 'GET',
           'params': {
 ${listParamLines}
@@ -304,12 +304,12 @@ ${listParamLines}
           return; // skip: no entities to load in live mode
         }
         final candidateId =
-            (listArr[0] is Map ? listArr[0]['${idParamName}'] : null) ??
+            (listArr[0] is Map ? listArr[0][${dartString(idParamName)}] : null) ??
                 (listArr[0] is Map ? listArr[0]['id'] : null);
         if (null == candidateId) {
           return; // skip: list response shape does not expose load identifier
         }
-        params['${idParamName}'] = candidateId;
+        params[${dartString(idParamName)}] = candidateId;
 ${ancestorParamLines}
       } else {
 ${mockParamLines}
@@ -329,16 +329,16 @@ ${mockParamLines}
   }
 
   const skipMissingLine = liveIdKeys.length > 0
-    ? `      if (skipIfMissingIds(t, setup, ${JSON.stringify(liveIdKeys)})) {
+    ? `      if (skipIfMissingIds(t, setup, [${liveIdKeys.map(dartString).join(', ')}])) {
         return;
       }\n`
     : ''
 
   Content(`
-    test('direct-load-${entity.name}', (t) async {
+    test(${dartString('direct-load-' + entity.name)}, (t) async {
       final setup = directSetup({'id': 'direct01'});
       if (maybeSkipControl(
-          t, 'direct', 'direct-load-${entity.name}', true == setup['live'])) {
+          t, 'direct', ${dartString('direct-load-' + entity.name)}, true == setup['live'])) {
         return;
       }
 ${skipMissingLine}      final client = setup['client'];
@@ -349,7 +349,7 @@ ${skipMissingLine}      final client = setup['client'];
 ${liveParamsBlock}
 
       final result = await client.direct({
-        'path': '${loadPath}',
+        'path': ${dartString(loadPath)},
         'method': 'GET',
         'params': params,
         'query': query,
@@ -391,7 +391,7 @@ function generateDirectList(model: Model, entity: ModelEntity) {
   const listQuery = listPoint.g?.query || []
   const liveQueryLines = listQuery
     .filter((q: any) => q.r && undefined !== q.ex && null !== q.ex)
-    .map((q: any) => `        query['${q.n}'] = ${dartValue(q.ex)};`)
+    .map((q: any) => `        query[${dartString(q.n)}] = ${dartValue(q.ex)};`)
     .join('\n')
 
   const liveParams = listParams.map((p: any) => {
@@ -409,10 +409,10 @@ function generateDirectList(model: Model, entity: ModelEntity) {
     const liveLines = [
       liveQueryLines,
       liveParams.map((lp: any) =>
-        `        params['${lp.name}'] = setup['idmap']['${lp.key}'];`).join('\n'),
+        `        params[${dartString(lp.name)}] = setup['idmap'][${dartString(lp.key)}];`).join('\n'),
     ].filter(Boolean).join('\n')
     const mockLines = listParams.map((p: any, i: number) =>
-      `        params['${p.n}'] = 'direct0${i + 1}';`).join('\n')
+      `        params[${dartString(p.n)}] = 'direct0${i + 1}';`).join('\n')
 
     paramsBlock = `      if (true == setup['live']) {
 ${liveLines}
@@ -428,19 +428,19 @@ ${mockLines}
     ? liveParams.map((lp: any) => lp.key)
     : []
   const skipMissingLine = liveIdKeys.length > 0
-    ? `      if (skipIfMissingIds(t, setup, ${JSON.stringify(liveIdKeys)})) {
+    ? `      if (skipIfMissingIds(t, setup, [${liveIdKeys.map(dartString).join(', ')}])) {
         return;
       }\n`
     : ''
 
   Content(`
-    test('direct-list-${entity.name}', (t) async {
+    test(${dartString('direct-list-' + entity.name)}, (t) async {
       final setup = directSetup([
         {'id': 'direct01'},
         {'id': 'direct02'}
       ]);
       if (maybeSkipControl(
-          t, 'direct', 'direct-list-${entity.name}', true == setup['live'])) {
+          t, 'direct', ${dartString('direct-list-' + entity.name)}, true == setup['live'])) {
         return;
       }
 ${skipMissingLine}      final client = setup['client'];
@@ -450,7 +450,7 @@ ${skipMissingLine}      final client = setup['client'];
       final query = <String, dynamic>{};
 ${paramsBlock}
       final result = await client.direct({
-        'path': '${listPath}',
+        'path': ${dartString(listPath)},
         'method': 'GET',
         'params': params,
         'query': query,

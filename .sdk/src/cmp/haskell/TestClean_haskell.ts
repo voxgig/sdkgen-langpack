@@ -10,7 +10,7 @@ import {
 
 import { KIT } from '@voxgig/apidef'
 
-import { hsVarName } from './utility_haskell'
+import { hsString, hsVarName } from './utility_haskell'
 
 
 // The canary sweep (port of the ts TestClean component): canaries in every
@@ -43,7 +43,7 @@ const TestClean = cmp(function TestClean(props: any) {
         const call = 'list' === op
           ? `es <- eList ent m ctrl; pure (vint (length es))`
           : `en <- e${op.charAt(0).toUpperCase() + op.slice(1)} ent m ctrl; eDataGet en`
-        const params = pointParams(ent.op[op]).map((p) => JSON.stringify(p)).join(', ')
+        const params = pointParams(ent.op[op]).map((p) => hsString(p)).join(', ')
         candidates.push(
           `  , Candidate "${ent.name}.${op}" [${params}]\n` +
           `      (\\sdk m ctrl -> do ent <- C.${fn} sdk VNoval; ${call})\n` +
