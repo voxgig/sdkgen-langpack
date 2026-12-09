@@ -5,15 +5,16 @@
 
 module TConstruction (tests) where
 
-import Control.Exception (try)
+import Control.Exception (throwIO, try)
 import Control.Monad (forM, forM_, unless, when)
-import Data.Char (toLower)
+import Data.Char (toLower, toUpper)
 import Data.IORef
-import Data.List (intercalate, isInfixOf)
+import Data.List (intercalate, isInfixOf, isPrefixOf)
 
-import VoxgigStruct (Value (..), emptyMap, keysof, listItems, vint)
+import VoxgigStruct (Value (..), emptyList, emptyMap, keysof, listItems, vint)
 import SdkTypes
 import SdkHelpers
+import SdkRuntime (makeContextImpl, makeRequestUtil, makeResponseUtil, makeSpecUtil)
 import qualified SdkClient as C
 import qualified SdkFeatures as F
 import SdkConfig (makeConfig)
@@ -40,20 +41,26 @@ answer status text = do
   jo [ ("status", vint status), ("statusText", VStr text), ("headers", hm)
      , ("body", VStr "{}"), ("json", VFunc (\_ _ _ _ -> emptyMap)) ]
 
+-- The url and the headers, by lower-cased name, a transport was given.
+transported :: Value -> IO (String, [(String, String)])
+transported args = do
+  xs <- listItems args
+  let (url, fd) = case xs of (VStr u : d : _) -> (u, d); _ -> ("", VNoval)
+  hv <- case fd of VMap _ -> getp fd "headers"; _ -> pure VNoval
+  hs <- case hv of
+    VMap _ -> do
+      ks <- keysof hv
+      concat <$> forM ks (\k -> do
+        v <- getp hv k
+        pure (case v of VStr s -> [(map toLower k, s)]; _ -> []))
+    _ -> pure []
+  pure (url, hs)
+
 optionsWith :: Sent -> [(String, Value)] -> IO Value
 optionsWith sent extra = do
   let fetch = VFunc (\_ args _ _ -> do
-        xs <- listItems args
-        let (url, fd) = case xs of (VStr u : d : _) -> (u, d); _ -> ("", VNoval)
-        hv <- case fd of VMap _ -> getp fd "headers"; _ -> pure VNoval
-        hs <- case hv of
-          VMap _ -> do
-            ks <- keysof hv
-            concat <$> forM ks (\k -> do
-              v <- getp hv k
-              pure (case v of VStr s -> [(map toLower k, s)]; _ -> []))
-          _ -> pure []
-        modifyIORef sent (++ [(url, hs)])
+        req <- transported args
+        modifyIORef sent (++ [req])
         answer 200 "OK")
   sys <- jo [("fetch", fetch)]
   jo ([("base", VStr keylessBase), ("system", sys)] ++ extra)
@@ -125,6 +132,7 @@ tests c = do
   keyed <- or <$> forM ["apikey", "secret"] (\n -> do
     v <- getpathS cfg ("options." ++ n)
     pure (case v of VStr s -> not (null s); _ -> False))
+  needs <- names =<< getp cfg "needs"
   authV <- getpathS cfg "options.auth"
   if keyed
     then putStrLn "keyless: skipped, this SDK's config sets a credential"
@@ -137,6 +145,7 @@ tests c = do
       case authV of
         VMap _ -> runAction c "construction.keyed" (keyedClient cfg credential)
         _ -> putStrLn "keyed: skipped, this SDK's config declares no auth"
+      runAction c "construction.keyless_401" (keyless401 cfg credential needs)
 
 keyless :: Value -> [String] -> IO ()
 keyless cfg credential = do
@@ -189,3 +198,89 @@ keyedClient cfg credential = do
   what <- carried cfg req
   ensure (not (null what)) ("no credential was sent: " ++ show req)
   putStrLn ("keyed: " ++ intercalate ", " set ++ " set, sent 1 request with " ++ what)
+
+-- The keyless client's request answered 401, through the steps an operation
+-- takes from its point to its response: the error names the options the
+-- scheme takes that the client has not set, and only those. With auth
+-- switched off it says that, and with a credential it reads as it always has.
+keyless401 :: Value -> [String] -> [String] -> IO ()
+keyless401 cfg credential needs = do
+  lastSent <- newIORef ([] :: [(String, String)])
+  let respond extra = do
+        let fetch = VFunc (\_ args _ _ -> do
+              (_, hs) <- transported args
+              writeIORef lastSent hs
+              answer 401 "Unauthorized")
+        sys <- jo [("fetch", fetch)]
+        opts <- jo ([("base", VStr keylessBase), ("system", sys)] ++ extra)
+        cl <- C.newSdk opts
+        root <- readIORef (clRootctx cl)
+        ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "list", csClient = Just cl
+                                               , csUtility = Just (clUtility cl) }) root
+        params <- emptyList
+        args <- jo [("params", params)]
+        plist <- emptyList
+        alias <- emptyMap
+        transform <- emptyMap
+        parts <- emptyList
+        point <- jo [ ("parts", parts), ("args", args), ("params", plist)
+                    , ("alias", alias), ("transform", transform) ]
+        writeIORef (cPoint ctx) point
+        forM_ [makeSpecUtil, makeRequestUtil, makeResponseUtil] $ \step -> do
+          (_, merr) <- step ctx
+          case merr of Just e -> throwIO (SdkException e); Nothing -> pure ()
+        result <- readIORef (cResult ctx)
+        err <- getp result "err"
+        code <- errCode err
+        msg <- errMsg err
+        st <- getp result "status"
+        ensure ("request_status" == code) (code ++ ": " ++ msg)
+        ensure (401 == toInt st) ("status: " ++ show (toInt st))
+        pure msg
+      bare = "request: 401: Unauthorized"
+      unset ns = ": the " ++ intercalate " and " ns
+        ++ (if 1 < length ns then " options are" else " option is") ++ " not set"
+      expect got want = ensure (got == want) ("expected: " ++ want ++ "\n  actual:   " ++ got)
+
+  when (null credential) $ do
+    got <- respond []
+    expect got (if null needs then bare else bare ++ unset needs)
+    putStrLn ("keyless: 401 names " ++ (if null needs then "no option" else intercalate " and " needs))
+    when (1 < length needs) $ do
+      let set = drop 1 needs
+      partly <- respond [(n, VStr "k1") | n <- set]
+      expect partly (bare ++ unset (take 1 needs))
+      putStrLn ("keyless: 401 with " ++ intercalate " and " set ++ " set names " ++ head needs)
+  unless (null needs) $ do
+    got <- respond [("auth", VNull)]
+    expect got (bare ++ ": auth is switched off for this client")
+    putStrLn "keyless: 401 with auth off says so"
+  keyedGot <- respond [(n, VStr "k1") | n <- if null needs then ["apikey"] else needs]
+  expect keyedGot bare
+  putStrLn ("keyless: 401 with a credential reads " ++ keyedGot)
+
+  -- The caller's own header under the scheme's name, its first letter upper
+  -- case: where it went out, the refusal names no option.
+  when (null credential) $ do
+    (place, name) <- placement cfg
+    let lower = map toLower (if null name then (if null needs then "" else "authorization") else name)
+    if "header" /= place || null lower
+      then putStrLn "keyless: 401 with the caller's own header: none, the scheme places no header"
+      else do
+        let own = toUpper (head lower) : tail lower
+        outcomes <- forM [[], [("auth", VNull)]] $ \off -> do
+          hm <- jo [(own, VStr "OWN01")]
+          said <- respond (("headers", hm) : off)
+          hs <- readIORef lastSent
+          if Just "OWN01" == lookup lower hs
+            then do
+              ensure (said == bare) (own ++ " went out, yet the refusal reads: " ++ said)
+              pure (1, 1, 0)
+            else do
+              ensure (null needs || (bare ++ ": ") `isPrefixOf` said) said
+              pure (0, 0, 1 :: Int)
+        let total f = sum (map f outcomes)
+            removed = total (\(_, _, r) -> r)
+        putStrLn ("keyless: 401 with the caller's own header: sent " ++ show (total (\(a, _, _) -> a))
+          ++ ", bare " ++ show (total (\(_, b, _) -> b))
+          ++ (if 0 < removed then ", removed " ++ show removed else ""))

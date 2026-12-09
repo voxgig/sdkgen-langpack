@@ -11,7 +11,7 @@
 module SdkRuntime where
 
 import Control.Exception (throwIO, try)
-import Control.Monad (filterM, forM_, when)
+import Control.Monad (filterM, forM_, unless, when)
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import Data.Char (chr, isAlphaNum, isHexDigit, isSpace, digitToInt, ord, toLower, toUpper)
 import Data.IORef
@@ -1084,15 +1084,7 @@ prepareAuthUtil ctx = do
     VMap _ -> do
       cl <- cc ctx
       options <- clientOptionsMap cl
-      inV <- getpathS options "auth.in"
-      nameV <- getpathS options "auth.name"
-      -- The credential travels where auth.in says (a header, the query or a
-      -- cookie), under auth.name; a header name travels lower-cased.
-      let place = case inV of
-            VStr s | lowerS s `elem` ["query", "cookie"] -> lowerS s
-            _ -> "header"
-          given = case nameV of VStr s | not (null s) -> s; _ -> "Authorization"
-          name = if "header" == place then lowerS given else given
+      (place, name) <- schemePlace options
       authv <- getp options "auth"
       apikey <- getpropAlt (VStr "__NOTFOUND__") options (VStr "apikey")
       apV <- getpathS options "auth.prefix"
@@ -1116,8 +1108,64 @@ prepareAuthUtil ctx = do
             placeCredential specV place name (prefixed b64)
           else placeCredential specV place name
                  (if "header" == place then prefixed apikeyStr else apikeyStr)
+      credentialMark ctx options specV (not (noAuth || apikeyStr == ""))
       pure (specV, Nothing)
     _ -> do e <- mkErr "auth_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)
+
+-- The credential travels where auth.in says (a header, the query or a
+-- cookie), under auth.name; a header name travels lower-cased.
+schemePlace :: Value -> IO (String, String)
+schemePlace options = do
+  inV <- getpathS options "auth.in"
+  nameV <- getpathS options "auth.name"
+  let place = case inV of
+        VStr s | lowerS s `elem` ["query", "cookie"] -> lowerS s
+        _ -> "header"
+      given = case nameV of VStr s | not (null s) -> s; _ -> "Authorization"
+  pure (place, if "header" == place then lowerS given else given)
+
+-- Whether a credential went onto this request under the scheme's name, kept
+-- on the call's context for the error a 401 or 403 becomes. None where the
+-- config declares no auth, or where the secrets feature places the
+-- credential, later and perhaps on another thread.
+credentialMark :: Context -> Value -> Value -> Bool -> IO ()
+credentialMark ctx options specV sent = do
+  cfg <- readIORef (cConfig ctx)
+  declared <- not . isNullish <$> getpathS cfg "options.auth"
+  secrets <- secretsActive options
+  own <- if sent then pure False else ownSpelled ctx options specV
+  unless (not declared || secrets || own) $ do
+    needs <- valueStrings =<< getp cfg "needs"
+    mark <- if sent then jo [("sent", VBool True)] else do
+      authv <- getp options "auth"
+      unset <- filterM (\need -> do
+          v <- getp options need
+          pure (case v of VStr s -> null s; _ -> True)) needs
+      needsL <- ja (map VStr needs)
+      unsetL <- ja (map VStr unset)
+      jo [ ("sent", VBool False), ("off", VBool (isNullish authv))
+         , ("needs", needsL), ("unset", unsetL) ]
+    out <- readIORef (cOut ctx)
+    setp out "credential" mark
+
+-- A header the caller set under the scheme's name in another case is not
+-- cleared, and goes out. A query or cookie scheme has no header to look for.
+ownSpelled :: Context -> Value -> Value -> IO Bool
+ownSpelled ctx options specV = do
+  cfg <- readIORef (cConfig ctx)
+  (place, declared) <- schemePlace =<< getp cfg "options"
+  if "header" /= place then pure False else do
+    authv <- getp options "auth"
+    (_, name) <- schemePlace options
+    let named = declared : [name | not (isNullish authv)]
+    h <- getp specV "headers"
+    ks <- case h of VMap _ -> keysof h; _ -> pure []
+    pure (any (\k -> lowerS k `elem` named) ks)
+
+valueStrings :: Value -> IO [String]
+valueStrings v = case v of
+  VList ref -> do xs <- readIORef ref; pure [s | VStr s <- xs]
+  _ -> pure []
 
 -- A cookie has no header of its own: the credential is one name=value piece
 -- of the cookie header, beside the caller's other cookies.
@@ -1238,7 +1286,8 @@ resultBasicUtil ctx = do
           sttext = case stt of VStr s -> s; _ -> ""
       if status >= 400
         then do
-          let msg = "request: " ++ show status ++ ": " ++ sttext
+          hint <- credentialHint ctx status
+          let msg = "request: " ++ show status ++ ": " ++ sttext ++ hint
           prev <- getp resultV "err"
           isE <- isErr prev
           if isE
@@ -1249,6 +1298,27 @@ resultBasicUtil ctx = do
           isE <- isErr re
           when isE (setp resultV "err" re)
     _ -> pure ()
+
+-- A 401 or 403 to a request the auth step marked as sent without a
+-- credential names the options the scheme takes that the client has not set,
+-- or says auth is switched off. No mark, no hint.
+credentialHint :: Context -> Int -> IO String
+credentialHint ctx status = do
+  out <- readIORef (cOut ctx)
+  mark <- getp out "credential"
+  case mark of
+    VMap _ -> do
+      sentV <- getp mark "sent"
+      offV <- getp mark "off"
+      needs <- valueStrings =<< getp mark "needs"
+      unset <- valueStrings =<< getp mark "unset"
+      let unsent = case sentV of VBool False -> True; _ -> False
+      pure $ if status `notElem` [401, 403] || not unsent || null needs then ""
+        else if isTrueV offV then ": auth is switched off for this client"
+        else if null unset then ""
+        else ": the " ++ intercalate " and " unset
+          ++ (if 1 < length unset then " options are" else " option is") ++ " not set"
+    _ -> pure ""
 
 resultBodyUtil :: Context -> IO ()
 resultBodyUtil ctx = do
@@ -1789,6 +1859,11 @@ getOnlyRefusal fullurl fetchdef = do
 -- make_options
 -- ------------------------------------------------------------------
 
+-- The secrets feature supplies the credential at the transport, after the
+-- construction check and the auth step.
+secretsActive :: Value -> IO Bool
+secretsActive opts = isTrueV <$> getpathS opts "feature.secrets.active"
+
 makeOptionsUtil :: Context -> IO Value
 makeOptionsUtil ctx = do
   optionsV <- readIORef (cOptions ctx)
@@ -1924,8 +1999,8 @@ makeOptionsUtil ctx = do
       v <- getp opts name
       pure (case v of VStr s -> null s; _ -> True))
     [name | VStr name <- credential]
-  secretsV <- getpathS opts "feature.secrets.active"
-  when (not (null missing) && not authSuppressed && not testmode && not (isTrueV secretsV)) $ do
+  secrets <- secretsActive opts
+  when (not (null missing) && not authSuppressed && not testmode && not secrets) $ do
     r <- cleanRule cleancfg
     e <- mkErr "auth_required" (cleanStr r (sdkname ++
       ": the API requires a credential: set the " ++ intercalate " and " missing ++

@@ -1,5 +1,5 @@
 // Generates this pack's SDKs as a scaffolded project carries them, then builds
-// one and runs its suite: `npm run sdks -- generate <out> [open|required|public|pair]`,
+// one and runs its suite: `npm run sdks -- generate <out> [open|required|public|pair|basic]`,
 // then `npm run sdks -- run <dart|haskell|lean> <out>`. CREATE_SDKGEN names the
 // @voxgig/create-sdkgen package root whose BuildSDK and corpus a project gets.
 
@@ -39,9 +39,10 @@ const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
 
 // `public` declares no credential: PrepareAuth places nothing and the cases
 // that need one skip. Every other model declares one, so the suites place it.
-// `keyless` is what its SDK's construction test prints once it has passed,
-// which a run requires, since a skipped test exits cleanly too. `pair` is an
-// HTTP Basic API that needs both apikey and secret.
+// `keyless` is what its SDK's construction and secrets tests print once they
+// have passed, which a run requires, since a skipped test exits cleanly too.
+// `pair` is an HTTP Basic API that needs both apikey and secret, and `basic`
+// the same API with neither required.
 const MODELS = {
   open: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
@@ -49,6 +50,11 @@ const MODELS = {
       'keyless: sent 1 request, no credential',
       'keyless: with auth null, sent 1 request, no credential',
       'keyed: apikey set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 names apikey',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: sent 2, bare 2",
+      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
     ],
   },
   required: {
@@ -57,6 +63,9 @@ const MODELS = {
       'keyless: refused without apikey',
       'keyless: with auth null, sent 1 request, no credential',
       'keyed: apikey set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
     ],
   },
   public: {
@@ -64,6 +73,9 @@ const MODELS = {
     keyless: [
       'keyless: sent 1 request, no credential',
       'keyless: with auth null, sent 1 request, no credential',
+      'keyless: 401 names no option',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: none, the scheme places no header",
     ],
   },
   pair: {
@@ -74,6 +86,21 @@ const MODELS = {
       'keyless: refused without secret, given apikey',
       'keyless: with auth null, sent 1 request, no credential',
       'keyed: apikey, secret set, sent 1 request with authorization: Basic azE6czE=',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+    ],
+  },
+  basic: {
+    auth: "main: kit: config: auth: { active: true, prefix: 'Basic', basic: true }\n",
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth null, sent 1 request, no credential',
+      'keyed: apikey set, sent 1 request with authorization: Basic azE6',
+      'keyless: 401 names apikey and secret',
+      'keyless: 401 with secret set names apikey',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: sent 2, bare 2",
     ],
   },
 }
@@ -455,7 +482,7 @@ async function main([verb, ...args]) {
     const { level, message } = await compare(args[0], out(1), out(2), args[3])
     return console.log('::' + level + '::' + message)
   }
-  throw new Error('usage: sdks.js generate <out> [open|required|public|pair] | run <target> <out> | ' +
+  throw new Error('usage: sdks.js generate <out> [open|required|public|pair|basic] | run <target> <out> | ' +
     'install <target> <out> | compare <target> <head-out> <base-out> <base-name>')
 }
 

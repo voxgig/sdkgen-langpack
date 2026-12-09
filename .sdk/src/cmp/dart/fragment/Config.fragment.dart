@@ -59,6 +59,9 @@ class Config {
   // The options a client is refused without.
   final List<dynamic> credential = 'CREDENTIALLIST';
 
+  // The options that set the credential.
+  final List<dynamic> needs = 'NEEDSLIST';
+
   final Map<String, dynamic> entity = 'ENTITYMAP';
 
   // The pipeline context carries the config as a plain map.
@@ -67,6 +70,7 @@ class Config {
         'feature': feature,
         'options': options,
         'credential': credential,
+        'needs': needs,
         'entity': entity,
       };
 }

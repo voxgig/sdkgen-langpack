@@ -197,5 +197,141 @@ void tests() {
           ' set, sent 1 request with ' +
           carried);
     });
+
+    // The keyless client's request answered 401, through the steps an
+    // operation takes from its point to its response: the error names the
+    // options the scheme takes that the client has not set, and only those.
+    // With auth switched off it says that, and with a credential it reads as
+    // it always has.
+    test('keyless 401', (t) async {
+      final credential = _names(config.credential);
+      final needs = _names(config.needs);
+      if (_keyed()) {
+        t.skip("keyless: skipped, this SDK's config sets a credential");
+        return;
+      }
+
+      // What the transport was given last, by lower-cased name.
+      var given = <String, String>{};
+      dynamic fetch(dynamic url, dynamic fetchdef) {
+        given = {};
+        final headers = fetchdef is Map ? fetchdef['headers'] : null;
+        if (headers is Map) {
+          headers.forEach((name, value) {
+            if (null != value) {
+              given[name.toString().toLowerCase()] = value.toString();
+            }
+          });
+        }
+        return _response(401, 'Unauthorized');
+      }
+
+      final point = {
+        'parts': [],
+        'args': {'params': []},
+        'params': [],
+        'alias': {},
+        'transform': {},
+      };
+
+      Future<String> answer(Map<String, dynamic> options) async {
+        final client = ProjectNameSDK({
+          'base': _BASE,
+          'system': {'fetch': fetch},
+          ...options,
+        });
+        final utility = client.utility();
+        final ctx = utility.makeContext(
+            {'opname': 'list', 'point': point}, client.rootctx);
+        for (final step in [
+          utility.makeSpec,
+          utility.makeRequest,
+          utility.makeResponse
+        ]) {
+          final out = await Future.value(step(ctx));
+          if (iserr(out)) {
+            throw out;
+          }
+        }
+        equal(errcode(ctx.result.err), 'request_status',
+            errmsg(ctx.result.err));
+        equal(ctx.result.status, 401);
+        return errmsg(ctx.result.err);
+      }
+
+      const bare = 'request: 401: Unauthorized';
+      String unset(List<String> names) =>
+          ': the ' +
+          names.join(' and ') +
+          (1 < names.length ? ' options are' : ' option is') +
+          ' not set';
+      if (credential.isEmpty) {
+        equal(await answer({}), needs.isEmpty ? bare : bare + unset(needs));
+        print('keyless: 401 names ' +
+            (needs.isEmpty ? 'no option' : needs.join(' and ')));
+        if (1 < needs.length) {
+          final set = needs.sublist(1);
+          equal(await answer({for (final name in set) name: 'k1'}),
+              bare + unset(needs.sublist(0, 1)));
+          print('keyless: 401 with ' +
+              set.join(' and ') +
+              ' set names ' +
+              needs[0]);
+        }
+      }
+      if (needs.isNotEmpty) {
+        equal(await answer({'auth': null}),
+            bare + ': auth is switched off for this client');
+        print('keyless: 401 with auth off says so');
+      }
+      final keyed = await answer({
+        for (final name in (needs.isEmpty ? ['apikey'] : needs)) name: 'k1'
+      });
+      equal(keyed, bare);
+      print('keyless: 401 with a credential reads ' + keyed);
+      if (credential.isNotEmpty) {
+        return;
+      }
+
+      // The caller's own header under the scheme's name, its first letter
+      // upper case: where it went out, the refusal names no option.
+      final auth = config.options['auth'];
+      final lower = (auth is Map && null != auth['name']
+              ? auth['name']
+              : (needs.isNotEmpty ? 'authorization' : ''))
+          .toString()
+          .toLowerCase();
+      if ('header' != _where(auth) || '' == lower) {
+        print("keyless: 401 with the caller's own header: none, "
+            'the scheme places no header');
+        return;
+      }
+      final own = lower[0].toUpperCase() + lower.substring(1);
+      var sent = 0;
+      var read = 0;
+      var removed = 0;
+      for (final off in [
+        <String, dynamic>{},
+        <String, dynamic>{'auth': null}
+      ]) {
+        final said = await answer({
+          'headers': {own: 'OWN01'},
+          ...off
+        });
+        if ('OWN01' == given[lower]) {
+          sent++;
+          equal(said, bare, own + ' went out, yet the refusal reads: ' + said);
+          read++;
+        } else {
+          removed++;
+          ok(needs.isEmpty || said.startsWith(bare + ': '), said);
+        }
+      }
+      print("keyless: 401 with the caller's own header: sent " +
+          sent.toString() +
+          ', bare ' +
+          read.toString() +
+          (0 < removed ? ', removed ' + removed.toString() : ''));
+    });
   });
 }
