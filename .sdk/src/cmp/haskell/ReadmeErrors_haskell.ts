@@ -1,5 +1,10 @@
 
-import { cmp, Content, entityIdField, entityListVar, matchExampleItems, requiredItems } from '@voxgig/sdkgen'
+import {
+  cmp, configDefinition, Content, entityIdField, entityListVar, fact, matchExampleItems,
+  requiredItems, targetFeatures,
+} from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 import { hsClient, hsLit, hsString, hsVarName } from './utility_haskell'
 
@@ -15,10 +20,64 @@ function hsOpArg(ent: any, op: string): string {
 }
 
 
+// The paragraph on a 401 or 403 sent without a credential: none without
+// `needs`, as from an older sdkgen, or where the primary scheme signs.
+function unauthenticated(model: any, target: any): string {
+  const def = configDefinition(model, target.name).def
+  const needs: string[] = def.needs ?? []
+  const schemes: any[] = fact(model.main[KIT], 'schemes')
+  if (0 === needs.length || schemes.some((s) => s.primary && 'hmac' === s.kind)) {
+    return ''
+  }
+  const secrets = Object.values(targetFeatures(model, target))
+    .some((f: any) => 'secrets' === f?.name && false !== f.active)
+  const secretsLine = secrets ? `
+Nor does a client whose \`secrets\` feature is active, since the feature
+places its credential after the step that decides the ending.` : ''
+
+  // Construction refuses a client without its credential.
+  if (0 < (def.credential ?? []).length) {
+    return `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. A client made with its
+${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${secrets
+    ? ' unless its `secrets` feature\nis active' : ''}, so outside test mode the one ending the message can gain
+is for a client with auth switched off:
+\`request: 401: Unauthorized: auth is switched off for this client\`.
+The ending states a fact about the client's options, not about what
+reached the server, so a credential added another way, such as another
+header, a cookie, a hook or the caller's own transport, does not change
+it. A request gets no ending where it carries a header the caller set in
+the \`headers\` option under the scheme's own header name.${secretsLine}
+
+`
+  }
+
+  const named = needs.map((need) => '`' + need + '`').join(' and ')
+  const all = 'the ' + needs.join(' and ') + (1 < needs.length ? ' options are' : ' option is') + ' not set'
+  return `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. Where the client put no credential on
+the request${1 < needs.length
+    ? `, the message ends by naming whichever of its ${named} options
+are not set. With ${2 === needs.length ? 'neither' : 'none of them'} set, it reads:`
+    : ` and its ${named} option is not set, the message ends by saying
+so:`}
+\`request: 401: Unauthorized: ${all}\`.
+With auth switched off, it ends \`auth is switched off for this client\`
+instead. The ending states a fact about the client's options, not about
+what reached the server, so a credential added another way, such as
+another header, a cookie, a hook or the caller's own transport, does not
+change it. A request gets neither ending where the client put a credential
+on it from its options, or where it carries a header the caller set in
+the \`headers\` option under the scheme's own header name.${secretsLine}
+
+`
+}
+
+
 // The README's error section: an entity operation raises, and F.direct
 // answers with the result Value instead.
 const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
-  const { entity, op, route, ctx$: { model } } = props
+  const { entity, op, route, target, ctx$: { model } } = props
   const { imports, lines } = hsClient(model)
 
   if (null != entity && null != op) {
@@ -50,6 +109,7 @@ ${lines}  ent <- Sdk.${eFn} sdk VNoval
 \`\`\`
 
 `)
+    Content(unauthenticated(model, target))
   }
 
   Content(`\`F.direct\` does **not** raise — it returns the result \`Value\`. Branch on

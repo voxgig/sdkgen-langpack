@@ -168,10 +168,7 @@ dynamic makeOptions(dynamic ctx) {
     final val = vs.getprop(opts, name);
     return val is! String || '' == val;
   }).toList();
-  if (missing.isNotEmpty &&
-      !authSuppressed &&
-      !testmode &&
-      true != vs.getpath(opts, 'feature.secrets.active')) {
+  if (missing.isNotEmpty && !authSuppressed && !testmode && !secretsActive(opts)) {
     final msg = sdkname +
         ': the API requires a credential: set the ' +
         missing.join(' and ') +
@@ -225,6 +222,11 @@ dynamic makeOptions(dynamic ctx) {
 
   return opts;
 }
+
+// The secrets feature supplies the credential at the transport, after the
+// construction check and the auth step.
+bool secretsActive(dynamic options) =>
+    true == vs.getpath(options, 'feature.secrets.active');
 
 // A key the caller sets replaces the model's default whole, so a list is
 // never merged.

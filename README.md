@@ -70,6 +70,23 @@ in test mode, or its `secrets` feature is active. dart and haskell raise the
 refusal with the code `auth_required`; lean, whose construction errors carry
 no code, throws an `IO.userError` with the same message.
 
+## A 401 or 403 sent without a credential
+
+As in sdkgen's own targets from 4.65.0, the auth step marks the call's
+context, `out.credential`, with whether it put a credential on the request,
+and the error a `401` or `403` becomes names what the client lacks:
+`request: 401: Unauthorized: the apikey option is not set` (`the apikey and
+secret options are not set` for HTTP Basic), or `auth is switched off for
+this client`. Only the options in the config's `needs` list that the client
+has not set as a non-empty string are named, and with each of them set there
+is no ending. The auth step leaves no mark where the client's `secrets`
+feature is active, which places the credential later, at the transport,
+where the config declares no auth, or where the request goes out without a
+credential but carries a header the caller set under the scheme's header
+name in another case. No feature writes the mark. A config without `needs`,
+as an sdkgen before 4.65.0 writes it, reads as before. None of the three
+targets has a signing scheme, so none has that exit.
+
 ## Lean is deliberately different
 
 Lean has no entity object. Its operations are namespaced free functions over
@@ -224,10 +241,12 @@ plugin sources its groups ship and places a credential. Its second argument
 names the model: `open`, the default; `required`, the same API with
 `required: true` on its auth, whose clients built without the credential are
 refused; `public`, the same API declaring no credential at all, where the
-cases that need one skip; or `pair`, an HTTP Basic API that requires both
-`apikey` and `secret`. The workflow runs `open`, `required` and `public`.
-Under `pair` every suite passes but the tests that expect the credential as
-one raw token, where HTTP Basic sends the encoded pair (#65).
+cases that need one skip; `pair`, an HTTP Basic API that requires both
+`apikey` and `secret`; or `basic`, the same API requiring neither, whose
+construction test reads a `401` with only `secret` set. The workflow runs
+`open`, `required` and `public`. Under `pair` every suite passes but the
+tests that expect the credential as one raw token, where HTTP Basic sends the
+encoded pair (#65), which `basic` shares.
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`
