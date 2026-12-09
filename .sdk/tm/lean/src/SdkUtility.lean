@@ -1355,6 +1355,32 @@ def resolveServer (config opts : Value) (testmode : Bool) : SIO Unit := do
           name ++ "\": \"...\" } in the SDK options"))
   sp opts "base" (.str url)
 
+/-- Refused without the credential the scheme needs, unless auth is off, the
+    client is in test mode, or the secrets feature supplies it later. -/
+def refuseKeyless (config opts cleancfg : Value) (testmode : Bool) : SIO Unit := do
+  let credential ← match (← gp config "credential") with
+    | .list i => pure ((← listItems i).filterMap fun | .str n => some n | _ => none)
+    | _ => pure #[]
+  let mut missing : Array String := #[]
+  for name in credential do
+    if (← gpS opts name) == "" then missing := missing.push name
+  if missing.isEmpty || testmode || (← getpropRaw opts "auth") == .null then return
+  -- The feature's model default stands where the caller does not say.
+  let mine ← gp (← gp opts "feature") "secrets"
+  let given ← gp mine "active"
+  let dflt ← gp (← gp (← gp (← gp config "feature") "secrets") "options") "active"
+  let secrets : Bool := match mine, given with
+    | .map _, .bool b => b
+    | .map _, _ => dflt == .bool true
+    | .noval, _ => dflt == .bool true
+    | _, _ => false
+  if secrets then return
+  let sdk ← gpS (← gp config "main") "name"
+  let msg := (if sdk == "" then "SDK" else sdk) ++ ": the API requires a credential: set the " ++
+    " and ".intercalate missing.toList ++ " option" ++ (if 1 < missing.size then "s" else "") ++
+    ", or, for a client that calls only endpoints needing no credential, pass (\"auth\", .null)"
+  throw (IO.userError (vs (← cleanWithCfg cleancfg (.str msg))))
+
 /-- base/prefix/path/suffix joined, `{param}` substituted, query appended. -/
 def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
   let specV ← gp ctx "spec"

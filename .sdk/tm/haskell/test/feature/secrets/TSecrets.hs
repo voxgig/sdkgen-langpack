@@ -290,22 +290,32 @@ chainCases :: Counters -> String -> IO ()
 chainCases c ent = do
   do
     w <- mkWire 200 Nothing
-    cl <- liveClient w =<< optsWith [("apikey", VStr "PLAINKEY01")] VNoval
+    top <- withCredential "PLAINKEY01" [("apikey", VStr "PLAINKEY01")]
+    cl <- liveClient w =<< optsWith top VNoval
     _ <- attempt cl ent
     n <- readIORef (wSent w); a <- lastAuth w
     check c "inactive: apikey option behaves exactly as before" (1 == n && credentialIs a "PLAINKEY01")
 
   do
     w <- mkWire 200 Nothing
-    cl <- liveClient w =<< optsWith [] VNoval
-    _ <- attempt cl ent
-    n <- readIORef (wSent w); a <- lastAuth w
-    check c "inactive: no apikey means no authorization header" (1 == n && isNothing a)
+    cfg <- Cfg.makeConfig
+    required <- not . null <$> (listItems =<< getp cfg "credential")
+    r <- try (liveClient w =<< optsWith [] VNoval) :: IO (Either SdkException Client)
+    case r of
+      Left (SdkException e) -> do
+        code <- errCode e
+        check c "inactive: no apikey where the credential is required means no client"
+          (required && "auth_required" == code)
+      Right cl -> do
+        _ <- attempt cl ent
+        n <- readIORef (wSent w); a <- lastAuth w
+        check c "inactive: no apikey means no authorization header" (not required && 1 == n && isNothing a)
 
   do
     w <- mkWire 200 Nothing
     off <- jo [("active", VBool False)]
-    cl <- liveClient w =<< optsWith [("apikey", VStr "PLAINKEY01")] off
+    top <- withCredential "PLAINKEY01" [("apikey", VStr "PLAINKEY01")]
+    cl <- liveClient w =<< optsWith top off
     _ <- attempt cl ent
     i <- installed cl "secrets"; a <- lastAuth w
     check c "inactive: a declared-off feature is not installed and touches nothing" (not i && credentialIs a "PLAINKEY01")

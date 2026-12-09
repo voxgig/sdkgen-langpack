@@ -1870,6 +1870,11 @@ makeOptionsUtil ctx = do
     Left (StructError m) -> do r <- cleanRule cleancfg; throwIO (StructError (cleanStr r m))
   opts <- case validated of VMap _ -> pure validated; _ -> emptyMap
   when authSuppressed (setp opts "auth" VNull)
+  taV <- getpathS opts "test.active"
+  faV <- getpathS opts "feature.test.active"
+  let testmode = isTrueV taV || isTrueV faV
+  mnV <- getpathS config "main.name"
+  let sdkname = case mnV of VStr s | not (null s) -> s; _ -> "SDK"
   -- Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
   -- Every placeholder must resolve to a non-empty value: from options.server
   -- (user), else the Config default. A placeholder that resolves to "" is a
@@ -1880,14 +1885,7 @@ makeOptionsUtil ctx = do
   baseV <- getp opts "base"
   case baseV of
     VStr base | '{' `elem` base -> do
-      taV <- getpathS opts "test.active"
-      faV <- getpathS opts "feature.test.active"
-      -- Value has no Eq instance: match the constructor.
-      let isTrue v = case v of VBool b -> b; _ -> False
-          testmode = isTrue taV || isTrue faV
       server <- getp opts "server"
-      mnV <- getpathS config "main.name"
-      let sdkname = case mnV of VStr s | not (null s) -> s; _ -> "SDK"
 
       -- Scanned by hand: a placeholder is `{` followed by [A-Za-z0-9_]+ and
       -- `}`; anything else is literal text, so a stray brace is left alone.
@@ -1917,6 +1915,23 @@ makeOptionsUtil ctx = do
       resolved <- resolve base
       setp opts "base" (VStr resolved)
     _ -> pure ()
+
+  -- Refused without the credential the scheme needs, unless auth is off,
+  -- the client is in test mode, or the secrets feature supplies it later.
+  credV <- getp config "credential"
+  credential <- case credV of VList ref -> readIORef ref; _ -> pure []
+  missing <- filterM (\name -> do
+      v <- getp opts name
+      pure (case v of VStr s -> null s; _ -> True))
+    [name | VStr name <- credential]
+  secretsV <- getpathS opts "feature.secrets.active"
+  when (not (null missing) && not authSuppressed && not testmode && not (isTrueV secretsV)) $ do
+    r <- cleanRule cleancfg
+    e <- mkErr "auth_required" (cleanStr r (sdkname ++
+      ": the API requires a credential: set the " ++ intercalate " and " missing ++
+      " option" ++ (if 1 < length missing then "s" else "") ++
+      ", or, for a client that calls only endpoints needing no credential, pass (\"auth\", VNull)"))
+    throwIO (SdkException e)
 
   when (not (isNoval sysFetch)) $ do
     sys <- getp opts "system"

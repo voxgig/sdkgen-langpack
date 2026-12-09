@@ -211,7 +211,7 @@ makeSdk sc sinks cleanopts extras = do
         its <- listItems args
         scRespond sc (case its of (u : _) -> vstring u; [] -> ""))
   sys <- jo [("fetch", fetch)]
-  opts <- jo ([ ("apikey", VStr canaryApikey), ("headers", headers)
+  opts <- jo =<< withCredential canaryApikey ([ ("apikey", VStr canaryApikey), ("headers", headers)
               , ("feature", feature), ("system", sys) ] ++ [("clean", cl) | Just cl <- [clean]])
   sdk <- C.newSdk opts
   -- Captures the serialised context from inside the pipeline: what a hook
@@ -275,7 +275,7 @@ usableOp = go [(c, m) | c <- drop 1 candidates, m <- [[], [(p, VStr "p1") | p <-
       d <- jo [("id", VStr "i1")]
       let fetch = vfunc1 (\\_ -> response 200 d [])
       sys <- jo [("fetch", fetch)]
-      opts <- jo [("apikey", VStr canaryApikey), ("system", sys)]
+      opts <- jo =<< withCredential canaryApikey [("apikey", VStr canaryApikey), ("system", sys)]
       sdk <- C.newSdk opts
       ctrl <- emptyMap
       mv <- jo m

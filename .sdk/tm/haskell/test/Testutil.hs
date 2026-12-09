@@ -12,8 +12,18 @@ import Data.IORef
 import System.Exit (exitFailure)
 import System.IO (IOMode (ReadMode), hGetContents, hSetEncoding, utf8, withFile)
 
-import SdkHelpers (errCode, errMsg)
+import VoxgigStruct (Value (..), listItems)
+import SdkHelpers (errCode, errMsg, getp)
 import SdkTypes (SdkException (..))
+import SdkConfig (makeConfig)
+
+-- The options given, plus each option the config's credential list names
+-- that they leave out, set to `value`.
+withCredential :: String -> [(String, Value)] -> IO [(String, Value)]
+withCredential value opts = do
+  credV <- flip getp "credential" =<< makeConfig
+  names <- case credV of VList _ -> listItems credV; _ -> pure []
+  pure (opts ++ [(n, VStr value) | VStr n <- names, n `notElem` map fst opts])
 
 data Counters = Counters
   { npass    :: IORef Int

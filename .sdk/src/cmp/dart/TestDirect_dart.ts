@@ -132,6 +132,7 @@ Map<String, dynamic> directSetup([dynamic mockres]) {
   }
 
   final client = ${nom(model.const, 'Name')}SDK({
+    'auth': null,
     'base': 'http://localhost:8080',
     'system': {'fetch': mockFetch},
   });

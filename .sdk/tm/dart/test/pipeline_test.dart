@@ -350,6 +350,7 @@ void tests() {
     test('one options map builds two clients, each over its own model', (t) {
       Map<String, dynamic> literal() => {
             'base': 'http://api.test',
+            'auth': null,
             'allow': <String, dynamic>{'op': 'create,load,list'},
             'headers': <String, dynamic>{'x-caller': 'c1'},
             'entity': <String, dynamic>{
@@ -401,6 +402,7 @@ void tests() {
 
     test('direct reports a body the transport marks as not JSON', (t) async {
       final sdk = ProjectNameSDK({
+        for (final name in config.credential) '$name': 'NONJSON-SECRET-7f2c',
         'base': 'http://nonjson.test',
         'apikey': 'NONJSON-SECRET-7f2c',
         'headers': {'user-agent': 'Probe/1.0'},
@@ -886,7 +888,10 @@ void tests() {
       ok(made['ctx'].cleancfg is Map);
 
       const canary = 'CANARYKEY-q1w2e3r4';
-      final client = ProjectNameSDK({'apikey': canary});
+      final client = ProjectNameSDK({
+        for (final name in config.credential) '$name': 'CREDENTIAL-$name',
+        'apikey': canary,
+      });
       final seen = <String>[];
       void walk(dynamic v) {
         if (v is Map) {

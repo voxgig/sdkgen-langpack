@@ -32,6 +32,19 @@ def check (cond : Bool) (msg : String) : SIO Unit := do
 def gp := SdkUtility.gp
 def gpS := SdkUtility.gpS
 
+/-- `opts` plus each option the config's credential list names that it leaves
+    out, set to `value`. -/
+def withCredential (value : String) (opts : Array (String × Value)) :
+    SIO (Array (String × Value)) := do
+  let mut all := opts
+  match (← gp (← SdkJson.jsonRead SdkConfig.configJson) "credential") with
+  | .list i =>
+    for n in (← listItems i) do
+      if let .str s := n then
+        if !(all.any (·.1 == s)) then all := all.push (s, .str value)
+  | _ => pure ()
+  pure all
+
 def numAt (v : Value) (k : String) : SIO Float := do
   match (← gp v k) with
   | .num n => pure n
@@ -491,7 +504,9 @@ def optionCases : SIO Unit := do
     IO.println "skip - options: this model ships no retry feature to check its options against"
     return
   let build (feats : Array (String × Value)) : SIO Value := do
-    SdkRuntime.mkClientWith (← liveOpts feats) SdkConfig.configJson (recording (← mkWire) okReply)
+    let opts ← liveOpts feats
+    SdkUtility.sp opts "auth" .null
+    SdkRuntime.mkClientWith opts SdkConfig.configJson (recording (← mkWire) okReply)
   let stray ← thrown (build #[("retry", ← onOpts #[("retires", .num 3.0)])])
   check (hasSub stray "Unexpected keys at field feature.retry: retires")
     s!"options: a key the feature's model does not declare refuses the client ({stray})"
@@ -793,7 +808,7 @@ def apikeyWireCases : SIO Unit := do
       let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
                           ("body", ← emptyMap), ("headers", ← emptyMap)]
       pure (resp, none)
-    let opts ← newMap #[("apikey", .str "WIREKEY01")]
+    let opts ← newMap (← withCredential "WIREKEY01" #[("apikey", .str "WIREKEY01")])
     let c ← SdkRuntime.mkClientWith opts SdkConfig.configJson stub
     let _ ← listAll c ent
     check ((← sent.get) == 1) "pipeline: the live client reached the transport exactly once"

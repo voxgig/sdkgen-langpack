@@ -171,9 +171,22 @@ function leanClientOptions(model: any): string {
 }
 
 
+// The options of a client outside test mode where the project refuses one
+// without its credential: each option the credential needs, read from the
+// environment as the quick start reads it.
+function leanCredentialOptions(model: any): string {
+  const kit = model.main[KIT]
+  const env = fact(kit, 'env')
+  const pairs = fact(kit, 'auth').credential.map((name: string) =>
+    `(${leanString(name)}, .str ((← IO.getEnv ${leanString(env[name])}).getD ""))`)
+  return 0 === pairs.length ? '(← emptyMap)' : `(← newMap #[${pairs.join(', ')}])`
+}
+
+
 export {
   clean,
   leanClientOptions,
+  leanCredentialOptions,
   leanOptionRows,
   leanSecrets,
   leanString,

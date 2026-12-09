@@ -288,6 +288,7 @@ void tests() {
             'body': 'present',
           };
       final reqClient = ProjectNameSDK({
+        'auth': null,
         'system': {'fetch': mockFetch}
       });
       final reqUtility = reqClient.utility();
@@ -402,6 +403,7 @@ void tests() {
       await _setup();
       final calls = <Map<String, dynamic>>[];
       final liveClient = ProjectNameSDK({
+        'auth': null,
         'system': {
           'fetch': (dynamic url, dynamic init) async {
             calls.add({'url': url, 'init': init});
@@ -425,6 +427,7 @@ void tests() {
     test('fetcher-blocked-test-mode', (t) async {
       await _setup();
       final blockedClient = ProjectNameSDK({
+        'auth': null,
         'system': {'fetch': (dynamic url, dynamic init) async => {}}
       });
       blockedClient.mode = 'test';
@@ -540,9 +543,10 @@ void tests() {
 
     test('options-stay-with-their-client', (t) async {
       ProjectNameSDK({
+        'auth': null,
         'headers': {'X-Custom-Token': 'FIRST-CLIENT-TOKEN'}
       });
-      final second = ProjectNameSDK({});
+      final second = ProjectNameSDK({'auth': null});
       equal(null, vs.getpath(second.options(), 'headers.X-Custom-Token'));
     });
 

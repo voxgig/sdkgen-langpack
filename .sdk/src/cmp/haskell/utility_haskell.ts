@@ -237,6 +237,24 @@ function hsClient(model: any): { imports: string, lines: string } {
 }
 
 
+// What a client outside test mode is built with where the project refuses one
+// without its credential: each option the credential needs, read from the
+// environment as the quick start reads it.
+function hsCredential(model: any): { imports: string, lines: string, opts: string } {
+  const kit = model.main[KIT]
+  const env = fact(kit, 'env')
+  const names: string[] = fact(kit, 'auth').credential
+  const vars = names.map((name) => 'm' + ('apikey' === name ? 'key' : name))
+  return {
+    imports: 0 === names.length ? '' : 'import System.Environment (lookupEnv)\n',
+    lines: names.map((name, i) => '  ' + vars[i] + ' <- lookupEnv ' + hsString(env[name]) + '\n')
+      .join(''),
+    opts: names.map((name, i) => '(' + hsString(name) + ', maybe VNoval VStr ' + vars[i] + '), ')
+      .join(''),
+  }
+}
+
+
 // The secrets feature's selected plugin groups: the module each definition
 // lives in, the definitions, and the C each needs. Every fetching group
 // reaches sekreto's HTTP client, which binds OpenSSL through tls.c.
@@ -292,6 +310,7 @@ export {
   clean,
   formatHsValue,
   hsClient,
+  hsCredential,
   hsOptionRows,
   hsSecrets,
   hsLit,

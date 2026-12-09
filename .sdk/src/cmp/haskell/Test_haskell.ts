@@ -202,7 +202,7 @@ ${directFn} c = runTest c "${e.name}.direct" $ do
         d <- jo [("id", VStr "direct01")]
         jo [("status", VNum 200), ("statusText", VStr "OK"), ("json", jsonThunk d), ("body", VStr body)])
   sys <- jo [("fetch", mock)]
-  opts <- jo [("base", VStr "http://localhost:8080"), ("system", sys)]
+  opts <- jo [("base", VStr "http://localhost:8080"), ("auth", VNull), ("system", sys)]
   sdk <- C.newSdk opts
   args <- jo [("path", VStr "/${e.name}/x"), ("method", VStr "GET")]
   res <- F.direct sdk args

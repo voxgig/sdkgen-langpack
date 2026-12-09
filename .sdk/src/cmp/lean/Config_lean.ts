@@ -39,6 +39,7 @@ const Config = cmp(async function Config(props: any) {
     main: { name: model.const.Name },
     feature: featureConfig,
     options: configDef.options,
+    credential: configDef.credential ?? [],
     entity: configDef.entity,
   }
 

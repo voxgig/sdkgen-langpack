@@ -10,7 +10,7 @@ voxgig-sdkgen package add @voxgig/sdkgen-langpack
 npm run generate
 ```
 
-That installs all three targets. The pack needs `@voxgig/sdkgen` 4.60.0 or
+That installs all three targets. The pack needs `@voxgig/sdkgen` 4.63.0 or
 later, so a project updates sdkgen before it updates the pack. To take just
 one:
 
@@ -58,6 +58,17 @@ workflow does the same here: it takes the corpus from the published
 targets carry, builds each and runs its suite. The `build` workflow covers
 generation, component type-checking and per-target behaviour on Node alone, so
 a green `build` is not a green corpus.
+
+## A client without its credential
+
+As in sdkgen's own targets, a client built without a credential is created and
+sends none, unless the project sets `main: kit: config: auth: required: true`.
+Then construction refuses a client that lacks an option the generated
+config's `credential` list names, naming each one it lacks (an HTTP Basic
+scheme names `apikey` and `secret`), unless its `auth` option is null, it is
+in test mode, or its `secrets` feature is active. dart and haskell raise the
+refusal with the code `auth_required`; lean, whose construction errors carry
+no code, throws an `IO.userError` with the same message.
 
 ## Lean is deliberately different
 
@@ -132,7 +143,7 @@ groups' files trimmed from the tree, the secrets suite registered, and a
 the `def: dart:`, `def: haskell:` and `def: lean:` maps; packs consume core
 feature models rather than copying them. The dart and lean entries ship from
 4.10.0 on and the haskell ones from 4.60.0; `engines.sdkgen` here requires
-`>=4.60.0`. Against an sdkgen without a target's entries the feature emits no
+`>=4.63.0`. Against an sdkgen without a target's entries the feature emits no
 plugin definitions for it, and that target's secrets test says so by name.
 
 **Haskell links OpenSSL for a group that needs it.** sekreto's haskell
@@ -203,14 +214,25 @@ npm run sdks -- run haskell /tmp/sdk   # or dart, or lean
 
 `run` fails when a command fails, and when the suite prints no pass and fail
 counts or a count of no passes, since a suite that runs nothing exits cleanly.
-It reports the toolchain it ran under.
+It fails too when the SDK's keyless construction test does not print the
+lines its model names, for the same reason. It reports the toolchain it ran
+under.
 
 `generate` turns every feature and every secrets plugin group on, and
 declares a Bearer credential, so each suite compiles the vendored sekreto and
-plugin sources its groups ship and places a credential. lean's groups compile
-C against libcurl: where the C compiler finds no `libcurl.so`, `generate`
-builds lean without them and says so, and `run lean` warns that their sources
-went uncompiled. `SDKS_LIBCURL=required` makes that a failure instead.
+plugin sources its groups ship and places a credential. Its second argument
+names the model: `open`, the default; `required`, the same API with
+`required: true` on its auth, whose clients built without the credential are
+refused; `public`, the same API declaring no credential at all, where the
+cases that need one skip; or `pair`, an HTTP Basic API that requires both
+`apikey` and `secret`. The workflow runs `open`, `required` and `public`.
+Under `pair` every suite passes but the tests that expect the credential as
+one raw token, where HTTP Basic sends the encoded pair (#65).
+
+lean's groups compile C against libcurl: where the C compiler finds no
+`libcurl.so`, `generate` builds lean without them and says so, and `run lean`
+warns that their sources went uncompiled. `SDKS_LIBCURL=required` makes that a
+failure instead.
 
 A lean SDK pins its release in the generated `lean-toolchain`, and `run`
 builds it under that release and no other, read from the SDK root it is given.

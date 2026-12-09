@@ -6,7 +6,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { dartTestCall } from './utility_dart'
+import { dartCredential, dartTestCall } from './utility_dart'
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -122,7 +122,7 @@ Future<dynamic> mockFetch(dynamic url, dynamic init) async {
   };
 }
 
-final client = ${model.const.Name}SDK({
+final client = ${model.const.Name}SDK({${dartCredential(model, '  ')}
   'base': 'http://localhost:8080',
   'system': {
     'fetch': mockFetch,

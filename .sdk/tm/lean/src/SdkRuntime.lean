@@ -605,6 +605,7 @@ def mkClientBase (options config : Value) (mode : String) : SIO Value := do
   let testmode := mode == "test" || (← active (← gp opts "test")) ||
     (← active (← gp (← gp opts "feature") "test"))
   SdkUtility.resolveServer config opts testmode
+  SdkUtility.refuseKeyless config opts cleancfg testmode
   -- The registry sits beside the options: they are handed to callers.
   newMap #[("options", opts), ("cleancfg", cleancfg), ("config", config), ("mode", .str mode)]
 

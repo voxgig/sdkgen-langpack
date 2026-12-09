@@ -107,7 +107,7 @@ tests c alltests = do
     h <- prepareHeadersUtil ctx
     q <- prepareQueryUtil ctx
     p <- prepareParamsUtil ctx
-    raw <- emptyMap; writeIORef (cOptions ctx) raw
+    raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     cv <- cleanUtil ctx (VStr "x")
     pure (m == "GET" && ismap h && ismap q && ismap p && ismap o && vstring cv == "x")
@@ -192,7 +192,7 @@ tests c alltests = do
   runTest c "primary.fetcher_live_calls_system_fetch" $ do
     recRef <- newIORef ([] :: [Value])
     let fetchFn = VFunc (\_ args _ _ -> do modifyIORef recRef (++ [args]); jo [("status", VNum 200), ("statusText", VStr "OK")])
-    sys <- jo [("fetch", fetchFn)]; opts <- jo [("system", sys)]
+    sys <- jo [("fetch", fetchFn)]; opts <- jo [("auth", VNull), ("system", sys)]
     cl <- C.newSdk opts
     ctx <- mkCtx cl "load"
     hm <- emptyMap; fd <- jo [("method", VStr "GET"), ("headers", hm)]
@@ -232,13 +232,14 @@ tests c alltests = do
 
   runTest c "primary.make_options_map" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- emptyMap; writeIORef (cOptions ctx) raw
+    raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     pure (ismap o)
 
   runTest c "primary.make_options_derives_clean_config" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- jo [("apikey", VStr "SECRET-abcdef")]; writeIORef (cOptions ctx) raw
+    raw <- jo =<< withCredential "SECRET-abcdef" [("apikey", VStr "SECRET-abcdef")]
+    writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     -- The registry sits on the context, beside the options, not in them.
     held <- getpathS o "__derived__.clean"
@@ -252,7 +253,8 @@ tests c alltests = do
 
   runTest c "primary.clean_masks_registered_and_named" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- jo [("apikey", VStr "SECRET-abcdef")]; writeIORef (cOptions ctx) raw
+    raw <- jo =<< withCredential "SECRET-abcdef" [("apikey", VStr "SECRET-abcdef")]
+    writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     h <- jo [("authorization", VStr "Bearer SECRET-abcdef"), ("x-custom-token", VStr "tok-123456"), ("accept", VStr "json")]
@@ -268,7 +270,7 @@ tests c alltests = do
     cl <- C.testSdk0
     ctrl <- jo [("throw", VBool False)]
     ctx <- mkCtxCtrl cl "load" ctrl
-    raw <- emptyMap; writeIORef (cOptions ctx) raw
+    raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     cleanAddUtil ctx (VStr "CODE-SECRET-12")
@@ -281,7 +283,8 @@ tests c alltests = do
   runTest c "primary.clean_with_a_huge_hint_still_masks" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
     hc <- jo [("hint", VStr "5000000000000000000")]
-    raw <- jo [("apikey", VStr "HINT-SECRET-abcdef"), ("clean", hc)]; writeIORef (cOptions ctx) raw
+    raw <- jo =<< withCredential "HINT-SECRET-abcdef" [("apikey", VStr "HINT-SECRET-abcdef"), ("clean", hc)]
+    writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     s <- cleanUtil ctx (VStr "k HINT-SECRET-abcdef")
@@ -289,7 +292,7 @@ tests c alltests = do
 
   runTest c "primary.clean_masks_registered_property_names" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- emptyMap; writeIORef (cOptions ctx) raw
+    raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     cleanAddUtil ctx (VStr "ZZVAL-abc123")
@@ -301,7 +304,7 @@ tests c alltests = do
 
   runTest c "primary.clean_add_sensitive_every_scalar" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- emptyMap; writeIORef (cOptions ctx) raw
+    raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     apikey <- jo [("value", VStr "NESTED-SECRET-1")]
@@ -341,7 +344,7 @@ tests c alltests = do
     providers <- ja [provider]
     sec <- jo [("active", VBool False), ("providers", providers)]
     fm <- jo [("secrets", sec)]
-    raw <- jo [("feature", fm)]; writeIORef (cOptions ctx) raw
+    raw <- jo [("auth", VNull), ("feature", fm)]; writeIORef (cOptions ctx) raw
     _ <- makeOptionsUtil ctx
     values <- flip getp "values" =<< readIORef (cCleancfg ctx)
     vals <- case values of VList _ -> map vstring <$> vlistItems values; _ -> pure []
@@ -363,7 +366,8 @@ tests c alltests = do
       ent <- jo [("zztoken", VNull)]; setp ent "zztoken" =<< jo [("alias", alias)]
       test <- seeded []
       fv <- mkFeature
-      raw <- jo [("feature", fv), ("entity", ent), ("test", test)]; writeIORef (cOptions ctx) raw
+      raw <- jo [("auth", VNull), ("feature", fv), ("entity", ent), ("test", test)]
+      writeIORef (cOptions ctx) raw
       o <- makeOptionsUtil ctx
       writeIORef (cOptions ctx) o
       values <- flip getp "values" =<< readIORef (cCleancfg ctx)
@@ -682,6 +686,6 @@ tests c alltests = do
     pure (step == "resform")
 
   runTest c "primary.new_sdk_mode_live" $ do
-    cl <- C.newSdk VNoval
+    cl <- C.newSdk =<< jo [("auth", VNull)]
     m <- readIORef (clMode cl)
     pure (m == "live")
