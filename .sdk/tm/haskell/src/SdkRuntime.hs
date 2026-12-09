@@ -817,26 +817,48 @@ paramUtil ctx paramdef = do
   specV <- readIORef (cSpec ctx)
   mtch <- readIORef (cMatch ctx)
   reqmatch <- readIORef (cReqmatch ctx)
+  key <- case paramdef of VStr s -> pure s; _ -> getStrD paramdef "name" ""
+  akey <- pointAlias point key
+  v1 <- getp reqmatch key
+  v2 <- if isNoval v1 then getp mtch key else pure v1
+  when (isNoval v2 && not (null akey)) $
+    case specV of
+      VMap _ -> do sa <- getp specV "alias"; setp sa akey (VStr key)
+      _ -> pure ()
+  paramValue ctx point key
+
+pointAlias :: Value -> String -> IO String
+pointAlias point key = do
+  aliasV <- case point of VMap _ -> getp point "alias"; _ -> pure VNoval
+  case aliasV of VMap _ -> getStrD aliasV key ""; _ -> pure ""
+
+-- The value the call or its entity gives a point's parameter, under its name
+-- or the point's alias for it.
+paramValue :: Context -> Value -> String -> IO Value
+paramValue ctx point key = do
+  mtch <- readIORef (cMatch ctx)
+  reqmatch <- readIORef (cReqmatch ctx)
   dat <- readIORef (cData ctx)
   reqdata <- readIORef (cReqdata ctx)
-  key <- case paramdef of VStr s -> pure s; _ -> getStrD paramdef "name" ""
-  aliasV <- getp point "alias"
-  akey <- case aliasV of VMap _ -> getStrD aliasV key ""; _ -> pure ""
+  akey <- pointAlias point key
   let orElse v act = if isNoval v then act else pure v
   v1 <- getp reqmatch key
   v2 <- orElse v1 (getp mtch key)
-  v3 <- if isNoval v2 && not (null akey)
-          then do
-            case specV of
-              VMap _ -> do sa <- getp specV "alias"; setp sa akey (VStr key)
-              _ -> pure ()
-            getp reqmatch akey
-          else pure v2
+  v3 <- if isNoval v2 && not (null akey) then getp reqmatch akey else pure v2
   v4 <- orElse v3 (getp reqdata key)
   v5 <- orElse v4 (getp dat key)
   if isNoval v5 && not (null akey)
     then do a <- getp reqdata akey; orElse a (getp dat akey)
     else pure v5
+
+-- The names of a point's path parameters, from its args.params.
+pointParamNames :: Value -> IO [String]
+pointParamNames point = do
+  defs <- argDefs point "params"
+  fmap concat $ mapM (\pd -> case pd of
+    VStr s -> pure [s]
+    VMap _ -> do nm <- getStrD pd "name" ""; pure [nm | nm /= ""]
+    _ -> pure []) defs
 
 -- A declared header, cookie or query argument of the point: the name it
 -- travels under, and the value the call passes in its match or data.
@@ -1450,10 +1472,15 @@ makePointUtil ctx = do
                         case exist of
                           VList _ -> do
                             eks <- listItems exist
+                            pnames <- pointParamNames pt
                             let chk found ek = if not found then pure False else do
                                   let existkey = vstring ek
-                                  rv <- getp reqsel existkey; sv <- getp sel existkey
-                                  pure (not (isNoval rv && isNoval sv))
+                                  -- A path parameter is present wherever param finds it.
+                                  if existkey `elem` pnames
+                                    then not . isNoval <$> paramValue ctx pt existkey
+                                    else do
+                                      rv <- getp reqsel existkey; sv <- getp sel existkey
+                                      pure (not (isNoval rv && isNoval sv))
                             foldMB True chk eks
                           _ -> pure True
                       _ -> pure True
@@ -1461,10 +1488,27 @@ makePointUtil ctx = do
                     else do
                       selectAction <- getp selectDef "$action"
                       pure (valEqScalar reqAction selectAction)
-                  findMatch [] = pure Nothing
-                  findMatch (pt : rest) = do
-                    f <- isFound pt
-                    if f then pure (Just pt) else findMatch rest
+                  -- How many of a point's path parameters the call's own
+                  -- argument names, under the name or the point's alias.
+                  named pt = do
+                    pnames <- pointParamNames pt
+                    hits <- mapM (\nm -> do
+                      v <- getp reqsel nm
+                      akey <- pointAlias pt nm
+                      av <- if null akey then pure VNoval else getp reqsel akey
+                      pure (not (isNoval v && isNoval av))) pnames
+                    pure (length (filter id hits))
+                  -- Of the points the call satisfies, the one whose path it
+                  -- names most closely; the first of equals.
+                  findMatch = go Nothing
+                    where go best [] = pure (fmap snd best)
+                          go best (pt : rest) = do
+                            f <- isFound pt
+                            if not f then go best rest else do
+                              score <- named pt
+                              case best of
+                                Just (b, _) | score <= b -> go best rest
+                                _ -> go (Just (score, pt)) rest
                   -- A record route ends in the record's identifier
                   -- (/boards/{id}); a cross-reference that also returns the
                   -- entity ends in the relationship's name

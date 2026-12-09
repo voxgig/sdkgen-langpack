@@ -45,6 +45,27 @@ main: kit: entity: planet: op: remove: {
 `
 
 
+// A route whose literal segment holds a quote of each kind, a backslash and
+// a `$`, as OData-style paths do.
+const ODD_PATH = `
+main: kit: entity: odd: {
+  alias: field: {}
+  name: "odd"
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: list: { name: "list", points: [ {
+    g: {}, m: "GET", o: "/pkg"
+    s: [{ lit: "pkg" }, { lit: "Packages\\\\(Id='*n',V=\\"v\\"\\\\)$x" }]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+  } ] }
+}
+main: kit: flow: BasicOddFlow: {
+  entity: "odd", kind: "basic", name: "BasicOddFlow"
+  step: [ { o: "list", i: {
+    ref: "odd_ref01", srcdatavar: "odd_ref01_data", suffix: "_dt0" } } ]
+}
+`
+
+
 // EVERY ENTITY OPERATION RETURNS THE ENTITY, whose record an accessor reads.
 // These are the checks sdkgen's generate.test.ts runs over its bundled targets.
 // lean has no entity object, so it returns the record and is not read here.
@@ -459,6 +480,20 @@ describe('sdkgen-langpack', () => {
     for (const t of TARGETS) {
       ok(dirs.has(t), t + ': generated nothing')
     }
+  })
+
+
+  // A path is model text: a quote, a backslash or a `$` in it must reach the
+  // dart direct test as text, never end its literal or interpolate.
+  test('the dart direct test writes a path through its string escape', async () => {
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, ODD_PATH),
+    })
+    const [name, text] = Object.entries(files)
+      .find(([p]) => /^dart\/.*OddDirect_test\.dart$/.test(p)) || []
+    ok(name, 'no dart direct test for the odd entity')
+    ok(text.includes(String.raw`'path': 'pkg/Packages\\(Id=\'*n\',V="v"\\)\$x',`),
+      'path literal not escaped:\n' + text.split('\n').filter((l) => /'path'/.test(l)).join('\n'))
   })
 
 

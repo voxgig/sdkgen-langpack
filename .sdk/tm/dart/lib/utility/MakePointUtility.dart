@@ -1,6 +1,39 @@
 import 'voxgig_struct.dart' as vs;
 
+import 'ParamUtility.dart' show argList, paramValue, pointProp;
 import 'PrepareMethodUtility.dart' show allowed;
+
+bool _isParam(dynamic point, dynamic key) => argList(point, 'params')
+    .any((pd) => key == (pd is String ? pd : vs.getprop(pd, 'name')));
+
+// Whether the call or its entity holds a select.exist key of a point: one of
+// the point's path parameters wherever param() would find it, any other key
+// in the call's argument or the entity's selector.
+bool _present(
+    dynamic ctx, dynamic reqselector, dynamic selector, dynamic point, dynamic key) {
+  if (_isParam(point, key)) {
+    return null != paramValue(ctx, point, key);
+  }
+  return null != vs.getprop(reqselector, key) ||
+      null != vs.getprop(selector, key);
+}
+
+// How many of a point's path parameters the call's own argument names, under
+// the parameter's name or the point's alias for it.
+int _named(dynamic reqselector, dynamic point) {
+  final alias = pointProp(point, 'alias');
+  var count = 0;
+  for (final pd in argList(point, 'params')) {
+    final name = pd is String ? pd : vs.getprop(pd, 'name');
+    if (name is! String) continue;
+    final akey = vs.getprop(alias, name);
+    if (null != vs.getprop(reqselector, name) ||
+        (null != akey && null != vs.getprop(reqselector, akey))) {
+      count++;
+    }
+  }
+  return count;
+}
 
 dynamic makePoint(dynamic ctx) {
   if (null != ctx.out['point']) {
@@ -38,8 +71,10 @@ dynamic makePoint(dynamic ctx) {
           vs.getprop(op.points[0].select, r'$action')) {
     ctx.point = op.points[0];
   } else {
+    // Of the points the call satisfies, the one whose path it names most
+    // closely; the first of equals.
     dynamic point;
-    var matched = false;
+    var best = -1;
     for (var i = 0; i < op.points.length; i++) {
       final cand = op.points[i];
       final select = cand.select;
@@ -48,10 +83,7 @@ dynamic makePoint(dynamic ctx) {
       final exist = vs.getprop(select, 'exist');
       if (null != selector && exist is List) {
         for (var j = 0; j < exist.length; j++) {
-          final existkey = exist[j];
-
-          if (null == vs.getprop(reqselector, existkey) &&
-              null == vs.getprop(selector, existkey)) {
+          if (!_present(ctx, reqselector, selector, cand, exist[j])) {
             found = false;
             break;
           }
@@ -66,11 +98,14 @@ dynamic makePoint(dynamic ctx) {
       }
 
       if (found) {
-        point = cand;
-        matched = true;
-        break;
+        final score = _named(reqselector, cand);
+        if (best < score) {
+          point = cand;
+          best = score;
+        }
       }
     }
+    final matched = -1 < best;
 
     // select.exist can list more than the params needed to pick a point, so
     // nothing matches — fall back to the entity's own route rather than

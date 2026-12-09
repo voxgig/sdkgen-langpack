@@ -5,7 +5,7 @@ import type {
 
 import { cmp, each, Folder, File, Content, entityCollection, opParams } from '@voxgig/sdkgen'
 
-import { hsVarName } from './utility_haskell'
+import { hsString, hsVarName } from './utility_haskell'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_haskell'
 import { TestClean } from './TestClean_haskell'
 
@@ -45,7 +45,7 @@ const Test = cmp(function Test(props: any) {
         const parents = (op: string) => null == e.op?.[op] ? [] :
           [...new Set<string>(opParams(e.op[op]).map((p: any) => p.n))].filter((n) => 'id' !== n)
         const fill = (mv: string, from: string, op: string, indent: string) =>
-          parents(op).map((n) => `${indent}setp ${mv} "${n}" =<< getp ${from} "${n}"\n`).join('')
+          parents(op).map((n) => `${indent}setp ${mv} ${hsString(n)} =<< getp ${from} ${hsString(n)}\n`).join('')
 
         // A child's create gives its parents too, from a seeded record as list
         // does: the fixture's new records carry no parent ids.
@@ -138,11 +138,11 @@ ${createFill}    ctrl <- emptyMap
     created <- eCreate ent d ctrl
     cd <- eDataGet created
     cid <- getp cd "id"
-    upd <- jo [("id", cid), ("${updField}", VStr "UpdatedMark")]
+    upd <- jo [("id", cid), (${hsString(updField)}, VStr "UpdatedMark")]
 ${fill('upd', 'cd', 'update', '    ')}    ctrl2 <- emptyMap
     updated <- eUpdate ent upd ctrl2
     ud <- eDataGet updated
-    uv <- getp ud "${updField}"
+    uv <- getp ud ${hsString(updField)}
     um <- readIORef (eMatch updated)
     umid <- getp um "id"
     pure (ismap ud && vstring uv == "UpdatedMark" && vstring umid == vstring cid)
@@ -157,11 +157,11 @@ ${createFill}    ctrl <- emptyMap
     created <- eCreate ent d ctrl
     cd <- eDataGet created
     cid <- getp cd "id"
-    pat <- jo [("id", cid), ("${updField}", VStr "PatchedMark")]
+    pat <- jo [("id", cid), (${hsString(updField)}, VStr "PatchedMark")]
 ${fill('pat', 'cd', 'patch', '    ')}    ctrl2 <- emptyMap
     patched <- ePatch ent pat ctrl2
     pd <- eDataGet patched
-    pv <- getp pd "${updField}"
+    pv <- getp pd ${hsString(updField)}
     pm <- readIORef (eMatch patched)
     pmid <- getp pm "id"
     pure (ismap pd && vstring pv == "PatchedMark" && vstring pmid == vstring cid)
@@ -222,7 +222,7 @@ ${directFn} c = runTest c "${e.name}.direct" $ do
           defs += `
 ${streamFn} :: Counters -> IO ()
 ${streamFn} c = do
-  let parentVals = [${parents('list').map((n) => `("${n}", VStr "P1")`).join(', ')}]
+  let parentVals = [${parents('list').map((n) => `(${hsString(n)}, VStr "P1")`).join(', ')}]
       mkSeed = do
         r1 <- jo ([("id", VStr "S1"), ("name", VStr "a")] ++ parentVals)
         r2 <- jo ([("id", VStr "S2"), ("name", VStr "b")] ++ parentVals)

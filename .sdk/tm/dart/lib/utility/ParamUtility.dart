@@ -10,17 +10,31 @@ import 'voxgig_struct.dart' as vs;
 dynamic param(dynamic ctx, dynamic paramdef) {
   final point = ctx.point;
   final spec = ctx.spec;
+
+  final key =
+      paramdef is String ? paramdef : vs.getprop(paramdef, 'name');
+
+  final akey = vs.getprop(pointProp(point, 'alias'), key);
+
+  if (null != spec &&
+      null != akey &&
+      null == vs.getprop(ctx.reqmatch, key) &&
+      null == vs.getprop(ctx.match, key)) {
+    vs.setprop(spec.alias, akey, key);
+  }
+
+  return paramValue(ctx, point, key);
+}
+
+// The value the call or its entity gives a point's parameter, under its name
+// or the point's alias for it.
+dynamic paramValue(dynamic ctx, dynamic point, dynamic key) {
   final match = ctx.match;
   final reqmatch = ctx.reqmatch;
   final data = ctx.data;
   final reqdata = ctx.reqdata;
 
-  // TODO: review this search algorithm
-
-  final key =
-      paramdef is String ? paramdef : vs.getprop(paramdef, 'name');
-
-  final akey = null == point ? null : vs.getprop(point.alias, key);
+  final akey = vs.getprop(pointProp(point, 'alias'), key);
 
   dynamic val = vs.getprop(reqmatch, key);
 
@@ -29,10 +43,6 @@ dynamic param(dynamic ctx, dynamic paramdef) {
   }
 
   if (null == val && null != akey) {
-    if (null != spec) {
-      vs.setprop(spec.alias, akey, key);
-    }
-
     val = vs.getprop(reqmatch, akey);
   }
 
@@ -70,6 +80,8 @@ dynamic pointProp(dynamic point, String key) {
       return point.response;
     case 'body':
       return point.body;
+    case 'alias':
+      return point.alias;
   }
   return null;
 }
