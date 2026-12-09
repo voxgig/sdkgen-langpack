@@ -39,20 +39,34 @@ const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
 
 // Each model declares a credential, so the suites place one: for an API that
 // declares none, PrepareAuth places nothing and those cases skip. `keyless` is
-// what its SDK's keyless construction test prints once it has passed, which a
-// run requires, since a skipped test exits cleanly too: a client made without
-// the credential sends none, or, where the project requires it, is refused.
+// what its SDK's construction test prints once it has passed, which a run
+// requires, since a skipped test exits cleanly too. `pair` is an HTTP Basic
+// API that needs both apikey and secret.
 const MODELS = {
   open: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
     keyless: [
       'keyless: sent 1 request, no credential',
+      'keyless: with auth null, sent 1 request, no credential',
+      'keyed: apikey set, sent 1 request with authorization: Bearer k1',
     ],
   },
   required: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer', required: true }\n",
     keyless: [
       'keyless: refused without apikey',
+      'keyless: with auth null, sent 1 request, no credential',
+      'keyed: apikey set, sent 1 request with authorization: Bearer k1',
+    ],
+  },
+  pair: {
+    auth: "main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, required: true }\n",
+    keyless: [
+      'keyless: refused without apikey, secret',
+      'keyless: refused without apikey, given secret',
+      'keyless: refused without secret, given apikey',
+      'keyless: with auth null, sent 1 request, no credential',
+      'keyed: apikey, secret set, sent 1 request with authorization: Basic azE6czE=',
     ],
   },
 }

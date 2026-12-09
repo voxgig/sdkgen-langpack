@@ -64,8 +64,9 @@ a green `build` is not a green corpus.
 As in sdkgen's own targets, a client built without a credential is created and
 sends none, unless the project sets `main: kit: config: auth: required: true`.
 Then construction refuses a client that lacks an option the generated
-config's `credential` list names, unless its `auth` option is null, it is in
-test mode, or its `secrets` feature is active. dart and haskell raise the
+config's `credential` list names, naming each one it lacks (an HTTP Basic
+scheme names `apikey` and `secret`), unless its `auth` option is null, it is
+in test mode, or its `secrets` feature is active. dart and haskell raise the
 refusal with the code `auth_required`; lean, whose construction errors carry
 no code, throws an `IO.userError` with the same message.
 
@@ -220,10 +221,12 @@ under.
 `generate` turns every feature and every secrets plugin group on, and
 declares a Bearer credential, so each suite compiles the vendored sekreto and
 plugin sources its groups ship and places a credential. Its second argument
-names the model: `open`, the default, or `required`, the same API with
+names the model: `open`, the default; `required`, the same API with
 `required: true` on its auth, whose clients built without the credential are
-refused. The workflow runs both. The `required` model covers one credential,
-`apikey`.
+refused; or `pair`, an HTTP Basic API that requires both `apikey` and
+`secret`. The workflow runs `open` and `required`. Under `pair` only the
+construction tests pass so far: the other suites assume one Bearer credential
+(#65).
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`
