@@ -491,7 +491,9 @@ def optionCases : SIO Unit := do
     IO.println "skip - options: this model ships no retry feature to check its options against"
     return
   let build (feats : Array (String × Value)) : SIO Value := do
-    SdkRuntime.mkClientWith (← liveOpts feats) SdkConfig.configJson (recording (← mkWire) okReply)
+    let opts ← liveOpts feats
+    SdkUtility.sp opts "auth" .null
+    SdkRuntime.mkClientWith opts SdkConfig.configJson (recording (← mkWire) okReply)
   let stray ← thrown (build #[("retry", ← onOpts #[("retires", .num 3.0)])])
   check (hasSub stray "Unexpected keys at field feature.retry: retires")
     s!"options: a key the feature's model does not declare refuses the client ({stray})"

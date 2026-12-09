@@ -8,7 +8,7 @@ const Fs = require('node:fs')
 const Os = require('node:os')
 const Path = require('node:path')
 
-const { run, install, toolchain, compare, leanRelease, generate, libcurl, RECORD } = require('./sdks')
+const { run, install, toolchain, compare, leanRelease, generate, libcurl, MODELS, RECORD } = require('./sdks')
 
 
 // No lake reports this, so a suite run with it never passes.
@@ -293,5 +293,49 @@ describe('sdks.js builds lean\'s secrets plugin groups only where libcurl is', (
 
     Fs.writeFileSync(Path.join(a, RECORD), JSON.stringify({ without: {} }))
     strictEqual((await run('lean', a, env())).note, null)
+  })
+})
+
+
+describe('sdks.js requires the lines a keyless construction test prints', () => {
+
+  function keylessSdk(name, keyless, printed) {
+    const out = fakeSdk(name, 'leanprover/lean4:v4.32.1')
+    Fs.mkdirSync(Path.dirname(Path.join(out, RECORD)), { recursive: true })
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ model: 'open', keyless, without: {} }))
+    Fs.appendFileSync(Path.join(out, 'lean', 'suite.sh'),
+      printed.map((line) => 'echo "' + line + '"\n').join(''))
+    return out
+  }
+
+  test('a run missing a line its record names fails, naming the line', async () => {
+    const out = keylessSdk('keyless-short', ['keyless: one', 'keyless: two'], ['keyless: one'])
+    await rejects(run('lean', out, env()),
+      /lean: the keyless construction test did not print "keyless: two"$/)
+  })
+
+  test('a run printing every line passes, and a base branch run is held to none', async () => {
+    const all = keylessSdk('keyless-all', ['keyless: one', 'keyless: two'],
+      ['keyless: two', 'keyless: one'])
+    strictEqual((await run('lean', all, env())).note, null)
+
+    const none = keylessSdk('keyless-none', ['keyless: one'], [])
+    strictEqual((await run('lean', none, env(), false)).note, null)
+  })
+
+  test('only the required model refuses a keyless client', () => {
+    deepStrictEqual(Object.keys(MODELS), ['open', 'required'])
+    ok(!MODELS.open.auth.includes('required'))
+    match(MODELS.required.auth, /\brequired: true\b/)
+    ok(MODELS.open.keyless.includes('keyless: sent 1 request, no credential'))
+    ok(MODELS.required.keyless.includes('keyless: refused without apikey'))
+    ok(!MODELS.open.keyless.some((line) => line.includes('refused')))
+  })
+
+  test('generate refuses a model it does not know, before writing anything', async () => {
+    const out = Path.join(tmp, 'unknown-model')
+    await rejects(generate(out, env(), 'closed'),
+      /unknown model: closed \(the models are open, required\)/)
+    ok(!Fs.existsSync(out))
   })
 })

@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { hsOptionRows, hsVarName } from './utility_haskell'
+import { hsCredential, hsOptionRows, hsVarName } from './utility_haskell'
 
 
 // A type-correct Haskell `Value` literal for a field's canonical type.
@@ -91,10 +91,10 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..))
 import SdkHelpers (jo)
-
+${hsCredential(model).imports}
 makeClient :: IO Sdk.Client
 makeClient = do
-  opts <- jo [("base", VStr "https://api.example.com")]
+${hsCredential(model).lines}  opts <- jo [${hsCredential(model).opts}("base", VStr "https://api.example.com")]
   Sdk.newSdk opts
 \`\`\`
 

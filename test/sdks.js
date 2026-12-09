@@ -1,6 +1,6 @@
 // Generates this pack's SDKs as a scaffolded project carries them, then builds
-// one and runs its suite: `npm run sdks -- generate <out>`, then
-// `npm run sdks -- run <dart|haskell|lean> <out>`. CREATE_SDKGEN names the
+// one and runs its suite: `npm run sdks -- generate <out> [open|required]`,
+// then `npm run sdks -- run <dart|haskell|lean> <out>`. CREATE_SDKGEN names the
 // @voxgig/create-sdkgen package root whose BuildSDK and corpus a project gets.
 
 const Fs = require('node:fs')
@@ -37,9 +37,25 @@ const GROUPS = ['aws', 'cloud', 'minivault', 'saas', 'secretspec', 'vault']
 const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
   GROUPS.map((g) => '  ' + g + ': active: true\n').join('') + '}\n'
 
-// An API that declares its credential, so the suites place one: for an API
-// that declares none, PrepareAuth places nothing and those cases skip.
-const AUTH = "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n"
+// Each model declares a credential, so the suites place one: for an API that
+// declares none, PrepareAuth places nothing and those cases skip. `keyless` is
+// what its SDK's keyless construction test prints once it has passed, which a
+// run requires, since a skipped test exits cleanly too: a client made without
+// the credential sends none, or, where the project requires it, is refused.
+const MODELS = {
+  open: {
+    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
+    keyless: [
+      'keyless: sent 1 request, no credential',
+    ],
+  },
+  required: {
+    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer', required: true }\n",
+    keyless: [
+      'keyless: refused without apikey',
+    ],
+  },
+}
 
 const SUITES = {
   dart: {
@@ -64,7 +80,11 @@ const LEAN_PLATFORM = {
 }
 
 
-async function generate(out, env = process.env) {
+async function generate(out, env = process.env, name = 'open') {
+  const spec = MODELS[name]
+  if (null == spec) {
+    throw new Error('unknown model: ' + name + ' (the models are ' + Object.keys(MODELS).join(', ') + ')')
+  }
   const csg = createSdkgen(env)
 
   // lean's plugin groups compile C against libcurl, so a machine without it
@@ -88,7 +108,7 @@ async function generate(out, env = process.env) {
     compile(consumer)
 
     const model = (plugins) =>
-      consumerModel(consumer.sdk, CHILD + ACTIVE + AUTH + (plugins ? PLUGINS : ''))
+      consumerModel(consumer.sdk, CHILD + ACTIVE + spec.auth + (plugins ? PLUGINS : ''))
 
     const files = await sdkFiles(consumer, model(true))
     if (0 < Object.keys(without).length) {
@@ -118,7 +138,8 @@ async function generate(out, env = process.env) {
 
   Fs.copyFileSync(Path.join(csg, SCAFFOLD, 'test', 'test.json'),
     Path.join(out, '.sdk', 'test', 'test.json'))
-  Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ without }, null, 2) + '\n')
+  Fs.writeFileSync(Path.join(out, RECORD),
+    JSON.stringify({ model: name, keyless: spec.keyless, without }, null, 2) + '\n')
 
   for (const target of TARGETS) {
     if (!Fs.existsSync(Path.join(out, target))) throw new Error(target + ': nothing generated')
@@ -151,11 +172,15 @@ function libcurl(env = process.env) {
 }
 
 
+function record(out) {
+  const file = Path.join(out, RECORD)
+  return Fs.existsSync(file) ? JSON.parse(Fs.readFileSync(file, 'utf8')) : {}
+}
+
+
 // What generate left out of a target, and why, for run to report.
 function leftOut(target, out) {
-  const file = Path.join(out, RECORD)
-  if (!Fs.existsSync(file)) return null
-  const reason = (JSON.parse(Fs.readFileSync(file, 'utf8')).without || {})[target]
+  const reason = (record(out).without || {})[target]
   return null == reason ? null :
     target + ': built without its secrets plugin groups, so their vendored sources ' +
     'were not compiled: ' + reason
@@ -181,7 +206,7 @@ function buildRoot(csg) {
 }
 
 
-async function run(target, out, env = process.env) {
+async function run(target, out, env = process.env, keyless = true) {
   const suite = SUITES[target]
   if (null == suite) throw new Error('unknown target: ' + target)
 
@@ -206,6 +231,13 @@ async function run(target, out, env = process.env) {
     throw new Error(target + ': ' + (0 === tallies.length ?
       'the suite printed no pass and fail counts, so nothing shows it ran' :
       'a suite ran nothing or failed: ' + bad.map((t) => t.line).join('; ')))
+  }
+
+  const printed = new Set(output.split('\n').map((line) => line.trim()))
+  const unprinted = (keyless ? record(out).keyless || [] : []).filter((line) => !printed.has(line))
+  if (0 < unprinted.length) {
+    throw new Error(target + ': the keyless construction test did not print ' +
+      unprinted.map((line) => JSON.stringify(line)).join(', '))
   }
 
   console.log('\n' + target + ': ' + tallies.map((t) => t.line).join('; ') +
@@ -334,8 +366,10 @@ async function compare(target, head, base, name, env = process.env, download = d
       ' pins did not install (' + err.message + '); this change ran under ' + headTc }
   }
 
+  // Its tallies alone: the lines this pack's keyless test prints are not the
+  // base branch's to print.
   try {
-    const res = await run(target, base, env)
+    const res = await run(target, base, env, false)
     return { level: 'error', message: sdk + ' passes on ' + name + ' under ' + res.toolchain +
       ', so this change breaks it under ' + headTc }
   }
@@ -390,7 +424,7 @@ function createSdkgen(env = process.env) {
 
 async function main([verb, ...args]) {
   const out = (i) => Path.resolve(args[i])
-  if ('generate' === verb && 1 === args.length) return generate(out(0))
+  if ('generate' === verb && [1, 2].includes(args.length)) return generate(out(0), process.env, args[1])
   if ('run' === verb && 2 === args.length) {
     const { note } = await run(args[0], out(1))
     return null == note ? null : console.log('::warning::' + note)
@@ -400,7 +434,7 @@ async function main([verb, ...args]) {
     const { level, message } = await compare(args[0], out(1), out(2), args[3])
     return console.log('::' + level + '::' + message)
   }
-  throw new Error('usage: sdks.js generate <out> | run <target> <out> | ' +
+  throw new Error('usage: sdks.js generate <out> [open|required] | run <target> <out> | ' +
     'install <target> <out> | compare <target> <head-out> <base-out> <base-name>')
 }
 
@@ -414,6 +448,6 @@ if (require.main === module) {
 
 
 module.exports = {
-  SUITES, TALLY, FEATURES, GROUPS, RECORD, generate, run, install, toolchain, compare, leanPin,
+  SUITES, TALLY, FEATURES, GROUPS, MODELS, RECORD, generate, run, install, toolchain, compare, leanPin,
   leanRelease, libcurl,
 }

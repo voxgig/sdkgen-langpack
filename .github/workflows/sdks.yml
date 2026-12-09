@@ -23,12 +23,15 @@ concurrency:
 
 jobs:
   sdk:
-    name: ${{ matrix.target }} SDK
+    name: ${{ matrix.target }} SDK (${{ matrix.model }})
 
+    # `required`: the same API with its credential required, which a client
+    # built without one is refused.
     strategy:
       fail-fast: false
       matrix:
         target: [dart, haskell, lean]
+        model: [open, required]
 
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -72,7 +75,7 @@ jobs:
       - name: Generate
         env:
           SDKS_LIBCURL: ${{ matrix.target == 'lean' && 'required' || '' }}
-        run: npm run sdks -- generate "$RUNNER_TEMP/sdk"
+        run: npm run sdks -- generate "$RUNNER_TEMP/sdk" ${{ matrix.model }}
 
       - name: Install dart
         if: ${{ matrix.target == 'dart' }}
@@ -118,12 +121,13 @@ jobs:
         env:
           BASE: ${{ github.base_ref }}
           TARGET: ${{ matrix.target }}
+          MODEL: ${{ matrix.model }}
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$BASE"
           rm -rf .sdk
           git checkout FETCH_HEAD -- .sdk sdkgen-package.json
-          if npm run sdks -- generate "$RUNNER_TEMP/base"; then
+          if npm run sdks -- generate "$RUNNER_TEMP/base" "$MODEL"; then
             npm run sdks -- compare "$TARGET" "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/base" "$BASE"
           else
             echo "::warning::the $TARGET SDK fails on $BASE as well: $BASE does not generate it"

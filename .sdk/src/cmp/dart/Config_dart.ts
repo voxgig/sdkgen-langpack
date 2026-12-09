@@ -93,6 +93,8 @@ const Config = cmp(async function Config(props: any) {
 
         "'OPTIONSMAP'": dartValue(configDef.options, 1),
 
+        "'CREDENTIALLIST'": dartValue(configDef.credential ?? [], 1),
+
         '// #ImportFeatures': () => each(feature, (f: any) => {
           Line(`import 'feature/${f.name}/${nom(f, 'Name')}Feature.dart';`)
         }),

@@ -799,6 +799,7 @@ void tests() {
         test('registers its userinfo, a password holding a colon whole',
             (t) async {
           final sdk = ProjectNameSDK({
+            'auth': null,
             'feature': {
               'proxy': {
                 'active': true,
@@ -812,6 +813,7 @@ void tests() {
         test('registers a percent-encoded password decoded as UTF-8',
             (t) async {
           final sdk = ProjectNameSDK({
+            'auth': null,
             'feature': {
               'proxy': {
                 'active': true,

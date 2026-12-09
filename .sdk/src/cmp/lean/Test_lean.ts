@@ -501,14 +501,17 @@ def cleanSweep : SIO Unit := do
         -- The client is a struct value whose serialisation IS its options
         -- map (documented as the raw credential), so it is not a surface.
     -- A credential mistyped as a map, with and without a clean block. Lean's
-    -- makeOptions validates nothing, so nothing rejects it: what an
-    -- operation on that client leaves is swept instead.
+    -- makeOptions validates nothing, so only a project that requires the
+    -- credential refuses it: what an operation on that client leaves, or the
+    -- refusal, is swept instead.
     for withClean in #[true, false] do
       let mopts ← newMap #[("apikey", ← newMap #[("value", .str canaryApikey)])]
       if withClean then SdkUtility.sp mopts "clean" (← newMap #[("values", .str canaryValue)])
-      let mclient ← SdkRuntime.mkClientWith mopts SdkConfig.configJson
-        (fun _ url _ => do pure ((← scenarioNotfound.respond url), none))
-      let _ ← drive mclient target (← emptyMap)
+      try
+        let mclient ← SdkRuntime.mkClientWith mopts SdkConfig.configJson
+          (fun _ url _ => do pure ((← scenarioNotfound.respond url), none))
+        let _ ← drive mclient target (← emptyMap)
+      catch e => pushSink "error:message" (toString e)
     -- An error a feature hook throws, quoting the request, skips makeError,
     -- and so does the explain record it leaves behind. This catch path fires
     -- no PreUnexpected, so the 404 reaches that hook through failOp.

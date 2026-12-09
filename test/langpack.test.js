@@ -1230,6 +1230,30 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // What a client is refused without: what the project requires, never what
+  // the scheme merely declares.
+  test('each config names the credential a client needs only where the project requires it', async () => {
+    const open = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, AUTH_MODELS.bearer),
+    })
+    const required = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, AUTH_MODELS.bearer.replace(' }', ', required: true }')),
+    })
+    const named = {
+      dart: (files) => /final List<dynamic> credential = <dynamic>\[\s*'apikey',\s*\];/
+        .test(String(files['dart/lib/Config.dart'])),
+      haskell: (files) => String(files['haskell/src/SdkConfig.hs'])
+        .includes('("credential", (CVList [(CVStr "apikey")]))'),
+      lean: (files) => String(files['lean/src/SdkConfig.lean'])
+        .includes('\\"credential\\":[\\"apikey\\"]'),
+    }
+    for (const target of TARGETS) {
+      ok(named[target](required.files), target + ': a required credential is not in the config')
+      ok(!named[target](open.files), target + ': a declared scheme alone names a credential')
+    }
+  })
+
+
   // An API that declares no auth, with no project switch, is the project's
   // switch-off: the documents say so, and the code places no credential.
   test('every target generates for an API with no auth what it does with auth switched off', async () => {

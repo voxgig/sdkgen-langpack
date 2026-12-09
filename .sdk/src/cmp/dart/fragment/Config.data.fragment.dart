@@ -60,6 +60,7 @@ class Config {
       : main = data['main'] as Map<String, dynamic>,
         feature = data['feature'] as Map<String, dynamic>,
         options = data['options'] as Map<String, dynamic>,
+        credential = (data['credential'] ?? <dynamic>[]) as List<dynamic>,
         entity = data['entity'] as Map<String, dynamic>;
 
   BaseFeature makeFeature(String fn) {
@@ -84,6 +85,8 @@ class Config {
 
   final Map<String, dynamic> options;
 
+  final List<dynamic> credential;
+
   final Map<String, dynamic> entity;
 
   // The pipeline context carries the config as a plain map.
@@ -91,6 +94,7 @@ class Config {
         'main': main,
         'feature': feature,
         'options': options,
+        'credential': credential,
         'entity': entity,
       };
 }

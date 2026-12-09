@@ -350,6 +350,7 @@ void tests() {
     test('one options map builds two clients, each over its own model', (t) {
       Map<String, dynamic> literal() => {
             'base': 'http://api.test',
+            'auth': null,
             'allow': <String, dynamic>{'op': 'create,load,list'},
             'headers': <String, dynamic>{'x-caller': 'c1'},
             'entity': <String, dynamic>{

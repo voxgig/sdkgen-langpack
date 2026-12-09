@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { hsClient, hsString, hsTestCall, hsVarName } from './utility_haskell'
+import { hsClient, hsCredential, hsString, hsTestCall, hsVarName } from './utility_haskell'
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -123,14 +123,14 @@ Replace the HTTP transport with your own \`VFunc\` under \`system.fetch\`:
 import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..))
 import SdkHelpers (jo, jsonThunk)
-
+${hsCredential(model).imports}
 customClient :: IO Sdk.Client
 customClient = do
-  let mockFetch = VFunc (\\_ _ _ _ -> do
+${hsCredential(model).lines}  let mockFetch = VFunc (\\_ _ _ _ -> do
         body <- jo [("id", VStr "mock01")]
         jo [("status", VNum 200), ("statusText", VStr "OK"), ("json", jsonThunk body)])
   sys <- jo [("fetch", mockFetch)]
-  opts <- jo [("base", VStr "http://localhost:8080"), ("system", sys)]
+  opts <- jo [${hsCredential(model).opts}("base", VStr "http://localhost:8080"), ("system", sys)]
   Sdk.newSdk opts
 \`\`\`
 

@@ -192,6 +192,17 @@ function dartTestCall(ent: any, op: string, indent: string): { arg: string, seed
 }
 
 // The client an example constructs: what the API needs from its caller.
+// The fields of a client outside test mode where the project refuses one
+// without its credential: each option the credential needs, read from the
+// environment as the quick start reads it.
+function dartCredential(model: any, pad: string): string {
+  const kit = model.main[KIT]
+  const env = fact(kit, 'env')
+  return fact(kit, 'auth').credential.map((name: string) =>
+    '\n' + pad + dartString(name) + ': Platform.environment[' + dartString(env[name]) + '],').join('')
+}
+
+
 function dartClient(model: any, pad: string): { imports: string, ctor: string } {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
@@ -215,6 +226,7 @@ function dartClient(model: any, pad: string): { imports: string, ctor: string } 
 
 export {
   dartClient,
+  dartCredential,
   dartStringLiteral,
   clean,
   dartLit,

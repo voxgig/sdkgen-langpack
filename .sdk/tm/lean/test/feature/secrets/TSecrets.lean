@@ -708,10 +708,20 @@ def run (ent : String) : SIO Unit := do
 
   (do
     let w ← mkWire
-    let c ← liveClient w (← optsWith #[])
-    let _ ← listAll c ent
-    check ((← w.sent.get) == 1 && (← lastAuth w).isNone)
-      "inactive: no apikey means no authorization header")
+    let credential ← match (← gp (← SdkJson.jsonRead SdkConfig.configJson) "credential") with
+      | .list i => listItems i
+      | _ => pure #[]
+    let refused ← try
+        let c ← liveClient w (← optsWith #[])
+        let _ ← listAll c ent
+        pure ""
+      catch e => pure (toString e)
+    if credential.isEmpty then
+      check (refused == "" && (← w.sent.get) == 1 && (← lastAuth w).isNone)
+        "inactive: no apikey means no authorization header"
+    else
+      check (hasText refused "the API requires a credential" && (← w.sent.get) == 0)
+        "inactive: no apikey where the credential is required means no client")
 
   (do
     let w ← mkWire

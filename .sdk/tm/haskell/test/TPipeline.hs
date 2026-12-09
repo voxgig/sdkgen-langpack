@@ -261,7 +261,8 @@ tests c = do
     let literal = do
           ao <- jo [("op", VStr "create,load,list")]; hs <- jo [("x-caller", VStr "c1")]
           w <- jo [("note", VStr "c1")]; ent <- jo [("widget", w)]
-          jo [("base", VStr "http://api.test"), ("allow", ao), ("headers", hs), ("entity", ent)]
+          jo [ ("base", VStr "http://api.test"), ("auth", VNull), ("allow", ao), ("headers", hs)
+             , ("entity", ent) ]
         getOnly = do
           cfg <- makeConfig
           cfgopts <- getp cfg "options"

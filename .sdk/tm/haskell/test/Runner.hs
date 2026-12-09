@@ -19,6 +19,7 @@ import qualified TCustomUtility
 import qualified TPrimaryUtility
 import qualified TPrimaryCorpus
 import qualified TClean
+import qualified TConstruction
 -- #SecretsTestImport
 import qualified SdkGenTests
 
@@ -36,6 +37,7 @@ main = do
   TPrimaryUtility.tests c alltests
   TPrimaryCorpus.tests c alltests
   TClean.tests c
+  TConstruction.tests c
 -- #SecretsTests
   SdkGenTests.genTests c
 

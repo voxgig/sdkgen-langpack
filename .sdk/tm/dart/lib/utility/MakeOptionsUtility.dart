@@ -122,6 +122,10 @@ dynamic makeOptions(dynamic ctx) {
     opts['auth'] = null;
   }
 
+  final testmode = true == vs.getpath(opts, 'test.active') ||
+      true == vs.getpath(opts, 'feature.test.active');
+  final sdkname = (vs.getpath(config, 'main.name') ?? 'SDK').toString();
+
   // Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
   // Every placeholder must resolve to a non-empty value: from options.server
   // (user), else the Config default. A placeholder that resolves to '' is a
@@ -131,10 +135,7 @@ dynamic makeOptions(dynamic ctx) {
   // required variable THROWS: construction-time misconfiguration.
   final baseVal = vs.getprop(opts, 'base');
   if (baseVal is String && baseVal.contains('{')) {
-    final testmode = true == vs.getpath(opts, 'test.active') ||
-        true == vs.getpath(opts, 'feature.test.active');
     final server = vs.getprop(opts, 'server') ?? {};
-    final sdkname = (vs.getpath(config, 'main.name') ?? 'SDK').toString();
 
     opts['base'] = baseVal.replaceAllMapped(
       RegExp(r'\{([A-Za-z0-9_]+)\}'),
@@ -156,6 +157,29 @@ dynamic makeOptions(dynamic ctx) {
         return val;
       },
     );
+  }
+
+  // Refused without the credential the scheme needs, unless auth is off,
+  // the client is in test mode, or the secrets feature supplies it later.
+  final credential = vs.getprop(config, 'credential');
+  final missing = (credential is List ? credential : const [])
+      .map((name) => name.toString())
+      .where((name) {
+    final val = vs.getprop(opts, name);
+    return val is! String || '' == val;
+  }).toList();
+  if (missing.isNotEmpty &&
+      !authSuppressed &&
+      !testmode &&
+      true != vs.getpath(opts, 'feature.secrets.active')) {
+    final msg = sdkname +
+        ': the API requires a credential: set the ' +
+        missing.join(' and ') +
+        ' option' +
+        (1 < missing.length ? 's' : '') +
+        ', or, for a client that calls only endpoints needing no credential, '
+            "pass 'auth': null";
+    throw ProjectNameError('auth_required', '${clean(cleanctx, msg)}', ctx);
   }
 
   final sys = vs.getprop(opts, 'system');
