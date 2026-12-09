@@ -26,12 +26,12 @@ jobs:
     name: ${{ matrix.target }} SDK (${{ matrix.model }})
 
     # `required`: the same API with its credential required, which a client
-    # built without one is refused.
+    # built without one is refused. `public`: the same API declaring none.
     strategy:
       fail-fast: false
       matrix:
         target: [dart, haskell, lean]
-        model: [open, required]
+        model: [open, required, public]
 
     runs-on: ubuntu-latest
     timeout-minutes: 40

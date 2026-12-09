@@ -1,5 +1,5 @@
 // Generates this pack's SDKs as a scaffolded project carries them, then builds
-// one and runs its suite: `npm run sdks -- generate <out> [open|required]`,
+// one and runs its suite: `npm run sdks -- generate <out> [open|required|public|pair]`,
 // then `npm run sdks -- run <dart|haskell|lean> <out>`. CREATE_SDKGEN names the
 // @voxgig/create-sdkgen package root whose BuildSDK and corpus a project gets.
 
@@ -37,11 +37,11 @@ const GROUPS = ['aws', 'cloud', 'minivault', 'saas', 'secretspec', 'vault']
 const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
   GROUPS.map((g) => '  ' + g + ': active: true\n').join('') + '}\n'
 
-// Each model declares a credential, so the suites place one: for an API that
-// declares none, PrepareAuth places nothing and those cases skip. `keyless` is
-// what its SDK's construction test prints once it has passed, which a run
-// requires, since a skipped test exits cleanly too. `pair` is an HTTP Basic
-// API that needs both apikey and secret.
+// `public` declares no credential: PrepareAuth places nothing and the cases
+// that need one skip. Every other model declares one, so the suites place it.
+// `keyless` is what its SDK's construction test prints once it has passed,
+// which a run requires, since a skipped test exits cleanly too. `pair` is an
+// HTTP Basic API that needs both apikey and secret.
 const MODELS = {
   open: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
@@ -57,6 +57,13 @@ const MODELS = {
       'keyless: refused without apikey',
       'keyless: with auth null, sent 1 request, no credential',
       'keyed: apikey set, sent 1 request with authorization: Bearer k1',
+    ],
+  },
+  public: {
+    auth: '',
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth null, sent 1 request, no credential',
     ],
   },
   pair: {
@@ -448,7 +455,7 @@ async function main([verb, ...args]) {
     const { level, message } = await compare(args[0], out(1), out(2), args[3])
     return console.log('::' + level + '::' + message)
   }
-  throw new Error('usage: sdks.js generate <out> [open|required] | run <target> <out> | ' +
+  throw new Error('usage: sdks.js generate <out> [open|required|public|pair] | run <target> <out> | ' +
     'install <target> <out> | compare <target> <head-out> <base-out> <base-name>')
 }
 

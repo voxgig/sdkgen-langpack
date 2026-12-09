@@ -223,10 +223,11 @@ declares a Bearer credential, so each suite compiles the vendored sekreto and
 plugin sources its groups ship and places a credential. Its second argument
 names the model: `open`, the default; `required`, the same API with
 `required: true` on its auth, whose clients built without the credential are
-refused; or `pair`, an HTTP Basic API that requires both `apikey` and
-`secret`. The workflow runs `open` and `required`. Under `pair` every suite
-passes but the tests that expect the credential as one raw token, where HTTP
-Basic sends the encoded pair (#65).
+refused; `public`, the same API declaring no credential at all, where the
+cases that need one skip; or `pair`, an HTTP Basic API that requires both
+`apikey` and `secret`. The workflow runs `open`, `required` and `public`.
+Under `pair` every suite passes but the tests that expect the credential as
+one raw token, where HTTP Basic sends the encoded pair (#65).
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`
