@@ -40,6 +40,7 @@ const Config = cmp(async function Config(props: any) {
     feature: featureConfig,
     options: configDef.options,
     credential: configDef.credential ?? [],
+    needs: configDef.needs ?? [],
     entity: configDef.entity,
   }
 

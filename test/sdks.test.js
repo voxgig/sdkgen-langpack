@@ -324,8 +324,9 @@ describe('sdks.js requires the lines a keyless construction test prints', () => 
   })
 
   test('only the models that require the credential refuse a keyless client', () => {
-    deepStrictEqual(Object.keys(MODELS), ['open', 'required', 'public', 'pair'])
+    deepStrictEqual(Object.keys(MODELS), ['open', 'required', 'public', 'pair', 'basic'])
     ok(!MODELS.open.auth.includes('required'))
+    ok(!MODELS.basic.auth.includes('required'))
     strictEqual(MODELS.public.auth, '')
     match(MODELS.required.auth, /\brequired: true\b/)
     match(MODELS.pair.auth, /\bbasic: true\b.*\brequired: true\b/)
@@ -335,12 +336,23 @@ describe('sdks.js requires the lines a keyless construction test prints', () => 
     ok(!MODELS.open.keyless.some((line) => line.includes('refused')))
     ok(MODELS.public.keyless.includes('keyless: sent 1 request, no credential'))
     ok(!MODELS.public.keyless.some((line) => /refused|^keyed/.test(line)))
+    ok(!MODELS.basic.keyless.some((line) => line.includes('refused')))
+  })
+
+  test('a model names the 401 its construction test reads, where it declares a credential', () => {
+    for (const name of ['open', 'required', 'pair', 'basic']) {
+      ok(MODELS[name].keyless.includes('keyless: 401 with auth off says so'), name)
+    }
+    ok(MODELS.open.keyless.includes('keyless: 401 names apikey'))
+    ok(MODELS.basic.keyless.includes('keyless: 401 with secret set names apikey'))
+    ok(MODELS.public.keyless.includes('keyless: 401 names no option'))
+    ok(!MODELS.public.keyless.some((line) => line.startsWith('secrets:')))
   })
 
   test('generate refuses a model it does not know, before writing anything', async () => {
     const out = Path.join(tmp, 'unknown-model')
     await rejects(generate(out, env(), 'closed'),
-      /unknown model: closed \(the models are open, required, public, pair\)/)
+      /unknown model: closed \(the models are open, required, public, pair, basic\)/)
     ok(!Fs.existsSync(out))
   })
 })

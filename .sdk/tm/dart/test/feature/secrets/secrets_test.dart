@@ -48,6 +48,7 @@ import '../harness.dart' as fh;
 
 import '../../../lib/ProjectNameSDK.dart' show ProjectNameSDK;
 import '../../../lib/Config.dart' show FEATURE_PLUGINS, config;
+import '../../../lib/utility/ErrUtility.dart' show errcode, errmsg, iserr;
 import '../../../lib/feature/secrets/sekreto/src/provider.dart';
 import '../../../lib/feature/secrets/sekreto/src/sekreto.dart' show SekretoError;
 
@@ -1657,6 +1658,91 @@ void _authon() {
   });
 
 
+  // With the feature active the auth step leaves no mark, since the
+  // credential is placed later, at the transport: a refusal reads as the
+  // server sent it.
+  describe('secrets refusal reads bare', () {
+    final seen = <String, int>{'resolved': 0, 'purchased': 0, 'none': 0};
+    final bare = RegExp(r'request: 401: [^:]*$');
+
+    // The message of a request refused 401, through the steps an operation
+    // takes from its point to its response.
+    Future<String> refused(Wire wire, Map<String, dynamic> secrets) async {
+      final client = ProjectNameSDK(<String, dynamic>{
+        'base': 'http://bare.test/api',
+        'system': <String, dynamic>{'fetch': wire.fetch},
+        'feature': <String, dynamic>{
+          'secrets': <String, dynamic>{'active': true, ...secrets},
+        },
+      });
+      final utility = client.utility();
+      final ctx = utility.makeContext(<String, dynamic>{
+        'opname': 'list',
+        'point': <String, dynamic>{
+          'parts': [],
+          'args': {'params': []},
+          'params': [],
+          'alias': {},
+          'transform': {},
+        },
+      }, client.rootctx);
+      for (final step in [
+        utility.makeSpec,
+        utility.makeRequest,
+        utility.makeResponse
+      ]) {
+        final out = await Future.value(step(ctx));
+        if (iserr(out)) {
+          throw out;
+        }
+      }
+      final err = ctx.result.err;
+      equal('request_status', errcode(err), errmsg(err));
+      ok(bare.hasMatch(errmsg(err)), errmsg(err));
+      return errmsg(err);
+    }
+
+    Map<String, dynamic> memory(Map<String, String> values) => {
+          'providers': [
+            <String, dynamic>{'kind': 'memory', 'values': values}
+          ],
+        };
+
+    test('a credential the chain resolved', (t) async {
+      final wire = Wire(apiStatus: [401]);
+      await refused(wire, memory({'APIKEY': 'BAREKEY01'}));
+      credentialIs(wire.api()[0]['auth'], 'BAREKEY01');
+      seen['resolved'] = seen['resolved']! + 1;
+    });
+
+    test('a token the exchange bought', (t) async {
+      final wire = Wire(apiStatus: [401, 401]);
+      await refused(wire, {
+        ...memory({'REFRESH_TOKEN': 'BAREREFRESH01'}),
+        'name': 'refresh_token',
+        'exchange': <String, dynamic>{'active': true},
+      });
+      equal(2, wire.token().length,
+          'expected the first purchase and one on the refusal');
+      equal(2, wire.api().length, 'expected the request to be retried once');
+      credentialIs(wire.api()[1]['auth'], 'ACCESS02');
+      seen['purchased'] = seen['purchased']! + 1;
+    });
+
+    test('a chain that resolves nothing', (t) async {
+      final wire = Wire(apiStatus: [401]);
+      await refused(wire, memory({}));
+      equal(null, wire.api()[0]['auth'],
+          'nothing resolved, yet a credential went out');
+      seen['none'] = seen['none']! + 1;
+    });
+
+    test('reports what the refusals read', (t) async {
+      print('secrets: 401 bare with a resolved credential: ${seen['resolved']}'
+          ', after a purchase: ${seen['purchased']}, with none: ${seen['none']}');
+      ok(1 == seen['resolved'] && 1 == seen['purchased'] && 1 == seen['none']);
+    });
+  });
 }
 
 

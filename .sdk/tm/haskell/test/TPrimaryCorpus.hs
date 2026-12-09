@@ -99,6 +99,14 @@ ctxFrom cl ctxmap = do
   put (cConfig ctx) "config"
   put (cOptions ctx) "options"
 
+  -- A context starts with no step output; a case may set some, such as the
+  -- auth step's mark.
+  outv <- getp ctxmap "out"
+  when (ismap outv) $ do
+    out <- readIORef (cOut ctx)
+    ks <- keysof outv
+    forM_ ks $ \k -> do v <- getp outv k; setp out k v
+
   response <- getp ctxmap "response"
   when (ismap response) $ do
     -- resultBodyUtil reads response.json and requires it to be CALLABLE;

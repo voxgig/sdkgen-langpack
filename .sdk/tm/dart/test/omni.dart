@@ -227,6 +227,13 @@ class _Bridge {
     final ctx = utility.makeContext(ctxmap);
     ctx.client = sdk;
     ctx.utility = utility;
+
+    // A context starts with no step output; a case may set some, such as the
+    // auth step's mark.
+    final out = ctxmap['out'];
+    if (out is Map) {
+      out.forEach((key, val) => ctx.out['$key'] = val);
+    }
     return ctx;
   }
 }

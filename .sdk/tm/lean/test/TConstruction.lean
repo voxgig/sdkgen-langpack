@@ -165,6 +165,77 @@ def keyedClient (config : Value) (credential : Array String) : SIO Unit := do
   ensure (what != "") s!"no credential was sent: {req.1} {req.2}"
   IO.println ("keyed: " ++ ", ".intercalate set.toList ++ " set, sent 1 request with " ++ what)
 
+/-- The keyless client's request answered 401, through the stages an
+    operation takes: the error names the options the scheme takes that the
+    client has not set, and only those. With auth switched off it says that,
+    and with a credential it reads as it always has. -/
+def keyless401 (config : Value) (credential needs : Array String) : SIO Unit := do
+  let lastSent : IO.Ref (Array (String × String)) ← IO.mkRef #[]
+  let respond (extra : Array (String × Value)) : SIO String := do
+    let stub : SdkFeature.Fetcher := fun _ _ f => do
+      let headers ← gp f "headers"
+      let mut seen : Array (String × String) := #[]
+      if SdkUtility.isMapV headers then
+        for k in (← keysof headers) do
+          match (← gp headers k) with
+          | .str v => seen := seen.push (k.toLower, v)
+          | _ => pure ()
+      lastSent.set seen
+      answer 401.0 "Unauthorized"
+    let client ← SdkRuntime.mkClientWith (← optionsWith extra) SdkConfig.configJson stub
+    let result ← gp (← listCall client) "result"
+    let err ← gp result "err"
+    let code ← gpS err "code"
+    let msg ← gpS err "message"
+    ensure ("request_status" == code) s!"{code}: {msg}"
+    ensure ((← gp result "status") == .num 401.0) s!"status: {← stringify (← gp result "status")}"
+    pure msg
+  let expect (got want : String) : SIO Unit :=
+    ensure (got == want) s!"expected: {want}\n  actual:   {got}"
+  let bare := "request: 401: Unauthorized"
+  let unset (ns : Array String) : String :=
+    ": the " ++ " and ".intercalate ns.toList ++
+      (if 1 < ns.size then " options are" else " option is") ++ " not set"
+  if credential.isEmpty then
+    expect (← respond #[]) (if needs.isEmpty then bare else bare ++ unset needs)
+    IO.println ("keyless: 401 names " ++
+      (if needs.isEmpty then "no option" else " and ".intercalate needs.toList))
+    if 1 < needs.size then
+      let set := needs.extract 1 needs.size
+      expect (← respond (set.map fun n => (n, Value.str "k1"))) (bare ++ unset (needs.extract 0 1))
+      IO.println ("keyless: 401 with " ++ " and ".intercalate set.toList ++ " set names " ++ needs[0]!)
+  if !needs.isEmpty then
+    expect (← respond #[("auth", .null)]) (bare ++ ": auth is switched off for this client")
+    IO.println "keyless: 401 with auth off says so"
+  let keys := if needs.isEmpty then #["apikey"] else needs
+  let keyed ← respond (keys.map fun n => (n, Value.str "k1"))
+  expect keyed bare
+  IO.println ("keyless: 401 with a credential reads " ++ keyed)
+  if !credential.isEmpty then return
+
+  -- The caller's own header under the scheme's name, its first letter upper
+  -- case: where it went out, the refusal names no option.
+  let (place, name) ← placement config
+  let lower := (if name == "" then (if needs.isEmpty then "" else "authorization") else name).toLower
+  if "header" != place || lower == "" then
+    IO.println "keyless: 401 with the caller's own header: none, the scheme places no header"
+    return
+  let own := lower.capitalize
+  let mut sent := 0
+  let mut read := 0
+  let mut removed := 0
+  for off in #[(#[] : Array (String × Value)), #[("auth", .null)]] do
+    let said ← respond (#[("headers", ← newMap #[(own, .str "OWN01")])] ++ off)
+    if (← lastSent.get).any (· == (lower, "OWN01")) then
+      sent := sent + 1
+      ensure (said == bare) s!"{own} went out, yet the refusal reads: {said}"
+      read := read + 1
+    else
+      removed := removed + 1
+      ensure (needs.isEmpty || (said.startsWith (bare ++ ": "))) said
+  IO.println (s!"keyless: 401 with the caller's own header: sent {sent}, bare {read}" ++
+    (if 0 < removed then s!", removed {removed}" else ""))
+
 def run (name : String) (act : SIO Unit) : SIO Unit := do
   try
     act
@@ -191,6 +262,7 @@ def main : IO UInt32 := do
       if SdkUtility.isMapV (← gp (← gp config "options") "auth") then
         run "credential set" (keyedClient config credential)
       else IO.println "keyed: skipped, this SDK's config declares no auth"
+      run "keyless 401" (keyless401 config credential (← names (← gp config "needs")))
   go.run sctx
   let p ← npass.get
   let f ← nfail.get

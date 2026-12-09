@@ -284,6 +284,7 @@ tests c = do
           urlCases c ent
           placementCases c ent
           grantCases c ent
+          bareCases c ent
       authOffCases c ent noauth
 
 chainCases :: Counters -> String -> IO ()
@@ -888,6 +889,49 @@ grantCases c ent = do
   putStrLn ("secrets: client credentials grant bought " ++ show b ++ " token(s), renewed " ++ show r ++ " on a refusal and "
     ++ show e ++ " on expiry, refused " ++ show g ++ " under GET-only, " ++ show l ++ " leak(s)")
   check c "grant: every part of the grant ran" (0 < b && 0 < r && 0 < e && 0 < g && 0 == l)
+
+-- With the feature active the auth step leaves no mark, since the credential
+-- is placed later, at the transport: a refusal reads as the server sent it.
+bareCases :: Counters -> String -> IO ()
+bareCases c ent = do
+  let marker = "request: 401: "
+      bare err = case err of
+        Just t -> case [drop (i + length marker) t | i <- reverse [0 .. length t - length marker]
+                                                   , marker `isPrefixOf` drop i t] of
+          (rest : _) -> ':' `notElem` rest
+          [] -> False
+        Nothing -> False
+
+  resolved <- do
+    w <- mkWire 401 Nothing
+    m <- memoryOf [("APIKEY", VStr "BAREKEY01")] "vault"
+    err <- flip attempt ent =<< liveClient w =<< optsWith [] =<< secretsOpts [m] []
+    a <- lastAuth w
+    let ok = bare err && credentialIs a "BAREKEY01"
+    check c ("bare: a 401 with a credential the chain resolved reads as sent (" ++ show err ++ ")") ok
+    pure ok
+
+  purchased <- do
+    ep <- mkEndpoint
+    w <- mkWire 401 Nothing
+    err <- flip attempt ent =<< endpointClient ep w =<< refreshOpts "http://api.test" [] []
+    b <- readIORef (epBought ep); n <- readIORef (wSent w); a <- lastAuth w
+    let ok = bare err && 2 == length b && 2 == n && credentialIs a "AT2"
+    check c ("bare: a 401 after a purchase reads as sent (" ++ show err ++ ")") ok
+    pure ok
+
+  none <- do
+    w <- mkWire 401 Nothing
+    m <- memoryOf [] "empty"
+    err <- flip attempt ent =<< liveClient w =<< optsWith [] =<< secretsOpts [m] []
+    a <- lastAuth w
+    let ok = bare err && isNothing a
+    check c ("bare: a 401 with nothing resolved reads as sent (" ++ show err ++ ")") ok
+    pure ok
+
+  let count ok = if ok then 1 else 0 :: Int
+  putStrLn ("secrets: 401 bare with a resolved credential: " ++ show (count resolved)
+    ++ ", after a purchase: " ++ show (count purchased) ++ ", with none: " ++ show (count none))
 
 -- Off by the config where it declares no auth, else by `auth: null`: either
 -- way the feature places no credential, buys no token and retries nothing.

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'voxgig_struct.dart' as vs;
 
+import 'MakeOptionsUtility.dart' show secretsActive;
 import 'PrepareHeadersUtility.dart' show cookieKeep;
 
 const OPTION_apikey = 'apikey';
@@ -34,6 +35,7 @@ dynamic prepareAuth(dynamic ctx) {
   // Public APIs that need no auth omit the options.auth block entirely.
   if (null == vs.getprop(options, 'auth')) {
     _clearCredential(spec, where, name);
+    _credentialMark(ctx, options, false);
     return spec;
   }
 
@@ -60,6 +62,7 @@ dynamic prepareAuth(dynamic ctx) {
       vs.setprop(spec.headers, name, _prefixed(prefix, b64));
     }
 
+    _credentialMark(ctx, options, !noApikey);
     return spec;
   }
 
@@ -73,7 +76,51 @@ dynamic prepareAuth(dynamic ctx) {
     vs.setprop(spec.headers, name, _prefixed(prefix, apikey));
   }
 
+  _credentialMark(ctx, options, !noApikey);
   return spec;
+}
+
+// Whether a credential went onto this request under the scheme's name, kept
+// on the call's context for the error a 401 or 403 becomes. None where the
+// config declares no auth, or where the secrets feature places the
+// credential, later and perhaps on another thread.
+void _credentialMark(dynamic ctx, dynamic options, bool sent) {
+  if (null == vs.getpath(ctx.config, 'options.auth') ||
+      secretsActive(options) ||
+      (!sent && _ownSpelled(ctx, options))) {
+    return;
+  }
+  final listed = vs.getprop(ctx.config, 'needs');
+  final needs = (listed is List ? listed : const [])
+      .map((need) => need.toString())
+      .toList();
+  ctx.out['credential'] = sent
+      ? {'sent': true}
+      : {
+          'sent': false,
+          'off': null == vs.getprop(options, 'auth'),
+          'needs': needs,
+          'unset': needs.where((need) {
+            final val = vs.getprop(options, need);
+            return val is! String || '' == val;
+          }).toList(),
+        };
+}
+
+// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out. A query or cookie scheme has no header to look for.
+bool _ownSpelled(dynamic ctx, dynamic options) {
+  final declared = vs.getpath(ctx.config, 'options');
+  if ('header' != _authIn(declared)) {
+    return false;
+  }
+  final named = {
+    _authName(declared, 'header'),
+    if (null != vs.getprop(options, 'auth')) _authName(options, 'header'),
+  };
+  final headers = ctx.spec.headers;
+  return headers is Map &&
+      headers.keys.any((key) => named.contains(key.toString().toLowerCase()));
 }
 
 String _authIn(dynamic options) {

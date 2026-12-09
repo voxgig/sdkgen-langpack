@@ -869,6 +869,55 @@ def authDeclared (holder : Value) : SIO Bool := do
 def authOn (holder : Value) : SIO Bool := do
   pure ((← authDeclared holder) && (← getpropRaw (← gp holder "options") "auth") != .null)
 
+def valueStrings (v : Value) : SIO (Array String) := do
+  match v with
+  | .list i => pure ((← listItems i).filterMap fun | .str n => some n | _ => none)
+  | _ => pure #[]
+
+/-- The secrets feature supplies the credential at the transport, after the
+    construction check and the auth step. The feature's model default stands
+    where the caller does not say. -/
+def secretsActive (config opts : Value) : SIO Bool := do
+  let mine ← gp (← gp opts "feature") "secrets"
+  let given ← gp mine "active"
+  let dflt ← gp (← gp (← gp (← gp config "feature") "secrets") "options") "active"
+  pure (match mine, given with
+    | .map _, .bool b => b
+    | .map _, _ => dflt == .bool true
+    | .noval, _ => dflt == .bool true
+    | _, _ => false)
+
+/-- A header the caller set under the scheme's name in another case is not
+    cleared, and goes out. A query or cookie scheme has no header to look for. -/
+def ownSpelled (config options specV : Value) : SIO Bool := do
+  let (place, declared) ← authPlace (← gp config "options")
+  if place != "header" then return false
+  let (_, name) ← authPlace options
+  let named := if (← getpropRaw options "auth") == .null then #[declared] else #[declared, name]
+  let headers ← gp specV "headers"
+  match headers with
+  | .map _ => pure ((← keysof headers).any fun k => named.contains k.toLower)
+  | _ => pure false
+
+/-- Whether a credential went onto this request under the scheme's name, kept
+    on the call's context for the error a 401 or 403 becomes. None where the
+    secrets feature places the credential, later and perhaps on another
+    thread. -/
+def credentialMark (ctx options specV : Value) (sent : Bool) : SIO Unit := do
+  let config ← gp ctx "config"
+  if (← secretsActive config options) then return
+  if !sent && (← ownSpelled config options specV) then return
+  let needs ← valueStrings (← gp config "needs")
+  let mark ← if sent then newMap #[("sent", .bool true)] else do
+    let mut unset : Array Value := #[]
+    for need in needs do
+      match (← gp options need) with
+      | .str v => if v == "" then unset := unset.push (.str need)
+      | _ => unset := unset.push (.str need)
+    newMap #[("sent", .bool false), ("off", .bool ((← getpropRaw options "auth") == .null)),
+      ("needs", ← newList (needs.map Value.str)), ("unset", ← newList unset)]
+  sp (← gp ctx "out") "credential" mark
+
 /-- The apikey, with the configured auth prefix, goes where `authPlace` says;
     under HTTP Basic, a header scheme, it is joined to the secret. -/
 def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
@@ -888,6 +937,7 @@ def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
     let apikey ← gpS options "apikey"
     if authRaw == .null || apikey == "" then do
       placeCredential specV place name none
+      credentialMark ctx options specV false
       pure (specV, none)
     else do
       let pfx ← authPrefix ctx
@@ -900,6 +950,7 @@ def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
         placeCredential specV place name (some (prefixed b64))
       else
         placeCredential specV place name (some (if place == "header" then prefixed apikey else apikey))
+      credentialMark ctx options specV true
       pure (specV, none)
   | _ => do
     let e ← mkErr "auth_no_spec" "Expected context spec property to be defined."
@@ -1147,6 +1198,23 @@ def graphqlErrors (ctx : Value) : SIO Bool := do
 -- result assembly
 -- ---------------------------------------------------------------------------
 
+/-- A 401 or 403 to a request the auth step marked as sent without a
+    credential names the options the scheme takes that the client has not
+    set, or says auth is switched off. No mark, no hint. -/
+def credentialHint (ctx : Value) (status : Float) : SIO String := do
+  let mark ← gp (← gp ctx "out") "credential"
+  match mark with
+  | .map _ =>
+    let needs ← valueStrings (← gp mark "needs")
+    let unset ← valueStrings (← gp mark "unset")
+    if (status != 401.0 && status != 403.0) || (← gp mark "sent") != .bool false || needs.isEmpty then
+      return ""
+    if (← gp mark "off") == .bool true then return ": auth is switched off for this client"
+    if unset.isEmpty then return ""
+    return ": the " ++ " and ".intercalate unset.toList ++
+      (if 1 < unset.size then " options are" else " option is") ++ " not set"
+  | _ => pure ""
+
 def resultBasic (ctx : Value) : SIO Unit := do
   let responseV ← gp ctx "response"
   let resultV ← gp ctx "result"
@@ -1158,7 +1226,7 @@ def resultBasic (ctx : Value) : SIO Unit := do
     sp resultV "statusText" stt
     let status := jsNumber st
     if status >= 400.0 then do
-      let msg := "request: " ++ numToString status ++ ": " ++ vs stt
+      let msg := "request: " ++ numToString status ++ ": " ++ vs stt ++ (← credentialHint ctx status)
       let prev ← gp resultV "err"
       let pm ← match prev with
         | .map _ => gpS prev "message"
@@ -1365,16 +1433,7 @@ def refuseKeyless (config opts cleancfg : Value) (testmode : Bool) : SIO Unit :=
   for name in credential do
     if (← gpS opts name) == "" then missing := missing.push name
   if missing.isEmpty || testmode || (← getpropRaw opts "auth") == .null then return
-  -- The feature's model default stands where the caller does not say.
-  let mine ← gp (← gp opts "feature") "secrets"
-  let given ← gp mine "active"
-  let dflt ← gp (← gp (← gp (← gp config "feature") "secrets") "options") "active"
-  let secrets : Bool := match mine, given with
-    | .map _, .bool b => b
-    | .map _, _ => dflt == .bool true
-    | .noval, _ => dflt == .bool true
-    | _, _ => false
-  if secrets then return
+  if (← secretsActive config opts) then return
   let sdk ← gpS (← gp config "main") "name"
   let msg := (if sdk == "" then "SDK" else sdk) ++ ": the API requires a credential: set the " ++
     " and ".intercalate missing.toList ++ " option" ++ (if 1 < missing.size then "s" else "") ++

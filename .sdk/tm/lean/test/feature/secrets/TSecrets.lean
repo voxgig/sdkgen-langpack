@@ -279,6 +279,43 @@ def endpointClient (ep : Endpoint) (w : Wire) (opts : Value) : SIO Value :=
 -- the cases
 -- ---------------------------------------------------------------------------
 
+/-- With the feature active the auth step leaves no mark, since the
+    credential is placed later, at the transport: a refusal reads as the
+    server sent it. -/
+def bareCases (ent : String) : SIO Unit := do
+  let marker := "request: 401: "
+  let bare (err : Option String) : Bool :=
+    match err with
+    | some t =>
+      let parts := t.splitOn marker
+      1 < parts.length && !((parts.getLastD "").contains ':')
+    | none => false
+
+  let w ← mkWire 401.0
+  let chain ← memoryOf #[("APIKEY", .str "BAREKEY01")]
+  let err ← attempt (← liveClient w (← optsWith #[] (← secretsOpts #[chain]))) ent
+  let resolved := bare err && credentialIs (← lastAuth w) "BAREKEY01"
+  check resolved s!"bare: a 401 with a credential the chain resolved reads as sent ({err})"
+
+  let ep ← mkEndpoint
+  let w ← mkWire 401.0
+  let x ← newMap #[("active", .bool true)]
+  let err ← attempt (← endpointClient ep w (← optsWith #[("base", .str "http://api.test")]
+    (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
+      #[("name", .str "refresh_token"), ("exchange", x)]))) ent
+  let purchased := bare err && (← ep.bought.get).size == 2 && (← w.sent.get) == 2 &&
+    credentialIs (← lastAuth w) "AT2"
+  check purchased s!"bare: a 401 after a purchase reads as sent ({err})"
+
+  let w ← mkWire 401.0
+  let err ← attempt (← liveClient w (← optsWith #[] (← secretsOpts #[← memoryOf #[] "empty"]))) ent
+  let nothing := bare err && (← lastAuth w).isNone
+  check nothing s!"bare: a 401 with nothing resolved reads as sent ({err})"
+
+  let count (ok : Bool) : Nat := if ok then 1 else 0
+  IO.println (s!"secrets: 401 bare with a resolved credential: {count resolved}, " ++
+    s!"after a purchase: {count purchased}, with none: {count nothing}")
+
 /-- The purchase goes through the base transport: its fetch definition, the
     GET-only guard, and the redirects it follows. A definition of its own, as
     `run` is near the compiler's heartbeat limit. -/
@@ -1173,6 +1210,7 @@ def run (ent : String) : SIO Unit := do
   urlCases ent
   placementCases ent
   grantCases ent
+  bareCases ent
   authOffCases ent false
 
 def main : IO UInt32 := do
