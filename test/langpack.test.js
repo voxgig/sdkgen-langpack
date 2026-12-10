@@ -2065,14 +2065,26 @@ describe('credential placement in the templates', () => {
 
 
 // lean takes no option spec from the model, so its clean defaults are a copy
-// of the model's clean block, held in step here.
+// of the model's clean options, held in step here.
 describe('the clean defaults in the templates', () => {
+  // A model from sdkgen 4.66.0 declares each default in a record of its own;
+  // an older one declares them all in one clean block.
+  function modelDefault(model, key) {
+    const record = model.match(
+      new RegExp("^  'clean\\." + key + "': \\{\\n\\s+default: \\*'([^']*)' \\| top$", 'm'))
+    if (record) return record[1]
+    const at = model.indexOf('\n  clean: {')
+    const block = -1 === at ? null :
+      model.slice(at).match(new RegExp('^\\s+' + key + ": '([^']*)'", 'm'))
+    ok(block, 'sdkgen\'s model declares no default for clean.' + key)
+    return block[1]
+  }
+
   test('lean redacts by the keys, mask and limits sdkgen\'s model names', () => {
     const model = Fs.readFileSync(require.resolve('@voxgig/sdkgen/model/sdkgen.aontu'), 'utf8')
-    const block = model.slice(model.indexOf('\n  clean: {'))
     const util = Fs.readFileSync(Path.join(PKG, '.sdk', 'tm', 'lean/src/SdkUtility.lean'), 'utf8')
     for (const key of ['keys', 'values', 'mask', 'hint', 'min']) {
-      const want = block.match(new RegExp('^\\s+' + key + ": '([^']*)'", 'm'))[1]
+      const want = modelDefault(model, key)
       ok(util.includes('("' + key + '", .str "' + want + '")'),
         'lean: clean.' + key + ' is not the model\'s ' + JSON.stringify(want))
     }
