@@ -260,6 +260,25 @@ tests c alltests = do
     jo [ ("entity", VStr (opEntity op)), ("input", VStr (opInput op))
        , ("name", VStr (opName op)), ("points", opPoints op) ]
 
+  -- ctxFrom resolves the op from this SDK's own config, so it is resolved
+  -- here from the case's, as the context resolves it; a refusal is read as
+  -- its code.
+  runsetVals "makePoint" $ \args -> do
+    let ctxmap = arg args 0
+    ctx <- ctxFrom cl ctxmap
+    config <- getp ctxmap "config"
+    entname <- (\e -> getStrD e "name" "") =<< getp ctxmap "entity"
+    opname <- getStrD ctxmap "opname" ""
+    let input = if opname `elem` ["update", "create", "patch"] then "data" else "match"
+    points <- getpathS config ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
+    op <- newOperation =<< jo [ ("entity", VStr entname), ("name", VStr opname)
+                               , ("input", VStr input), ("points", points) ]
+    writeIORef (cOp ctx) op
+    (point, merr) <- makePointUtil ctx
+    case merr of
+      Just e -> do code <- errCode e; jo [("code", VStr code)]
+      Nothing -> pure point
+
   runsetVals "param" $ \args -> do
     let a0 = arg args 0
     ctx <- ctxFrom cl a0

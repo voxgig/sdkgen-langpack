@@ -27,7 +27,7 @@ dynamic param(dynamic ctx, dynamic paramdef) {
 }
 
 // The value the call or its entity gives a point's parameter, under its name
-// or the point's alias for it.
+// or the point's alias for it, else the client's default for a declared one.
 dynamic paramValue(dynamic ctx, dynamic point, dynamic key) {
   final match = ctx.match;
   final reqmatch = ctx.reqmatch;
@@ -60,6 +60,29 @@ dynamic paramValue(dynamic ctx, dynamic point, dynamic key) {
     if (null == val) {
       val = vs.getprop(data, akey);
     }
+  }
+
+  if (null == val) {
+    for (final pd in argList(point, 'params')) {
+      if (pd is Map && key == vs.getprop(pd, 'name')) {
+        val = paramDefault(ctx, key, vs.getprop(pd, 'orig'));
+        break;
+      }
+    }
+  }
+
+  return val;
+}
+
+// The client's params option for a parameter, under the model's name for it,
+// else the API's.
+dynamic paramDefault(dynamic ctx, dynamic name, [dynamic orig]) {
+  final params = vs.getprop(ctx.options, 'params');
+
+  dynamic val = vs.getprop(params, name);
+
+  if (null == val && orig is String && '' != orig) {
+    val = vs.getprop(params, orig);
   }
 
   return val;

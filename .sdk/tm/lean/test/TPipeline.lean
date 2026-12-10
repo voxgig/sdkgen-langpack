@@ -151,25 +151,44 @@ def actionPointCases : SIO Unit := do
 /-- A point labelled by `orig`, with its path parameters, `select.exist` keys
     and alias map. -/
 def selPoint (label : String) (parts params exist : Array String)
-    (alias : Array (String × String) := #[]) : SIO Value := do
-  let pds ← params.mapM (fun n => newMap #[("name", Value.str n)])
+    (alias : Array (String × String) := #[]) (orig : Array (String × String) := #[])
+    (action : Option String := none) : SIO Value := do
+  let pds ← params.mapM (fun n => do
+    match orig.find? (·.1 == n) with
+    | some (_, o) => newMap #[("name", Value.str n), ("orig", Value.str o)]
+    | none => newMap #[("name", Value.str n)])
+  let sel ← newMap #[("exist", ← newList (exist.map Value.str))]
+  if let some a := action then SdkUtility.sp sel "$action" (.str a)
   newMap #[("method", .str "GET"), ("orig", .str label),
     ("parts", ← newList (parts.map Value.str)),
     ("args", ← newMap #[("params", ← newList pds)]),
-    ("select", ← newMap #[("exist", ← newList (exist.map Value.str))]),
+    ("select", sel),
     ("alias", ← newMap (alias.map fun (k, v) => (k, Value.str v)))]
 
-/-- The label of the point makePoint picks for the op, given the call's match
-    and data and the state the context holds beside them. -/
-def pickPoint (opname : String) (points : Array Value)
-    (reqmatch reqdata mtch dat : Array (String × Value)) : SIO String := do
+/-- What makePoint answers for the op, given the call's match and data, the
+    state the context holds beside them, and the client's params option. -/
+def runPoint (opname : String) (points : Array Value)
+    (reqmatch reqdata mtch dat : Array (String × Value))
+    (params : Array (String × Value) := #[]) : SIO Value := do
   let op ← newMap #[("name", .str opname), ("input", .str (SdkUtility.opInputOf opname)),
                     ("points", ← newList points)]
-  let r ← SdkUtility.makePoint (← newMap #[("op", op),
+  SdkUtility.makePoint (← newMap #[("op", op),
     ("reqmatch", ← newMap reqmatch), ("reqdata", ← newMap reqdata),
-    ("match", ← newMap mtch), ("data", ← newMap dat)])
+    ("match", ← newMap mtch), ("data", ← newMap dat),
+    ("options", ← newMap #[("params", ← newMap params)])])
+
+/-- The label of the point makePoint picks, or the code it refuses with. -/
+def pickPoint (opname : String) (points : Array Value)
+    (reqmatch reqdata mtch dat : Array (String × Value))
+    (params : Array (String × Value) := #[]) : SIO String := do
+  let r ← runPoint opname points reqmatch reqdata mtch dat params
   let code ← gpS r "code"
   if code != "" then pure code else gpS r "orig"
+
+/-- The code and message makePoint refuses a load with. -/
+def pointErr (points : Array Value) (reqmatch : Array (String × Value)) : SIO (String × String) := do
+  let r ← runPoint "load" points reqmatch #[] #[] #[]
+  pure ((← gpS r "code"), (← gpS r "message"))
 
 def selectionCases : SIO Unit := do
   -- A path parameter satisfies a point wherever param finds its value.
@@ -179,6 +198,36 @@ def selectionCases : SIO Unit := do
       && (← pickPoint "create" pet #[] id101 #[] #[]) == "byid"
       && (← pickPoint "create" pet #[] #[] #[] #[]) == "plain")
     "makePoint: a create reaches the route its match fills"
+  let petDefault := #[← selPoint "byid" #["pet", "{id}"] #["id"] #["id"] (orig := #[("id", "petId")]),
+    ← selPoint "plain" #["pet"] #[] #[]]
+  check ((← pickPoint "create" petDefault #[] #[] #[] #[] id101) == "byid"
+      && (← pickPoint "create" petDefault #[] #[] #[] #[] #[("petId", .num 101.0)]) == "byid"
+      && (← pickPoint "create" petDefault #[] #[] #[] #[] #[("other", .num 1.0)]) == "plain")
+    "makePoint: a create reaches the route a params default fills"
+  -- A route whose placeholder the call cannot fill went out with a literal
+  -- `{id}` in it.
+  let routes := #[← selPoint "byid" #["public", "database", "{database_id}", "permission", "{id}"]
+      #[] #["api_key", "database_id", "id"],
+    ← selPoint "permanent" #["public", "database", "{database_id}", "permission", "permanent", "{msisdn}"]
+      #[] #["api_key", "database_id", "msisdn"]]
+  check ((← pickPoint "load" routes #[("database_id", .num 1.0), ("msisdn", .str "m")] #[] #[] #[]) == "permanent"
+      && (← pickPoint "load" routes #[("database_id", .num 1.0), ("id", .str "i")] #[] #[] #[]) == "byid")
+    "makePoint: the fallback takes a route the call can fill"
+  check ((← pointErr routes #[("database_id", .num 1.0)]) == ("point_no_match",
+      "Operation \"load\" has no endpoint whose path parameters are all given (missing: id)."))
+    "makePoint: a call that can fill no route is refused, naming what is missing"
+  -- The action names a declared endpoint, so the refusal is the field it
+  -- lacks; point_action_invalid is for an action no endpoint declares.
+  let call := #[("id", Value.str "x"), ("$action", Value.str "terraform")]
+  let want := ("point_no_match", "Operation \"load\" action \"terraform\" has no endpoint " ++
+    "whose required fields are all given (missing: not_a_real_key).")
+  let plain ← selPoint "plain" #["planet", "{id}"] #[] #["not_a_real_key"]
+  let acting ← selPoint "action" #["planet", "{id}", "terraform"] #[] #["not_a_real_key"]
+    (action := some "terraform")
+  let short ← selPoint "short" #["terraform"] #[] #["not_a_real_key"] (action := some "terraform")
+  let nested ← selPoint "nested" #["systems", "{system_id}", "planets", "{id}"] #[] #["not_a_real_key"]
+  check ((← pointErr #[plain, acting] call) == want && (← pointErr #[nested, short] call) == want)
+    "makePoint: an unbuildable action is refused, naming what is missing"
   -- Only a path parameter widens: a record's other fields never steer a list.
   let search := #[← selPoint "byq" #["planet", "search"] #[] #["q"], ← selPoint "plain" #["planet"] #[] #[]]
   check ((← pickPoint "load" search #[] #[] #[] #[("q", .str "held")]) == "plain"
@@ -206,6 +255,7 @@ def selectionCases : SIO Unit := do
   let sys := #[← selPoint "all" #["planet"] #[] #["x"],
     ← selPoint "byid" #["system", "{id}", "planet"] #["id"] #["id", "x"]]
   check ((← pickPoint "load" sys #[("x", .num 1.0)] #[] #[("id", .str "s1")] #[]) == "all"
+      && (← pickPoint "load" sys #[("x", .num 1.0)] #[] #[] #[] #[("id", .str "s2")]) == "all"
       && (← pickPoint "load" sys #[("x", .num 1.0), ("id", .str "s3")] #[] #[] #[]) == "byid")
     "makePoint: state beside the call does not outrank the call"
 

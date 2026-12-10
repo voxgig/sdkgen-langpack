@@ -210,21 +210,26 @@ def main (argv : List String) : IO UInt32 := do
       SdkUtility.featureHook client (← SdkUtility.gpS ctx "stage") ctx
       getp client "features")
 
-    -- makePoint is NOT driven here, and this is deliberate.
-    --
-    -- The section used to be empty, so running it asserted nothing. It now
-    -- carries seven cases, and every one supplies its own `options` (for
-    -- allow.op) and `config` (for the operation's points) — but `ctxOf`
-    -- OVERWRITES both with the SDK's, so the cases would not run as authored.
-    -- Wiring it up needs ctxOf to prefer a fixture-supplied options/config,
-    -- which changes every section here and could not be compiled or run when
-    -- this change was made.
-    --
-    -- Left out rather than left in: an entry that runs with the wrong context
-    -- is worse than one that does not run, and no coverage is lost — this
-    -- section asserted nothing before either.
-    --
-    -- `primary.check` is likewise not driven: it is omni's OWN
+    -- Each case supplies its own options and config, so the entry's map is
+    -- used as it stands rather than through ctxOf, and the op is resolved
+    -- from the case's config as the runtime resolves it. A refusal is read
+    -- as its code.
+    runsetArgs r "makePoint" (getset r ["makePoint", "basic"]) (fun vals => do
+      let ctx ← match arg vals 0 with
+        | .map i => pure (Value.map i)
+        | _ => emptyMap
+      let entname ← SdkUtility.gpS (← getp ctx "entity") "name"
+      let opname ← SdkUtility.gpS ctx "opname"
+      let points ← getp (← getp (← getp (← getp (← getp (← getp ctx "config") "entity")
+        entname) "op") opname) "points"
+      SdkUtility.sp ctx "op" (← newMap #[("entity", .str entname), ("name", .str opname),
+        ("input", .str (SdkUtility.opInputOf opname)), ("points", points)])
+      let point ← SdkUtility.makePoint ctx
+      if (← SdkUtility.isErrV point) then
+        newMap #[("code", ← getp point "code")]
+      else pure point)
+
+    -- `primary.check` is not driven: it is omni's OWN
     -- provider/DEF.client conformance group, not an SDK utility, and this
     -- suite passes its subjects explicitly rather than through a provider.
 

@@ -334,6 +334,22 @@ void tests() {
       });
     });
 
+    // The case compares the endpoint as configured, which the Point class
+    // the context builds does not keep whole.
+    test('makePoint-basic', (t) async {
+      await _setup();
+      await _sec('makePoint.basic', (dynamic ctx) {
+        final point = _utility.makePoint(ctx);
+        if (iserr(point)) {
+          return point;
+        }
+        final op = ctx.op;
+        final declared = vs.getpath(
+            ctx.config, ['entity', op.entity, 'op', op.name, 'points']);
+        return declared[op.points.indexWhere((p) => identical(p, point))];
+      });
+    });
+
     test('makePoint-single', (t) async {
       await _setup();
       final ctx = _makeCtx();

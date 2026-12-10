@@ -833,7 +833,7 @@ pointAlias point key = do
   case aliasV of VMap _ -> getStrD aliasV key ""; _ -> pure ""
 
 -- The value the call or its entity gives a point's parameter, under its name
--- or the point's alias for it.
+-- or the point's alias for it, else the client's default for a declared one.
 paramValue :: Context -> Value -> String -> IO Value
 paramValue ctx point key = do
   mtch <- readIORef (cMatch ctx)
@@ -847,9 +847,29 @@ paramValue ctx point key = do
   v3 <- if isNoval v2 && not (null akey) then getp reqmatch akey else pure v2
   v4 <- orElse v3 (getp reqdata key)
   v5 <- orElse v4 (getp dat key)
-  if isNoval v5 && not (null akey)
+  v6 <- if isNoval v5 && not (null akey)
     then do a <- getp reqdata akey; orElse a (getp dat akey)
     else pure v5
+  orElse v6 $ do
+    defs <- argDefs point "params"
+    found <- filterM (\pd -> case pd of
+      VMap _ -> (== key) <$> getStrD pd "name" ""
+      _ -> pure False) defs
+    case found of
+      (pd : _) -> do orig <- getStrD pd "orig" ""; paramDefault ctx key orig
+      [] -> pure VNoval
+
+-- The client's params option for a parameter, under the model's name for it,
+-- else the API's.
+paramDefault :: Context -> String -> String -> IO Value
+paramDefault ctx name orig = do
+  options <- readIORef (cOptions ctx)
+  params <- case options of VMap _ -> getp options "params"; _ -> pure VNoval
+  case params of
+    VMap _ -> do
+      v <- getp params name
+      if isNoval v && not (null orig) then getp params orig else pure v
+    _ -> pure VNoval
 
 -- The names of a point's path parameters, from its args.params.
 pointParamNames :: Value -> IO [String]
@@ -1455,6 +1475,14 @@ makePointUtil ctx = do
           let pointAction pt = do
                 selectDef <- toMap <$> getp pt "select"
                 getp selectDef "$action"
+              -- A path parameter is present wherever param finds it.
+              present pt existkey = do
+                pnames <- pointParamNames pt
+                if existkey `elem` pnames
+                  then not . isNoval <$> paramValue ctx pt existkey
+                  else do
+                    rv <- getp reqsel existkey; sv <- getp sel existkey
+                    pure (not (isNoval rv && isNoval sv))
           -- A lone point still needs the call's action to agree with its own;
           -- the selection below refuses a mismatch either way.
           loneAgrees <- case pts of
@@ -1472,15 +1500,8 @@ makePointUtil ctx = do
                         case exist of
                           VList _ -> do
                             eks <- listItems exist
-                            pnames <- pointParamNames pt
-                            let chk found ek = if not found then pure False else do
-                                  let existkey = vstring ek
-                                  -- A path parameter is present wherever param finds it.
-                                  if existkey `elem` pnames
-                                    then not . isNoval <$> paramValue ctx pt existkey
-                                    else do
-                                      rv <- getp reqsel existkey; sv <- getp sel existkey
-                                      pure (not (isNoval rv && isNoval sv))
+                            let chk found ek = if not found then pure False
+                                  else present pt (vstring ek)
                             foldMB True chk eks
                           _ -> pure True
                       _ -> pure True
@@ -1547,34 +1568,58 @@ makePointUtil ctx = do
                           go best (c : cs) = do
                             b <- betterOwn c best
                             go (if b then c else best) cs
+                  -- The path parameters of a point that neither the call nor
+                  -- the entity gives a value for, looked up as param does.
+                  unfilled pt = do
+                    parts <- getp pt "parts"
+                    items <- case parts of VList _ -> listItems parts; _ -> pure []
+                    let names = [nm | Just nm <- map (placeholderName . vstring) items]
+                    filterM (\nm -> isNoval <$> paramValue ctx pt nm) names
+                  -- The fields the points' select.exist lists that neither
+                  -- the call nor the entity holds, each named once.
+                  absent cands = fmap (nub . concat) $ mapM (\pt -> do
+                    selectDef <- toMap <$> getp pt "select"
+                    exist <- case selectDef of VMap _ -> getp selectDef "exist"; _ -> pure VNoval
+                    eks <- case exist of VList _ -> listItems exist; _ -> pure []
+                    filterM (fmap not . present pt) (map vstring eks)) cands
+                  failWith code msg = do e <- mkErr code msg; pure (VNoval, Just e)
+                  choose pt = do writeIORef (cPoint ctx) pt; pure (pt, Nothing)
+                  invalid = failWith "point_action_invalid" ("Operation \"" ++ opName op ++ "\" action \"" ++ vstring reqAction ++ "\" is not valid.")
               matched <- findMatch pts
-              -- A call without an action falls back to a point without one, as
-              -- generation does.
-              plain <- filterM (\pt -> valEqScalar VNoval <$> pointAction pt) pts
-              chosen <- maybe (ownPoint plain) pure matched
-              -- select.exist can list more than the params needed to pick a
-              -- point, so nothing matched. A request naming an action gets
-              -- here only because that action's own point failed its exist
-              -- test, so it is unbuildable whatever we pick — refuse it
-              -- BEFORE the guard below, which compares the chosen point's
-              -- $action and would wave the request through whenever the
-              -- fallback lands on the action point itself.
-              if isNothing matched && not (isNoval reqAction)
-                then do
-                  e <- mkErr "point_action_invalid" ("Operation \"" ++ opName op ++ "\" action \"" ++ vstring reqAction ++ "\" is not valid.")
-                  pure (VNoval, Just e)
-                else if isNothing matched && null plain
-                then do
-                  e <- mkErr "point_action_required" ("Operation \"" ++ opName op ++ "\" has only action endpoints; pass $action to choose one.")
-                  pure (VNoval, Just e)
-                else if not (isNoval reqAction) && not (isNoval chosen)
-                then do
-                  pointSelect <- toMap <$> getp chosen "select"
-                  pointAction <- getp pointSelect "$action"
-                  if not (valEqScalar reqAction pointAction)
-                    then do e <- mkErr "point_action_invalid" ("Operation \"" ++ opName op ++ "\" action \"" ++ vstring reqAction ++ "\" is not valid."); pure (VNoval, Just e)
-                    else do writeIORef (cPoint ctx) chosen; pure (chosen, Nothing)
-                else do writeIORef (cPoint ctx) chosen; pure (chosen, Nothing)
+              case matched of
+                Just chosen -> do
+                  chosenAction <- pointAction chosen
+                  if not (isNoval reqAction) && not (valEqScalar reqAction chosenAction)
+                    then invalid
+                    else choose chosen
+                Nothing
+                  | not (isNoval reqAction) -> do
+                      acting <- filterM (\pt -> valEqScalar reqAction <$> pointAction pt) pts
+                      if null acting then invalid else do
+                        missing <- absent acting
+                        failWith "point_no_match" ("Operation \"" ++ opName op ++ "\" action \"" ++ vstring reqAction ++
+                          "\" has no endpoint whose required fields are all given (missing: " ++ intercalate ", " missing ++ ").")
+                  | otherwise -> do
+                      -- A call without an action falls back to a point without
+                      -- one, as generation does, and only to a route the call
+                      -- can fill.
+                      plain <- filterM (\pt -> valEqScalar VNoval <$> pointAction pt) pts
+                      fillable <- filterM (fmap null . unfilled) plain
+                      if null plain
+                        then failWith "point_action_required" ("Operation \"" ++ opName op ++ "\" has only action endpoints; pass $action to choose one.")
+                      else if null fillable
+                        then do
+                          missing <- unfilled =<< ownPoint plain
+                          failWith "point_no_match" ("Operation \"" ++ opName op ++
+                            "\" has no endpoint whose path parameters are all given (missing: " ++ intercalate ", " missing ++ ").")
+                      else choose =<< ownPoint fillable
+
+-- The parameter name a path part holds, where the part is a whole placeholder.
+placeholderName :: String -> Maybe String
+placeholderName ('{' : rest)
+  | not (null rest) && last rest == '}' && not (null name) && all (`notElem` "{}/") name = Just name
+  where name = init rest
+placeholderName _ = Nothing
 
 foldMB :: Bool -> (Bool -> a -> IO Bool) -> [a] -> IO Bool
 foldMB acc _ [] = pure acc

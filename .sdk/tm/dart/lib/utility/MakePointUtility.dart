@@ -6,6 +6,69 @@ import 'PrepareMethodUtility.dart' show allowed;
 bool _isParam(dynamic point, dynamic key) => argList(point, 'params')
     .any((pd) => key == (pd is String ? pd : vs.getprop(pd, 'name')));
 
+final _placeholder = RegExp(r'^\{([^{}/]+)\}$');
+
+// A terminal parameter marks a record route (/boards/{id}); a cross-reference
+// ends in the relationship's name (/posts/{id}/author). Failing that, the
+// shallower path wins.
+bool _terminalParam(dynamic point) {
+  final parts = point.parts;
+  if (parts is! List || parts.isEmpty) {
+    return false;
+  }
+  final last = parts[parts.length - 1];
+  return last is String && last.startsWith('{');
+}
+
+int _partsLen(dynamic point) {
+  final parts = point.parts;
+  return parts is List ? parts.length : 0;
+}
+
+dynamic _ownPoint(List<dynamic> points) {
+  var best = points[0];
+  for (final cand in points) {
+    final candterm = _terminalParam(cand);
+    if (candterm != _terminalParam(best)
+        ? candterm
+        : _partsLen(cand) < _partsLen(best)) {
+      best = cand;
+    }
+  }
+  return best;
+}
+
+// The path parameters of a point that neither the call nor the entity gives a
+// value for, looked up as prepareParams looks them up.
+List<String> _unfilled(dynamic ctx, dynamic point) {
+  final missing = <String>[];
+  final parts = point.parts;
+  for (final part in (parts is List ? parts : const [])) {
+    final name = _placeholder.firstMatch(part.toString())?.group(1);
+    if (null != name && null == paramValue(ctx, point, name)) {
+      missing.add(name);
+    }
+  }
+  return missing;
+}
+
+// The fields the points' select.exist lists that neither the call nor the
+// entity holds, each named once.
+List<String> _absent(dynamic ctx, dynamic reqselector, dynamic selector,
+    List<dynamic> points) {
+  final missing = <String>[];
+  for (final cand in points) {
+    final exist = vs.getprop(cand.select, 'exist');
+    for (final key in (exist is List ? exist : const [])) {
+      if (!_present(ctx, reqselector, selector, cand, key) &&
+          !missing.contains(key.toString())) {
+        missing.add(key.toString());
+      }
+    }
+  }
+  return missing;
+}
+
 // Whether the call or its entity holds a select.exist key of a point: one of
 // the point's path parameters wherever param() would find it, any other key
 // in the call's argument or the entity's selector.
@@ -107,39 +170,34 @@ dynamic makePoint(dynamic ctx) {
     }
     final matched = -1 < best;
 
-    // select.exist can list more than the params needed to pick a point, so
-    // nothing matches — fall back to the entity's own route rather than
-    // whichever point came last.
     if (!matched) {
-      // A request naming an action reaches here only because that action's
-      // own point failed its exist test, so it is unbuildable whatever we
-      // pick. Refuse it BEFORE choosing a fallback: the guard below compares
-      // the chosen point's $action and would wave the request through
-      // whenever the fallback lands on the action point itself.
-      if (null != vs.getprop(reqselector, r'$action')) {
+      final action = vs.getprop(reqselector, r'$action');
+      if (null != action) {
+        final acting = op.points
+            .where((cand) => action == vs.getprop(cand.select, r'$action'))
+            .toList();
+        if (acting.isEmpty) {
+          return ctx.error(
+              'point_action_invalid',
+              'Operation "' +
+                  op.name.toString() +
+                  '" action "' +
+                  action.toString() +
+                  '" is not valid.');
+        }
         return ctx.error(
-            'point_action_invalid',
+            'point_no_match',
             'Operation "' +
                 op.name.toString() +
                 '" action "' +
-                vs.getprop(reqselector, r'$action').toString() +
-                '" is not valid.');
-      }
-
-      // A terminal parameter marks a record route (/boards/{id}); a
-      // cross-reference ends in the relationship's name
-      // (/posts/{id}/author). Failing that, the shallower path wins.
-      bool terminalParam(dynamic p) {
-        final parts = p.parts;
-        if (parts.isEmpty) {
-          return false;
-        }
-        final last = parts[parts.length - 1];
-        return last is String && last.startsWith('{');
+                action.toString() +
+                '" has no endpoint whose required fields are all given (missing: ' +
+                _absent(ctx, reqselector, selector, acting).join(', ') +
+                ').');
       }
 
       // A call without an action falls back to a point without one, as
-      // generation does.
+      // generation does, and only to a route the call can fill.
       final plain = op.points
           .where((cand) => null == vs.getprop(cand.select, r'$action'))
           .toList();
@@ -151,16 +209,19 @@ dynamic makePoint(dynamic ctx) {
                 '" has only action endpoints; pass \$action to choose one.');
       }
 
-      point = plain[0];
-      for (final cand in plain) {
-        if (terminalParam(cand) != terminalParam(point)) {
-          if (terminalParam(cand)) {
-            point = cand;
-          }
-        } else if (cand.parts.length < point.parts.length) {
-          point = cand;
-        }
+      final fillable =
+          plain.where((cand) => _unfilled(ctx, cand).isEmpty).toList();
+      if (fillable.isEmpty) {
+        return ctx.error(
+            'point_no_match',
+            'Operation "' +
+                op.name.toString() +
+                '" has no endpoint whose path parameters are all given (missing: ' +
+                _unfilled(ctx, _ownPoint(plain)).join(', ') +
+                ').');
       }
+
+      point = _ownPoint(fillable);
     }
 
     if (null != vs.getprop(reqselector, r'$action') &&

@@ -285,18 +285,38 @@ void tests() {
     Map<String, dynamic> pt(List<String> parts,
             {List<String> params = const [],
             List<String> exist = const [],
-            Map<String, dynamic>? alias}) =>
+            Map<String, dynamic>? alias,
+            Map<String, String> orig = const {},
+            String? action}) =>
         {
           'method': 'GET',
           'parts': parts,
           'args': {
             'params': [
-              for (final n in params) {'name': n}
+              for (final n in params)
+                {'name': n, if (orig.containsKey(n)) 'orig': orig[n]}
             ]
           },
-          'select': {'exist': exist},
+          'select': {'exist': exist, if (null != action) r'$action': action},
           if (null != alias) 'alias': alias,
         };
+
+    dynamic withParams(dynamic c, Map<String, dynamic> params) =>
+        c.options = <String, dynamic>{'allow': allow, 'params': params};
+
+    // The error makePoint answers for `points`, after `fill`.
+    dynamic pointErr(List<Map<String, dynamic>> points,
+        void Function(dynamic ctx) fill) {
+      final ctx = base({
+        'op': {'name': 'load', 'input': 'match', 'points': points},
+        'options': {'allow': allow}
+      });
+      ctx.match = <String, dynamic>{};
+      ctx.data = <String, dynamic>{};
+      ctx.reqdata = <String, dynamic>{};
+      fill(ctx);
+      return stdutil.makePoint(ctx);
+    }
 
     // A path parameter satisfies a point wherever param() finds its value.
     test('makePoint: a create reaches the route its match fills', (t) {
@@ -308,6 +328,71 @@ void tests() {
       equal(0, pickPoint('create', points, (c) => c.reqmatch = {'id': 101}));
       equal(0, pickPoint('create', points, (c) => c.reqdata = {'id': 101}));
       equal(1, pickPoint('create', points, (c) {}));
+    });
+
+    test('makePoint: a create reaches the route a params default fills', (t) {
+      final points = [
+        pt(['pet', '{id}'],
+            params: ['id'], exist: ['id'], orig: {'id': 'petId'}),
+        pt(['pet'])
+      ];
+      equal(0, pickPoint('create', points, (c) => withParams(c, {'id': 101})));
+      equal(0,
+          pickPoint('create', points, (c) => withParams(c, {'petId': 101})));
+      equal(1, pickPoint('create', points, (c) => withParams(c, {'other': 1})));
+    });
+
+    // A route whose placeholder the call cannot fill went out with a literal
+    // `{id}` in it.
+    final byid = pt(['public', 'database', '{database_id}', 'permission', '{id}'],
+        exist: ['api_key', 'database_id', 'id']);
+    final permanent = pt(
+        ['public', 'database', '{database_id}', 'permission', 'permanent', '{msisdn}'],
+        exist: ['api_key', 'database_id', 'msisdn']);
+
+    test('makePoint: the fallback takes a route the call can fill', (t) {
+      equal(
+          1,
+          pickPoint('load', [byid, permanent],
+              (c) => c.reqmatch = {'database_id': 1, 'msisdn': 'm'}));
+      equal(
+          0,
+          pickPoint('load', [byid, permanent],
+              (c) => c.reqmatch = {'database_id': 1, 'id': 'i'}));
+    });
+
+    test('makePoint: a call that can fill no route is refused, naming what is missing',
+        (t) {
+      final err = pointErr(
+          [byid, permanent], (c) => c.reqmatch = {'database_id': 1});
+      equal('point_no_match', errcode(err));
+      equal(
+          'Operation "load" has no endpoint whose path parameters are all given (missing: id).',
+          errmsg(err));
+    });
+
+    // The action names a declared endpoint, so the refusal is the field it
+    // lacks; point_action_invalid is for an action no endpoint declares.
+    test('makePoint: an unbuildable action is refused, naming what is missing',
+        (t) {
+      final plain = pt(['planet', '{id}'], exist: ['not_a_real_key']);
+      final action = pt(['planet', '{id}', 'terraform'],
+          exist: ['not_a_real_key'], action: 'terraform');
+      final short = pt(['terraform'],
+          exist: ['not_a_real_key'], action: 'terraform');
+      final nested = pt(['systems', '{system_id}', 'planets', '{id}'],
+          exist: ['not_a_real_key']);
+      for (final points in [
+        [plain, action],
+        [nested, short]
+      ]) {
+        final err = pointErr(
+            points, (c) => c.reqmatch = {'id': 'x', r'$action': 'terraform'});
+        equal('point_no_match', errcode(err));
+        equal(
+            'Operation "load" action "terraform" has no endpoint whose required fields are all given (missing: not_a_real_key).',
+            errmsg(err));
+      }
     });
 
     // Only a path parameter widens: a record's other fields never steer a list.
@@ -368,6 +453,12 @@ void tests() {
           pickPoint('load', points, (c) {
             c.reqmatch = {'x': 1};
             c.match = {'id': 's1'};
+          }));
+      equal(
+          0,
+          pickPoint('load', points, (c) {
+            c.reqmatch = {'x': 1};
+            withParams(c, {'id': 's2'});
           }));
       equal(1, pickPoint('load', points, (c) => c.reqmatch = {'x': 1, 'id': 's3'}));
     });
