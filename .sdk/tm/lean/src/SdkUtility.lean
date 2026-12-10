@@ -585,8 +585,15 @@ def done (ctx : Value) : SIO (Value × Option Value) := do
 -- param / prepare*
 -- ---------------------------------------------------------------------------
 
+/-- The client's params option for a parameter, under the model's name for
+    it, else the API's. -/
+def paramDefault (ctx : Value) (name orig : String) : SIO Value := do
+  let params ← gp (← gp ctx "options") "params"
+  let v ← gp params name
+  if isNov v && orig != "" then gp params orig else pure v
+
 /-- The value the call gives a point's parameter, under its name or the
-    point's alias for it. -/
+    point's alias for it, else the client's default for a declared one. -/
 def paramValue (ctx point : Value) (key : String) : SIO Value := do
   let mtch ← gp ctx "match"
   let reqmatch ← gp ctx "reqmatch"
@@ -601,10 +608,18 @@ def paramValue (ctx point : Value) (key : String) : SIO Value := do
   let v3 ← if isNov v2 && akey != "" then gp reqmatch akey else pure v2
   let v4 ← if isNov v3 then gp reqdata key else pure v3
   let v5 ← if isNov v4 then gp dat key else pure v4
-  if isNov v5 && akey != "" then do
-    let a ← gp reqdata akey
-    if isNov a then gp dat akey else pure a
-  else pure v5
+  let v6 ← if isNov v5 && akey != "" then do
+      let a ← gp reqdata akey
+      if isNov a then gp dat akey else pure a
+    else pure v5
+  if !(isNov v6) then return v6
+  match (← gp (← gp point "args") "params") with
+  | .list i =>
+    for pd in (← listItems i) do
+      if isMapV pd && (← gpS pd "name") == key then
+        return (← paramDefault ctx key (← gpS pd "orig"))
+    pure .noval
+  | _ => pure .noval
 
 /-- Resolve a parameter by name across reqmatch/match/reqdata/data, honouring
     the point's alias map (and recording the reverse alias on the spec). -/
@@ -1557,13 +1572,71 @@ def namedParams (reqsel point : Value) (pnames : Array String) : SIO Int := do
       count := count + 1
   pure count
 
+/-- The entity's own route among `points`: the one ending in a parameter,
+    then the one with the fewest segments; the first of equals. -/
+def ownPoint (points : Array Value) : SIO Value := do
+  let mut best := points[0]!
+  for cand in points do
+    let (candLen, candTerm) ← pointShape cand
+    let (bestLen, bestTerm) ← pointShape best
+    if (if candTerm != bestTerm then candTerm else candLen < bestLen) then
+      best := cand
+  pure best
+
+/-- The parameter name a path part holds, where the part is a whole
+    placeholder. -/
+def placeholderName (part : String) : Option String :=
+  match part.toList with
+  | '{' :: rest =>
+    match rest.reverse with
+    | '}' :: inner =>
+      if inner.isEmpty || inner.any (fun c => c == '{' || c == '}' || c == '/') then none
+      else some (String.ofList inner.reverse)
+    | _ => none
+  | _ => none
+
+/-- The path parameters of a point that neither the call nor the entity gives
+    a value for, looked up as prepareParams looks them up. -/
+def unfilledParams (ctx point : Value) : SIO (Array String) := do
+  let mut missing : Array String := #[]
+  match (← gp point "parts") with
+  | .list i =>
+    for part in (← listItems i) do
+      if let some name := placeholderName (vs part) then
+        if isNov (← paramValue ctx point name) then missing := missing.push name
+  | _ => pure ()
+  pure missing
+
+/-- Whether the call or its entity holds a select.exist key of a point: one of
+    the point's path parameters wherever param would find it, any other key in
+    the call's argument or the entity's selector. -/
+def pointPresent (ctx reqsel statesel point : Value) (key : String) : SIO Bool := do
+  if (← pointParamNames point).contains key then
+    pure !(isNov (← paramValue ctx point key))
+  else
+    pure (!(isNov (← gp reqsel key)) || !(isNov (← gp statesel key)))
+
+/-- The fields the points' select.exist lists that neither the call nor the
+    entity holds, each named once. -/
+def absentFields (ctx reqsel statesel : Value) (points : Array Value) : SIO (Array String) := do
+  let mut missing : Array String := #[]
+  for cand in points do
+    match (← gp (← gp cand "select") "exist") with
+    | .list i =>
+      for ek in (← listItems i) do
+        let k := vs ek
+        if !(← pointPresent ctx reqsel statesel cand k) && !missing.contains k then
+          missing := missing.push k
+    | _ => pure ()
+  pure missing
+
 /-- Select the endpoint for this operation: the single point if the call's
-    `$action` agrees with its own, else the first whose `select.exist` keys are
-    all present and whose `$action` agrees, else the entity's own route among
-    the points without an action. An
-    op `options.allow.op` does not name is refused before any endpoint is
-    resolved, and an `$action` no point declares is refused rather than
-    answered with a different endpoint. -/
+    `$action` agrees with its own, else the one whose `select.exist` keys are
+    all present, whose `$action` agrees and whose path the call names most
+    closely, else the entity's own route among the points without an action
+    that the call can fill. An op `options.allow.op` does not name is refused
+    before any endpoint is resolved, and a call no endpoint can serve is
+    refused, naming what it lacks. -/
 def makePoint (ctx : Value) : SIO Value := do
   let op ← gp ctx "op"
   let opname ← gpS op "name"
@@ -1588,61 +1661,60 @@ def makePoint (ctx : Value) : SIO Value := do
   -- selection below refuses a mismatch either way.
   let loneAction ← if pts.size == 1 then do gp (← gp pts[0]! "select") "$action"
     else pure .noval
-  if pts.size == 0 then pure .noval
-  else if pts.size == 1 && loneAction == action then do
+  if pts.size == 0 then
+    return (← mkErr "point_no_points"
+      s!"Operation \"{opname}\" has no endpoint definitions.")
+  if pts.size == 1 && loneAction == action then do
     sp ctx "point" (pts[0]!)
-    pure (pts[0]!)
-  else do
-    -- Of the points the call satisfies, the one whose path it names most
-    -- closely; the first of equals.
-    let mut chosen : Value := .noval
-    let mut bestScore : Int := -1
-    for pt in pts do
-      let sel ← gp pt "select"
-      let pnames ← pointParamNames pt
-      let mut ok := true
-      match (← gp sel "exist") with
-      | .list i =>
-        for ek in (← listItems i) do
-          let k := vs ek
-          -- A path parameter is present wherever param finds it.
-          let missing ← if pnames.contains k then do pure (isNov (← paramValue ctx pt k))
-            else do pure (isNov (← gp reqsel k) && isNov (← gp statesel k))
-          if missing then ok := false
-      | _ => pure ()
-      if ok && ((← gp sel "$action") == action) then
-        let score ← namedParams reqsel pt pnames
-        if bestScore < score then
-          chosen := pt
-          bestScore := score
-    if isNov chosen then
-      if !(isNov action) then
+    return pts[0]!
+  -- Of the points the call satisfies, the one whose path it names most
+  -- closely; the first of equals.
+  let mut chosen : Value := .noval
+  let mut bestScore : Int := -1
+  for pt in pts do
+    let sel ← gp pt "select"
+    let mut ok := true
+    match (← gp sel "exist") with
+    | .list i =>
+      for ek in (← listItems i) do
+        if !(← pointPresent ctx reqsel statesel pt (vs ek)) then ok := false
+    | _ => pure ()
+    if ok && ((← gp sel "$action") == action) then
+      let score ← namedParams reqsel pt (← pointParamNames pt)
+      if bestScore < score then
+        chosen := pt
+        bestScore := score
+  if isNov chosen then
+    if !(isNov action) then
+      let mut acting : Array Value := #[]
+      for cand in pts do
+        if (← gp (← gp cand "select") "$action") == action then acting := acting.push cand
+      if acting.size == 0 then
         return (← mkErr "point_action_invalid"
           s!"Operation \"{opname}\" action \"{← jsString action}\" is not valid.")
-      -- select.exist can list more than the params needed to pick a point (for
-      -- /boards/{id} it is Trello's 17 optional query-includes), so a plain
-      -- {id} call matches NOTHING and the loop above chose no point at all.
-      -- Fall back to the entity's own route rather than sending nowhere. Only
-      -- an actionless call gets that fallback: an action nothing declares is
-      -- the caller's error, and the entity's own route is a different request.
-      -- The fallback is only ever a point without an action, as generation's.
-      let mut plain : Array Value := #[]
-      for cand in pts do
-        if isNov (← gp (← gp cand "select") "$action") then plain := plain.push cand
-      if plain.size == 0 then
-        return (← mkErr "point_action_required"
-          s!"Operation \"{opname}\" has only action endpoints; pass $action to choose one.")
-      let mut best := plain[0]!
-      for cand in plain do
-        let (candLen, candTerm) ← pointShape cand
-        let (bestLen, bestTerm) ← pointShape best
-        if candTerm && !bestTerm then
-          best := cand
-        else if candTerm == bestTerm && candLen < bestLen then
-          best := cand
-      chosen := best
-    if !(isNov chosen) then sp ctx "point" chosen
-    pure chosen
+      let missing := ", ".intercalate (← absentFields ctx reqsel statesel acting).toList
+      return (← mkErr "point_no_match"
+        (s!"Operation \"{opname}\" action \"{← jsString action}\" has no endpoint whose " ++
+          s!"required fields are all given (missing: {missing})."))
+    -- A call without an action falls back to a point without one, as
+    -- generation does, and only to a route the call can fill.
+    let mut plain : Array Value := #[]
+    for cand in pts do
+      if isNov (← gp (← gp cand "select") "$action") then plain := plain.push cand
+    if plain.size == 0 then
+      return (← mkErr "point_action_required"
+        s!"Operation \"{opname}\" has only action endpoints; pass $action to choose one.")
+    let mut fillable : Array Value := #[]
+    for cand in plain do
+      if (← unfilledParams ctx cand).size == 0 then fillable := fillable.push cand
+    if fillable.size == 0 then
+      let missing := ", ".intercalate (← unfilledParams ctx (← ownPoint plain)).toList
+      return (← mkErr "point_no_match"
+        (s!"Operation \"{opname}\" has no endpoint whose path parameters are all " ++
+          s!"given (missing: {missing})."))
+    chosen ← ownPoint fillable
+  sp ctx "point" chosen
+  pure chosen
 
 /-- The transport payload: method, headers and (for data ops) the body. -/
 def makeFetchDef (ctx : Value) : SIO Value := do

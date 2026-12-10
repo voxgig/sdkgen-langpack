@@ -186,16 +186,20 @@ tests c = do
 
   -- The label of the point makePoint picks among `points` for the op, after
   -- `fill` sets the call's argument and the entity's state.
-  let mkPt label parts params exist alias = do
+  -- A param written "name=orig" carries the API's name for it.
+  let mkPtAs label parts params exist alias action = do
         partsV <- ja (map VStr parts)
-        pds <- mapM (\n -> jo [("name", VStr n)]) params
+        pds <- mapM (\n -> case break (== '=') n of
+                       (nm, '=' : orig) -> jo [("name", VStr nm), ("orig", VStr orig)]
+                       _ -> jo [("name", VStr n)]) params
         args <- ja pds >>= \pdsV -> jo [("params", pdsV)]
         ex <- ja (map VStr exist)
-        sel <- jo [("exist", ex)]
+        sel <- jo (("exist", ex) : [("$action", VStr a) | Just a <- [action]])
         al <- jo [(k, VStr v) | (k, v) <- alias]
         jo [("method", VStr "GET"), ("orig", VStr label), ("parts", partsV),
             ("args", args), ("select", sel), ("alias", al)]
-      pickPoint opname points fill = do
+      mkPt label parts params exist alias = mkPtAs label parts params exist alias Nothing
+      runPoint opname points fill = do
         cl <- client; ctx <- mkCtx cl opname
         ptsv <- ja points
         let input = if opname == "create" then "data" else "match"
@@ -203,11 +207,22 @@ tests c = do
         writeIORef (cOp ctx) op
         mapM_ (\r -> writeIORef r =<< emptyMap) [cMatch ctx, cReqmatch ctx, cData ctx, cReqdata ctx]
         fill ctx
-        (out, merr) <- makePointUtil ctx
+        makePointUtil ctx
+      pickPoint opname points fill = do
+        (out, merr) <- runPoint opname points fill
         case merr of
           Just e -> errCode e
           Nothing -> getStrD out "orig" ""
+      -- The code and message of the error makePoint answers.
+      pointErr points fill = do
+        (_, merr) <- runPoint "load" points fill
+        case merr of
+          Just e -> do code <- errCode e; msg <- getStrD e "message" ""; pure (code, msg)
+          Nothing -> pure ("ok", "")
       put ref kvs ctx = writeIORef (ref ctx) =<< jo kvs
+      withParams kvs ctx = do
+        options <- readIORef (cOptions ctx)
+        setp options "params" =<< jo kvs
 
   -- A path parameter satisfies a point wherever param finds its value.
   runTest c "make_point.create_reaches_the_route_its_match_fills" $ do
@@ -217,6 +232,45 @@ tests c = do
     r3 <- points >>= \ps -> pickPoint "create" ps (put cReqdata [("id", vint 101)])
     r4 <- points >>= \ps -> pickPoint "create" ps (\_ -> pure ())
     pure ([r1, r2, r3, r4] == ["byid", "byid", "byid", "plain"])
+
+  runTest c "make_point.create_reaches_the_route_a_default_fills" $ do
+    let points = sequence [mkPt "byid" ["pet", "{id}"] ["id=petId"] ["id"] [], mkPt "plain" ["pet"] [] [] []]
+    r1 <- points >>= \ps -> pickPoint "create" ps (withParams [("id", vint 101)])
+    r2 <- points >>= \ps -> pickPoint "create" ps (withParams [("petId", vint 101)])
+    r3 <- points >>= \ps -> pickPoint "create" ps (withParams [("other", vint 1)])
+    pure ([r1, r2, r3] == ["byid", "byid", "plain"])
+
+  -- A route whose placeholder the call cannot fill went out with a literal
+  -- `{id}` in it.
+  let byid = mkPt "byid" ["public", "database", "{database_id}", "permission", "{id}"] []
+        ["api_key", "database_id", "id"] []
+      permanent = mkPt "permanent" ["public", "database", "{database_id}", "permission", "permanent", "{msisdn}"] []
+        ["api_key", "database_id", "msisdn"] []
+
+  runTest c "make_point.fallback_takes_a_route_the_call_fills" $ do
+    r1 <- sequence [byid, permanent] >>= \ps -> pickPoint "load" ps
+            (put cReqmatch [("database_id", vint 1), ("msisdn", VStr "m")])
+    r2 <- sequence [byid, permanent] >>= \ps -> pickPoint "load" ps
+            (put cReqmatch [("database_id", vint 1), ("id", VStr "i")])
+    pure ([r1, r2] == ["permanent", "byid"])
+
+  runTest c "make_point.unfillable_call_names_what_is_missing" $ do
+    r <- sequence [byid, permanent] >>= \ps -> pointErr ps (put cReqmatch [("database_id", vint 1)])
+    pure (r == ("point_no_match",
+      "Operation \"load\" has no endpoint whose path parameters are all given (missing: id)."))
+
+  -- The action names a declared endpoint, so the refusal is the field it
+  -- lacks; point_action_invalid is for an action no endpoint declares.
+  runTest c "make_point.unbuildable_action_names_what_is_missing" $ do
+    let plain = mkPt "plain" ["planet", "{id}"] [] ["not_a_real_key"] []
+        action = mkPtAs "action" ["planet", "{id}", "terraform"] [] ["not_a_real_key"] [] (Just "terraform")
+        short = mkPtAs "short" ["terraform"] [] ["not_a_real_key"] [] (Just "terraform")
+        nested = mkPt "nested" ["systems", "{system_id}", "planets", "{id}"] [] ["not_a_real_key"] []
+        call = put cReqmatch [("id", VStr "x"), ("$action", VStr "terraform")]
+    r1 <- sequence [plain, action] >>= \ps -> pointErr ps call
+    r2 <- sequence [nested, short] >>= \ps -> pointErr ps call
+    let want = ("point_no_match", "Operation \"load\" action \"terraform\" has no endpoint whose required fields are all given (missing: not_a_real_key).")
+    pure (r1 == want && r2 == want)
 
   -- Only a path parameter widens: a record's other fields never steer a list.
   runTest c "make_point.non_param_key_read_as_before" $ do
@@ -256,7 +310,9 @@ tests c = do
     r1 <- points >>= \ps -> pickPoint "load" ps
             (\ctx -> do put cReqmatch [("x", vint 1)] ctx; put cMatch [("id", VStr "s1")] ctx)
     r2 <- points >>= \ps -> pickPoint "load" ps (put cReqmatch [("x", vint 1), ("id", VStr "s3")])
-    pure ([r1, r2] == ["all", "byid"])
+    r3 <- points >>= \ps -> pickPoint "load" ps
+            (\ctx -> do put cReqmatch [("x", vint 1)] ctx; withParams [("id", VStr "s2")] ctx)
+    pure ([r1, r2, r3] == ["all", "byid", "all"])
 
   runTest c "make_context.patch_takes_data" $ do
     cl <- client
