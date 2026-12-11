@@ -122,6 +122,15 @@ function dartStringLiteral(json: string): string {
 }
 
 
+// A string is a link by path parameter, and so is a record of kind `param`.
+function hasParamAncestors(ent: any): boolean {
+  const chains = ent?.relations?.ancestors
+  return Array.isArray(chains) && chains.some((chain: any) =>
+    (Array.isArray(chain) ? chain : [chain]).some((link: any) =>
+      'string' === typeof link || ('param' === link?.kind && 'string' === typeof link.entity)))
+}
+
+
 // A type-correct Dart literal for a field's canonical type.
 function dartLit(type: any): string {
   const k = canonScalarKey(type)
@@ -234,5 +243,6 @@ export {
   dartString,
   dartTestCall,
   dartValue,
+  hasParamAncestors,
   projectPath,
 }

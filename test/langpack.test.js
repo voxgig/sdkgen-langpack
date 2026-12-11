@@ -1195,6 +1195,80 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // A nested entity is one a path parameter links to its parent, held in the
+  // chain as a string or as a record of kind `param`.
+  describe('the links by path parameter', () => {
+    const PLANET = '$.main.kit.entity.planet'
+    const PARAM = { kind: 'param', entity: PLANET }
+    const OTHERS = [
+      { kind: 'segment', entity: PLANET },
+      { kind: 'query', via: 'planet_id', entity: PLANET },
+      { kind: 'body', via: 'planet_id', entity: PLANET },
+      { kind: 'field', via: 'planet_id', entity: PLANET },
+    ]
+
+    test('dart and haskell read them alike, from either form', () => {
+      const linked = (ancestors) => ({ name: 'satellite', relations: { ancestors } })
+      const CASES = [
+        [undefined, false],
+        [{ name: 'satellite' }, false],
+        [{ name: 'satellite', relations: { area: '$.main.kit.area.core' } }, false],
+        [linked(null), false],
+        [linked([]), false],
+        [linked([[]]), false],
+        [linked([[PLANET]]), true],
+        [linked([['planet']]), true],
+        [linked(['planet']), true],
+        [linked([[PARAM]]), true],
+        [linked([PARAM]), true],
+        [linked([[{ kind: 'param' }]]), false],
+        [linked([[{ entity: PLANET }]]), false],
+        [linked(OTHERS.map((link) => [link])), false],
+        [linked([OTHERS]), false],
+        [linked([[OTHERS[0]], [OTHERS[1], PARAM, OTHERS[2]]]), true],
+      ]
+      for (const target of ['dart', 'haskell']) {
+        const { hasParamAncestors } = require(
+          Path.join(consumer.sdk, 'dist', 'cmp', target, 'utility_' + target + '.js'))
+        for (const [entity, want] of CASES) {
+          strictEqual(hasParamAncestors(entity), want, target + ': ' + JSON.stringify(entity))
+        }
+      }
+    })
+
+    test('the quick starts take their nested entity from them', async () => {
+      const docs = async (ancestors) => {
+        const model = consumerModel(consumer.sdk, DOC_MODELS.nested)
+        if (null != ancestors) {
+          model.main.kit.entity.satellite.relations = { ancestors, area: '$.main.kit.area.core' }
+          model.main.kit.area = { core: { name: 'core', segment: 'core' } }
+        }
+        return (await generateInto(consumer, { model, root: docsRoot() })).files
+      }
+      const tutorial = (files, target) =>
+        String(files[target + '/README.md']).split('## Tutorial')[1].split('\n## ')[0]
+
+      const plain = await docs()
+      const typed = await docs([[PARAM]])
+      const mixed = await docs([[OTHERS[0]], [OTHERS[1], PARAM, OTHERS[2]], [OTHERS[3]]])
+      const others = await docs(OTHERS.map((link) => [link]))
+
+      for (const target of ['dart', 'haskell']) {
+        ok(tutorial(plain, target).includes('### 3. Load a satellite'),
+          target + ': the string form shows no nested load')
+        ok(!/satellite/i.test(tutorial(others, target)),
+          target + ': a link of another kind made a nested entity:\n' + tutorial(others, target))
+      }
+      // lean shows no nested entity, and writes the same page.
+      for (const target of TARGETS) {
+        const page = target + '/README.md'
+        strictEqual(typed[page], plain[page], target + ': a `param` record reads unlike its string form')
+        strictEqual(mixed[page], plain[page], target + ': links of other kinds beside it changed the page')
+      }
+    })
+  })
+
+
   // sdkgen's explanation has no row for a pack language's entity state.
   test('dart and haskell explain their entity state, lean has none to explain', async () => {
     const { files } = await generateInto(consumer, {
