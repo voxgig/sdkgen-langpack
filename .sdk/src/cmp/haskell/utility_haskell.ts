@@ -139,6 +139,15 @@ function clean(o: any, dropDefaults?: boolean): any {
 }
 
 
+// A string is a link by path parameter, and so is a record of kind `param`.
+function hasParamAncestors(ent: any): boolean {
+  const chains = ent?.relations?.ancestors
+  return Array.isArray(chains) && chains.some((chain: any) =>
+    (Array.isArray(chain) ? chain : [chain]).some((link: any) =>
+      'string' === typeof link || ('param' === link?.kind && 'string' === typeof link.entity)))
+}
+
+
 // A type-correct Haskell `Value` literal for a field's canonical type.
 function hsLit(type: any): string {
   const k = canonKey(type)
@@ -309,6 +318,7 @@ function hsSecrets(model: any, target: any): {
 export {
   clean,
   formatHsValue,
+  hasParamAncestors,
   hsClient,
   hsCredential,
   hsOptionRows,
