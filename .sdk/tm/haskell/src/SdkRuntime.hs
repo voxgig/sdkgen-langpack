@@ -1722,17 +1722,79 @@ makeUrlUtil ctx = do
             -- Sent with the request, never recorded as the entity's match.
             aqV <- getp specV "authquery"
             authq <- case aqV of { VList _ -> do { its <- listItems aqV; pure [x | VStr x <- its] }; _ -> pure [] }
+            point <- readIORef (cPoint ctx)
             (url2, _) <- foldMS2 (url1, "?") qks $ \(u, qsep) k -> do
               v <- getp query k
               if isNoval v then pure (u, qsep)
               else do
-                ek <- escurlS k; ev <- escurlS (vstring v)
+                pairs <- queryPairs point k v
                 when (k `notElem` authq) (setp resmatch k v)
-                pure (u ++ qsep ++ ek ++ "=" ++ ev, "&")
+                pure (foldl (\(acc, sep) p -> (acc ++ sep ++ p, "&")) (u, qsep) pairs)
             setp resultV "resmatch" resmatch
             pure (VStr url2, Nothing)
       _ -> do e <- mkErr "url_no_result" "Expected context result property to be defined."; pure (VStr "", Just e)
     _ -> do e <- mkErr "url_no_spec" "Expected context spec property to be defined."; pure (VStr "", Just e)
+
+queryDelimiter :: String -> String
+queryDelimiter "spaceDelimited" = "%20"
+queryDelimiter "pipeDelimited" = "%7C"
+queryDelimiter "tabDelimited" = "%09"
+queryDelimiter _ = ","
+
+-- A query value as its parameter's style and explode send it, where OpenAPI's
+-- default is form and exploded. An empty list or map sends nothing.
+queryPairs :: Value -> String -> Value -> IO [String]
+queryPairs point key val = do
+  let esc v = escurlS (vstring v)
+      pair n v = do en <- escurlS n; ev <- esc v; pure (en ++ "=" ++ ev)
+  entries <- case val of
+    VList _ -> Just . map (\v -> (Nothing, v)) <$> listItems val
+    VMap _ -> do
+      ks <- keysof val
+      vals <- mapM (getp val) ks
+      pure (Just (zip (map Just ks) vals))
+    _ -> pure Nothing
+  case entries of
+    Nothing -> (: []) <$> pair key val
+    Just es -> do
+      defs <- argDefs point "query"
+      let matches field d = case d of
+            VMap _ -> (== key) <$> getStrD d field ""
+            _ -> pure False
+      byOrig <- filterM (matches "orig") defs
+      byName <- filterM (matches "name") defs
+      let arg = case byOrig ++ byName of
+            (a : _) -> a
+            [] -> VNoval
+      styleV <- case arg of
+        VMap _ -> getp arg "style"
+        _ -> pure VNoval
+      explodeV <- case arg of
+        VMap _ -> getp arg "explode"
+        _ -> pure VNoval
+      let style = case styleV of
+            VStr s -> s
+            _ -> "form"
+          explode = case explodeV of
+            VBool b -> b
+            _ -> style == "form"
+          isMap = case val of
+            VMap _ -> True
+            _ -> False
+          name = maybe key id
+      if isMap && style == "deepObject"
+        then mapM (\(k, v) -> pair (key ++ "[" ++ name k ++ "]") v) es
+        else if explode
+          then mapM (\(k, v) -> pair (name k) v) es
+          else do
+            parts <- concat <$> mapM (\(k, v) -> case k of
+              Just n -> do en <- escurlS n; ev <- esc v; pure [en, ev]
+              Nothing -> (: []) <$> esc v) es
+            if null parts
+              then pure []
+              else do
+                ek <- escurlS key
+                pure [ek ++ "=" ++ intercalate (queryDelimiter style) parts]
 
 -- Each {name} in the text whose name holds no brace or slash.
 placeholders :: String -> [String]

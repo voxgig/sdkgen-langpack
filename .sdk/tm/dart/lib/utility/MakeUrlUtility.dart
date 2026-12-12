@@ -1,4 +1,5 @@
 import 'voxgig_struct.dart' as vs;
+import 'ParamUtility.dart';
 
 dynamic makeUrl(dynamic ctx) {
   final spec = ctx.spec;
@@ -57,8 +58,10 @@ dynamic makeUrl(dynamic ctx) {
     final key = item[0];
     final val = item[1];
     if (null != val) {
-      url = url + qsep + vs.escurl(key) + '=' + vs.escurl(val.toString());
-      qsep = '&';
+      for (final pair in queryPairs(ctx, key, val)) {
+        url = url + qsep + pair;
+        qsep = '&';
+      }
       if (!authquery.contains(key)) {
         resmatch[key] = val;
       }
@@ -68,4 +71,49 @@ dynamic makeUrl(dynamic ctx) {
   result.resmatch = resmatch;
 
   return url;
+}
+
+const _queryDelimiter = {
+  'spaceDelimited': '%20',
+  'pipeDelimited': '%7C',
+  'tabDelimited': '%09',
+};
+
+String _esc(dynamic val) => vs.escurl(val is String ? val : val.toString());
+
+// A query value as its parameter's style and explode send it, where OpenAPI's
+// default is form and exploded. An empty list or map sends nothing.
+List<String> queryPairs(dynamic ctx, dynamic key, dynamic val) {
+  final isList = vs.islist(val);
+  final isMap = vs.ismap(val);
+  if (!isList && !isMap) return [_esc(key) + '=' + _esc(val)];
+  final args = argList(ctx.point, 'query');
+  final arg = args.firstWhere((a) => key == vs.getprop(a, 'orig'),
+      orElse: () =>
+          args.firstWhere((a) => key == vs.getprop(a, 'name'), orElse: () => null));
+  final style = vs.getprop(arg, 'style');
+  final styleName = style is String ? style : 'form';
+  final flag = vs.getprop(arg, 'explode');
+  final explode = flag is bool ? flag : 'form' == styleName;
+  final pairs = <String>[];
+  final parts = <String>[];
+  for (final item in vs.items(val)) {
+    final k = item[0].toString();
+    final v = item[1];
+    if (isMap && 'deepObject' == styleName) {
+      pairs.add(_esc(key.toString() + '[' + k + ']') + '=' + _esc(v));
+    } else if (explode) {
+      pairs.add(_esc(isList ? key : k) + '=' + _esc(v));
+    } else if (isList) {
+      parts.add(_esc(v));
+    } else {
+      parts
+        ..add(_esc(k))
+        ..add(_esc(v));
+    }
+  }
+  if (parts.isNotEmpty) {
+    pairs.add(_esc(key) + '=' + parts.join(_queryDelimiter[styleName] ?? ','));
+  }
+  return pairs;
 }
