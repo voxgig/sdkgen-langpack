@@ -28,7 +28,7 @@ const { spawnSync } = require('node:child_process')
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { cmp, each, names, fact, Project, Folder, ReadmeTop, Entity, Readme } = require('@voxgig/sdkgen')
 
-const { PKG, TARGETS, CHILD, compile, consumerModel } = require('./stage')
+const { PKG, TARGETS, CHILD, PLANET_PARENT, compile, consumerModel } = require('./stage')
 
 
 const PLANET_REMOVE = `
@@ -108,7 +108,7 @@ main: kit: entity: satellite: {
   alias: field: {}
   name: "satellite"
   id: { field: "id", name: "id" }
-  relations: ancestors: [[path($.main.kit.entity.planet)]]
+  relations: ancestors: ${PLANET_PARENT}
   fields: {
     "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
     "planet_id": { h: 'PlanetId', n: "planet_id", r: false, t: "\`$STRING\`" }

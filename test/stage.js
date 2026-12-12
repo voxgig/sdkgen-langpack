@@ -114,6 +114,13 @@ main: kit: flow: BasicPlanetFlow: {
 `
 
 
+// The floor lane's apidef reads an ancestor as a bare path, not a typed link.
+const TYPED_LINKS = 10 <= parseInt(require('@voxgig/apidef/package.json').version, 10)
+const PLANET_PARENT = TYPED_LINKS
+  ? '[[{ kind: "param", entity: path($.main.kit.entity.planet) }]]'
+  : '[[path($.main.kit.entity.planet)]]'
+
+
 // A child entity, whose routes name its parent: a load, list or remove of it
 // that gives only its own id leaves {planet_id} unfilled, which makeUrl
 // refuses. Separate from API, so the documentation tests keep planet as the
@@ -123,7 +130,7 @@ main: kit: entity: moon: {
   alias: field: {}
   name: "moon"
   id: { field: "id", name: "id" }
-  relations: ancestors: [[path($.main.kit.entity.planet)]]
+  relations: ancestors: ${PLANET_PARENT}
   field: {
     id:        { name: "id",        kind: "field", type: "\`$STRING\`", required: true }
     planet_id: { name: "planet_id", kind: "field", type: "\`$STRING\`", required: true }
@@ -232,4 +239,4 @@ function consumerModel(sdk, extra) {
 }
 
 
-module.exports = { PKG, TARGETS, API, CHILD, compile, consumerModel }
+module.exports = { PKG, TARGETS, API, CHILD, PLANET_PARENT, compile, consumerModel }
