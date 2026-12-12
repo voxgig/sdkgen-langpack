@@ -1463,6 +1463,56 @@ def refuseKeyless (config opts cleancfg : Value) (testmode : Bool) : SIO Unit :=
     ", or, for a client that calls only endpoints needing no credential, pass (\"auth\", .null)"
   throw (IO.userError (vs (← cleanWithCfg cleancfg (.str msg))))
 
+def queryDelimiter : String → String
+  | "spaceDelimited" => "%20"
+  | "pipeDelimited" => "%7C"
+  | "tabDelimited" => "%09"
+  | _ => ","
+
+/-- A query value as its parameter's style and explode send it, where OpenAPI's
+    default is form and exploded. An empty list or map sends nothing. -/
+def queryPairs (point : Value) (key : String) (val : Value) : SIO (Array String) := do
+  let esc (v : Value) : SIO String := do escurlS (← jsString v)
+  let entries : Option (Array (Option String × Value)) ← match val with
+    | .list i => do
+      let items ← listItems i
+      pure (some (items.map fun v => ((none : Option String), v)))
+    | .map _ => do
+      let mut out : Array (Option String × Value) := #[]
+      for k in (← keysof val) do
+        out := out.push (some k, (← gp val k))
+      pure (some out)
+    | _ => pure none
+  match entries with
+  | none => pure #[(← escurlS key) ++ "=" ++ (← esc val)]
+  | some es => do
+    let defs ← argDefs point "query"
+    let mut arg : Value := .noval
+    for field in #["orig", "name"] do
+      for d in defs do
+        if isNov arg && isMapV d && (← gpS d field) == key then arg := d
+    let styleV ← gp arg "style"
+    let explodeV ← gp arg "explode"
+    let style := match styleV with | .str s => s | _ => "form"
+    let explode := match explodeV with | .bool b => b | _ => style == "form"
+    let isMap := isMapV val
+    let mut pairs : Array String := #[]
+    let mut parts : Array String := #[]
+    for (k, v) in es do
+      let name := k.getD key
+      let ev ← esc v
+      if isMap && style == "deepObject" then
+        pairs := pairs.push ((← escurlS (key ++ "[" ++ name ++ "]")) ++ "=" ++ ev)
+      else if explode then
+        pairs := pairs.push ((← escurlS name) ++ "=" ++ ev)
+      else
+        if let some n := k then
+          parts := parts.push (← escurlS n)
+        parts := parts.push ev
+    if !parts.isEmpty then
+      pairs := pairs.push ((← escurlS key) ++ "=" ++ (queryDelimiter style).intercalate parts.toList)
+    pure pairs
+
 /-- base/prefix/path/suffix joined, `{param}` substituted, query appended. -/
 def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
   let specV ← gp ctx "spec"
@@ -1496,15 +1546,15 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     let query ← gp specV "query"
     -- Sent with the request, never recorded as the entity's match.
     let authq := (← listItemsOf (← gp specV "authquery")).map vs
+    let point ← gp ctx "point"
     let mut qsep := "?"
     for k in (← keysof query) do
       let v ← gp query k
       if !(isNov v) then do
-        let ek ← escurl (.str k)
-        let ev ← escurl (.str (← jsString v))
         if !(authq.contains k) then sp resmatch k v
-        url := url ++ qsep ++ vs ek ++ "=" ++ vs ev
-        qsep := "&"
+        for pair in (← queryPairs point k v) do
+          url := url ++ qsep ++ pair
+          qsep := "&"
     let resultV ← gp ctx "result"
     match resultV with
     | .map _ => sp resultV "resmatch" resmatch
