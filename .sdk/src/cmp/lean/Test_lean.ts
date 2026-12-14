@@ -91,30 +91,22 @@ function fill(e: any, op: string, mv: string, from: string, indent: string): str
 }
 
 
+function seedLines(e: any, indent: string): string {
+  return `${indent}let existing ← SdkRuntime.gp (← SdkRuntime.gp seed "existing") "${e.name}"\n` +
+    `${indent}let ids ← keysof existing\n`
+}
+
+
 // A child's create gives its parents too, from a seeded record as list does:
 // the seed's new records carry no parent ids.
 function createData(e: any, indent: string): string {
   const routed = parents(e, 'create')
-  return `${indent}let cd ← newRefData seed "${e.name}"\n` + (routed.length
+  return (routed.length ? seedLines(e, indent) : '') +
+    `${indent}let cd ← newRefData seed "${e.name}"\n` + (routed.length
     ? `${indent}if ids.size > 0 then do\n` +
       `${indent}  let rec0 ← SdkUtility.gp existing ids[0]!\n` +
       fill(e, 'create', 'cd', 'rec0', indent + '  ')
     : '')
-}
-
-
-// A call on a record it created gives the record's own value for each
-// parameter of its route, else the seed's: a route may name a parameter for
-// its entity (`<entity>_id`) that a created record does not hold.
-function routeFill(e: any, op: string, mv: string, indent: string): string {
-  return parents(e, op).map((n) =>
-    `${indent}SdkUtility.sp ${mv} ${leanString(n)} (← routeArg created existing ids ${leanString(n)})\n`).join('')
-}
-
-
-function seedLines(e: any, indent: string): string {
-  return `${indent}let existing ← SdkRuntime.gp (← SdkRuntime.gp seed "existing") "${e.name}"\n` +
-    `${indent}let ids ← keysof existing\n`
 }
 
 
@@ -177,24 +169,24 @@ ${fill(e, 'load', 'm', 'rec0', '    ')}` : ''}    let got ← ${ns}.load tclient
 `)
     }
 
-    // A create gives the record's fields; each call after it gives the id.
+    // A create gives the record's fields; each call after it gives the id, and
+    // its route's other keys from the created record, which holds its parents
+    // and the own id fields the mock gives it.
     const canCreate = reaches(e, 'create', [...fieldNames(e), ...parents(e, 'create')])
     if (canCreate && reaches(e, 'remove', ['id', ...parents(e, 'remove')])) {
-      const seeded = 0 < parents(e, 'create').length + parents(e, 'remove').length +
-        (canLoad ? parents(e, 'load').length : 0)
       emitCheck('create', 'create, load back where a load reaches it, and remove, all in the store.',
-        (seeded ? seedLines(e, '  ') : '') + createData(e, '  ') +
+        createData(e, '  ') +
         `  let created ← ${ns}.create tclient cd (← emptyMap)
   let cid ← SdkRuntime.gpS created "id"
   if cid == "" then fail "${e.name}.create offline returned no id" else do
 ${canLoad ? `    let m2 ← newMap #[("id", Value.str cid)]
-${routeFill(e, 'load', 'm2', '    ')}    let back ← ${ns}.load tclient m2 (← emptyMap)
+${fill(e, 'load', 'm2', 'created', '    ')}    let back ← ${ns}.load tclient m2 (← emptyMap)
     if (← SdkRuntime.gpS back "id") == cid then
       pass s!"${e.name}.create/load offline (id={cid})"
     else fail s!"${e.name}.create/load offline mismatch"
 ` : `    check (SdkUtility.isMapV (← stored tclient "${e.name}" cid)) s!"${e.name}.create offline (id={cid})"
 `}    let mr ← newMap #[("id", Value.str cid)]
-${routeFill(e, 'remove', 'mr', '    ')}    let _ ← ${ns}.remove tclient mr (← emptyMap)
+${fill(e, 'remove', 'mr', 'created', '    ')}    let _ ← ${ns}.remove tclient mr (← emptyMap)
 ${canLoad ? `    let gone ← ${ns}.load tclient m2 (← emptyMap)
     match gone with
     | Value.map _ => fail s!"${e.name}.remove offline: still present"
@@ -205,13 +197,12 @@ ${canLoad ? `    let gone ← ${ns}.load tclient m2 (← emptyMap)
 
     const field = patchField(e)
     if (canCreate && reaches(e, 'patch', ['id', field, ...parents(e, 'patch')])) {
-      const seeded = 0 < parents(e, 'create').length + parents(e, 'patch').length
       emitCheck('patch', 'a patch changes the field it sends, in the store.',
-        (seeded ? seedLines(e, '  ') : '') + createData(e, '  ') +
+        createData(e, '  ') +
         `  let created ← ${ns}.create tclient cd (← emptyMap)
   let cid ← SdkRuntime.gpS created "id"
   let m ← newMap #[("id", Value.str cid)]
-${routeFill(e, 'patch', 'm', '  ')}  let d ← newMap #[("id", Value.str cid), (${leanString(field)}, Value.str "PatchedMark")]
+${fill(e, 'patch', 'm', 'created', '  ')}  let d ← newMap #[("id", Value.str cid), (${leanString(field)}, Value.str "PatchedMark")]
   let patched ← ${ns}.patch tclient m d (← emptyMap)
   check (SdkUtility.isMapV patched && (← SdkRuntime.gpS patched "id") == cid
       && (← SdkRuntime.gpS patched ${leanString(field)}) == "PatchedMark")
@@ -640,13 +631,6 @@ def newRefData (seed : Value) (entName : String) : SIO Value := do
   match refs[0]? with
   | some ref => do clone (← SdkRuntime.gp newEnts ref)
   | none => emptyMap
-
-/-- A route parameter's value for a call on a record: the record's own, else
-    the first seeded record's. -/
-def routeArg (record existing : Value) (ids : Array String) (name : String) : SIO Value := do
-  let own ← SdkUtility.gp record name
-  if !(SdkUtility.isNov own) || ids.size == 0 then pure own
-  else SdkUtility.gp (← SdkUtility.gp existing ids[0]!) name
 
 /-- The record a test client's store holds under an id. -/
 def stored (tclient : Value) (entName id : String) : SIO Value := do

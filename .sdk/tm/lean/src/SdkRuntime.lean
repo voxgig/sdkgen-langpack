@@ -255,6 +255,45 @@ def nextTestId (store : Value) : SIO String := do
   let _ ← setprop store (.str "__seq__") (.num i)
   pure ("t" ++ numToString i)
 
+/-- The parameter a record is found by in its entity's routes: the last part
+    of the canonical (non-action) path, else that point's one required query
+    parameter, else the last parameter of any path, else `id`. -/
+def routeIdField (config : Value) (entName : String) : SIO String := do
+  let ops ← gp (← gp (← gp config "entity") entName) "op"
+  let inner (s : String) : String := ((s.drop 1).dropEnd 1).toString
+  let term (parts : Array String) : Bool :=
+    match parts.back? with
+    | some l => l.startsWith "{"
+    | none => false
+  let mut fallback := ""
+  for opname in #["load", "remove", "update", "patch"] do
+    let points ← listItemsOf (← gp (← gp ops opname) "points")
+    let canonical ← points.filterM fun pt => do pure (isNv (← gp (← gp pt "select") "$action"))
+    let mut best : Value := .noval
+    let mut bparts : Array String := #[]
+    let mut first := true
+    for pt in (if canonical.isEmpty then points else canonical) do
+      let parts := (← listItemsOf (← gp pt "parts")).map asStr
+      if first || (if term parts != term bparts then term parts else decide (parts.size < bparts.size)) then
+        best := pt
+        bparts := parts
+      first := false
+    if term bparts then return inner bparts.back!
+    let query ← listItemsOf (← gp (← gp best "args") "query")
+    let reqd ← query.filterM fun q => do pure ((← gp q "reqd") == .bool true)
+    if reqd.size == 1 then return (← gpS reqd[0]! "name")
+    if fallback == "" then
+      fallback := ((bparts.reverse.find? (·.startsWith "{")).map inner).getD ""
+  pure (if fallback == "" then "id" else fallback)
+
+/-- The keys besides `id` a record is found by: its entity's declared
+    identity field, then its routes' own parameter. -/
+def ownIdFields (config : Value) (entName : String) : SIO (Array String) := do
+  let declared ← gpS (← gp (← gp (← gp config "entity") entName) "id") "field"
+  let route ← routeIdField config entName
+  let own := if declared != "" && declared != "id" then declared else route
+  pure ((if own == route then #[own] else #[own, route]).filter (· != "id"))
+
 def mockOp (client : Value) (entityName opName : String)
     (matchV dataV : Value) : SIO Value := do
   let store ← gp client "store"
@@ -281,6 +320,8 @@ def mockOp (client : Value) (entityName opName : String)
     let given ← idOf dataV
     let eid ← if given != "" then pure given else nextTestId store
     let _ ← setprop ent (.str "id") (.str eid)
+    for f in (← ownIdFields (← gp client "config") entityName) do
+      if isNv (← gp ent f) then SdkUtility.sp ent f (.str eid)
     let _ ← setprop entmap (.str eid) ent
     pure ent
   | "update" | "patch" => do
@@ -635,13 +676,22 @@ def mkClientWith (options : Value) (configJson : String) (base : SdkFeature.Fetc
   pure c
 
 /-- A test-mode client: operations are answered from an in-memory store seeded
-    with the entity test data, so entity behaviour is verifiable offline. -/
+    with the entity test data, so entity behaviour is verifiable offline. Each
+    seeded record is found by its key, under `id` and its entity's own id
+    fields. -/
 def mkTestClientV (options : Value) (configJson : String) (seed : Value) : SIO Value := do
   let c ← mkClientBase options (← SdkJson.jsonRead configJson) "test"
   let existing ← gp seed "existing"
   let store ← (match existing with
     | .map _ => clone existing
     | _ => emptyMap)
+  for entName in (← keysof store) do
+    let own ← ownIdFields (← gp c "config") entName
+    let recs ← gp store entName
+    for key in (← keysof recs) do
+      let r ← gp recs key
+      if SdkUtility.isMapV r then
+        for f in #["id"] ++ own do SdkUtility.sp r f (.str key)
   SdkUtility.sp c "store" store
   initFeatures c
   pure c
