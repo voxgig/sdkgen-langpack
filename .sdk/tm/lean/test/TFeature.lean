@@ -80,34 +80,32 @@ def listAll (c : Value) (ent : String) : SIO Value := do
 def bucketOf (client : Value) (name : String) : SIO Value := do
   gp (← gp client "track") name
 
-/-- Does the entity declare this op? -/
-def hasOp (e : Value) (opname : String) : SIO Bool := do
+/-- Does the entity have this op with no point carrying a path parameter,
+    and one needing no action, so a call with an empty match reaches it? -/
+def plainOp (e : Value) (opname : String) : SIO Bool := do
   match (← gp (← gp e "op") opname) with
-  | .map _ => pure true
-  | _ => pure false
-
-/-- Does the entity have a `list` op whose points carry no path parameter,
-    so the pipeline can drive it with an empty match? -/
-def plainList (e : Value) : SIO Bool := do
-  match (← gp (← gp e "op") "list") with
   | .map _ =>
-    match (← gp (← gp (← gp e "op") "list") "points") with
+    match (← gp (← gp (← gp e "op") opname) "points") with
     | .list i =>
+      let mut plain := false
       for pt in (← listItems i) do
         match (← gp (← gp pt "args") "params") with
         | .list ps => if 0 < (← listItems ps).size then return false
         | _ => pure ()
-      pure true
+        if SdkUtility.isNov (← gp (← gp pt "select") "$action") then plain := true
+      pure plain
     | _ => pure true
   | _ => pure false
 
+def plainList (e : Value) : SIO Bool := plainOp e "list"
+
 /-- The first entity that has a plain `list` op AND generated seed data: the feature
     suite is entity-agnostic, so it discovers its subject from the config.
-    Returns whether the subject also has `create` — the idempotency check is
-    the one case that mutates, and a list-only entity (an API with a read-only
-    collection) has no create ENDPOINT, so calling it raises rather than
-    exercising the feature. Entities carrying both are preferred, so a model
-    that has one keeps the mutating coverage. -/
+    Returns whether the subject also has a plain `create` — the idempotency
+    check is the one case that mutates, and a list-only entity (an API with a
+    read-only collection) has no create ENDPOINT, so calling it raises rather
+    than exercising the feature. Entities carrying both are preferred, so a
+    model that has one keeps the mutating coverage. -/
 def findSubject : SIO (Option (String × Value × Bool)) := do
   let config ← SdkJson.jsonRead SdkConfig.configJson
   let ents ← gp config "entity"
@@ -119,11 +117,29 @@ def findSubject : SIO (Option (String × Value × Bool)) := do
       let seedPath := "../.sdk/test/entity/" ++ name ++ "/" ++ Name ++ "TestData.json"
       if ← System.FilePath.pathExists seedPath then
         let seed ← SdkJson.jsonRead (← IO.FS.readFile seedPath)
-        if ← hasOp e "create" then
+        if ← plainOp e "create" then
           return some (name, seed, true)
         if fallback.isNone then
           fallback := some (name, seed, false)
   pure fallback
+
+/-- What a request carries in a credential slot: a header of the name, a query
+    parameter, or a piece of the cookie header. -/
+def slotValue (place name url : String) (f : Value) : SIO (Option String) := do
+  let piece (text sep : String) : Option String :=
+    (text.splitOn sep).findSome? fun p =>
+      match ((SdkUtility.trimS p).splitOn "=") with
+      | k :: rest => if k == name then some ("=".intercalate rest) else none
+      | _ => none
+  if place == "query" then
+    pure (match url.splitOn "?" with
+      | _ :: q :: _ => piece q "&"
+      | _ => none)
+  else if place == "cookie" then
+    pure (piece (← gpS (← gp f "headers") "cookie") ";")
+  else match (← gp (← gp f "headers") name) with
+    | .str a => pure (some a)
+    | _ => pure none
 
 /-- Is `h` the credential `token`, under whatever prefix this API declares?
     The template cannot know the prefix (`Bearer <token>` for an http/bearer
@@ -134,8 +150,7 @@ def credentialIs (h : Option String) (token : String) : Bool :=
   | some s => s == token || s.endsWith (" " ++ token)
   | none => false
 
-/-- The first entity with a `list` op whose points carry no path parameter:
-    a subject the pipeline can drive with an empty match. -/
+/-- The first entity whose `list` a call with an empty match reaches. -/
 def findListEntity : SIO (Option String) := do
   let config ← SdkJson.jsonRead SdkConfig.configJson
   let ents ← gp config "entity"
@@ -795,16 +810,12 @@ def apikeyWireCases : SIO Unit := do
   match (← findListEntity) with
   | none => IO.println "skip - pipeline apikey: no entity with a parameterless list op"
   | some ent =>
+    let (place, name) ← SdkUtility.authPlace (← gp (← SdkJson.jsonRead SdkConfig.configJson) "options")
     let sent ← IO.mkRef 0
     let seen ← IO.mkRef (none : Option String)
-    let stub : SdkFeature.Fetcher := fun _ _ f => do
+    let stub : SdkFeature.Fetcher := fun _ u f => do
       sent.modify (· + 1)
-      match (← gp f "headers") with
-      | .map _ =>
-        match (← gp (← gp f "headers") "authorization") with
-        | .str a => seen.set (some a)
-        | _ => pure ()
-      | _ => pure ()
+      seen.set (← slotValue place name u f)
       let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
                           ("body", ← emptyMap), ("headers", ← emptyMap)]
       pure (resp, none)
@@ -814,21 +825,16 @@ def apikeyWireCases : SIO Unit := do
     check ((← sent.get) == 1) "pipeline: the live client reached the transport exactly once"
     if (← SdkUtility.authDeclared c) then
       check (credentialIs (← seen.get) "WIREKEY01")
-        "pipeline: apikey reaches the wire as the authorization header"
+        "pipeline: apikey reaches the wire in the slot its scheme names"
     else
       check ((← seen.get).isNone)
         "pipeline: a config that declares no auth sends no credential, apikey or not"
     -- and `auth: null` keeps it off, chain or no chain
     let sent2 ← IO.mkRef 0
     let seen2 ← IO.mkRef (none : Option String)
-    let stub2 : SdkFeature.Fetcher := fun _ _ f => do
+    let stub2 : SdkFeature.Fetcher := fun _ u f => do
       sent2.modify (· + 1)
-      match (← gp f "headers") with
-      | .map _ =>
-        match (← gp (← gp f "headers") "authorization") with
-        | .str a => seen2.set (some a)
-        | _ => pure ()
-      | _ => pure ()
+      seen2.set (← slotValue place name u f)
       let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
                           ("body", ← emptyMap), ("headers", ← emptyMap)]
       pure (resp, none)

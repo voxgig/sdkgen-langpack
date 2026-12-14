@@ -3,7 +3,7 @@ import type {
   ModelEntity
 } from '@voxgig/apidef'
 
-import { cmp, each, Folder, File, Content, entityCollection, opParams } from '@voxgig/sdkgen'
+import { cmp, each, Folder, File, Content, entityCollection, opParams, opReachable } from '@voxgig/sdkgen'
 
 import { hsString, hsVarName } from './utility_haskell'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_haskell'
@@ -13,7 +13,7 @@ import { TestClean } from './TestClean_haskell'
 // test/SdkGenTests.hs — model-driven per-entity tests: an instance test, a
 // CRUD basic-flow test driven through the in-memory mock (test mode), and a
 // direct() call test against an injected system.fetch mock. Only ops the
-// entity actually defines are exercised.
+// entity defines, and that a call without an action reaches, are exercised.
 const Test = cmp(function Test(props: any) {
   const { model } = props.ctx$
   const { target } = props
@@ -33,13 +33,6 @@ const Test = cmp(function Test(props: any) {
 
       each(entity, (e: any) => {
         const fn = hsVarName(e.name)
-        const ops = Object.keys(e.op || {})
-        const hasCreate = ops.includes('create')
-        const hasList = ops.includes('list')
-        const hasLoad = ops.includes('load')
-        const hasUpdate = ops.includes('update')
-        const hasPatch = ops.includes('patch')
-        const hasRemove = ops.includes('remove')
 
         // A child's route names its parents, so each call gives them with its id.
         const parents = (op: string) => null == e.op?.[op] ? [] :
@@ -60,6 +53,18 @@ const Test = cmp(function Test(props: any) {
           const cand = Object.keys(nf).find((k) => k !== 'id' && !k.endsWith('$') && !routed.has(k))
           if (cand) updField = cand
         } catch (_e) { }
+
+        // What each call gives, as the flow guard reckons it: a create sends
+        // the record's fields, which the entity then holds.
+        const fields: string[] = Object.values(e.fields || {}).map((f: any) => f?.n).filter(Boolean)
+        const reaches = (op: string, given: string[]) =>
+          null != e.op?.[op] && opReachable(e.op[op], [...given, ...parents(op)])
+        const hasList = reaches('list', [])
+        const hasLoad = reaches('load', ['id'])
+        const hasCreate = reaches('create', fields.filter((f) => 'id' !== f))
+        const hasUpdate = reaches('update', ['id', updField, ...fields])
+        const hasPatch = reaches('patch', ['id', updField, ...fields])
+        const hasRemove = reaches('remove', ['id', ...fields])
 
         const instFn = `${fn}InstanceTest`
         const basicFn = `${fn}BasicTest`
@@ -143,9 +148,8 @@ ${fill('upd', 'cd', 'update', '    ')}    ctrl2 <- emptyMap
     updated <- eUpdate ent upd ctrl2
     ud <- eDataGet updated
     uv <- getp ud ${hsString(updField)}
-    um <- readIORef (eMatch updated)
-    umid <- getp um "id"
-    pure (ismap ud && vstring uv == "UpdatedMark" && vstring umid == vstring cid)
+    udid <- getp ud "id"
+    pure (ismap ud && vstring uv == "UpdatedMark" && vstring udid == vstring cid)
 `
         }
         if (hasCreate && hasPatch) {
@@ -162,9 +166,8 @@ ${fill('pat', 'cd', 'patch', '    ')}    ctrl2 <- emptyMap
     patched <- ePatch ent pat ctrl2
     pd <- eDataGet patched
     pv <- getp pd ${hsString(updField)}
-    pm <- readIORef (eMatch patched)
-    pmid <- getp pm "id"
-    pure (ismap pd && vstring pv == "PatchedMark" && vstring pmid == vstring cid)
+    pdid <- getp pd "id"
+    pure (ismap pd && vstring pv == "PatchedMark" && vstring pdid == vstring cid)
 `
         }
         if (hasCreate && hasRemove) {

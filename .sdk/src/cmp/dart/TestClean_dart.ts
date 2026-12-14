@@ -92,8 +92,6 @@ import '../lib/feature/base/BaseFeature.dart';
 import '../lib/utility/ErrUtility.dart' show errmsg;
 
 // Generated: the credential's wire placement is fixed when the SDK is built.
-// The dart runtime always carries the credential in the Authorization
-// header (its prepareAuth is header-only), so that is the slot asserted.
 const AUTH = <String, dynamic>${JSON.stringify(auth)};
 
 const CANARY = <String, String>{
@@ -584,8 +582,16 @@ void tests() {
       equal(404, notfound.status);
       if (true != AUTH['suppressed']) {
         final spec = notfound.spec ?? {};
-        final authval = header(spec['headers'], 'authorization');
-        ok(authval.toString().endsWith(MASK), 'authorization: ' + authval.toString());
+        final String name = AUTH['name'];
+        if ('query' == AUTH['where']) {
+          equal(MASK, header(spec['query'], name));
+        } else if ('cookie' == AUTH['where']) {
+          final cookie = header(spec['headers'], 'cookie');
+          ok(cookie.toString().contains(MASK), 'cookie: ' + cookie.toString());
+        } else {
+          final authval = header(spec['headers'], name);
+          ok(authval.toString().endsWith(MASK), name + ': ' + authval.toString());
+        }
       }
       equal(MASK, header(notfound.spec['headers'], 'x-custom-token'));
 

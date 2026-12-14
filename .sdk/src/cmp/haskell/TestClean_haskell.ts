@@ -103,26 +103,31 @@ import Harness (hasFeature)
 import Testutil
 
 -- Generated: the credential's wire placement is fixed when the SDK is built.
--- The haskell runtime carries the credential in the Authorization header
--- whatever the model's placement says (its prepareAuth is header-only, and
--- the option spec has no Basic \`secret\`), so that is the slot asserted.
--- Placement: ${auth.where} (${auth.name}), basic: ${auth.basic}.
 authSuppressed :: Bool
 authSuppressed = ${auth.suppressed ? 'True' : 'False'}
 
-canaryApikey, canaryHeader, canaryValue, mask :: String
+authWhere, authName :: String
+authWhere = ${hsString(auth.where ?? 'header')}
+authName = ${hsString(auth.name ?? '')}
+
+canaryApikey, canarySecret, canaryHeader, canaryValue, mask :: String
 canaryApikey = "CANARY-APIKEY-k9x2m7q4p1"
+canarySecret = "CANARY-SECRET-w3e8r5t2y6"
 canaryHeader = "CANARY-HEADER-z1x4c7v0b3"
 canaryValue = "CANARY-VALUE-n5m8b2v9c4"
 mask = "[redacted]"
 
+-- The credential as HTTP Basic sends it.
+basicPair :: String
+basicPair = base64Encode (canaryApikey ++ ":" ++ canarySecret)
+
 -- Every form a canary can travel in.
 forms :: IO [String]
 forms = do
-  encs <- forM [canaryApikey, canaryHeader, canaryValue] $ \\v -> do
+  encs <- forM [canaryApikey, canarySecret, canaryHeader, canaryValue] $ \\v -> do
     pe <- escurlS v
     pure [v, base64Encode v, pe]
-  pure (concat encs)
+  pure (concat encs ++ [basicPair])
 
 type Sinks = IORef [(String, String)]
 
@@ -211,8 +216,9 @@ makeSdk sc sinks cleanopts extras = do
         its <- listItems args
         scRespond sc (case its of (u : _) -> vstring u; [] -> ""))
   sys <- jo [("fetch", fetch)]
-  opts <- jo =<< withCredential canaryApikey ([ ("apikey", VStr canaryApikey), ("headers", headers)
-              , ("feature", feature), ("system", sys) ] ++ [("clean", cl) | Just cl <- [clean]])
+  opts <- jo =<< withCredential canaryApikey ([ ("apikey", VStr canaryApikey), ("secret", VStr canarySecret)
+              , ("headers", headers), ("feature", feature), ("system", sys) ]
+              ++ [("clean", cl) | Just cl <- [clean]])
   sdk <- C.newSdk opts
   -- Captures the serialised context from inside the pipeline: what a hook
   -- author would hand to a logger.
@@ -443,8 +449,12 @@ tests c = do
         check c "clean.404_status" (toInt st == 404)
         nfSpec <- getp notfound "spec"
         nfHeaders <- case nfSpec of VMap _ -> getp nfSpec "headers"; _ -> pure VNoval
-        auth <- headerOf nfHeaders "authorization"
-        check c "clean.credential_slot_masked" (authSuppressed || mask \`isSuffixOf\` auth)
+        nfQuery <- case nfSpec of VMap _ -> getp nfSpec "query"; _ -> pure VNoval
+        slotMasked <- case authWhere of
+          "query" -> (== mask) <$> headerOf nfQuery authName
+          "cookie" -> (mask \`isInfixOf\`) <$> headerOf nfHeaders "cookie"
+          _ -> (mask \`isSuffixOf\`) <$> headerOf nfHeaders authName
+        check c "clean.credential_slot_masked" (authSuppressed || slotMasked)
         custom <- headerOf nfHeaders "x-custom-token"
         check c "clean.custom_header_masked" (custom == mask)
         explained <- maybe emptyMap pure (lookup "ok/explain" exps)
@@ -484,7 +494,7 @@ tests c = do
             sp <- getp e "spec"
             text <- jsonifyCompact sp
             check c "clean.off_raw_spec_carries_credential"
-              (authSuppressed || canaryApikey \`isInfixOf\` text)
+              (authSuppressed || canaryApikey \`isInfixOf\` text || basicPair \`isInfixOf\` text)
 `
 }
 

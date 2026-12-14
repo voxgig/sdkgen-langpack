@@ -715,9 +715,12 @@ def prepareQuery (ctx : Value) : SIO Value := do
     if !(isNov v) && k != "$action" && !(inpath.contains k) && !(elsewhere.contains k) then
       sp out (wireOf k) v
 
-  -- A create or update passes its query arguments in its data.
+  -- A create or update passes its query arguments in its data, and the
+  -- client's params option gives one the call does not.
   for (name, wire, val) in (← callArgs ctx "query") do
-    if !(isNov val) && !(inpath.contains name) then sp out wire val
+    if !(inpath.contains name) then
+      let v ← if isNov val && isNov (← gp out wire) then paramDefault ctx name wire else pure val
+      if !(isNov v) then sp out wire v
   pure out
 
 /-- Assemble the path template from `point.parts`. This is `struct.join` with
@@ -1680,6 +1683,25 @@ def absentFields (ctx reqsel statesel : Value) (points : Array Value) : SIO (Arr
     | _ => pure ()
   pure missing
 
+/-- The custom action a call names: `$action` in its own request argument. -/
+def opAction (ctx : Value) : SIO String := do
+  let op ← gp ctx "op"
+  let req ← gp ctx (if (← gpS op "input") == "data" then "reqdata" else "reqmatch")
+  match (← gp req "$action") with
+  | .str a => pure a
+  | _ => pure ""
+
+/-- The keys an operation is looked up by, most specific first:
+    `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`. -/
+def opKeys (ctx : Value) : SIO (Array String) := do
+  let op ← gp ctx "op"
+  let name0 ← gpS op "name"
+  let name := if name0 == "" then "_" else name0
+  let entity ← gpS op "entity"
+  let base := (if entity == "" then "_" else entity) ++ "." ++ name
+  let action ← opAction ctx
+  pure (if action == "" then #[base, name, "*"] else #[base ++ ":" ++ action, base, name, "*"])
+
 /-- Select the endpoint for this operation: the single point if the call's
     `$action` agrees with its own, else the one whose `select.exist` keys are
     all present, whose `$action` agrees and whose path the call names most
@@ -1693,10 +1715,12 @@ def makePoint (ctx : Value) : SIO Value := do
   -- Whole names over the comma list, in any case, as the ts and go references
   -- match.
   let options ← gp ctx "options"
-  if (← allowRefuses options "op" opname) then
+  if !(← (← opKeys ctx).anyM (fun key => do pure !(← allowRefuses options "op" key))) then
     let allowv ← gp (← gp options "allow") "op"
+    let action ← opAction ctx
+    let named := if action == "" then opname else opname ++ ":" ++ action
     return (← mkErr "point_op_allow"
-      s!"Operation \"{opname}\" not allowed by SDK option allow.op value: \"{vs allowv}\"")
+      s!"Operation \"{named}\" not allowed by SDK option allow.op value: \"{vs allowv}\"")
   let input0 ← gpS op "input"
   let input := if input0 == "" then "match" else input0
   -- The call's own arguments, then the entity's current state. `$action` is

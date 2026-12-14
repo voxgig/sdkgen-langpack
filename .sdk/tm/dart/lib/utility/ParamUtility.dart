@@ -88,6 +88,83 @@ dynamic paramDefault(dynamic ctx, dynamic name, [dynamic orig]) {
   return val;
 }
 
+final Expando<Map<String, List<String>>> _modelNames = Expando();
+
+// The model's names for each name the API gives a path parameter, sorted,
+// from every point the config declares. Derived once per config.
+Map<String, List<String>> modelNames(dynamic ctx) {
+  final config = ctx.config;
+  final keyed = config is Map;
+  final known = keyed ? _modelNames[config] : null;
+  if (null != known) {
+    return known;
+  }
+
+  final found = <String, Set<String>>{};
+  final entities = vs.getprop(config, 'entity');
+  for (final entity in (entities is Map ? entities.values : const [])) {
+    final ops = vs.getprop(entity, 'op');
+    for (final op in (ops is Map ? ops.values : const [])) {
+      final points = vs.getprop(op, 'points');
+      for (final point in (points is List ? points : const [])) {
+        final params = vs.getpath(point, 'args.params');
+        for (final pd in (params is List ? params : const [])) {
+          final name = vs.getprop(pd, 'name');
+          final orig = vs.getprop(pd, 'orig');
+          if (name is String && '' != name && orig is String && '' != orig) {
+            found.putIfAbsent(orig, () => <String>{}).add(name);
+          }
+        }
+      }
+    }
+  }
+
+  final names = <String, List<String>>{
+    for (final entry in found.entries) entry.key: entry.value.toList()..sort(),
+  };
+  if (keyed) {
+    _modelNames[config] = names;
+  }
+  return names;
+}
+
+// The client's params option for a placeholder of a direct call's path, which
+// has no point to name its parameter: under the first model name the API's
+// name stands for, in sorted order, that the option holds, else the API's.
+dynamic directDefault(dynamic ctx, String name) {
+  for (final model in modelNames(ctx)[name] ?? const <String>[]) {
+    final val = paramDefault(ctx, model);
+    if (null != val) {
+      return val;
+    }
+  }
+  return paramDefault(ctx, name);
+}
+
+final _directPlaceholder = RegExp(r'\{([^{}/]+)\}');
+
+// A direct call's path parameters: the call's own, and the client's params
+// option for each other placeholder its path names.
+Map<String, dynamic> directParams(dynamic ctx, dynamic path, dynamic params) {
+  final out = <String, dynamic>{};
+  if (params is Map) {
+    params.forEach((key, val) => out[key.toString()] = val);
+  }
+
+  for (final match
+      in _directPlaceholder.allMatches(null == path ? '' : path.toString())) {
+    final name = match.group(1)!;
+    if (null == vs.getprop(out, name)) {
+      final val = directDefault(ctx, name);
+      if (null != val) {
+        vs.setprop(out, name, val);
+      }
+    }
+  }
+
+  return out;
+}
+
 // A point is the Point class, or the map a feature supplies in its place.
 dynamic pointProp(dynamic point, String key) {
   if (null == point) return null;

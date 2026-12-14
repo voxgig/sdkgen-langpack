@@ -1,5 +1,6 @@
 import 'voxgig_struct.dart' as vs;
 
+import 'OpKeyUtility.dart' show opAction, opKeys;
 import 'ParamUtility.dart' show argList, paramValue, pointProp;
 import 'PrepareMethodUtility.dart' show allowed;
 
@@ -107,11 +108,13 @@ dynamic makePoint(dynamic ctx) {
   final options = ctx.options;
 
   final allowop = vs.getpath(options, 'allow.op');
-  if (!allowed(allowop, op.name)) {
+  if (!opKeys(ctx).any((key) => allowed(allowop, key))) {
+    final action = opAction(ctx);
     return ctx.error(
         'point_op_allow',
         'Operation "' +
             op.name.toString() +
+            (null == action ? '' : ':' + action) +
             '" not allowed by SDK option allow.op value: "' +
             (allowop ?? '').toString() +
             '"');

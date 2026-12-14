@@ -70,8 +70,15 @@ def sp := SdkUtility.sp
 -- the wire
 -- ---------------------------------------------------------------------------
 
+/-- The header the credential travels in: the default client's `auth.name`,
+    lower-cased as prepareAuth sends it, else `authorization`. -/
+def credHeader : SIO String := do
+  let options ← SdkUtility.makeOptions (← SdkJson.jsonRead SdkConfig.configJson) (← emptyMap)
+  let named ← gpS (← gp options "auth") "name"
+  pure (if named == "" then "authorization" else named.toLower)
+
 /-- A transport that records every call it is handed: how many, the
-    authorization header each carried (`none` when absent), and its headers
+    credential header each carried (`none` when absent), and its headers
     as they left, since a retry rewrites the same map. Answers the status in
     `status`, and `next` after the first call when set - the two statuses an
     expiry-then-success needs. -/
@@ -81,16 +88,17 @@ structure Wire where
   headers : IO.Ref (Array Value)
   status : IO.Ref Float
   next : IO.Ref (Option Float)
+  header : String
 
 def mkWire (status : Float := 200.0) (next : Option Float := none) : SIO Wire := do
   pure { sent := ← IO.mkRef 0, auth := ← IO.mkRef #[], headers := ← IO.mkRef #[],
-         status := ← IO.mkRef status, next := ← IO.mkRef next }
+         status := ← IO.mkRef status, next := ← IO.mkRef next, header := ← credHeader }
 
 def wireFetcher (w : Wire) : SdkFeature.Fetcher := fun _ _ f => do
   w.sent.modify (· + 1)
   let a ← match (← gp f "headers") with
     | .map _ =>
-      match (← gp (← gp f "headers") "authorization") with
+      match (← gp (← gp f "headers") w.header) with
       | .str s => pure (some s)
       | _ => pure none
     | _ => pure none
@@ -107,7 +115,7 @@ def wireFetcher (w : Wire) : SdkFeature.Fetcher := fun _ _ f => do
                       ("body", ← newMap #[("ok", .bool true)]), ("headers", ← emptyMap)]
   pure (resp, none)
 
-/-- The authorization header the LAST request carried. -/
+/-- The credential header the LAST request carried. -/
 def lastAuth (w : Wire) : SIO (Option String) := do
   let all ← w.auth.get
   pure (if all.isEmpty then none else all[all.size - 1]!)
@@ -159,8 +167,9 @@ def secretsOpts (providers : Array Value) (extra : Array (String × Value) := #[
 def memoryOf (values : Array (String × Value)) (name : String := "vault") : SIO Value := do
   newMap #[("kind", .str "memory"), ("name", .str name), ("values", ← newMap values)]
 
-/-- The first entity with a `list` op whose points carry no path parameter:
-    a subject the pipeline can drive with an empty match. -/
+/-- The first entity with a `list` op whose points carry no path parameter,
+    one of them needing no action: a subject the pipeline can drive with an
+    empty match. -/
 def findListEntity : SIO (Option String) := do
   let config ← SdkJson.jsonRead SdkConfig.configJson
   let ents ← gp config "entity"
@@ -169,14 +178,16 @@ def findListEntity : SIO (Option String) := do
     match (← gp (← gp e "op") "list") with
     | .map _ =>
       let mut plain := true
+      let mut reached := false
       match (← gp (← gp (← gp e "op") "list") "points") with
       | .list i =>
         for pt in (← listItems i) do
           match (← gp (← gp pt "args") "params") with
           | .list ps => if 0 < (← listItems ps).size then plain := false
           | _ => pure ()
-      | _ => pure ()
-      if plain then return some name
+          if SdkUtility.isNov (← gp (← gp pt "select") "$action") then reached := true
+      | _ => reached := true
+      if plain && reached then return some name
     | _ => pure ()
   return none
 
@@ -695,7 +706,7 @@ def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
     for h in (← w.headers.get) do
       sent.modify (· + 1)
       let vals ← (← keysof h).mapM fun k => gpS h k
-      if (← gp h "authorization") != .noval ||
+      if (← gp h w.header) != .noval ||
           vals.any (fun v => secrets.any (hasText v ·)) then
         carried.modify (· + 1)
   let off (top : Array (String × Value)) (secrets : Value) : SIO Value :=

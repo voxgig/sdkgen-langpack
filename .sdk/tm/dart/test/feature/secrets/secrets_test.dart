@@ -58,7 +58,16 @@ const String EXBASE = 'http://exchange.test/api';
 const String REFRESH = 'REFRESH01';
 
 
-// The Authorization header carries the SPEC's credential prefix, which a
+// The header the credential travels in: the config's auth.name, lower-cased
+// as prepareAuth sends it.
+final String CREDHEADER = () {
+  final auth = config.options['auth'];
+  final name = auth is Map ? auth['name'] : null;
+  return name is String && '' != name ? name.toLowerCase() : 'authorization';
+}();
+
+
+// The credential header carries the SPEC's credential prefix, which a
 // TEMPLATE cannot know: an OpenAPI `http`/`bearer` scheme gives
 // `Bearer <token>`, an apiKey scheme the raw token. So assert on the
 // CREDENTIAL and let the prefix be whatever this SDK's API declares -
@@ -67,7 +76,7 @@ const String REFRESH = 'REFRESH01';
 void credentialIs(dynamic header, String token) {
   final got = null == header ? '' : '$header';
   ok(got == token || got.endsWith(' $token'),
-      'expected the Authorization header to carry $token, got: "$got"');
+      'expected the $CREDHEADER header to carry $token, got: "$got"');
 }
 
 
@@ -216,7 +225,7 @@ class Wire {
       'headers': headers is Map
           ? Map<String, dynamic>.from(headers)
           : <String, dynamic>{},
-      'auth': headers is Map ? headers['authorization'] : null,
+      'auth': headers is Map ? headers[CREDHEADER] : null,
       'body': fetchdef is Map ? fetchdef['body'] : null,
     });
 
@@ -1208,7 +1217,7 @@ void _authon() {
         final headers = wire.api()[pair[0] as int]['headers'];
         equal('Basic ' + base64Encode(utf8.encode('${pair[1]}:PASS01')),
             headers['x-credential']);
-        equal(null, headers['authorization'],
+        equal(null, headers[CREDHEADER],
             'the credential was placed under a name auth.name replaced');
       }
     });
@@ -1759,7 +1768,7 @@ void _authoff() {
     // secrets.
     bool carries(Map<String, dynamic> call) {
       final headers = call['headers'] as Map<String, dynamic>;
-      return null != headers['authorization'] ||
+      return null != headers[CREDHEADER] ||
           headers.values.any((v) => SECRETS.any((s) => '$v'.contains(s)));
     }
 

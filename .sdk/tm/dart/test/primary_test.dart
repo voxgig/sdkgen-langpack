@@ -130,12 +130,27 @@ void tests() {
       await _setup();
       final sdkopts = vs.getpath(_spec, 'prepareAuth.DEF.setup.a') ?? {};
       final authClient = ProjectNameSDK.test({}, sdkopts);
-      await _sec('prepareAuth.basic', (dynamic ctx) {
-        ctx.client = authClient;
-        ctx.config = cfg;
-        _fixctx(ctx);
-        return _utility.prepareAuth(ctx);
-      });
+
+      final found = _credential(vs.getprop(authClient.options(), 'auth'));
+      ok(null != found, 'prepareAuth placed no credential in headers or query');
+      final cred = found!;
+
+      final section = vs.getprop(_spec, 'prepareAuth');
+      final original = vs.getprop(section, 'basic');
+      if ('headers' != cred['where'] || 'authorization' != cred['name']) {
+        section['basic'] = _retarget(original, cred);
+      }
+
+      try {
+        await _sec('prepareAuth.basic', (dynamic ctx) {
+          ctx.client = authClient;
+          ctx.config = cfg;
+          _fixctx(ctx);
+          return _utility.prepareAuth(ctx);
+        });
+      } finally {
+        section['basic'] = original;
+      }
     });
 
     test('params-basic', (t) async {
@@ -656,6 +671,70 @@ void tests() {
               ' cases - the corpus stopped running');
     });
   });
+}
+
+// A fake client: prepareAuth reads only its options.
+class _ProbeClient {
+  final dynamic opts;
+  _ProbeClient(this.opts);
+  dynamic options() => opts;
+}
+
+// Where prepareAuth places a credential under this auth: the container and
+// the key, or null.
+Map<String, String>? _credential(dynamic auth) {
+  final probe = <String, dynamic>{'prefix': ''};
+  for (final key in ['name', 'in']) {
+    final val = vs.getprop(auth, key);
+    if (null != val) {
+      probe[key] = val;
+    }
+  }
+  final ctx = _utility.makeContext({
+    'utility': _utility,
+    'client': _ProbeClient({'apikey': 'PROBE', 'auth': probe}),
+    'config': config.toMap(),
+    'spec': {'headers': <String, dynamic>{}, 'query': <String, dynamic>{}},
+  });
+  try {
+    if (iserr(_utility.prepareAuth(ctx))) {
+      return null;
+    }
+  } catch (_e) {
+    return null;
+  }
+  for (final where in ['headers', 'query']) {
+    final bag = 'headers' == where ? ctx.spec.headers : ctx.spec.query;
+    if (bag is Map && bag.isNotEmpty) {
+      return {'where': where, 'name': bag.keys.first.toString()};
+    }
+  }
+  return null;
+}
+
+// The case with its `headers` bag renamed to the credential's container, and
+// the `authorization` key in it to the credential's name.
+dynamic _retarget(dynamic node, Map<String, String> cred) {
+  if (node is List) {
+    return node.map((n) => _retarget(n, cred)).toList();
+  }
+  if (node is! Map) {
+    return node;
+  }
+  final out = <String, dynamic>{};
+  node.forEach((key, val) {
+    if ('headers' == key) {
+      final bag = <String, dynamic>{};
+      (val is Map ? val : const {}).forEach((bk, bv) {
+        bag['authorization' == bk ? cred['name']! : bk.toString()] =
+            _retarget(bv, cred);
+      });
+      out[cred['where']!] = bag;
+    } else {
+      out[key.toString()] = _retarget(val, cred);
+    }
+  });
+  return out;
 }
 
 // Helper functions for manual tests

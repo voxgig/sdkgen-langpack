@@ -23,10 +23,11 @@
 
 module TPrimaryCorpus (tests) where
 
-import Control.Exception (try)
+import Control.Exception (SomeException, try)
 import Control.Monad (forM_, when)
 import Data.Char (toLower)
 import Data.IORef
+import Data.Maybe (catMaybes, listToMaybe)
 
 import qualified Omni as O
 import OmniResolver
@@ -177,6 +178,49 @@ arg :: [Value] -> Int -> Value
 arg vs i = if i < length vs then vs !! i else VNoval
 
 
+-- Where prepareAuth puts this client's credential, found by placing a probe
+-- key: the first header it writes, else the first query parameter.
+credential :: Client -> IO (Maybe (String, String))
+credential cl = do
+  opts <- clientOptionsMap cl
+  setp opts "apikey" (VStr "PROBE")
+  authv <- getp opts "auth"
+  auth <- if ismap authv then pure authv else emptyMap
+  setp auth "prefix" (VStr "")
+  setp opts "auth" auth
+  optsRef <- newIORef opts
+  root <- readIORef (clRootctx cl)
+  ctx <- makeContextImpl (defaultCtxSpec { csClient = Just cl { clOptions = optsRef }
+                                         , csUtility = Just (clUtility cl) }) root
+  hm <- emptyMap
+  qm <- emptyMap
+  writeIORef (cSpec ctx) =<< jo [("headers", hm), ("query", qm)]
+  placed <- try (prepareAuthUtil ctx)
+  case placed of
+    Right (sp, Nothing) -> do
+      found <- mapM (\place -> do
+          bag <- getp sp place
+          ks <- if ismap bag then keysof bag else pure []
+          pure (fmap (\k -> (place, k)) (listToMaybe ks))) ["headers", "query"]
+      pure (listToMaybe (catMaybes found))
+    Right (_, Just _) -> pure Nothing
+    Left (_ :: SomeException) -> pure Nothing
+
+
+-- Rename the corpus's `headers` bag to the place the credential goes, and its
+-- `authorization` key to the credential's name. Applied to the prepareAuth
+-- section alone, so header assertions elsewhere are untouched.
+retarget :: (String, String) -> O.Json -> O.Json
+retarget cred@(place, name) node = case node of
+  O.JMap kvs -> O.JMap (map entry kvs)
+  O.JList xs -> O.JList (map (retarget cred) xs)
+  other -> other
+  where
+    entry ("headers", O.JMap bag) =
+      (place, O.JMap [ (if "authorization" == k then name else k, retarget cred v) | (k, v) <- bag ])
+    entry (k, v) = (k, retarget cred v)
+
+
 tests :: Counters -> Value -> IO ()
 tests c alltests = do
   jalltests <- toomni alltests
@@ -223,8 +267,18 @@ tests c alltests = do
   clAuth <- clientFor r "prepareAuth"
   declared <- maybe (pure False) authDeclared =<< readIORef (clRootctx clAuth)
   if declared
-    then runsetCtxWith clAuth "prepareAuth"
-      (\ctx -> ures (prepareAuthUtil ctx) >> readIORef (cSpec ctx))
+    then do
+      cred <- credential clAuth
+      case cred of
+        Nothing -> recordFail c "primary.prepareAuth: prepareAuth placed no credential in headers or query"
+        Just placed -> do
+          let adapt = if ("headers", "authorization") == placed then id else retarget placed
+          runsetArgsWith r "prepareAuth" adapt $ \args -> do
+            let ctxmap = arg args 0
+            ctx <- ctxFrom clAuth ctxmap
+            out <- guarded (ures (prepareAuthUtil ctx) >> readIORef (cSpec ctx))
+            publish ctxmap ctx
+            pure out
     else putStrLn "skip: prepareAuth (this SDK's config declares no auth, so it places no credential)"
 
   -- Sections that take a bare map or explicit args rather than a ctx.
