@@ -12,7 +12,7 @@ const { pipeline } = require('node:stream/promises')
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { cmp, Project } = require('@voxgig/sdkgen')
 
-const { PKG, TARGETS, CHILD, compile, consumerModel } = require('./stage')
+const { PKG, TARGETS, CHILD, SHAPES, compile, consumerModel } = require('./stage')
 
 
 const SCAFFOLD = Path.join('project', 'standard', '.sdk')
@@ -38,7 +38,9 @@ const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
   GROUPS.map((g) => '  ' + g + ': active: true\n').join('') + '}\n'
 
 // `public` declares no credential: PrepareAuth places nothing and the cases
-// that need one skip. Every other model declares one, so the suites place it.
+// that need one skip. Every other model declares one, so the suites place it:
+// `required` in an `api_key` header with no prefix, as petstore's scheme does,
+// and the rest in `authorization`.
 // `keyless` is what its SDK's construction and secrets tests print once they
 // have passed, which a run requires, since a skipped test exits cleanly too.
 // `pair` is an HTTP Basic API that needs both apikey and secret, and `basic`
@@ -58,11 +60,11 @@ const MODELS = {
     ],
   },
   required: {
-    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer', required: true }\n",
+    auth: "main: kit: config: auth: { active: true, prefix: '', name: 'api_key', required: true }\n",
     keyless: [
       'keyless: refused without apikey',
       'keyless: with auth null, sent 1 request, no credential',
-      'keyed: apikey set, sent 1 request with authorization: Bearer k1',
+      'keyed: apikey set, sent 1 request with api_key: k1',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
@@ -156,7 +158,7 @@ async function generate(out, env = process.env, name = 'open') {
     compile(consumer)
 
     const model = (plugins) =>
-      consumerModel(consumer.sdk, CHILD + ACTIVE + spec.auth + (plugins ? PLUGINS : ''))
+      consumerModel(consumer.sdk, CHILD + SHAPES + ACTIVE + spec.auth + (plugins ? PLUGINS : ''))
 
     const files = await sdkFiles(consumer, model(true))
     if (0 < Object.keys(without).length) {

@@ -216,6 +216,94 @@ main: kit: flow: BasicMoonFlow: {
 `
 
 
+// Petstore's shapes, which generated suites failed on before a project's CI
+// saw them: a list whose two routes are both actions (pet.list), a load whose
+// only route is an action (store.load), an update whose route carries no id
+// (pet.update), and a remove whose route names its parameter for the entity
+// rather than id. The flow is the one apidef writes for such an entity.
+const SHAPES = `
+main: kit: entity: star: {
+  alias: field: {}
+  name: "star"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    create: {
+      name: "create"
+      points: [ {
+        g: {}, m: "POST", o: "/star", s: [{ lit: "star" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    list: {
+      name: "list"
+      points: [ {
+        g: { query: [
+          { k: "query", n: "size", or: "size", r: true, t: "\`$STRING\`" }
+        ] }
+        m: "GET", o: "/star/bySize", q: { "$action": "by_size", exist: ["size"] }
+        s: [{ lit: "star" }, { lit: "bySize" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }, {
+        g: { query: [
+          { k: "query", n: "label", or: "label", r: true, t: "\`$STRING\`" }
+        ] }
+        m: "GET", o: "/star/byLabel", q: { "$action": "by_label", exist: ["label"] }
+        s: [{ lit: "star" }, { lit: "byLabel" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    load: {
+      name: "load"
+      points: [ {
+        g: {}, m: "GET", o: "/star/brightest", q: { "$action": "brightest" }
+        s: [{ lit: "star" }, { lit: "brightest" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [ {
+        g: {}, m: "PUT", o: "/star", s: [{ lit: "star" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    remove: {
+      name: "remove"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "star_id", or: "star_id", r: true, t: "\`$STRING\`" }
+        ] }
+        m: "DELETE", o: "/star/{star_id}", s: [{ lit: "star" }, { var: "star_id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicStarFlow: {
+  entity: "star", kind: "basic", name: "BasicStarFlow"
+  step: [
+    { o: "create", i: { ref: "star_ref01" } }
+    { o: "list", v: [{ apply: "ItemExists", def: { ref: "star_ref01" } }] }
+    { o: "update", i: { ref: "star_ref01", srcdatavar: "star_ref01_data", suffix: "_up0",
+        textfield: "title" }, s: [{ apply: "TextFieldMark", def: { mark: "Mark01-star_ref01" } }] }
+    { o: "load", i: { ref: "star_ref01", srcdatavar: "star_ref01_data", suffix: "_dt0" },
+        v: [{ apply: "TextFieldMark", def: { mark: "Mark01-star_ref01" } }] }
+    { o: "remove", m: { star_id: "star01" }, i: { ref: "star_ref01", suffix: "_rm0" } }
+    { o: "list", i: { suffix: "_rt0" }, v: [{ apply: "ItemNotExists", def: { ref: "star_ref01" } }] }
+  ]
+}
+`
+
+
 function consumerModel(sdk, extra) {
   const src = [
     '@"@voxgig/apidef/model/apidef.aontu"',
@@ -239,4 +327,4 @@ function consumerModel(sdk, extra) {
 }
 
 
-module.exports = { PKG, TARGETS, API, CHILD, PLANET_PARENT, compile, consumerModel }
+module.exports = { PKG, TARGETS, API, CHILD, SHAPES, PLANET_PARENT, compile, consumerModel }
