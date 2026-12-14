@@ -62,6 +62,33 @@ def unwrap (pair : Value × Option Value) : SIO Value := do
   | some e => throw (IO.userError (← SdkUtility.gpS e "message"))
   | none => pure pair.1
 
+/-- Where prepareAuth places a credential under these options: the first key
+    it writes in the headers, else in the query. -/
+def credentialSlot (options config : Value) : SIO (Option (String × String)) := do
+  let probe ← clone options
+  SdkUtility.sp probe "apikey" (.str "PROBE")
+  SdkUtility.sp (← SdkUtility.gpMap probe "auth") "prefix" (.str "")
+  let spec ← newMap #[("headers", ← emptyMap), ("query", ← emptyMap)]
+  let ctx ← newMap #[("options", probe), ("config", config), ("spec", spec), ("out", ← emptyMap)]
+  if (← SdkUtility.prepareAuth ctx).2.isSome then return none
+  for place in #["headers", "query"] do
+    if let some name := (← keysof (← SdkUtility.gp spec place))[0]? then
+      return some (place, name)
+  pure none
+
+/-- The corpus's `headers` bag moved to where the credential goes, and its
+    `authorization` key renamed to the credential's name. -/
+partial def retarget (place name : String) (node : Lean.Json) : Lean.Json :=
+  match node with
+  | .arr items => .arr (items.map (retarget place name))
+  | .obj _ =>
+    Omni.jmap (((Omni.asmap (some node)).getD []).map fun (key, value) =>
+      if key == "headers" then
+        (place, Omni.jmap (((Omni.asmap (some value)).getD []).map fun (bk, bv) =>
+          (if bk == "authorization" then name else bk, retarget place name bv)))
+      else (key, retarget place name value))
+  | other => other
+
 -- ---------------------------------------------------------------------------
 -- main
 -- ---------------------------------------------------------------------------
@@ -122,8 +149,14 @@ def main (argv : List String) : IO UInt32 := do
     let authOpts ← SdkUtility.makeOptions config
       (← tostruct (getset r ["prepareAuth", "DEF", "setup", "a"]))
     if (← SdkUtility.authDeclared (← newMap #[("config", config)])) then
-      runsetArgs r "prepareAuth" (getset r ["prepareAuth", "basic"]) (fun vals => do
-        unwrap (← SdkUtility.prepareAuth (← ctxOf vals authOpts config)))
+      match (← credentialSlot authOpts config) with
+      | none => r.failures.modify (·.push "prepareAuth: placed no credential in headers or query")
+      | some (place, name) =>
+        let basic := getset r ["prepareAuth", "basic"]
+        let basic := if place == "headers" && name == "authorization" then basic
+          else basic.map (retarget place name)
+        runsetArgs r "prepareAuth" basic (fun vals => do
+          unwrap (← SdkUtility.prepareAuth (← ctxOf vals authOpts config)))
     else
       IO.println "skip: prepareAuth (this SDK's config declares no auth, so it places no credential)"
 

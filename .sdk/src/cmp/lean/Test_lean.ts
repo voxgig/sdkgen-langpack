@@ -263,6 +263,11 @@ ${fill(e, 'load', 'm', 'created', '        ')}        let back ← ${ns}.load cl
     name: 'header' === authFact.in ? authFact.name.toLowerCase() : authFact.name,
     basic: authFact.basic,
   }
+  const slotRead = 'query' === auth.where
+    ? `SdkRuntime.gpS (← SdkRuntime.gp spec "query") ${leanString(auth.name)}`
+    : `headerOf (← SdkRuntime.gp spec "headers") ${leanString('cookie' === auth.where ? 'cookie' : auth.name)}`
+  const slotMasked = 'query' === auth.where ? 'slot == mask'
+    : 'cookie' === auth.where ? 'containsStr slot mask' : 'slot.endsWith mask'
   const rank: Record<string, number> = { list: 0, load: 1 }
   const candidates: string[] = []
   each(entity, (e: any) => {
@@ -323,9 +328,7 @@ def check (cond : Bool) (msg : String) : SIO Unit := do
 -- ---------------------------------------------------------------------------
 
 -- Generated: the credential's wire placement is fixed when the SDK is built.
--- The lean runtime carries the credential in the Authorization header
--- whatever the model's placement says (its prepareAuth is header-only), so
--- that is the slot asserted. Placement: ${auth.where} (${auth.name}), basic: ${auth.basic}.
+-- Placement: ${auth.where} (${auth.name}), basic: ${auth.basic}.
 def authSuppressed : Bool := ${auth.suppressed ? 'true' : 'false'}
 
 def canaryApikey : String := "CANARY-APIKEY-k9x2m7q4p1"
@@ -360,6 +363,13 @@ def headerOf (m : Value) (name : String) : SIO String := do
   match m with
   | .map _ => pure (SdkUtility.vs (← SdkFeature.headerCI m name))
   | _ => pure ""
+
+/-- What a spec carries where the credential travels, and whether that is
+    masked: a query parameter whole, within the cookie header, or after the
+    scheme's prefix in its header. -/
+def credentialSlot (spec : Value) : SIO (String × Bool) := do
+  let slot ← ${slotRead}
+  pure (slot, ${slotMasked})
 
 def numOf (v : Value) : Float := match v with | .num n => n | _ => -1.0
 
@@ -555,10 +565,11 @@ def cleanSweep : SIO Unit := do
     | none => fail "clean: the 404 scenario must throw"
     | some (_, e) =>
       check (numOf (← SdkRuntime.gp e "status") == 404.0) "clean: the 404 error carries its status"
-      let hdrs ← SdkRuntime.gp (← SdkRuntime.gp e "spec") "headers"
-      let auth ← headerOf hdrs "authorization"
-      check (authSuppressed || auth.endsWith mask) s!"clean: the credential slot is masked ({auth})"
-      check ((← headerOf hdrs "x-custom-token") == mask) "clean: the custom token header is masked"
+      let spec ← SdkRuntime.gp e "spec"
+      let (slot, masked) ← credentialSlot spec
+      check (authSuppressed || masked) s!"clean: the credential slot is masked ({slot})"
+      check ((← headerOf (← SdkRuntime.gp spec "headers") "x-custom-token") == mask)
+        "clean: the custom token header is masked"
     match explains.find? (·.1 == "ok/explain") with
     | none => fail "clean: the explain variant must fill the record"
     | some (_, ex) =>

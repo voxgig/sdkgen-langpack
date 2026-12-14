@@ -125,6 +125,24 @@ def findSubject : SIO (Option (String × Value × Bool)) := do
           fallback := some (name, seed, false)
   pure fallback
 
+/-- What a request carries in a credential slot: a header of the name, a query
+    parameter, or a piece of the cookie header. -/
+def slotValue (place name url : String) (f : Value) : SIO (Option String) := do
+  let piece (text sep : String) : Option String :=
+    (text.splitOn sep).findSome? fun p =>
+      match ((SdkUtility.trimS p).splitOn "=") with
+      | k :: rest => if k == name then some ("=".intercalate rest) else none
+      | _ => none
+  if place == "query" then
+    pure (match url.splitOn "?" with
+      | _ :: q :: _ => piece q "&"
+      | _ => none)
+  else if place == "cookie" then
+    pure (piece (← gpS (← gp f "headers") "cookie") ";")
+  else match (← gp (← gp f "headers") name) with
+    | .str a => pure (some a)
+    | _ => pure none
+
 /-- Is `h` the credential `token`, under whatever prefix this API declares?
     The template cannot know the prefix (`Bearer <token>` for an http/bearer
     scheme, the bare token for an apiKey scheme), so the check is on the
@@ -795,16 +813,12 @@ def apikeyWireCases : SIO Unit := do
   match (← findListEntity) with
   | none => IO.println "skip - pipeline apikey: no entity with a parameterless list op"
   | some ent =>
+    let (place, name) ← SdkUtility.authPlace (← gp (← SdkJson.jsonRead SdkConfig.configJson) "options")
     let sent ← IO.mkRef 0
     let seen ← IO.mkRef (none : Option String)
-    let stub : SdkFeature.Fetcher := fun _ _ f => do
+    let stub : SdkFeature.Fetcher := fun _ u f => do
       sent.modify (· + 1)
-      match (← gp f "headers") with
-      | .map _ =>
-        match (← gp (← gp f "headers") "authorization") with
-        | .str a => seen.set (some a)
-        | _ => pure ()
-      | _ => pure ()
+      seen.set (← slotValue place name u f)
       let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
                           ("body", ← emptyMap), ("headers", ← emptyMap)]
       pure (resp, none)
@@ -814,21 +828,16 @@ def apikeyWireCases : SIO Unit := do
     check ((← sent.get) == 1) "pipeline: the live client reached the transport exactly once"
     if (← SdkUtility.authDeclared c) then
       check (credentialIs (← seen.get) "WIREKEY01")
-        "pipeline: apikey reaches the wire as the authorization header"
+        "pipeline: apikey reaches the wire in the slot its scheme names"
     else
       check ((← seen.get).isNone)
         "pipeline: a config that declares no auth sends no credential, apikey or not"
     -- and `auth: null` keeps it off, chain or no chain
     let sent2 ← IO.mkRef 0
     let seen2 ← IO.mkRef (none : Option String)
-    let stub2 : SdkFeature.Fetcher := fun _ _ f => do
+    let stub2 : SdkFeature.Fetcher := fun _ u f => do
       sent2.modify (· + 1)
-      match (← gp f "headers") with
-      | .map _ =>
-        match (← gp (← gp f "headers") "authorization") with
-        | .str a => seen2.set (some a)
-        | _ => pure ()
-      | _ => pure ()
+      seen2.set (← slotValue place name u f)
       let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
                           ("body", ← emptyMap), ("headers", ← emptyMap)]
       pure (resp, none)
