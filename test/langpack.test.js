@@ -704,10 +704,12 @@ describe('sdkgen-langpack', () => {
 
     const lean = String(files['lean/test/Runner.lean'])
     for (const line of [
-      '          SdkUtility.sp lm "planet_id" (← SdkUtility.gp rec0 "planet_id")\n        let items ← Moon.list tclient lm',
-      '          SdkUtility.sp m "planet_id" (← SdkUtility.gp rec0 "planet_id")\n          let got ← Moon.load tclient m',
-      '          SdkUtility.sp cd "planet_id" (← SdkUtility.gp rec0 "planet_id")\n        let created ← Moon.create tclient cd',
-      '      SdkUtility.sp cd "planet_id" (← SdkUtility.gp rec0 "planet_id")\n    let created ← Moon.create tclient cd',
+      '    SdkUtility.sp lm "planet_id" (← SdkUtility.gp rec0 "planet_id")\n  let items ← Moon.list tclient lm',
+      '    SdkUtility.sp m "planet_id" (← SdkUtility.gp rec0 "planet_id")\n    let got ← Moon.load tclient m',
+      '    SdkUtility.sp cd "planet_id" (← SdkUtility.gp rec0 "planet_id")\n  let created ← Moon.create tclient cd',
+      '    SdkUtility.sp m2 "planet_id" (← routeArg created existing ids "planet_id")\n    let back ← Moon.load tclient m2',
+      '    SdkUtility.sp mr "planet_id" (← routeArg created existing ids "planet_id")\n    let _ ← Moon.remove tclient mr',
+      '  SdkUtility.sp m "planet_id" (← routeArg created existing ids "planet_id")\n  let d ← newMap',
     ]) {
       ok(lean.includes(line), 'lean: the moon test lacks:\n' + line)
     }
@@ -725,6 +727,26 @@ describe('sdkgen-langpack', () => {
       'dart: the moon test streams its list with no parent id')
     ok(String(files['dart/test/entity/planet/PlanetEntity_test.dart']).includes("test('stream'"),
       'dart: the planet test no longer streams its list')
+  })
+
+
+  // A call without an action reaches no route of star's list or load, and its
+  // remove route names the parameter `star_id`, which a created record lacks.
+  test('lean\'s runner calls only what a call without an action reaches', async () => {
+    const { SHAPES } = require('./stage')
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, SHAPES),
+    })
+    const lean = String(files['lean/test/Runner.lean'])
+    for (const call of ['Star.list ', 'Star.load ', 'name := "star.list"', 'name := "star.load"']) {
+      ok(!lean.includes(call), 'lean: the runner calls an action-only operation: ' + call)
+    }
+    for (const line of [
+      '    SdkUtility.sp mr "star_id" (← routeArg created existing ids "star_id")\n    let _ ← Star.remove tclient mr',
+      '    check (!(SdkUtility.isMapV (← stored tclient "star" cid))) s!"star.remove offline (id={cid})"',
+    ]) {
+      ok(lean.includes(line), 'lean: the star test lacks:\n' + line)
+    }
   })
 
 

@@ -167,8 +167,9 @@ def secretsOpts (providers : Array Value) (extra : Array (String × Value) := #[
 def memoryOf (values : Array (String × Value)) (name : String := "vault") : SIO Value := do
   newMap #[("kind", .str "memory"), ("name", .str name), ("values", ← newMap values)]
 
-/-- The first entity with a `list` op whose points carry no path parameter:
-    a subject the pipeline can drive with an empty match. -/
+/-- The first entity with a `list` op whose points carry no path parameter,
+    one of them needing no action: a subject the pipeline can drive with an
+    empty match. -/
 def findListEntity : SIO (Option String) := do
   let config ← SdkJson.jsonRead SdkConfig.configJson
   let ents ← gp config "entity"
@@ -177,14 +178,16 @@ def findListEntity : SIO (Option String) := do
     match (← gp (← gp e "op") "list") with
     | .map _ =>
       let mut plain := true
+      let mut reached := false
       match (← gp (← gp (← gp e "op") "list") "points") with
       | .list i =>
         for pt in (← listItems i) do
           match (← gp (← gp pt "args") "params") with
           | .list ps => if 0 < (← listItems ps).size then plain := false
           | _ => pure ()
-      | _ => pure ()
-      if plain then return some name
+          if SdkUtility.isNov (← gp (← gp pt "select") "$action") then reached := true
+      | _ => reached := true
+      if plain && reached then return some name
     | _ => pure ()
   return none
 

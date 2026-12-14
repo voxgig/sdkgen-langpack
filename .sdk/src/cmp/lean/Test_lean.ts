@@ -6,6 +6,7 @@ import {
   each,
   entityCollection,
   fact,
+  opReachable,
 } from '@voxgig/sdkgen'
 
 import {
@@ -16,16 +17,17 @@ import {
 import { leanString } from './utility_lean'
 
 
-// True when an op has at least one endpoint point that needs no path params
-// (a top-level operation the live smoke test can call without an id).
-function hasParamFreePoint(op: any): boolean {
-  if (null == op) return false
-  const points = op.points || []
-  for (const pt of points) {
-    const params = ((pt.g || {}).params) || []
-    if (params.length === 0) return true
-  }
-  return false
+// A call names no action, so it reaches only a plain route whose
+// placeholders it gives.
+function reaches(e: any, op: string, given: string[]): boolean {
+  const o = (e.op || {})[op]
+  return null != o && opReachable(o, given)
+}
+
+
+function fieldNames(e: any): string[] {
+  return Object.values(e.fields || {}).map((f: any) => f?.n)
+    .filter((n: any) => 'string' === typeof n && 'id' !== n)
 }
 
 
@@ -101,6 +103,21 @@ function createData(e: any, indent: string): string {
 }
 
 
+// A call on a record it created gives the record's own value for each
+// parameter of its route, else the seed's: a route may name a parameter for
+// its entity (`<entity>_id`) that a created record does not hold.
+function routeFill(e: any, op: string, mv: string, indent: string): string {
+  return parents(e, op).map((n) =>
+    `${indent}SdkUtility.sp ${mv} ${leanString(n)} (← routeArg created existing ids ${leanString(n)})\n`).join('')
+}
+
+
+function seedLines(e: any, indent: string): string {
+  return `${indent}let existing ← SdkRuntime.gp (← SdkRuntime.gp seed "existing") "${e.name}"\n` +
+    `${indent}let ids ← keysof existing\n`
+}
+
+
 function patchField(e: any): string {
   const routed = parents(e, 'patch')
   return Object.keys(e.fields || {}).find((k) =>
@@ -117,106 +134,112 @@ const Test = cmp(async function Test(props: any) {
     .filter((e: any) => false !== e.active)
 
   let offline = ''
-  let patchDefs = ''
+  let offlineDefs = ''
   each(entity, (e: any) => {
     const ns = e.name.charAt(0).toUpperCase() + e.name.slice(1)
     const Name = e.Name || (e.name.charAt(0).toUpperCase() + e.name.slice(1))
     const ops = e.op || {}
 
-    let body = ''
-
-    if (ops.list) {
-      body += `        -- list returns every seeded entity
-        let lm ← emptyMap
-${parents(e, 'list').length ? `        if ids.size > 0 then do
-          let rec0 ← SdkUtility.gp existing ids[0]!
-${fill(e, 'list', 'lm', 'rec0', '          ')}` : ''}        let items ← ${ns}.list tclient lm (← emptyMap)
-        let n ← (match items with | Value.list lid => do pure (← listItems lid).size | _ => pure 0)
-        if n == ids.size then pass s!"${e.name}.list offline -> {n} seeded"
-        else fail s!"${e.name}.list offline: got {n}, want {ids.size}"
+    const checks: string[] = []
+    const emitCheck = (kind: string, doc: string, body: string) => {
+      const def = kind + 'Offline' + ns
+      offlineDefs += `/-- ${e.name}: ${doc} -/
+def ${def} (tclient seed : Value) : SIO Unit := runTest "${e.name}.${kind} offline" do
+${body}
 `
+      checks.push(def)
     }
 
-    if (ops.load && selectsByParams(ops.load)) {
-      body += `        -- load the first seeded entity by id
-        if ids.size > 0 then do
-          let wid := ids[0]!
-          let m ← newMap #[("id", Value.str wid)]
-${parents(e, 'load').length ? `          let rec0 ← SdkUtility.gp existing wid
-${fill(e, 'load', 'm', 'rec0', '          ')}` : ''}          let got ← ${ns}.load tclient m (← emptyMap)
-          let gid ← SdkRuntime.gpS got "id"
-          if gid == wid then pass s!"${e.name}.load offline (id={wid})"
-          else fail s!"${e.name}.load offline: got {gid}, want {wid}"
-`
+    const listed = parents(e, 'list')
+    if (reaches(e, 'list', listed)) {
+      emitCheck('list', 'list returns every seeded entity.', seedLines(e, '  ') +
+        `  let lm ← emptyMap
+${listed.length ? `  if ids.size > 0 then do
+    let rec0 ← SdkUtility.gp existing ids[0]!
+${fill(e, 'list', 'lm', 'rec0', '    ')}` : ''}  let items ← ${ns}.list tclient lm (← emptyMap)
+  let n ← (match items with | Value.list lid => do pure (← listItems lid).size | _ => pure 0)
+  if n == ids.size then pass s!"${e.name}.list offline -> {n} seeded"
+  else fail s!"${e.name}.list offline: got {n}, want {ids.size}"
+`)
     }
 
-    if (ops.create && ops.load && ops.remove) {
-      body += `        -- create -> load back -> remove, all in the store
-${createData(e, '        ')}        let created ← ${ns}.create tclient cd (← emptyMap)
-        let cid ← SdkRuntime.gpS created "id"
-        if cid == "" then fail "${e.name}.create offline returned no id" else do
-          let m2 ← newMap #[("id", Value.str cid)]
-${fill(e, 'load', 'm2', 'created', '          ')}          let back ← ${ns}.load tclient m2 (← emptyMap)
-          if (← SdkRuntime.gpS back "id") == cid then
-            pass s!"${e.name}.create/load offline (id={cid})"
-          else fail s!"${e.name}.create/load offline mismatch"
-          let _ ← ${ns}.remove tclient m2 (← emptyMap)
-          let gone ← ${ns}.load tclient m2 (← emptyMap)
-          match gone with
-          | Value.map _ => fail s!"${e.name}.remove offline: still present"
-          | _ => pass s!"${e.name}.remove offline (id={cid})"
-`
+    const canLoad = reaches(e, 'load', ['id', ...parents(e, 'load')])
+    if (canLoad && selectsByParams(ops.load)) {
+      emitCheck('load', 'load the first seeded entity by id.', seedLines(e, '  ') +
+        `  if ids.size > 0 then do
+    let wid := ids[0]!
+    let m ← newMap #[("id", Value.str wid)]
+${parents(e, 'load').length ? `    let rec0 ← SdkUtility.gp existing wid
+${fill(e, 'load', 'm', 'rec0', '    ')}` : ''}    let got ← ${ns}.load tclient m (← emptyMap)
+    let gid ← SdkRuntime.gpS got "id"
+    if gid == wid then pass s!"${e.name}.load offline (id={wid})"
+    else fail s!"${e.name}.load offline: got {gid}, want {wid}"
+`)
     }
 
-    if (ops.create && ops.patch) {
-      const def = 'patchOffline' + ns
-      const field = patchField(e)
-      patchDefs += `/-- ${e.name}: a patch changes the field it sends, in the store. -/
-def ${def} (tclient seed : Value) : SIO Unit := do
-  try
-${parents(e, 'create').length ? `    let existing ← SdkRuntime.gp (← SdkRuntime.gp seed "existing") "${e.name}"
-    let ids ← keysof existing
-` : ''}${createData(e, '    ')}    let created ← ${ns}.create tclient cd (← emptyMap)
-    let cid ← SdkRuntime.gpS created "id"
-    let m ← newMap #[("id", Value.str cid)]
-${fill(e, 'patch', 'm', 'created', '    ')}    let d ← newMap #[("id", Value.str cid), (${leanString(field)}, Value.str "PatchedMark")]
-    let patched ← ${ns}.patch tclient m d (← emptyMap)
-    check (SdkUtility.isMapV patched && (← SdkRuntime.gpS patched "id") == cid
-        && (← SdkRuntime.gpS patched ${leanString(field)}) == "PatchedMark")
-      s!"${e.name}.patch offline (id={cid})"
-  catch err => fail s!"${e.name}.patch offline: {err}"
-
-`
-      body += `        ${def} tclient seed
-`
+    // A create gives the record's fields; each call after it gives the id.
+    const canCreate = reaches(e, 'create', [...fieldNames(e), ...parents(e, 'create')])
+    if (canCreate && reaches(e, 'remove', ['id', ...parents(e, 'remove')])) {
+      const seeded = 0 < parents(e, 'create').length + parents(e, 'remove').length +
+        (canLoad ? parents(e, 'load').length : 0)
+      emitCheck('create', 'create, load back where a load reaches it, and remove, all in the store.',
+        (seeded ? seedLines(e, '  ') : '') + createData(e, '  ') +
+        `  let created ← ${ns}.create tclient cd (← emptyMap)
+  let cid ← SdkRuntime.gpS created "id"
+  if cid == "" then fail "${e.name}.create offline returned no id" else do
+${canLoad ? `    let m2 ← newMap #[("id", Value.str cid)]
+${routeFill(e, 'load', 'm2', '    ')}    let back ← ${ns}.load tclient m2 (← emptyMap)
+    if (← SdkRuntime.gpS back "id") == cid then
+      pass s!"${e.name}.create/load offline (id={cid})"
+    else fail s!"${e.name}.create/load offline mismatch"
+` : `    check (SdkUtility.isMapV (← stored tclient "${e.name}" cid)) s!"${e.name}.create offline (id={cid})"
+`}    let mr ← newMap #[("id", Value.str cid)]
+${routeFill(e, 'remove', 'mr', '    ')}    let _ ← ${ns}.remove tclient mr (← emptyMap)
+${canLoad ? `    let gone ← ${ns}.load tclient m2 (← emptyMap)
+    match gone with
+    | Value.map _ => fail s!"${e.name}.remove offline: still present"
+    | _ => pass s!"${e.name}.remove offline (id={cid})"
+` : `    check (!(SdkUtility.isMapV (← stored tclient "${e.name}" cid))) s!"${e.name}.remove offline (id={cid})"
+`}`)
     }
 
-    if ('' === body) return
+    const field = patchField(e)
+    if (canCreate && reaches(e, 'patch', ['id', field, ...parents(e, 'patch')])) {
+      const seeded = 0 < parents(e, 'create').length + parents(e, 'patch').length
+      emitCheck('patch', 'a patch changes the field it sends, in the store.',
+        (seeded ? seedLines(e, '  ') : '') + createData(e, '  ') +
+        `  let created ← ${ns}.create tclient cd (← emptyMap)
+  let cid ← SdkRuntime.gpS created "id"
+  let m ← newMap #[("id", Value.str cid)]
+${routeFill(e, 'patch', 'm', '  ')}  let d ← newMap #[("id", Value.str cid), (${leanString(field)}, Value.str "PatchedMark")]
+  let patched ← ${ns}.patch tclient m d (← emptyMap)
+  check (SdkUtility.isMapV patched && (← SdkRuntime.gpS patched "id") == cid
+      && (← SdkRuntime.gpS patched ${leanString(field)}) == "PatchedMark")
+    s!"${e.name}.patch offline (id={cid})"
+`)
+    }
+
+    if (0 === checks.length) return
 
     offline += `    -- ${e.name}: offline (test-mode) entity behaviour
     (do
       let seedPath := "../.sdk/test/entity/${e.name}/${Name}TestData.json"
       if !(← System.FilePath.pathExists seedPath) then
         IO.println s!"skip - ${e.name}: no seed at {seedPath}"
-      else do
+      else runTest "${e.name} offline" do
         let seed ← SdkJson.jsonRead (← IO.FS.readFile seedPath)
         let tclient ← Sdk.testSdk0 seed
-        let existing ← SdkRuntime.gp (← SdkRuntime.gp seed "existing") "${e.name}"
-        let ids ← keysof existing
-${body})
+${checks.map((def) => `        ${def} tclient seed\n`).join('')})
 `
   })
 
   let blocks = ''
   each(entity, (e: any) => {
     const ns = e.name.charAt(0).toUpperCase() + e.name.slice(1)
-    const listOp = (e.op || {}).list
-    const createOp = (e.op || {}).create
-    const removeOp = (e.op || {}).remove
 
-    if (hasParamFreePoint(listOp)) {
+    if (reaches(e, 'list', [])) {
       blocks += `    -- ${e.name}: list smoke
-    (do
+    (runTest "${e.name}.list" do
       let items ← ${ns}.list client (← emptyMap) (← emptyMap)
       match items with
       | Value.list lid => pass s!"${e.name}.list -> {(← listItems lid).size} items"
@@ -224,11 +247,11 @@ ${body})
 `
     }
 
-    const loadOp = (e.op || {}).load
-    if (hasParamFreePoint(createOp) && loadOp && removeOp) {
+    if (reaches(e, 'create', []) && reaches(e, 'load', ['id', ...parents(e, 'load')]) &&
+      reaches(e, 'remove', ['id', ...parents(e, 'remove')])) {
       const data = JSON.stringify(synthData(e.fields))
       blocks += `    -- ${e.name}: create / load / remove round-trip
-    (do
+    (runTest "${e.name} round-trip" do
       let d ← SdkJson.jsonRead ${JSON.stringify(data)}
       let created ← ${ns}.create client d (← emptyMap)
       let nid ← SdkRuntime.gpS created "id"
@@ -238,7 +261,8 @@ ${fill(e, 'load', 'm', 'created', '        ')}        let back ← ${ns}.load cl
         let bid ← SdkRuntime.gpS back "id"
         if bid == nid then pass s!"${e.name}.create/load round-trip (id={nid})"
         else fail s!"${e.name}.load mismatch: {bid} != {nid}"
-        let _ ← ${ns}.remove client m (← emptyMap)
+        let mr ← newMap #[("id", .str nid)]
+${fill(e, 'remove', 'mr', 'created', '        ')}        let _ ← ${ns}.remove client mr (← emptyMap)
         pass s!"${e.name}.remove (id={nid})")
 `
     }
@@ -254,8 +278,8 @@ ${fill(e, 'load', 'm', 'created', '        ')}        let back ← ${ns}.load cl
   const liveBody = '' === blocks ? '      pure ()\n' : liveBlocks
 
   // The secret-redaction sweep's candidate operations: every entity op this
-  // SDK offers, list and load first. Lean has no reflection, so they are
-  // listed at generation time.
+  // SDK offers that a call without an action reaches, list and load first.
+  // Lean has no reflection, so they are listed at generation time.
   const authFact = fact(model.main[KIT], 'auth')
   const auth = {
     suppressed: authFact.suppressed,
@@ -274,6 +298,7 @@ ${fill(e, 'load', 'm', 'created', '        ')}        let back ← ${ns}.load cl
     const ns = e.name.charAt(0).toUpperCase() + e.name.slice(1)
     const ops = Object.keys(e.op || {})
       .filter((op) => ['list', 'load', 'create', 'update', 'patch', 'remove'].includes(op))
+      .filter((op) => opReachable(e.op[op], pointParams(e.op[op])))
       .sort((a, b) => (rank[a] ?? 2) - (rank[b] ?? 2))
     for (const op of ops) {
       const call = 'update' === op || 'patch' === op
@@ -317,6 +342,10 @@ def fail (msg : String) : SIO Unit := do
 
 def check (cond : Bool) (msg : String) : SIO Unit := do
   if cond then pass msg else fail msg
+
+/-- A check's exception is that check's failure, so the run reaches its tally. -/
+def runTest (name : String) (act : SIO Unit) : SIO Unit := do
+  try act catch err => fail s!"{name}: {err}"
 
 -- ---------------------------------------------------------------------------
 -- The secret-redaction sweep. Every credential slot holds a canary, every
@@ -612,7 +641,18 @@ def newRefData (seed : Value) (entName : String) : SIO Value := do
   | some ref => do clone (← SdkRuntime.gp newEnts ref)
   | none => emptyMap
 
-${patchDefs}def defaultBase : String := "http://localhost:8901"
+/-- A route parameter's value for a call on a record: the record's own, else
+    the first seeded record's. -/
+def routeArg (record existing : Value) (ids : Array String) (name : String) : SIO Value := do
+  let own ← SdkUtility.gp record name
+  if !(SdkUtility.isNov own) || ids.size == 0 then pure own
+  else SdkUtility.gp (← SdkUtility.gp existing ids[0]!) name
+
+/-- The record a test client's store holds under an id. -/
+def stored (tclient : Value) (entName id : String) : SIO Value := do
+  SdkRuntime.gp (← SdkRuntime.gp (← SdkRuntime.gp tclient "store") entName) id
+
+${offlineDefs}def defaultBase : String := "http://localhost:8901"
 
 def main : IO UInt32 := do
   let liveBase ← IO.getEnv "SDK_TEST_BASE"
@@ -620,8 +660,8 @@ def main : IO UInt32 := do
   let offline : SIO Unit := do
 ${offlineBody}  offline.run ctx
   let sweep : SIO Unit := do
-    cleanSweep
-    cleanSensitivity
+    runTest "clean sweep" cleanSweep
+    runTest "clean sensitivity" cleanSensitivity
   sweep.run ctx
   match liveBase with
   | none => IO.println "skip - live lane (set SDK_TEST_BASE to enable)"
