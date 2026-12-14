@@ -1800,7 +1800,7 @@ prepare client fetchargs = do
     e <- mkErr "spec_method_allow" ("Method \"" ++ method ++ "\" not allowed by SDK option allow.method value: \""
       ++ (case amv of VStr s -> s; _ -> "") ++ "\"")
     throwIO (SdkException e)
-  paramsV <- toMap <$> getp fa "params"; params <- case paramsV of VMap _ -> pure paramsV; _ -> emptyMap
+  params <- directParams ctx path =<< getp fa "params"
   queryV <- toMap <$> getp fa "query"; query <- case queryV of VMap _ -> pure queryV; _ -> emptyMap
   headers <- prepareHeadersUtil ctx
   base <- getStrD options "base" ""; prefix <- getStrD options "prefix" ""; suffix <- getStrD options "suffix" ""

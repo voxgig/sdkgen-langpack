@@ -314,6 +314,91 @@ tests c = do
             (\ctx -> do put cReqmatch [("x", vint 1)] ctx; withParams [("id", VStr "s2")] ctx)
     pure ([r1, r2, r3] == ["all", "byid", "all"])
 
+  -- An allow.op entry may name an action. The keys are tried most specific
+  -- first: <entity>.<op>:<action>, <entity>.<op>, <op>, *.
+  let allowAt allowop call = do
+        cl <- client; ctx <- mkCtx cl "load"
+        plain <- mkPt "plain" ["episode", "{id}"] ["id"] ["id"] []
+        audio <- mkPtAs "audio" ["episode", "{id}", "audio"] ["id"] ["id"] [] (Just "audio")
+        ptsv <- ja [plain, audio]
+        op <- newOperation =<< jo [ ("name", VStr "load"), ("entity", VStr "episode")
+                                  , ("input", VStr "match"), ("points", ptsv) ]
+        writeIORef (cOp ctx) op
+        writeIORef (cMatch ctx) =<< emptyMap
+        writeIORef (cReqmatch ctx) =<< jo call
+        ao <- jo [("op", VStr allowop)]; o <- jo [("allow", ao)]; writeIORef (cOptions ctx) o
+        (out, merr) <- makePointUtil ctx
+        case merr of
+          Just e -> do code <- errCode e; msg <- getStrD e "message" ""; pure (code, msg)
+          Nothing -> do orig <- getStrD out "orig" ""; pure (orig, "")
+      audioCall = [("$action", VStr "audio"), ("id", VStr "e1")]
+      plainCall = [("id", VStr "e1")]
+
+  runTest c "make_point.allow_names_an_action" $ do
+    r <- mapM (fmap fst . uncurry allowAt)
+      [ ("episode.load:audio", audioCall), ("episode.load:audio", plainCall)
+      , ("episode.load:video", audioCall), ("episode.load", audioCall), ("planet.load", audioCall)
+      , ("load", plainCall), ("list", plainCall), ("*", audioCall), ("episode.*", plainCall) ]
+    pure (r == [ "audio", "point_op_allow", "point_op_allow", "audio", "point_op_allow"
+               , "plain", "point_op_allow", "audio", "point_op_allow" ])
+
+  runTest c "make_point.allow_refusal_names_the_action" $ do
+    r <- allowAt "episode.load:video" audioCall
+    pure (r == ("point_op_allow",
+      "Operation \"load:audio\" not allowed by SDK option allow.op value: \"episode.load:video\""))
+
+  -- The client's params option gives a query parameter the call does not,
+  -- under the model's name for it or the API's; the call's own value wins.
+  runTest c "prepare_query.params_option_fills_a_query_parameter" $ do
+    let sent call defaults = do
+          cl <- client; ctx <- mkCtx cl "list"
+          q <- jo [("name", VStr "size"), ("orig", VStr "pageSize")]
+          qs <- ja [q]; args <- jo [("query", qs)]
+          writeIORef (cPoint ctx) =<< jo [("args", args)]
+          writeIORef (cReqmatch ctx) =<< jo call
+          writeIORef (cReqdata ctx) =<< emptyMap
+          withParams defaults ctx
+          out <- prepareQueryUtil ctx
+          v <- getp out "pageSize"
+          pure (if isNoval v then Nothing else Just (vstring v))
+    r1 <- sent [] [("size", VStr "10")]
+    r2 <- sent [] [("pageSize", VStr "20")]
+    r3 <- sent [("size", VStr "5")] [("size", VStr "10")]
+    r4 <- sent [] [("other", VStr "30")]
+    pure ([r1, r2, r3, r4] == [Just "10", Just "20", Just "5", Nothing])
+
+  -- A direct call's path has no point to name its parameters: a placeholder
+  -- takes the params option under the API's name or a model name for it.
+  runTest c "prepare.params_option_fills_a_direct_path" $ do
+    cfg <- makeConfig
+    pid <- jo [("name", VStr "id"), ("orig", VStr "petId"), ("reqd", VBool True)]
+    pdefs <- ja [pid]; args <- jo [("params", pdefs)]
+    parts <- ja [VStr "pet", VStr "{id}"]
+    pt <- jo [("parts", parts), ("args", args)]
+    pts <- ja [pt]; load <- jo [("points", pts)]; opm <- jo [("load", load)]
+    zz <- jo [("op", opm)]
+    ents <- getp cfg "entity"
+    case ents of
+      VMap _ -> setp ents "zzpet" zz
+      _ -> setp cfg "entity" =<< jo [("zzpet", zz)]
+    let url defaults path given = do
+          dv <- jo defaults
+          sdkopts <- jo [("base", VStr "http://api.test"), ("params", dv)]
+          cl <- F.sdkTest cfg makeFeature VNoval sdkopts
+          gv <- jo given
+          fa <- jo [("path", VStr path), ("method", VStr "GET"), ("params", gv)]
+          r <- try (F.prepare cl fa) :: IO (Either SdkException Value)
+          case r of
+            Right fd -> getStrD fd "url" ""
+            Left (SdkException e) -> errCode e
+    r1 <- url [("id", VStr "p1")] "/pet/{petId}" []
+    r2 <- url [("petId", VStr "p2")] "/pet/{petId}" []
+    r3 <- url [("thing_ref", VStr "t1")] "/thing/{thing_ref}" []
+    r4 <- url [("petId", VStr "p2")] "/pet/{petId}" [("petId", VStr "own")]
+    r5 <- url [("other", VStr "o1")] "/pet/{petId}" []
+    pure ("/pet/p1" `isSuffixOf` r1 && "/pet/p2" `isSuffixOf` r2 && "/thing/t1" `isSuffixOf` r3
+          && "/pet/own" `isSuffixOf` r4 && r5 == "url_param_missing")
+
   runTest c "make_context.patch_takes_data" $ do
     cl <- client
     ins <- mapM (\name -> do ctx <- mkCtx cl name; opInput <$> readIORef (cOp ctx)) ["patch", "update", "load"]

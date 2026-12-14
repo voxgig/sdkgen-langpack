@@ -871,6 +871,57 @@ paramDefault ctx name orig = do
       if isNoval v && not (null orig) then getp params orig else pure v
     _ -> pure VNoval
 
+-- The model's names, sorted, for a name the API gives a path parameter, from
+-- every point the config declares.
+modelNames :: Context -> String -> IO [String]
+modelNames ctx orig = do
+  config <- readIORef (cConfig ctx)
+  let members v = case v of
+        VMap _ -> keysof v >>= mapM (getp v)
+        _ -> pure []
+      under key v = case v of
+        VMap _ -> getp v key >>= members
+        _ -> pure []
+  entities <- under "entity" config
+  ops <- concat <$> mapM (under "op") entities
+  points <- concat <$> mapM (\op -> case op of
+    VMap _ -> do pl <- getp op "points"; case pl of VList _ -> listItems pl; _ -> pure []
+    _ -> pure []) ops
+  defs <- concat <$> mapM (\pt -> case pt of VMap _ -> argDefs pt "params"; _ -> pure []) points
+  names <- concat <$> mapM (\pd -> case pd of
+    VMap _ -> do
+      name <- getStrD pd "name" ""
+      o <- getStrD pd "orig" ""
+      pure [name | name /= "", o == orig]
+    _ -> pure []) defs
+  pure (sortBy compare (nub names))
+
+-- The client's params option for a placeholder of a direct call's path, which
+-- has no point to name its parameter: under the first model name the API's
+-- name stands for, in sorted order, that the option holds, else the API's.
+directDefault :: Context -> String -> IO Value
+directDefault ctx name = modelNames ctx name >>= go
+  where
+    go [] = paramDefault ctx name ""
+    go (model : rest) = do
+      v <- paramDefault ctx model ""
+      if isNullish v then go rest else pure v
+
+-- A direct call's path parameters: the call's own, and the client's params
+-- option for each other placeholder its path names.
+directParams :: Context -> String -> Value -> IO Value
+directParams ctx path params = do
+  out <- emptyMap
+  case params of
+    VMap _ -> keysof params >>= mapM_ (\k -> getp params k >>= setp out k)
+    _ -> pure ()
+  forM_ [name | Just name <- map placeholderName (placeholders path)] $ \name -> do
+    given <- getp out name
+    when (isNullish given) $ do
+      v <- directDefault ctx name
+      unless (isNullish v) (setp out name v)
+  pure out
+
 -- The names of a point's path parameters, from its args.params.
 pointParamNames :: Value -> IO [String]
 pointParamNames point = do
@@ -961,10 +1012,13 @@ prepareQueryUtil ctx = do
     when (not (isNullish v) && k /= "$action" && k `notElem` inpath && k `notElem` elsewhere)
       (setp out (wireOf k) v)
 
-  -- A create or update passes its query arguments in its data.
+  -- A create or update passes its query arguments in its data, and the
+  -- client's params option gives one the call does not.
   qargs <- callArgs ctx "query"
-  forM_ qargs $ \(name, wire, val) ->
-    when (not (isNullish val) && name `notElem` inpath) (setp out wire val)
+  forM_ qargs $ \(name, wire, val) -> when (name `notElem` inpath) $ do
+    sent <- getp out wire
+    v <- if isNullish val && isNullish sent then paramDefault ctx name wire else pure val
+    when (not (isNullish v)) (setp out wire v)
   pure out
 
 prepareBodyUtil :: Context -> IO Value
@@ -1448,6 +1502,30 @@ resultHeadersUtil ctx = do
 
 -- ----- make_* pipeline stages -----
 
+-- The custom action a call names: `$action` in its own request argument,
+-- never in a response.
+opAction :: Context -> IO (Maybe String)
+opAction ctx = do
+  op <- readIORef (cOp ctx)
+  req <- readIORef (if opInput op == "data" then cReqdata ctx else cReqmatch ctx)
+  action <- case req of VMap _ -> getp req "$action"; _ -> pure VNoval
+  pure (case action of VStr s | s /= "" -> Just s; _ -> Nothing)
+
+-- The keys an operation is looked up and filed by, most specific first:
+-- `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
+opKeys :: Context -> IO [String]
+opKeys ctx = do
+  op <- readIORef (cOp ctx)
+  ment <- readIORef (cEntity ctx)
+  action <- opAction ctx
+  let name = if null (opName op) then "_" else opName op
+      entity = case (opEntity op, ment) of
+        (en, _) | en /= "" -> en
+        (_, Just e) | eName e /= "" -> eName e
+        _ -> "_"
+      base = entity ++ "." ++ name
+  pure (maybe [] (\a -> [base ++ ":" ++ a]) action ++ [base, name, "*"])
+
 makePointUtil :: Context -> UResult
 makePointUtil ctx = do
   out <- readIORef (cOut ctx)
@@ -1461,10 +1539,13 @@ makePointUtil ctx = do
       options <- readIORef (cOptions ctx)
       av <- getpathS options "allow.op"
       let allowOp = case av of VStr s -> s; _ -> ""
-      if not (allowListHas av (opName op))
+      keys <- opKeys ctx
+      action <- opAction ctx
+      if not (any (allowListHas av) keys)
         then do
           e <- mkErr "point_op_allow"
-                 ("Operation \"" ++ opName op ++ "\" not allowed by SDK option allow.op value: \"" ++ allowOp ++ "\"")
+                 ("Operation \"" ++ opName op ++ maybe "" (':' :) action
+                    ++ "\" not allowed by SDK option allow.op value: \"" ++ allowOp ++ "\"")
           pure (VNoval, Just e)
         else do
           pts <- listItems (opPoints op)

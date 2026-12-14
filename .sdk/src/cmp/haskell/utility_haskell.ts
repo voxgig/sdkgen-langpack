@@ -205,7 +205,7 @@ function hsTestCall(ent: any, op: string, indent: string): { argExpr: string, se
 
 
 // The client options SdkRuntime reads, which has no `extend`.
-const HS_OPTIONS = ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'feature', 'system']
+const HS_OPTIONS = ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'params', 'feature', 'system']
 
 const HS_OPTION_KIND: Record<string, string> = { string: 'String', map: 'Value', list: 'Value' }
 
