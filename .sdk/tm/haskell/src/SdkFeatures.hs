@@ -14,11 +14,11 @@ import Control.Concurrent (threadDelay)
 import Control.Exception
   ( SomeAsyncException, SomeException, displayException, fromException, throwIO
   , toException, try )
-import Control.Monad (foldM, forM_, replicateM, unless, when)
+import Control.Monad (filterM, foldM, forM_, replicateM, unless, when)
 import Data.Bits ((.&.), (.|.), rotateL, shiftL, xor)
 import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, toLower)
 import Data.IORef
-import Data.List (dropWhileEnd, isPrefixOf, sortBy)
+import Data.List (dropWhileEnd, isPrefixOf, nub, sortBy)
 import Data.Maybe (isJust, isNothing)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
@@ -1532,6 +1532,50 @@ mockEnvelope fctx dat
           , not (null inner) -> foldM (\acc seg -> jo [(seg, acc)]) dat (reverse (splitOnChar '.' inner))
         _ -> pure dat
 
+-- The keys besides `id` a record is found by: the entity's declared identity
+-- field, then its route's parameter for the record.
+ownIdFields :: Value -> String -> IO [String]
+ownIdFields cfg entname = do
+  declared <- getpathS cfg ("entity." ++ entname ++ ".id.field")
+  route <- routeIdField cfg entname
+  let own = case declared of VStr f | f /= "" && f /= "id" -> f; _ -> route
+  pure (filter (/= "id") (nub [own, route]))
+
+routeIdField :: Value -> String -> IO String
+routeIdField cfg entname = go ["load", "remove", "update", "patch"] ""
+  where
+    go [] fallback = pure (if null fallback then "id" else fallback)
+    go (opname : rest) fallback = do
+      pv <- getpathS cfg ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
+      points <- case pv of VList _ -> filter ismap <$> listItems pv; _ -> pure []
+      canonical <- filterM (\pt -> do
+        sel <- getp pt "select"
+        isNullish <$> case sel of VMap _ -> getp sel "$action"; _ -> pure VNoval) points
+      shapes <- mapM (\pt -> do
+        ps <- getp pt "parts"
+        parts <- case ps of VList _ -> map vstring <$> listItems ps; _ -> pure []
+        pure (pt, parts)) (if null canonical then points else canonical)
+      let term parts = case reverse parts of (l : _) -> "{" `isPrefixOf` l; [] -> False
+          better (_, c) (_, b) = if term c /= term b then term c else length c < length b
+          best = case shapes of
+            (sh : more) -> Just (foldl (\b cand -> if better cand b then cand else b) sh more)
+            [] -> Nothing
+          parts = maybe [] snd best
+          inner s = take (length s - 2) (drop 1 s)
+      case reverse parts of
+        (l : _) | "{" `isPrefixOf` l -> pure (inner l)
+        _ -> do
+          -- A route ending in a literal can still be keyed by a lone required
+          -- query parameter (GET /result?trace_id=).
+          qv <- maybe (pure VNoval) (\(pt, _) -> getpathS pt "args.query") best
+          query <- case qv of VList _ -> filter ismap <$> listItems qv; _ -> pure []
+          reqd <- filterM (\q -> isTrueV <$> getp q "reqd") query
+          case reqd of
+            [q] -> getStrD q "name" ""
+            _ -> go rest (if null fallback
+              then case [inner p | p <- reverse parts, "{" `isPrefixOf` p] of (p : _) -> p; [] -> ""
+              else fallback)
+
 testFeature :: IO Feature
 testFeature = do
   (active, fopts) <- featureBase
@@ -1648,7 +1692,17 @@ testFeature = do
             eid <- if isNullish eidV then VStr <$> randId16 else pure eidV
             ent <- clone rd
             case ent of
-              VMap _ -> do { setp ent "id" eid; case eid of { VStr s -> setp entmap s ent; _ -> pure () }; delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing }
+              VMap _ -> do
+                setp ent "id" eid
+                -- A record created during the run is found by the same keys
+                -- the seeded ones are.
+                cfg <- readIORef (cConfig fctx)
+                own <- ownIdFields cfg (opEntity op)
+                forM_ own $ \field -> do
+                  held <- getp ent field
+                  when (isNullish held) (setp ent field eid)
+                case eid of { VStr s -> setp entmap s ent; _ -> pure () }
+                delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
               _ -> respondM fctx 200 ent Nothing
           _ -> respondM fctx 404 VNoval . Just =<< jo [("statusText", VStr "Unknown operation")]
       makeNetsim net inner = do
@@ -1675,7 +1729,15 @@ testFeature = do
       initFn ctx opts = do
         entityV <- getp opts "entity"; entity <- case entityV of VMap _ -> pure entityV; _ -> emptyMap
         cl <- cc ctx; writeIORef (clMode cl) "test"
-        let walkFn key v _parent path = do d <- size path; when (d == 2 && ismap v && not (isNullish key)) (setp v "id" key); pure v
+        cfg <- readIORef (cConfig ctx)
+        let walkFn key v _parent path = do
+              d <- size path
+              when (d == 2 && ismap v && not (isNullish key)) $ do
+                setp v "id" key
+                names <- listItems path
+                own <- case names of (VStr entname : _) -> ownIdFields cfg entname; _ -> pure []
+                forM_ own $ \field -> setp v field key
+              pure v
         _ <- walk (Just walkFn) Nothing VNoval entity
         let mock = makeMock entity
         u <- cu ctx
