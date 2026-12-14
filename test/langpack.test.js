@@ -1008,6 +1008,21 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // lean's runtime reads `params`; it has no entity state and no direct().
+  test('the lean options tables list params', async () => {
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, ''), root: docsRoot(),
+    })
+    const tables = ['README.md', 'REFERENCE.md'].flatMap((page) => optionTables(files['lean/' + page]))
+    ok(0 < tables.length, 'lean: no options table')
+    for (const rows of tables) {
+      const row = rows.find((r) => 'params' === r.name)
+      ok(null != row, 'lean: a table without params: ' + rows.map((r) => r.name))
+      ok(!/\bentity\b|\bdirect\b/.test(row.line), 'lean: the params row names what lean lacks: ' + row.line)
+    }
+  })
+
+
   // The per-entity test data exists only where the build phase writes it.
   test('the lean how-to names a seed file only where the build phase writes one', async () => {
     const readme = async (extra) => String((await generateInto(consumer, {

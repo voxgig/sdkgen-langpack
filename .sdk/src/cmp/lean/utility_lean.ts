@@ -143,13 +143,20 @@ function leanSecrets(model: any, target: any): {
 
 
 // What the lean runtime reads: no `extend` or `system`.
-const LEAN_OPTIONS = ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'feature']
+const LEAN_OPTIONS = ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'params', 'feature']
 
 const LEAN_OPTION_KIND: Record<string, string> = { string: 'String', map: 'Value', list: 'Value' }
 
+const LEAN_OPTION_DESC: Record<string, string> = {
+  params: 'Defaults for the path and query parameters an operation declares, keyed by ' +
+    'the model\'s name or the API\'s: used where the call gives none. ' +
+    'A parameter no operation declares is never sent.',
+}
+
 function leanOptionRows(model: any): string {
   return clientOptions(model).filter((o: any) => LEAN_OPTIONS.includes(o.name))
-    .map((o: any) => '| `' + o.name + '` | `' + LEAN_OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    .map((o: any) => '| `' + o.name + '` | `' + LEAN_OPTION_KIND[o.kind] + '` | ' +
+      (LEAN_OPTION_DESC[o.name] ?? o.desc) + ' |\n').join('')
 }
 
 

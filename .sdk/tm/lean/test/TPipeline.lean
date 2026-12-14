@@ -106,6 +106,59 @@ def allowEdgeCases : SIO Unit := do
       && (← specCode bare) == "" && (← specCode other) == "")
     "makePoint, makeSpec: a hand-built context with no allow option allows"
 
+/-- allow.op names an operation by any of its keys, most specific first:
+    `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`. -/
+def allowKeyCases : SIO Unit := do
+  let plain ← newMap #[("method", .str "GET"), ("orig", .str "plain"),
+    ("parts", ← newList #[.str "widget"])]
+  let acting ← newMap #[("method", .str "GET"), ("orig", .str "acting"),
+    ("parts", ← newList #[.str "widget", .str "act"]),
+    ("select", ← newMap #[("$action", .str "act")])]
+  let attempt (allowop : String) (action : Option String) : SIO (String × String) := do
+    let op ← newMap #[("entity", .str "widget"), ("name", .str "list"), ("input", .str "match"),
+      ("points", ← newList #[plain, acting])]
+    let reqmatch ← newMap (match action with | some a => #[("$action", Value.str a)] | none => #[])
+    let options ← newMap #[("allow", ← newMap #[("op", .str allowop)])]
+    let r ← SdkUtility.makePoint (← newMap #[("op", op), ("reqmatch", reqmatch), ("options", options)])
+    let code ← gpS r "code"
+    let orig ← gpS r "orig"
+    pure (if code == "" then orig else code, ← gpS r "message")
+  let act := some "act"
+  check ((← attempt "widget.list:act" act).1 == "acting"
+      && (← attempt "WIDGET.LIST:ACT" act).1 == "acting"
+      && (← attempt "widget.list:other" act) == ("point_op_allow",
+        "Operation \"list:act\" not allowed by SDK option allow.op value: \"widget.list:other\""))
+    "makePoint: allow.op names an entity's operation with its action"
+  check ((← attempt "widget.list" act).1 == "acting" && (← attempt "widget.list" none).1 == "plain"
+      && (← attempt "gadget.list" act).1 == "point_op_allow"
+      && (← attempt "widget.list:act" none).1 == "point_op_allow")
+    "makePoint: allow.op names an entity's operation, with or without an action"
+  check ((← attempt "load, list" act).1 == "acting" && (← attempt "list" none).1 == "plain"
+      && (← attempt "load,widget.load" act).1 == "point_op_allow")
+    "makePoint: allow.op names an operation of any entity"
+  check ((← attempt "*" act).1 == "acting" && (← attempt "*" none).1 == "plain"
+      && (← attempt "widget.load:act,gadget.*,act" act).1 == "point_op_allow")
+    "makePoint: allow.op names every operation with *"
+
+/-- The client's params option fills a declared query parameter the call does
+    not give, under the model's name or the API's, and nothing else. -/
+def paramsQueryCases : SIO Unit := do
+  let query (reqmatch params : Array (String × Value)) : SIO Value := do
+    let ctx ← argCtx #[] #[("args", ← queryArgs)] reqmatch #[]
+    SdkUtility.sp (← gp ctx "options") "params" (← newMap params)
+    SdkUtility.prepareQuery ctx
+  let q1 ← query #[] #[("page_size", .str "5"), ("lang", .str "fr"), ("id", .str "i9"),
+    ("x_trace", .str "t9"), ("other", .str "o")]
+  check ((← keysof q1) == #["lang", "pageSize"] && (← gpS q1 "pageSize") == "5"
+      && (← gpS q1 "lang") == "fr")
+    "prepareQuery: the params option fills a declared query parameter, and sends no other"
+  let q2 ← query #[] #[("pageSize", .str "7")]
+  check ((← keysof q2) == #["pageSize"] && (← gpS q2 "pageSize") == "7")
+    "prepareQuery: a params default under the API's name fills a query parameter"
+  let q3 ← query #[("page_size", .str "3")] #[("page_size", .str "5"), ("pageSize", .str "7")]
+  check ((← keysof q3) == #["pageSize"] && (← gpS q3 "pageSize") == "3")
+    "prepareQuery: the call's own query parameter wins over a params default"
+
 /-- A header, cookie or query argument the point marks as a field the body
     keeps stays in the body, beside an unmarked one that leaves it. -/
 def fieldArgCase : SIO Unit := do
@@ -283,8 +336,10 @@ def main : IO UInt32 := do
         "makePoint: an allow.op that is not a string allows nothing")
 
     allowEdgeCases
+    allowKeyCases
     actionPointCases
     selectionCases
+    paramsQueryCases
 
     (do
       let hdefs ← defs #[("idempotency_key", "Idempotency-Key"), ("page_size", "Page-Size")]
