@@ -148,9 +148,8 @@ ${fill('upd', 'cd', 'update', '    ')}    ctrl2 <- emptyMap
     updated <- eUpdate ent upd ctrl2
     ud <- eDataGet updated
     uv <- getp ud ${hsString(updField)}
-    um <- readIORef (eMatch updated)
-    umid <- getp um "id"
-    pure (ismap ud && vstring uv == "UpdatedMark" && vstring umid == vstring cid)
+    udid <- getp ud "id"
+    pure (ismap ud && vstring uv == "UpdatedMark" && vstring udid == vstring cid)
 `
         }
         if (hasCreate && hasPatch) {
@@ -167,9 +166,8 @@ ${fill('pat', 'cd', 'patch', '    ')}    ctrl2 <- emptyMap
     patched <- ePatch ent pat ctrl2
     pd <- eDataGet patched
     pv <- getp pd ${hsString(updField)}
-    pm <- readIORef (eMatch patched)
-    pmid <- getp pm "id"
-    pure (ismap pd && vstring pv == "PatchedMark" && vstring pmid == vstring cid)
+    pdid <- getp pd "id"
+    pure (ismap pd && vstring pv == "PatchedMark" && vstring pdid == vstring cid)
 `
         }
         if (hasCreate && hasRemove) {
