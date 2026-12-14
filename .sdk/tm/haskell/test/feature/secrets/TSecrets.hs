@@ -24,7 +24,7 @@ import System.Environment (setEnv, unsetEnv)
 import VoxgigStruct (Value (..), clone, emptyList, emptyMap, keysof, listItems)
 import SdkTypes
 import SdkHelpers
-import SdkRuntime (base64Encode, cleanUtil)
+import SdkRuntime (base64Encode, cleanUtil, lowerS)
 import qualified SdkClient as C
 import qualified SdkConfig as Cfg
 import qualified SdkFeatures as F
@@ -43,10 +43,20 @@ data Wire = Wire
   , wHeaders :: IORef [Value]
   , wStatus  :: IORef Int
   , wNext    :: IORef (Maybe Int)
+  , wHeader  :: String
   }
 
 mkWire :: Int -> Maybe Int -> IO Wire
-mkWire st next = Wire <$> newIORef 0 <*> newIORef [] <*> newIORef [] <*> newIORef st <*> newIORef next
+mkWire st next =
+  Wire <$> newIORef 0 <*> newIORef [] <*> newIORef [] <*> newIORef st <*> newIORef next <*> credHeader
+
+-- The header the credential travels in: the default client's auth.name,
+-- lower-cased as prepareAuth sends it.
+credHeader :: IO String
+credHeader = do
+  cfg <- Cfg.makeConfig
+  name <- getpathS cfg "options.auth.name"
+  pure (case name of VStr s | not (null s) -> lowerS s; _ -> "authorization")
 
 reply :: Int -> Value -> [(String, Value)] -> IO Value
 reply st body headers = do
@@ -59,7 +69,7 @@ wireFetch w _ fd = do
   modifyIORef' (wSent w) (+ 1)
   hs <- getp fd "headers"
   a <- case hs of
-    VMap _ -> do v <- getp hs "authorization"; pure (case v of VStr s -> Just s; _ -> Nothing)
+    VMap _ -> do v <- getp hs (wHeader w); pure (case v of VStr s -> Just s; _ -> Nothing)
     _ -> pure Nothing
   modifyIORef' (wAuth w) (++ [a])
   hc <- case hs of VMap _ -> clone hs; _ -> emptyMap
@@ -947,7 +957,7 @@ authOffCases c ent byConfig = do
           modifyIORef' sentR (+ 1)
           ks <- keysof h
           vals <- mapM (\k -> vstring <$> getp h k) ks
-          au <- getp h "authorization"
+          au <- getp h (wHeader w)
           let has = (case au of VNoval -> False; _ -> True) || any (\v -> any (hasText v) secrets) vals
           when has (modifyIORef' carried (+ 1))
       off top s = optsWith ([("base", VStr "http://api.test")] ++

@@ -103,12 +103,12 @@ import Harness (hasFeature)
 import Testutil
 
 -- Generated: the credential's wire placement is fixed when the SDK is built.
--- The haskell runtime carries the credential in the Authorization header
--- whatever the model's placement says (its prepareAuth is header-only, and
--- the option spec has no Basic \`secret\`), so that is the slot asserted.
--- Placement: ${auth.where} (${auth.name}), basic: ${auth.basic}.
 authSuppressed :: Bool
 authSuppressed = ${auth.suppressed ? 'True' : 'False'}
+
+authWhere, authName :: String
+authWhere = ${hsString(auth.where ?? 'header')}
+authName = ${hsString(auth.name ?? '')}
 
 canaryApikey, canaryHeader, canaryValue, mask :: String
 canaryApikey = "CANARY-APIKEY-k9x2m7q4p1"
@@ -443,8 +443,12 @@ tests c = do
         check c "clean.404_status" (toInt st == 404)
         nfSpec <- getp notfound "spec"
         nfHeaders <- case nfSpec of VMap _ -> getp nfSpec "headers"; _ -> pure VNoval
-        auth <- headerOf nfHeaders "authorization"
-        check c "clean.credential_slot_masked" (authSuppressed || mask \`isSuffixOf\` auth)
+        nfQuery <- case nfSpec of VMap _ -> getp nfSpec "query"; _ -> pure VNoval
+        slotMasked <- case authWhere of
+          "query" -> (== mask) <$> headerOf nfQuery authName
+          "cookie" -> (mask \`isInfixOf\`) <$> headerOf nfHeaders "cookie"
+          _ -> (mask \`isSuffixOf\`) <$> headerOf nfHeaders authName
+        check c "clean.credential_slot_masked" (authSuppressed || slotMasked)
         custom <- headerOf nfHeaders "x-custom-token"
         check c "clean.custom_header_masked" (custom == mask)
         explained <- maybe emptyMap pure (lookup "ok/explain" exps)

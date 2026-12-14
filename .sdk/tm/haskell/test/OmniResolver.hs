@@ -79,6 +79,7 @@ module OmniResolver
   , getset
   , runnerSpec
   , runsetArgs
+  , runsetArgsWith
   , tostruct
   , toomni
   , runnerPass
@@ -219,9 +220,14 @@ runnerSpec = O.packSpec . rnPack
 -- translated to `ErrorCall` (decision 5) and left to omni. A failure of the
 -- SET is this run's to record (decision 6), never to raise.
 runsetArgs :: Runner -> String -> ([Value] -> IO Value) -> IO ()
-runsetArgs r name subject = do
+runsetArgs r name = runsetArgsWith r name id
+
+
+-- `runsetArgs` over the section's set as `adapt` rewrites it.
+runsetArgsWith :: Runner -> String -> (O.Json -> O.Json) -> ([Value] -> IO Value) -> IO ()
+runsetArgsWith r name adapt subject = do
   let pack = rnPack r
-  outcome <- try (O.runsetFlagsArgs pack (getset r name) O.defaultFlags wrapped)
+  outcome <- try (O.runsetFlagsArgs pack (adapt (getset r name)) O.defaultFlags wrapped)
   case outcome of
     Right () -> modifyIORef' (rnPass r) (+ 1)
     Left (e :: SomeException) -> do
