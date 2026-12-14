@@ -10,6 +10,7 @@ import 'Spec.dart';
 // unused_import. Keep only the imports actually referenced in this file.
 import 'utility/ErrUtility.dart';
 import 'utility/MediaUtility.dart' show headerValue, isBinaryResponse;
+import 'utility/ParamUtility.dart' show directParams;
 import 'utility/PrepareMethodUtility.dart' show allowed;
 import 'utility/ResultBodyUtility.dart' show unreadableBody;
 // PREFIXED, and deliberately not re-exported. The runtime helper class is
@@ -159,7 +160,7 @@ class ProjectNameSDK {
       'suffix': options['suffix'],
       'path': fetchargs['path'] ?? '',
       'method': method,
-      'params': fetchargs['params'] ?? {},
+      'params': directParams(ctx, fetchargs['path'], fetchargs['params']),
       'query': fetchargs['query'] ?? {},
       'body': fetchargs['body'],
       'step': 'start',

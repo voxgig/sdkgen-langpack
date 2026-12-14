@@ -47,10 +47,18 @@ dynamic prepareQuery(dynamic ctx) {
     }
   }
 
-  // A create or update passes its query arguments in its data.
+  // A create or update passes its query arguments in its data, and the
+  // client's params option gives one the call does not.
   for (final arg in callArgs(ctx, 'query')) {
-    if (null != arg['val'] && !inpath.contains(arg['name'])) {
-      out[arg['wire'] as String] = arg['val'];
+    if (inpath.contains(arg['name'])) {
+      continue;
+    }
+    var val = arg['val'];
+    if (null == val && null == vs.getprop(out, arg['wire'])) {
+      val = paramDefault(ctx, arg['name'], arg['wire']);
+    }
+    if (null != val) {
+      out[arg['wire'] as String] = val;
     }
   }
 

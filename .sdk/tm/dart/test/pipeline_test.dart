@@ -21,6 +21,7 @@ import '../lib/Spec.dart';
 import '../lib/feature/base/BaseFeature.dart';
 import '../lib/utility/ErrUtility.dart';
 import '../lib/utility/FetcherUtility.dart' show defaultUserAgent, httpFetch;
+import '../lib/utility/ParamUtility.dart' show directParams;
 import '../lib/utility/Utility.dart';
 import '../lib/utility/voxgig_struct.dart' as vs;
 import '../lib/feature/test/TestFeature.dart';
@@ -177,6 +178,82 @@ void tests() {
         }
       });
       equal(true, identical(stdutil.makePoint(ctx), ctx.op.points[0]));
+    });
+
+    test('an allow list entry may name an action: <entity>.<op>:<action>',
+        (t) {
+      final plain = {
+        'method': 'GET',
+        'parts': ['episode', '{id}'],
+        'select': {
+          'exist': ['id']
+        }
+      };
+      final audio = {
+        'method': 'GET',
+        'parts': ['episode', '{id}', 'audio'],
+        'select': {
+          'exist': ['id'],
+          r'$action': 'audio'
+        }
+      };
+      // The index of the point reached, else the refusal's code.
+      dynamic point(String allowop, Map<String, dynamic> reqmatch,
+          [String entity = 'episode', dynamic ent]) {
+        final ctx = base({
+          'op': {
+            'name': 'load',
+            'entity': entity,
+            'input': 'match',
+            'points': [plain, audio]
+          },
+          'options': {
+            'allow': {'op': allowop}
+          },
+          if (null != ent) 'entity': ent,
+        });
+        ctx.reqmatch = reqmatch;
+        ctx.match = <String, dynamic>{};
+        final r = stdutil.makePoint(ctx);
+        return iserr(r)
+            ? errcode(r)
+            : ctx.op.points.indexWhere((p) => identical(p, r));
+      }
+
+      final audiocall = <String, dynamic>{r'$action': 'audio', 'id': 'e1'};
+      final plaincall = <String, dynamic>{'id': 'e1'};
+
+      equal(1, point('episode.load:audio', audiocall));
+      equal('point_op_allow', point('episode.load:audio', plaincall));
+      equal('point_op_allow', point('episode.load:video', audiocall));
+
+      equal(1, point('episode.load', audiocall));
+      equal(0, point('EPISODE.LOAD', plaincall));
+      equal('point_op_allow', point('planet.load', plaincall));
+      equal(0, point('episode.load', plaincall, '', {'name': 'episode'}));
+
+      equal(0, point('load', plaincall));
+      equal('point_op_allow', point('list,remove', plaincall));
+
+      equal(1, point('*', audiocall));
+      equal('point_op_allow', point('episode.*,*.load', plaincall));
+
+      final ctx = base({
+        'op': {
+          'name': 'load',
+          'entity': 'episode',
+          'input': 'match',
+          'points': [plain, audio]
+        },
+        'options': {
+          'allow': {'op': 'episode.load:video'}
+        }
+      });
+      ctx.reqmatch = audiocall;
+      equal(
+          'Operation "load:audio" not allowed by SDK option allow.op value: '
+          '"episode.load:video"',
+          errmsg(stdutil.makePoint(ctx)));
     });
 
     test('an allow list names whole methods', (t) {
@@ -600,6 +677,59 @@ void tests() {
       final res = await sdk.direct({'path': '/a', 'method': 'POST'});
       equal(false, res['ok']);
       equal('spec_method_allow', errcode(res['err']));
+    });
+
+    test('the params option fills a direct path placeholder the call does not',
+        (t) async {
+      final sdk = ProjectNameSDK.test({}, {
+        'base': 'http://api.test',
+        'params': {'zz_id': 'z1'}
+      });
+      final filled = await sdk.prepare({'path': '/zz/{zz_id}/item'});
+      ok(filled['url'].toString().contains('/zz/z1/item'), '${filled['url']}');
+      final given = await sdk.prepare({
+        'path': '/zz/{zz_id}/item',
+        'params': {'zz_id': 'z2'}
+      });
+      ok(given['url'].toString().contains('/zz/z2/item'), '${given['url']}');
+      equal('url_param_missing',
+          errcode(await sdk.prepare({'path': '/zz/{zz_other}/item'})));
+    });
+
+    test('a direct placeholder takes the params option under a model name for it',
+        (t) {
+      final ctx = base({
+        'config': {
+          'entity': {
+            'pet': {
+              'op': {
+                'load': {
+                  'points': [
+                    {
+                      'args': {
+                        'params': [
+                          {'name': 'pet_id', 'orig': 'petId'},
+                          {'name': 'id', 'orig': 'petId'},
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+      });
+      dynamic fill(Map<String, dynamic> params, [dynamic given]) {
+        ctx.options = <String, dynamic>{'params': params};
+        return directParams(ctx, '/pet/{petId}', given);
+      }
+
+      deepEqual({'petId': 'p1'}, fill({'pet_id': 'p2', 'id': 'p1'}));
+      deepEqual({'petId': 'p2'}, fill({'pet_id': 'p2'}));
+      deepEqual({'petId': 'p3'}, fill({'petId': 'p3'}));
+      deepEqual({'petId': 'mine'}, fill({'id': 'p1'}, {'petId': 'mine'}));
+      deepEqual(<String, dynamic>{}, fill({'other': 'p4'}));
     });
 
     test('direct reports a body the transport marks as not JSON', (t) async {
@@ -1578,6 +1708,21 @@ void tests() {
     test('a query argument that shares a header or cookie name still goes out', (t) {
       deepEqual({'lang': 'en', 'trace': 't1'},
           stdutil.prepareQuery(hctx(queryPoint, {'lang': 'en', 'trace': 't1'}, {})));
+    });
+
+    test('the params option gives a query argument the call does not', (t) {
+      dynamic query(Map<String, dynamic> params, Map<String, dynamic> reqmatch,
+          [Map<String, dynamic>? reqdata]) {
+        final ctx = hctx(queryPoint, reqmatch, reqdata ?? {});
+        ctx.options = <String, dynamic>{'params': params};
+        return stdutil.prepareQuery(ctx);
+      }
+
+      deepEqual({'pageSize': 25}, query({'page_size': 25}, {}));
+      deepEqual({'pageSize': 25}, query({'pageSize': 25}, {}));
+      deepEqual({'pageSize': 3}, query({'page_size': 25}, {'page_size': 3}));
+      deepEqual({'pageSize': 4}, query({'page_size': 25}, {}, {'page_size': 4}));
+      deepEqual({}, query({'id': 'i1', 'q': 'x', 'x_trace': 't1'}, {}));
     });
 
     test('a routed argument is left out of the body', (t) {
