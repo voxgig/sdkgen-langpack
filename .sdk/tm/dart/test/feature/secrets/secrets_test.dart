@@ -67,15 +67,25 @@ final String CREDHEADER = () {
 }();
 
 
-// The credential header carries the SPEC's credential prefix, which a
-// TEMPLATE cannot know: an OpenAPI `http`/`bearer` scheme gives
-// `Bearer <token>`, an apiKey scheme the raw token. So assert on the
-// CREDENTIAL and let the prefix be whatever this SDK's API declares -
-// pinning the whole header value passes only for a prefix-less API, and
-// this file ships to every project that selects the feature.
-void credentialIs(dynamic header, String token) {
+// The form prepareAuth writes, from the config's auth: under Basic the token
+// is the key half of the encoded pair, and a prefix is space-joined.
+final Map<String, dynamic> CREDFORM = () {
+  final auth = config.options['auth'];
+  final prefix = auth is Map ? auth['prefix'] : null;
+  return <String, dynamic>{
+    'prefix': prefix is String ? prefix : '',
+    'basic': auth is Map && true == auth['basic'],
+  };
+}();
+
+
+void credentialIs(dynamic header, String token, [String? secret]) {
+  final value = true == CREDFORM['basic']
+      ? base64Encode(utf8.encode('$token:${secret ?? ''}'))
+      : token;
+  final want = '' == CREDFORM['prefix'] ? value : '${CREDFORM['prefix']} $value';
   final got = null == header ? '' : '$header';
-  ok(got == token || got.endsWith(' $token'),
+  ok(want == header,
       'expected the $CREDHEADER header to carry $token, got: "$got"');
 }
 
@@ -323,7 +333,7 @@ class Entity {
 
   dynamic auth(int i) {
     final headers = calls[i]['fetchdef']['headers'];
-    return headers is Map ? headers['authorization'] : null;
+    return headers is Map ? headers[CREDHEADER] : null;
   }
 
   String leak() =>
@@ -334,6 +344,13 @@ class Entity {
 Entity entitySdk(List<dynamic> providers, [Map<String, dynamic>? options]) {
   final out = Entity();
 
+  // The auth the config declares, as makeOptions gives a real client.
+  final auth = config.options['auth'];
+  final clientopts = <String, dynamic>{
+    if (auth is Map) 'auth': Map<String, dynamic>.from(auth),
+    ...?options,
+  };
+
   out.harness = fh.makeClient(
     features: [
       <String, dynamic>{
@@ -341,7 +358,7 @@ Entity entitySdk(List<dynamic> providers, [Map<String, dynamic>? options]) {
         'options': <String, dynamic>{'active': true, 'providers': providers},
       }
     ],
-    options: options,
+    options: clientopts,
     server: (dynamic _ctx, dynamic url, dynamic fetchdef) {
       out.calls.add(<String, dynamic>{'url': url, 'fetchdef': fetchdef});
       return fh.makeResponse(200, <String, dynamic>{'ok': true});
