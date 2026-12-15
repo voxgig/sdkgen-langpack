@@ -19,6 +19,8 @@ class Point {
   dynamic transform;
   dynamic response;
   dynamic body;
+  // The fields a match op's request body declares.
+  dynamic fields;
 
   Point(dynamic altmap) {
     args = vs.getprop(altmap, 'args', {'params': []});
@@ -37,6 +39,7 @@ class Point {
     transform = vs.getprop(altmap, 'transform', {'req': null, 'res': null});
     response = vs.getprop(altmap, 'response');
     body = vs.getprop(altmap, 'body');
+    fields = vs.getprop(altmap, 'fields');
   }
 
   Map<String, dynamic> toJson() => toJSON();
@@ -55,5 +58,6 @@ class Point {
         'transform': transform,
         'response': response,
         'body': body,
+        if (null != fields) 'fields': fields,
       };
 }

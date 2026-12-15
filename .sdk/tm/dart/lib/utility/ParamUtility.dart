@@ -182,6 +182,8 @@ dynamic pointProp(dynamic point, String key) {
       return point.body;
     case 'alias':
       return point.alias;
+    case 'fields':
+      return point.fields;
   }
   return null;
 }

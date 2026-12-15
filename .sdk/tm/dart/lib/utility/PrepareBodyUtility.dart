@@ -1,4 +1,7 @@
+import 'voxgig_struct.dart' as vs;
+
 import 'MediaUtility.dart';
+import 'ParamUtility.dart';
 
 dynamic prepareBody(dynamic ctx) {
   final op = ctx.op;
@@ -18,6 +21,37 @@ dynamic prepareBody(dynamic ctx) {
       body = transformRequest(ctx);
     } catch (err) {
       return error(ctx, err);
+    }
+  } else {
+    final fields = pointProp(ctx.point, 'fields');
+    if (fields is List && fields.isNotEmpty) {
+      body = matchBody(ctx, fields);
+    }
+  }
+
+  return body;
+}
+
+// A list, load or remove routed to a method with a body sends the match
+// fields that body declares, never a path parameter, and never a header,
+// cookie or query argument the body does not also declare as a field.
+Map<String, dynamic> matchBody(dynamic ctx, List fields) {
+  final point = ctx.point;
+  final params = pointProp(point, 'params');
+
+  final routed = <dynamic>[
+    ...(params is List ? params : const []),
+    for (final arg in argList(point, 'params')) vs.getprop(arg, 'name'),
+    for (final kind in ['header', 'cookie', 'query'])
+      for (final arg in argList(point, kind))
+        if (true != vs.getprop(arg, 'field')) vs.getprop(arg, 'name'),
+  ];
+
+  final body = <String, dynamic>{};
+  for (final name in fields) {
+    final val = vs.getprop(ctx.reqmatch, name);
+    if (null != val && r'$action' != name && !routed.contains(name)) {
+      body['$name'] = val;
     }
   }
 
