@@ -1361,6 +1361,70 @@ void tests() {
     });
   });
 
+  describe('test feature: a record is found by its entity\'s own id field', () {
+    final config = <String, dynamic>{
+      'entity': {
+        'star': {
+          'id': {'field': 'id'},
+          'op': {
+            'remove': {
+              'points': [
+                {
+                  'parts': ['star', '{star_id}'],
+                  'args': {
+                    'params': [
+                      {'name': 'star_id', 'reqd': true},
+                    ]
+                  },
+                }
+              ]
+            },
+          },
+        }
+      }
+    };
+
+    Future<Map<String, dynamic>> run(String op, Map<String, dynamic> seed,
+        {Map<String, dynamic>? reqmatch, Map<String, dynamic>? reqdata}) async {
+      final u = Utility();
+      final f = TestFeature();
+      f.init(base({'utility': u, 'client': _ModeClient(), 'config': config}),
+          {'active': true, 'entity': seed});
+      final ctx = base({
+        'utility': u,
+        'op': {'name': op, 'entity': 'star'},
+        'entity': {'name': 'star'},
+      });
+      ctx.config = config;
+      ctx.reqmatch = reqmatch ?? {};
+      ctx.reqdata = reqdata ?? {};
+      ctx.match = {};
+      ctx.data = {};
+      final dynamic res = await Future.value(u.fetcher(ctx, 'http://x/', {}));
+      return {'status': res['status'], 'data': res['json']()};
+    }
+
+    test('a seeded record is removed by the id its route names', (t) async {
+      final seed = <String, dynamic>{
+        'star': {
+          's1': {'title': 'a'},
+          's2': {'title': 'b'},
+        }
+      };
+      final res = await run('remove', seed, reqmatch: {'star_id': 's1'});
+      equal(200, res['status']);
+      deepEqual(['s2'], (seed['star'] as Map).keys.toList());
+    });
+
+    test('a created record carries the id its route names', (t) async {
+      final res = await run('create', {'star': <String, dynamic>{}},
+          reqdata: {'title': 'n'});
+      equal(200, res['status']);
+      ok(null != res['data']['id']);
+      equal(res['data']['id'], res['data']['star_id']);
+    });
+  });
+
   describe('pipeline:the GET-only guard', () {
     test('a GET-only run refuses every method but GET before it is sent',
         (t) async {
