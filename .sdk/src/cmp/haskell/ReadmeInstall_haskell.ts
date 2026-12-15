@@ -34,7 +34,7 @@ ${cdTarget(target)}make test
   Content(`${note} Install it from ${'' === tag ? '' : `the ${hostName}
 release tag (\`${tag}X.Y.Z\`, see [Tags](${tagsUrl})) or from `}a source checkout${free ? `. The
 runtime has no third-party dependencies (only the GHC boot libraries:
-\`base\`, \`containers\`, \`array\`, \`time\`), so the bundled Makefile drives
+\`base\`, \`containers\`, \`array\`, \`text\`, \`time\`), so the bundled Makefile drives
 stock GHC with no cabal solve` : ', with the bundled Makefile'}:
 
 \`\`\`bash

@@ -33,13 +33,14 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   Content(`### Client constructors
 
 \`\`\`haskell
+{-# LANGUAGE PatternSynonyms #-}
 import qualified SdkClient as Sdk
-import VoxgigStruct (Value (..))
+import VoxgigStruct (Value (..), pattern Str)
 import SdkHelpers (jo)
 ${hsCredential(model).imports}
 makeClient :: IO Sdk.Client
 makeClient = do
-${hsCredential(model).lines}  opts <- jo [${hsCredential(model).opts}("base", VStr "https://api.example.com")]
+${hsCredential(model).lines}  opts <- jo [${hsCredential(model).opts}("base", Str "https://api.example.com")]
   Sdk.newSdk opts
 \`\`\`
 

@@ -15,7 +15,7 @@ function hsLit(type: any, placeholder: string = 'example'): string {
   if ('INTEGER' === k || 'NUMBER' === k) return 'VNum 1'
   if ('BOOLEAN' === k) return 'VBool True'
   if ('ARRAY' === k || 'OBJECT' === k) return 'VNoval'
-  return `VStr "${placeholder}"`
+  return `Str "${placeholder}"`
 }
 
 
@@ -88,13 +88,14 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 ### Constructors
 
 \`\`\`haskell
+{-# LANGUAGE PatternSynonyms #-}
 import qualified SdkClient as Sdk
-import VoxgigStruct (Value (..))
+import VoxgigStruct (Value (..), pattern Str)
 import SdkHelpers (jo)
 ${hsCredential(model).imports}
 makeClient :: IO Sdk.Client
 makeClient = do
-${hsCredential(model).lines}  opts <- jo [${hsCredential(model).opts}("base", VStr "https://api.example.com")]
+${hsCredential(model).lines}  opts <- jo [${hsCredential(model).opts}("base", Str "https://api.example.com")]
   Sdk.newSdk opts
 \`\`\`
 

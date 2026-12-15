@@ -6,6 +6,7 @@
 -- Mirrors the rust donor tests/feature_test.rs at the same depth.
 
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 module TFeature (tests) where
 
@@ -13,7 +14,7 @@ import Control.Monad (forM_, when)
 import Data.IORef
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 
-import VoxgigStruct (Value (..), emptyMap, emptyList, isNoval, keysof)
+import VoxgigStruct (Value (..), pattern Str, emptyMap, emptyList, isNoval, keysof)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (cleanUtil)
@@ -28,13 +29,13 @@ proxyClean :: String -> String -> IO (Maybe String)
 proxyClean url text = do
   present <- hasFeature "proxy"
   if not present then pure Nothing else do
-    popts <- jo [("active", VBool True), ("url", VStr url)]
+    popts <- jo [("active", VBool True), ("url", Str url)]
     fm <- jo [("proxy", popts)]
     sdk <- C.newSdk =<< jo [("auth", VNull), ("feature", fm)]
     mroot <- readIORef (clRootctx sdk)
     case mroot of
       Nothing -> pure (Just "")
-      Just root -> Just . vstring <$> cleanUtil root (VStr text)
+      Just root -> Just . vstring <$> cleanUtil root (Str text)
 
 -- number field of a tracking bucket (absent -> -999)
 bnum :: Value -> String -> IO Double
@@ -77,7 +78,7 @@ endsW :: String -> String -> Bool
 endsW suf s = length s >= length suf && drop (length s - length suf) s == suf
 
 vfnStr :: (String -> String) -> Value
-vfnStr f = VFunc (\_ v _ _ -> pure (VStr (f (vstring v))))
+vfnStr f = VFunc (\_ v _ _ -> pure (Str (f (vstring v))))
 
 listVals :: Value -> IO [Value]
 listVals v = case v of VList r -> readIORef r; _ -> pure []
@@ -383,14 +384,14 @@ tests c = do
     pure (isNoval k)
 
   runTest c "feature.idempotency_preserves_caller_key_custom_header" $ do
-    iopts <- jo [("header", VStr "X-Idem")]
-    h <- makeClientH [("idempotency", iopts)] Nothing [("X-Idem", VStr "caller-1")]
+    iopts <- jo [("header", Str "X-Idem")]
+    h <- makeClientH [("idempotency", iopts)] Nothing [("X-Idem", Str "caller-1")]
     res <- runOpH h (defaultOpArgs { oaOp = "create", oaMethod = Just "POST" })
     k <- specHeader res "X-Idem"
     pure (vstring k == "caller-1")
 
   runTest c "feature.idempotency_injected_keygen" $ do
-    iopts <- jo [("keygen", vfunc0 (pure (VStr "K1")))]
+    iopts <- jo [("keygen", vfunc0 (pure (Str "K1")))]
     h <- makeClientH [("idempotency", iopts)] Nothing []
     res <- runOpH h (defaultOpArgs { oaOp = "create", oaMethod = Just "POST" })
     k <- specHeader res "Idempotency-Key"
@@ -407,7 +408,7 @@ tests c = do
 
   ---------------------------------------------------------------- rbac
   runTest c "feature.rbac_denies_before_any_call" $ do
-    rules <- jo [("widget.remove", VStr "admin")]
+    rules <- jo [("widget.remove", Str "admin")]
     perms <- emptyList
     ropts <- jo [("rules", rules), ("permissions", perms)]
     (srv, calls) <- recordingServer Nothing
@@ -420,8 +421,8 @@ tests c = do
     pure (not (orOk res) && ecode == "rbac_denied" && length cs == 0 && denied == 1)
 
   runTest c "feature.rbac_allows_held_permission" $ do
-    rules <- jo [("widget.remove", VStr "admin")]
-    perms <- ja [VStr "admin"]
+    rules <- jo [("widget.remove", Str "admin")]
+    perms <- ja [Str "admin"]
     ropts <- jo [("rules", rules), ("permissions", perms)]
     h <- makeClientH [("rbac", ropts)] Nothing []
     res <- runOpH h (defaultOpArgs { oaOp = "remove", oaMethod = Just "DELETE" })
@@ -430,8 +431,8 @@ tests c = do
     pure (orOk res && allowed == 1)
 
   runTest c "feature.rbac_op_rule_and_wildcard_grant" $ do
-    rules <- jo [("load", VStr "read")]
-    perms <- ja [VStr "*"]
+    rules <- jo [("load", Str "read")]
+    perms <- ja [Str "*"]
     ropts <- jo [("rules", rules), ("permissions", perms)]
     h <- makeClientH [("rbac", ropts)] Nothing []
     res <- runOpH h defaultOpArgs
@@ -539,7 +540,7 @@ tests c = do
     let onE = VFunc (\_ v _ _ -> do modifyIORef seen (++ [v]); pure VNoval)
     dopts <- jo [("max", VNum 1), ("onEntry", onE)]
     h <- makeClientH [("debug", dopts)] Nothing []
-    _ <- runOpH h (defaultOpArgs { oaHeaders = [("authorization", VStr "Bearer secret")] })
+    _ <- runOpH h (defaultOpArgs { oaHeaders = [("authorization", Str "Bearer secret")] })
     _ <- runOpH h (defaultOpArgs { oaOp = "list" })
     bucket <- trackGet (hClient h) "debug"
     entries <- getp bucket "entries"; es <- listVals entries
@@ -560,10 +561,10 @@ tests c = do
 
   runTest c "feature.debug_injected_clock_and_custom_redact" $ do
     clk <- makeClock
-    rl <- ja [VStr "x-secret"]
+    rl <- ja [Str "x-secret"]
     dopts <- jo [("now", clockNowFn clk), ("redact", rl)]
     h <- makeClientH [("debug", dopts)] Nothing []
-    _ <- runOpH h (defaultOpArgs { oaHeaders = [("x-secret", VStr "hide"), ("x-ok", VStr "show")] })
+    _ <- runOpH h (defaultOpArgs { oaHeaders = [("x-secret", Str "hide"), ("x-ok", Str "show")] })
     bucket <- trackGet (hClient h) "debug"
     entries <- getp bucket "entries"; es <- listVals entries
     e0 <- case es of (s : _) -> pure s; [] -> pure VNoval
@@ -583,10 +584,10 @@ tests c = do
     sunk <- newIORef ([] :: [Value])
     let sink = VFunc (\_ v _ _ -> do modifyIORef sunk (++ [v]); pure VNoval)
     nopts <- jo [("failTimes", VNum 1), ("failStatus", VNum 500)]
-    aopts <- jo [("actor", VStr "svc"), ("max", VNum 5), ("sink", sink)]
+    aopts <- jo [("actor", Str "svc"), ("max", VNum 5), ("sink", sink)]
     h <- makeClientH [("netsim", nopts), ("audit", aopts)] Nothing []
     _ <- runOpH h (defaultOpArgs { oaOp = "remove", oaMethod = Just "DELETE" })
-    perCall <- jo [("actor", VStr "per-call")]
+    perCall <- jo [("actor", Str "per-call")]
     _ <- runOpH h (defaultOpArgs { oaCtrl = perCall })
     bucket <- trackGet (hClient h) "audit"
     recs <- getp bucket "records"; rs <- listVals recs
@@ -627,7 +628,7 @@ tests c = do
   ---------------------------------------------------------------- clienttrack
   runTest c "feature.clienttrack_stable_id_unique_request_ids_ua" $ do
     (srv, calls) <- recordingServer Nothing
-    copts <- jo [("clientName", VStr "Acme"), ("clientVersion", VStr "2.0.0")]
+    copts <- jo [("clientName", Str "Acme"), ("clientVersion", Str "2.0.0")]
     h <- makeClientH [("clienttrack", copts)] (Just srv) []
     _ <- runOpH h defaultOpArgs
     _ <- runOpH h defaultOpArgs
@@ -642,13 +643,13 @@ tests c = do
   runTest c "feature.clienttrack_does_not_clobber_caller_ua" $ do
     (srv, calls) <- recordingServer Nothing
     h <- makeClientH [("clienttrack", VNoval)] (Just srv) []
-    _ <- runOpH h (defaultOpArgs { oaHeaders = [("User-Agent", VStr "mine")] })
+    _ <- runOpH h (defaultOpArgs { oaHeaders = [("User-Agent", Str "mine")] })
     ua <- recHeader calls 0 "User-Agent"
     pure (vstring ua == "mine")
 
   runTest c "feature.clienttrack_injected_idgen_fixed_session" $ do
     (srv, calls) <- recordingServer Nothing
-    copts <- jo [("sessionId", VStr "S1"), ("idgen", vfnStr (++ "-1"))]
+    copts <- jo [("sessionId", Str "S1"), ("idgen", vfnStr (++ "-1"))]
     h <- makeClientH [("clienttrack", copts)] (Just srv) []
     _ <- runOpH h defaultOpArgs
     cid <- recHeader calls 0 "X-Client-Id"
@@ -667,7 +668,7 @@ tests c = do
   runTest c "feature.paging_stamps_page_limit_and_reads_headers" $ do
     let reply _ _ = do
           d <- do a <- ja [VNum 1, VNum 2]; jo [("items", a)]
-          makeResponse 200 d [("x-next-page", VStr "2"), ("x-total-count", VStr "5"), ("link", VStr "</w?page=2>; rel=\"next\"")]
+          makeResponse 200 d [("x-next-page", Str "2"), ("x-total-count", Str "5"), ("link", Str "</w?page=2>; rel=\"next\"")]
             >>= \r -> pure (r, Nothing)
     (srv, calls) <- recordingServer (Just reply)
     popts <- jo [("limit", VNum 2)]
@@ -681,10 +682,10 @@ tests c = do
 
   runTest c "feature.paging_body_cursor_and_explicit_cursor" $ do
     let reply _ _ = do
-          d <- jo [("nextCursor", VStr "abc"), ("hasMore", VBool True)]
+          d <- jo [("nextCursor", Str "abc"), ("hasMore", VBool True)]
           makeResponse 200 d [] >>= \r -> pure (r, Nothing)
     (srv, calls) <- recordingServer (Just reply)
-    pg <- jo [("cursor", VStr "xyz")]
+    pg <- jo [("cursor", Str "xyz")]
     ctrl <- jo [("paging", pg)]
     h <- makeClientH [("paging", VNoval)] (Just srv) []
     res <- runOpH h (defaultOpArgs { oaOp = "list", oaPath = Just "/w", oaCtrl = ctrl })
@@ -711,7 +712,7 @@ tests c = do
   ---------------------------------------------------------------- streaming
   runTest c "feature.streaming_streams_list_items" $ do
     clk <- makeClock
-    let reply _ _ = do d <- ja [VStr "a", VStr "b", VStr "c"]; makeResponse 200 d [] >>= \r -> pure (r, Nothing)
+    let reply _ _ = do d <- ja [Str "a", Str "b", Str "c"]; makeResponse 200 d [] >>= \r -> pure (r, Nothing)
     (srv, _) <- recordingServer (Just reply)
     sopts <- jo [("chunkDelay", VNum 5), ("sleep", clockSleepFn clk)]
     h <- makeClientH [("streaming", sopts)] (Just srv) []
@@ -744,7 +745,7 @@ tests c = do
     pure (not (isTrueV streaming) && isNoval stream)
 
   runTest c "feature.streaming_inactive_is_noop" $ do
-    let reply _ _ = do d <- ja [VStr "a"]; makeResponse 200 d [] >>= \r -> pure (r, Nothing)
+    let reply _ _ = do d <- ja [Str "a"]; makeResponse 200 d [] >>= \r -> pure (r, Nothing)
     (srv, _) <- recordingServer (Just reply)
     sopts <- jo [("active", VBool False)]
     h <- makeClientH [("streaming", sopts)] (Just srv) []
@@ -757,7 +758,7 @@ tests c = do
   ---------------------------------------------------------------- proxy
   runTest c "feature.proxy_routes_through_proxy" $ do
     (srv, calls) <- recordingServer Nothing
-    popts <- jo [("url", VStr "http://proxy:8080")]
+    popts <- jo [("url", Str "http://proxy:8080")]
     h <- makeClientH [("proxy", popts)] (Just srv) []
     _ <- runOpH h defaultOpArgs
     fd <- recFetchdef calls 0; px <- getp fd "proxy"
@@ -776,8 +777,8 @@ tests c = do
 
   runTest c "feature.proxy_bypasses_noproxy_hosts" $ do
     (srv, calls) <- recordingServer Nothing
-    np <- ja [VStr "api.test"]
-    popts <- jo [("url", VStr "http://proxy:8080"), ("noProxy", np)]
+    np <- ja [Str "api.test"]
+    popts <- jo [("url", Str "http://proxy:8080"), ("noProxy", np)]
     h <- makeClientH [("proxy", popts)] (Just srv) []
     _ <- runOpH h defaultOpArgs
     fd <- recFetchdef calls 0; px <- getp fd "proxy"
@@ -803,7 +804,7 @@ tests c = do
 
   runTest c "feature.proxy_inactive_does_not_wrap" $ do
     (srv, calls) <- recordingServer Nothing
-    popts <- jo [("active", VBool False), ("url", VStr "http://proxy:8080")]
+    popts <- jo [("active", VBool False), ("url", Str "http://proxy:8080")]
     h <- makeClientH [("proxy", popts)] (Just srv) []
     _ <- runOpH h defaultOpArgs
     fd <- recFetchdef calls 0; px <- getp fd "proxy"
@@ -836,10 +837,10 @@ tests c = do
     copts <- jo [("ttl", VNum 10000)]
     h <- makeClientH [("cache", copts)] (Just srv) []
     let load v = runOpH h (defaultOpArgs { oaPath = Just "/w/1", oaHeaders = v })
-    _ <- load [("x-tenant", VStr "tenant-a")]
-    _ <- load [("X-Tenant", VStr "tenant-b")]
+    _ <- load [("x-tenant", Str "tenant-a")]
+    _ <- load [("X-Tenant", Str "tenant-b")]
     n1 <- length <$> readIORef calls
-    _ <- load [("x-tenant", VStr "tenant-b")]
+    _ <- load [("x-tenant", Str "tenant-b")]
     n2 <- length <$> readIORef calls
     pure (n1 == 2 && n2 == 2)
 
@@ -871,7 +872,7 @@ tests c = do
 
   runTest c "feature.cache_cache_control_forbids_storing" $ do
     oks <- mapM (\control -> do
-      (srv, calls) <- recordingServer (Just (\_ _ -> do r <- makeResponse 200 VNoval [("Cache-Control", VStr control)]; pure (r, Nothing)))
+      (srv, calls) <- recordingServer (Just (\_ _ -> do r <- makeResponse 200 VNoval [("Cache-Control", Str control)]; pure (r, Nothing)))
       copts <- jo [("ttl", VNum 10000)]
       h <- makeClientH [("cache", copts)] (Just srv) []
       _ <- runOpH h (defaultOpArgs { oaPath = Just "/w" })
@@ -882,7 +883,7 @@ tests c = do
 
   runTest c "feature.cache_max_age_caps_the_ttl" $ do
     clk <- makeClock
-    (srv, calls) <- recordingServer (Just (\_ _ -> do r <- makeResponse 200 VNoval [("cache-control", VStr "max-age=1")]; pure (r, Nothing)))
+    (srv, calls) <- recordingServer (Just (\_ _ -> do r <- makeResponse 200 VNoval [("cache-control", Str "max-age=1")]; pure (r, Nothing)))
     copts <- jo [("ttl", VNum 10000), ("now", clockNowFn clk)]
     h <- makeClientH [("cache", copts)] (Just srv) []
     _ <- runOpH h (defaultOpArgs { oaPath = Just "/w" })
@@ -920,7 +921,7 @@ tests c = do
           counter <- newIORef (0 :: Int)
           let srv _ _ _ = do
                 modifyIORef counter (+ 1); n <- readIORef counter
-                r <- if n == 1 then makeResponse 503 VNoval [("retry-after", VStr header)] else makeResponse 200 VNoval []
+                r <- if n == 1 then makeResponse 503 VNoval [("retry-after", Str header)] else makeResponse 200 VNoval []
                 pure (r, Nothing)
               sleepRec = VFunc (\_ v _ _ -> do { case v of { VNum ms -> modifyIORef waits (++ [ms]); _ -> pure () }; pure VNoval })
           ropts <- jo [("retries", VNum 1), ("minDelay", VNum 7), ("maxDelay", VNum 10000000), ("jitter", VBool False), ("sleep", sleepRec)]
@@ -952,18 +953,18 @@ tests c = do
           readIORef urls
         body n extra = do d <- jo ([("items", VNoval)] ++ extra n); r <- makeResponse 200 d []; pure (r, Nothing)
     none <- emptyMap
-    cursors <- walk (\n -> body n (\k -> [("next", VStr ("c" ++ show (k + 1))) | k < 3])) none
-    links <- walk (\n -> body n (\k -> [("next", VStr ("http://api.test/v1/items?page=" ++ show (k + 1))) | k < 3])) none
-    headers <- walk (\n -> do d <- emptyMap; r <- makeResponse 200 d [("link", VStr ("</v1/items?page=" ++ show (n + 1) ++ ">; rel=\"next\"")) | n < 3]; pure (r, Nothing)) none
-    cmode <- jo [("next", VStr "cursor")]
-    slashed <- walk (\n -> body n (\k -> [("next", VStr "/c3") | k < 2])) cmode
+    cursors <- walk (\n -> body n (\k -> [("next", Str ("c" ++ show (k + 1))) | k < 3])) none
+    links <- walk (\n -> body n (\k -> [("next", Str ("http://api.test/v1/items?page=" ++ show (k + 1))) | k < 3])) none
+    headers <- walk (\n -> do d <- emptyMap; r <- makeResponse 200 d [("link", Str ("</v1/items?page=" ++ show (n + 1) ++ ">; rel=\"next\"")) | n < 3]; pure (r, Nothing)) none
+    cmode <- jo [("next", Str "cursor")]
+    slashed <- walk (\n -> body n (\k -> [("next", Str "/c3") | k < 2])) cmode
     pure (cursors == ["http://api.test/v1/items?page=1", "http://api.test/v1/items?cursor=c2", "http://api.test/v1/items?cursor=c3"]
           && links == ["http://api.test/v1/items?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3"]
           && headers == links
           && slashed == ["http://api.test/v1/items?page=1", "http://api.test/v1/items?cursor=%2Fc3"])
 
   runTest c "feature.paging_foreign_link_ends_the_walk" $ do
-    let srv _ _ _ = do d <- emptyMap; r <- makeResponse 200 d [("link", VStr "<http://elsewhere.test/v1/items?page=2>; rel=\"next\"")]; pure (r, Nothing)
+    let srv _ _ _ = do d <- emptyMap; r <- makeResponse 200 d [("link", Str "<http://elsewhere.test/v1/items?page=2>; rel=\"next\"")]; pure (r, Nothing)
     h <- makeClientH [("paging", VNoval)] (Just srv) []
     pm <- emptyMap; ctrl <- jo [("paging", pm)]
     _ <- runOpH h (defaultOpArgs { oaOp = "list", oaPath = Just "/v1/items", oaCtrl = ctrl })
@@ -973,7 +974,7 @@ tests c = do
   runTest c "feature.paging_reads_the_rel_next_entry_of_a_link_header" $ do
     let srv _ _ _ = do
           d <- emptyMap
-          r <- makeResponse 200 d [("link", VStr "<http://api.test/v1/items?page=0>; rel=\"prev\", </v1/items?page=3>; rel=\"next\"")]
+          r <- makeResponse 200 d [("link", Str "<http://api.test/v1/items?page=0>; rel=\"prev\", </v1/items?page=3>; rel=\"next\"")]
           pure (r, Nothing)
     h <- makeClientH [("paging", VNoval)] (Just srv) []
     pm <- emptyMap; ctrl <- jo [("paging", pm)]
@@ -987,7 +988,7 @@ tests c = do
           counter <- newIORef (0 :: Int)
           let srv _ url _ = do
                 modifyIORef urls (++ [url]); modifyIORef counter (+ 1); n <- readIORef counter
-                d <- emptyMap; r <- makeResponse 200 d [("link", VStr ("<" ++ link ++ ">; rel=\"next\"")) | n < 2]; pure (r, Nothing)
+                d <- emptyMap; r <- makeResponse 200 d [("link", Str ("<" ++ link ++ ">; rel=\"next\"")) | n < 2]; pure (r, Nothing)
           h <- makeClientH [("paging", VNoval)] (Just srv) []
           pm <- emptyMap; ctrl <- jo [("paging", pm)]
           _ <- runOpH h (defaultOpArgs { oaOp = "list", oaPath = Just "/v1/items", oaCtrl = ctrl })
@@ -1081,9 +1082,9 @@ tests c = do
     let srv _ _ _ = do
           modifyIORef n (+ 1); k <- readIORef n
           d <- jo [("ok", VBool True)]
-          r <- makeResponse 200 d [("X-Cost", VStr (if k == 1 then "3" else "n/a"))]
+          r <- makeResponse 200 d [("X-Cost", Str (if k == 1 then "3" else "n/a"))]
           pure (r, Nothing)
-    copts <- jo [("header", VStr "X-Cost"), ("perUnit", VNum 2), ("unit", VNum 1)]
+    copts <- jo [("header", Str "X-Cost"), ("perUnit", VNum 2), ("unit", VNum 1)]
     h <- makeClientH [("cost", copts)] (Just srv) []
     _ <- runOpH h defaultOpArgs
     cost <- costOf h
@@ -1114,7 +1115,7 @@ tests c = do
     let srv _ _ _ = do
           usage <- jo [("total", VNum 10)]; d <- jo [("usage", usage)]
           r <- makeResponse 200 d []; pure (r, Nothing)
-    copts <- jo [("path", VStr "usage.total"), ("perUnit", VNum 0.5), ("unit", VNum 1)]
+    copts <- jo [("path", Str "usage.total"), ("perUnit", VNum 0.5), ("unit", VNum 1)]
     h <- makeClientH [("cost", copts)] (Just srv) []
     r <- runOpH h defaultOpArgs
     cost <- costOf h; total <- getp cost "total"
@@ -1124,7 +1125,7 @@ tests c = do
 
   runTest c "feature.cost_deny_budget_refuses_before_the_network" $ do
     (srv, calls) <- recordingServer Nothing
-    copts <- jo [("unit", VNum 1), ("budget", VNum 2), ("onBudget", VStr "deny")]
+    copts <- jo [("unit", VNum 1), ("budget", VNum 2), ("onBudget", Str "deny")]
     h <- makeClientH [("cost", copts)] (Just srv) []
     r1 <- runOpH h defaultOpArgs
     r2 <- runOpH h defaultOpArgs
@@ -1166,10 +1167,10 @@ tests c = do
     pure (not (orOk r1) && not (orOk r2) && c1 == 1 && a1 == 1 && m1 == 1 && c2 == 1 && isNoval p1)
 
   runTest c "feature.cost_attributes_the_actor" $ do
-    copts <- jo [("unit", VNum 1), ("actor", VStr "svc")]
+    copts <- jo [("unit", VNum 1), ("actor", Str "svc")]
     h <- makeClientH [("cost", copts)] Nothing []
     forM_ ["alice", "__proto__", "constructor"] $ \actor -> do
-      ctrl <- jo [("actor", VStr actor)]
+      ctrl <- jo [("actor", Str actor)]
       runOpH h (defaultOpArgs { oaCtrl = ctrl })
     _ <- runOpH h defaultOpArgs
     actors <- flip getp "actors" =<< costOf h
@@ -1198,16 +1199,16 @@ tests c = do
 
   runTest c "feature.cost_direct_is_charged_without_hooks" $ do
     let fetchFn = VFunc (\_ _ _ _ -> do
-          hm <- jo [("content-type", VStr "application/json")]
+          hm <- jo [("content-type", Str "application/json")]
           d <- jo [("ok", VBool True)]
-          jo [ ("status", VNum 200), ("statusText", VStr "OK"), ("headers", hm)
-             , ("body", VStr "{}"), ("json", jsonThunk d) ])
+          jo [ ("status", VNum 200), ("statusText", Str "OK"), ("headers", hm)
+             , ("body", Str "{}"), ("json", jsonThunk d) ])
     sys <- jo [("fetch", fetchFn)]
     co <- jo [("active", VBool True), ("unit", VNum 1)]
     fm <- jo [("cost", co)]
-    sdk <- C.newSdk =<< jo [("base", VStr "http://cost.test"), ("auth", VNull), ("feature", fm), ("system", sys)]
-    fa1 <- jo [("path", VStr "/a")]; res1 <- direct sdk fa1
-    fa2 <- jo [("path", VStr "/b")]; res2 <- direct sdk fa2
+    sdk <- C.newSdk =<< jo [("base", Str "http://cost.test"), ("auth", VNull), ("feature", fm), ("system", sys)]
+    fa1 <- jo [("path", Str "/a")]; res1 <- direct sdk fa1
+    fa2 <- jo [("path", Str "/b")]; res2 <- direct sdk fa2
     cost <- trackGet sdk "cost"; total <- getp cost "total"
     calls <- bnum total "calls"; attempts <- bnum total "attempts"
     db <- opBucket cost "_.direct"
@@ -1228,7 +1229,7 @@ tests c = do
   let publish = defaultOpArgs { oaAction = Just "publish" }
 
   runTest c "feature.rbac_rule_keyed_on_the_action" $ do
-    rules <- jo [("widget.load:publish", VStr "publisher")]
+    rules <- jo [("widget.load:publish", Str "publisher")]
     perms <- emptyList
     ropts <- jo [("rules", rules), ("permissions", perms)]
     h <- makeClientH [("rbac", ropts)] Nothing []
@@ -1267,7 +1268,7 @@ tests c = do
     recs <- flip getp "records" =<< trackGet (hClient h) "audit"
     rs <- case recs of VList r -> readIORef r; _ -> pure []
     acts <- mapM (\r -> getp r "action") rs
-    pure (case acts of [VNoval, VStr "publish"] -> True; _ -> False)
+    pure (case acts of [VNoval, Str "publish"] -> True; _ -> False)
   where
     blen' v = case v of VList r -> length <$> readIORef r; _ -> pure (0 :: Int)
     costOf h = trackGet (hClient h) "cost"

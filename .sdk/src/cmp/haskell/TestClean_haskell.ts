@@ -82,6 +82,7 @@ function render(
 -- is searched for the canaries and their encoded forms. The second action
 -- switches clean off and requires the canary to show, so a sweep that cannot
 -- see a leak fails rather than passing.
+{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
 module TClean (tests) where
@@ -93,7 +94,7 @@ import Data.IORef
 import Data.List (intercalate, isInfixOf, isSuffixOf)
 import Data.Maybe (isJust)
 
-import VoxgigStruct (Value (..), emptyMap, keysof, listItems, ismap, stringify, vint)
+import VoxgigStruct (Value (..), pattern Str, emptyMap, keysof, listItems, ismap, stringify, vint)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (base64Encode, escurlS, contextToValue)
@@ -153,26 +154,26 @@ leaksIn fs text = filter (\`isInfixOf\` text) fs
 -- Transport-shaped response; \`json\` is the thunk the result stage calls.
 response :: Int -> Value -> [(String, String)] -> IO Value
 response status dat headers = do
-  h <- jo (("content-type", VStr "application/json") : [(k, VStr v) | (k, v) <- headers])
-  jo [ ("status", vint status), ("statusText", VStr (if status < 400 then "OK" else "ERR"))
-     , ("headers", h), ("body", VStr "body"), ("json", jsonThunk dat) ]
+  h <- jo (("content-type", Str "application/json") : [(k, Str v) | (k, v) <- headers])
+  jo [ ("status", vint status), ("statusText", Str (if status < 400 then "OK" else "ERR"))
+     , ("headers", h), ("body", Str "body"), ("json", jsonThunk dat) ]
 
 data Scenario = Scenario { scName :: String, scRespond :: String -> IO Value }
 
 scenarios :: [Scenario]
 scenarios =
   [ Scenario "ok" (\\_ -> do
-      d <- jo [("id", VStr "i1"), ("name", VStr "n1")]
+      d <- jo [("id", Str "i1"), ("name", Str "n1")]
       response 200 d [("x-session-token", "RESP-TOKEN-a1b2c3d4e5")])
-  , Scenario "notfound" (\\_ -> do d <- jo [("error", VStr "no such record")]; response 404 d [])
-  , Scenario "server" (\\_ -> do d <- jo [("error", VStr "boom")]; response 500 d [])
+  , Scenario "notfound" (\\_ -> do d <- jo [("error", Str "no such record")]; response 404 d [])
+  , Scenario "server" (\\_ -> do d <- jo [("error", Str "boom")]; response 500 d [])
   -- The transport's failure is the map the system.fetch contract reserves
   -- for it, quoting the URL as a client library would.
-  , Scenario "transport" (\\url -> jo [("__err__", VStr ("socket hang up (URL was: \\"" ++ url ++ "\\")"))])
+  , Scenario "transport" (\\url -> jo [("__err__", Str ("socket hang up (URL was: \\"" ++ url ++ "\\")"))])
   , Scenario "notjson" (\\_ -> do
       h <- emptyMap
-      jo [ ("status", vint 200), ("statusText", VStr "OK"), ("headers", h)
-         , ("body", VStr "<html>"), ("json", jsonThunk (VStr "<html>")) ])
+      jo [ ("status", vint 200), ("statusText", Str "OK"), ("headers", h)
+         , ("body", Str "<html>"), ("json", jsonThunk (Str "<html>")) ])
   , thrown
   ]
 
@@ -185,7 +186,7 @@ thrown = Scenario "thrown" (\\url ->
 unparsed :: Scenario
 unparsed = Scenario "unparsed" (\\_ -> do
   h <- emptyMap
-  jo [ ("status", vint 200), ("statusText", VStr "OK"), ("headers", h), ("body", VStr "<html>")
+  jo [ ("status", vint 200), ("statusText", Str "OK"), ("headers", h), ("body", Str "<html>")
      , ("json", vfunc1 (\\_ -> ioError (userError ("Unexpected token < in JSON: " ++ canaryApikey)))) ])
 
 hookFeature :: String -> (String -> Context -> IO ()) -> IO Feature
@@ -210,13 +211,13 @@ makeSdk sc sinks cleanopts extras = do
   addFeature "cost" [("sink", capture "cost")]
   addFeature "metrics" []
   addFeature "clienttrack" []
-  clean <- mapM (\\more -> jo (("values", VStr canaryValue) : more)) cleanopts
-  headers <- jo [("X-Custom-Token", VStr canaryHeader)]
+  clean <- mapM (\\more -> jo (("values", Str canaryValue) : more)) cleanopts
+  headers <- jo [("X-Custom-Token", Str canaryHeader)]
   let fetch = vfunc1 (\\args -> do
         its <- listItems args
         scRespond sc (case its of (u : _) -> vstring u; [] -> ""))
   sys <- jo [("fetch", fetch)]
-  opts <- jo =<< withCredential canaryApikey ([ ("apikey", VStr canaryApikey), ("secret", VStr canarySecret)
+  opts <- jo =<< withCredential canaryApikey ([ ("apikey", Str canaryApikey), ("secret", Str canarySecret)
               , ("headers", headers), ("feature", feature), ("system", sys) ]
               ++ [("clean", cl) | Just cl <- [clean]])
   sdk <- C.newSdk opts
@@ -274,14 +275,14 @@ ${candidates.join('\n')}
 -- The first operation that completes against a plain 200: with no
 -- arguments, else with every path parameter its points declare filled in.
 usableOp :: IO (Maybe Target)
-usableOp = go [(c, m) | c <- drop 1 candidates, m <- [[], [(p, VStr "p1") | p <- cdParams c]]]
+usableOp = go [(c, m) | c <- drop 1 candidates, m <- [[], [(p, Str "p1") | p <- cdParams c]]]
   where
     go [] = pure Nothing
     go ((c, m) : rest) = do
-      d <- jo [("id", VStr "i1")]
+      d <- jo [("id", Str "i1")]
       let fetch = vfunc1 (\\_ -> response 200 d [])
       sys <- jo [("fetch", fetch)]
-      opts <- jo =<< withCredential canaryApikey [("apikey", VStr canaryApikey), ("system", sys)]
+      opts <- jo =<< withCredential canaryApikey [("apikey", Str canaryApikey), ("system", sys)]
       sdk <- C.newSdk opts
       ctrl <- emptyMap
       mv <- jo m
@@ -298,7 +299,7 @@ pushException sinks name e = do
   push sinks (name ++ ":display") (displayException e)
   case fromException e of
     Just (SdkException ev) -> do pushValue sinks name ev; pure ev
-    Nothing -> jo [("message", VStr (show e))]
+    Nothing -> jo [("message", Str (show e))]
 
 sameNode :: Value -> Value -> Bool
 sameNode (VMap a) (VMap b) = a == b
@@ -352,8 +353,8 @@ tests c = do
         -- A credential mistyped as a map is rejected by validation, whose
         -- message quotes the value it rejected; with and without a clean block.
         forM_ [True, False] $ \\withClean -> do
-          mistyped <- jo [("value", VStr canaryApikey)]
-          mclean <- jo [("values", VStr canaryValue)]
+          mistyped <- jo [("value", Str canaryApikey)]
+          mclean <- jo [("values", Str canaryValue)]
           mopts <- jo (("apikey", mistyped) : [("clean", mclean) | withClean])
           rejected <- try (C.newSdk mopts) :: IO (Either SomeException Client)
           case rejected of
@@ -398,8 +399,8 @@ tests c = do
         -- The raw path returns its failure rather than throwing it. The key
         -- rides in the query, as a caller of an endpoint wanting it there sends it.
         rawSdk <- makeSdk (scenarios !! 3) sinks (Just []) []
-        rawQuery <- jo [("api_key", VStr canaryApikey)]
-        raw <- F.direct rawSdk =<< jo [("path", VStr "raw"), ("query", rawQuery)]
+        rawQuery <- jo [("api_key", Str canaryApikey)]
+        raw <- F.direct rawSdk =<< jo [("path", Str "raw"), ("query", rawQuery)]
         rawOk <- getp raw "ok"
         rawErr <- getp raw "err"
         check c "clean.direct_transport_fails" (not (isTrueV rawOk) && ismap rawErr)
@@ -407,7 +408,7 @@ tests c = do
 
         -- A system.fetch that throws fails direct() the same way.
         thrownSdk <- makeSdk thrown sinks (Just []) []
-        rawThrown <- try (F.direct thrownSdk =<< jo [("path", VStr "raw")]) :: IO (Either SomeException Value)
+        rawThrown <- try (F.direct thrownSdk =<< jo [("path", Str "raw")]) :: IO (Either SomeException Value)
         thrownFails <- case rawThrown of
           Left e -> False <$ pushException sinks "direct-thrown" e
           Right res -> do
@@ -420,7 +421,7 @@ tests c = do
         -- A body that does not parse fails nothing: data stays unset and ok
         -- follows the status, as the ts direct() does.
         unparsedSdk <- makeSdk unparsed sinks (Just []) []
-        rawUnparsed <- try (F.direct unparsedSdk =<< jo [("path", VStr "raw")]) :: IO (Either SomeException Value)
+        rawUnparsed <- try (F.direct unparsedSdk =<< jo [("path", Str "raw")]) :: IO (Either SomeException Value)
         unparsedOk <- case rawUnparsed of
           Left e -> False <$ pushException sinks "direct-unparsed" e
           Right res -> do

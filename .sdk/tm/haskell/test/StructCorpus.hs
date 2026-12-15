@@ -25,8 +25,8 @@ existsmark = "__EXISTS__"
 
 fixJson :: Value -> Bool -> IO Value
 fixJson v flagNull = case v of
-  VNoval -> return (if flagNull then VStr nullmark else v)
-  VNull -> return (if flagNull then VStr nullmark else v)
+  VNoval -> return (if flagNull then Str nullmark else v)
+  VNull -> return (if flagNull then Str nullmark else v)
   VMap m -> do
     es <- readIORef m
     o <- emptyMap
@@ -43,7 +43,7 @@ eqv a b = case (a, b) of
   (VNull, VNull) -> return True
   (VBool x, VBool y) -> return (x == y)
   (VNum x, VNum y) -> return (x == y)
-  (VStr x, VStr y) -> return (x == y)
+  (Str x, Str y) -> return (x == y)
   (VList x, VList y) -> do
     xs <- readIORef x; ys <- readIORef y
     if length xs /= length ys then return False else allM (zipWith eqv xs ys)
@@ -75,7 +75,7 @@ matchval check0 base = do
   e <- eqv check base
   if e then return True
   else case check of
-    VStr cs -> do
+    Str cs -> do
       basestr <- stringify base
       if length cs >= 2 && head cs == '/' && last cs == '/'
         then return (Vregex.testStr (take (length cs - 2) (drop 1 cs)) basestr)
@@ -127,7 +127,7 @@ entryGet :: Value -> String -> IO Value
 entryGet e k = getpropRaw e k
 
 entryHas :: Value -> String -> IO Bool
-entryHas e k = case e of { VMap m -> do { es <- readIORef m; return (any ((== k) . fst) es) }; _ -> return False }
+entryHas e k = case e of { VMap m -> do { es <- readMap m; return (any ((== k) . fst) es) }; _ -> return False }
 
 resolveArgs :: Value -> IO [Value]
 resolveArgs entry = do
@@ -164,13 +164,13 @@ handleError entry err = do
   he <- entryHas entry "err"
   if he then do
     entryErr <- entryGet entry "err"
-    em <- matchval entryErr (VStr msg)
+    em <- matchval entryErr (Str msg)
     if vIsTrue entryErr || em then do
       hm <- entryHas entry "match"
       when hm $ do
         mv <- entryGet entry "match"
         ein <- entryGet entry "in"; eres <- entryGet entry "res"; ectx <- entryGet entry "ctx"
-        o <- omapV [("in", ein), ("out", eres), ("ctx", ectx), ("err", VStr msg)]
+        o <- omapV [("in", ein), ("out", eres), ("ctx", ectx), ("err", Str msg)]
         doMatch mv o
     else do se <- stringify entryErr; ioError (userError ("ERROR MATCH: [" ++ se ++ "] <=> [" ++ msg ++ "]"))
   else throwIO err
@@ -186,7 +186,7 @@ exMsg e =
 runSet :: Counters -> String -> Value -> ([Value] -> IO Value) -> Bool -> IO ()
 runSet c group node subject flagNull = do
   fixed <- fixJson node flagNull
-  testset <- getprop fixed (VStr "set") >>= \ts -> if islist ts then listItems ts else return []
+  testset <- getprop fixed (Str "set") >>= \ts -> if islist ts then listItems ts else return []
   forM_ testset $ \entry -> do
     nm <- entryGet entry "name" >>= jsString
     result <- try (runOne entry) :: IO (Either SomeException ())
@@ -200,11 +200,11 @@ runSet c group node subject flagNull = do
   where
     runOne entry = do
       ho <- entryHas entry "out"
-      when (not ho && flagNull) $ do _ <- setprop entry (VStr "out") (VStr nullmark); return ()
+      when (not ho && flagNull) $ do _ <- setprop entry (Str "out") (Str nullmark); return ()
       args <- resolveArgs entry
       r <- subject args
       res <- fixJson r flagNull
-      _ <- setprop entry (VStr "res") res
+      _ <- setprop entry (Str "res") res
       checkResult entry args res
 
 runSingle :: Counters -> String -> Value -> (Value -> IO Value) -> IO ()
@@ -228,10 +228,10 @@ arg1 :: (Value -> IO Value) -> [Value] -> IO Value
 arg1 f = \args -> f (case args of (x:_) -> x; [] -> VNoval)
 
 vget :: Value -> String -> IO Value
-vget vin k = case vin of { VMap m -> do { es <- readIORef m; return (maybe VNoval id (lookup k es)) }; _ -> return VNoval }
+vget vin k = case vin of { VMap m -> do { es <- readMap m; return (maybe VNoval id (lookup k es)) }; _ -> return VNoval }
 
 vhas :: Value -> String -> IO Bool
-vhas vin k = case vin of { VMap m -> do { es <- readIORef m; return (any ((== k) . fst) es) }; _ -> return False }
+vhas vin k = case vin of { VMap m -> do { es <- readMap m; return (any ((== k) . fst) es) }; _ -> return False }
 
 -- ---------------- main ----------------
 
@@ -252,7 +252,7 @@ nullModifier :: Value -> Value -> Value -> Inj -> IO ()
 nullModifier v key parent _inj =
   if vStrEq v nullmark then setprop parent key VNull >> return ()
   else case v of
-    VStr s -> do _ <- setprop parent key (VStr (replaceAll s nullmark "null")); return ()
+    Str s -> do _ <- setprop parent key (Str (replaceAll s nullmark "null")); return ()
     _ -> return ()
 
 -- Each validate group and its null flag, as struct's own runner drives them
@@ -280,7 +280,7 @@ runAll c spec = do
   rsT "minor.ismap" (mg "ismap") (arg1 (\v -> return (VBool (ismap v))))
   rsT "minor.islist" (mg "islist") (arg1 (\v -> return (VBool (islist v))))
   rsF "minor.iskey" (mg "iskey") (arg1 (\v -> return (VBool (iskey v))))
-  rsF "minor.strkey" (mg "strkey") (arg1 (\v -> return (VStr (strkey v))))
+  rsF "minor.strkey" (mg "strkey") (arg1 (\v -> return (Str (strkey v))))
   rsF "minor.isempty" (mg "isempty") (arg1 (\v -> VBool <$> isempty v))
   rsT "minor.isfunc" (mg "isfunc") (arg1 (\v -> return (VBool (isfunc v))))
   rsF "minor.clone" (mg "clone") (arg1 clone)
@@ -288,38 +288,38 @@ runAll c spec = do
   rsT "minor.escurl" (mg "escurl") (arg1 escurl)
   rsF "minor.stringify" (mg "stringify") (arg1 (\vin -> do
     h <- vhas vin "val"
-    if h then do val <- vget vin "val"; mx <- vget vin "max"; VStr <$> stringifyMax val mx
-    else VStr <$> stringify VNoval))
-  rsF "minor.jsonify" (mg "jsonify") (arg1 (\vin -> do val <- vget vin "val"; fl <- vget vin "flags"; VStr <$> jsonify val fl))
+    if h then do val <- vget vin "val"; mx <- vget vin "max"; Str <$> stringifyMax val mx
+    else Str <$> stringify VNoval))
+  rsF "minor.jsonify" (mg "jsonify") (arg1 (\vin -> do val <- vget vin "val"; fl <- vget vin "flags"; Str <$> jsonify val fl))
   rsF "minor.getelem" (mg "getelem") (arg1 (\vin -> do
     alt <- vget vin "alt"; val <- vget vin "val"; key <- vget vin "key"
     if isNullish alt then getelem val key else getelemAlt alt val key))
   rsT "minor.delprop" (mg "delprop") (arg1 (\vin -> do p <- vget vin "parent"; k <- vget vin "key"; delprop p k))
   rsF "minor.size" (mg "size") (arg1 (\v -> vint <$> size v))
   rsF "minor.slice" (mg "slice") (arg1 (\vin -> do val <- vget vin "val"; st <- vget vin "start"; en <- vget vin "end"; slice val st en))
-  rsF "minor.pad" (mg "pad") (arg1 (\vin -> do val <- vget vin "val"; pd <- vget vin "pad"; ch <- vget vin "char"; VStr <$> pad val pd ch))
+  rsF "minor.pad" (mg "pad") (arg1 (\vin -> do val <- vget vin "val"; pd <- vget vin "pad"; ch <- vget vin "char"; Str <$> pad val pd ch))
   rsF "minor.pathify" (mg "pathify") (arg1 (\vin -> do
     h <- vhas vin "path"; frm <- vget vin "from"
-    if h then do pth <- vget vin "path"; VStr <$> pathifyFull pth frm VNoval False
-    else VStr <$> pathifyFull VNoval frm VNoval True))
+    if h then do pth <- vget vin "path"; Str <$> pathifyFull pth frm VNoval False
+    else Str <$> pathifyFull VNoval frm VNoval True))
   rsT "minor.items" (mg "items") (arg1 items)
   rsF "minor.getprop" (mg "getprop") (arg1 (\vin -> do
     alt <- vget vin "alt"; val <- vget vin "val"; key <- vget vin "key"
     if isNullish alt then getprop val key else getpropAlt alt val key))
   rsT "minor.setprop" (mg "setprop") (arg1 (\vin -> do p <- vget vin "parent"; k <- vget vin "key"; val <- vget vin "val"; setprop p k val))
   rsF "minor.haskey" (mg "haskey") (arg1 (\vin -> do s <- vget vin "src"; k <- vget vin "key"; VBool <$> haskey s k))
-  rsT "minor.keysof" (mg "keysof") (arg1 (\v -> do ks <- keysof v; mkList (map VStr ks)))
-  rsF "minor.join" (mg "join") (arg1 (\vin -> do val <- vget vin "val"; sep <- vget vin "sep"; url <- vget vin "url"; VStr <$> join val sep (vIsTrue url)))
+  rsT "minor.keysof" (mg "keysof") (arg1 (\v -> do ks <- keysof v; mkList (map Str ks)))
+  rsF "minor.join" (mg "join") (arg1 (\vin -> do val <- vget vin "val"; sep <- vget vin "sep"; url <- vget vin "url"; Str <$> join val sep (vIsTrue url)))
   rsF "minor.typify" (mg "typify") (arg1 (\v -> return (vint (typify v))))
   rsF "minor.setpath" (mg "setpath") (arg1 (\vin -> do st <- vget vin "store"; pth <- vget vin "path"; val <- vget vin "val"; setpath st pth val))
   rsT "minor.filter" (mg "filter") (arg1 (\vin -> do
     val <- vget vin "val"; ch <- vget vin "check"
     let check = case ch of
-          VStr "gt3" -> \(_, x) -> case x of VNum n -> n > 3; _ -> False
-          VStr "lt3" -> \(_, x) -> case x of VNum n -> n < 3; _ -> False
+          Str "gt3" -> \(_, x) -> case x of VNum n -> n > 3; _ -> False
+          Str "lt3" -> \(_, x) -> case x of VNum n -> n < 3; _ -> False
           _ -> \_ -> False
     VoxgigStruct.filter val check))
-  rsT "minor.typename" (mg "typename") (arg1 (\v -> return (VStr (typename (case v of VNum n -> truncate n; _ -> 0)))))
+  rsT "minor.typename" (mg "typename") (arg1 (\v -> return (Str (typename (case v of VNum n -> truncate n; _ -> 0)))))
   rsT "minor.flatten" (mg "flatten") (arg1 (\vin -> do
     val <- vget vin "val"; d <- vget vin "depth"
     flatten (case d of VNum n -> truncate n; _ -> 1) val))
@@ -327,7 +327,7 @@ runAll c spec = do
   runWalkLog c "walk.log" =<< getpropRaw walks "log"
   do nd <- getpropRaw walks "basic"
      rs "walk.basic" (return nd) (arg1 (\vin -> walk Nothing (Just (\_ v _ path ->
-       case v of { VStr s -> do { pelems <- listItems path; pstrs <- mapM jsString pelems; return (VStr (s ++ "~" ++ intercalate "." pstrs)) }; _ -> return v })) VNoval vin)) True
+       case v of { Str s -> do { pelems <- listItems path; pstrs <- mapM jsString pelems; return (Str (s ++ "~" ++ intercalate "." pstrs)) }; _ -> return v })) VNoval vin)) True
   do nd <- getpropRaw walks "copy"; rs "walk.copy" (return nd) (arg1 (walkCopySubject)) True
   do nd <- getpropRaw walks "depth"; rs "walk.depth" (return nd) (arg1 (walkDepthSubject)) False
 
@@ -340,17 +340,17 @@ runAll c spec = do
   rsT "getpath.basic" (getpropRaw getpaths "basic") (arg1 (\vin -> do st <- vget vin "store"; pth <- vget vin "path"; getpath INone st pth))
   rsT "getpath.relative" (getpropRaw getpaths "relative") (arg1 (\vin -> do
     st <- vget vin "store"; pth <- vget vin "path"; dpv <- vget vin "dpath"; dpar <- vget vin "dparent"
-    dpath <- case dpv of VStr s -> mkList (map VStr (splitOn '.' s)); _ -> return VNoval
+    dpath <- case dpv of Str s -> mkList (map Str (splitOn '.' s)); _ -> return VNoval
     let d = (defaultInjDef VNoval) { dDparent = dpar, dDpath = dpath }
     getpath (IDef d) st pth))
   rsT "getpath.special" (getpropRaw getpaths "special") (arg1 (\vin -> do
     st <- vget vin "store"; pth <- vget vin "path"; injm <- vget vin "inj"
-    bs <- getprop injm (VStr "base"); mt <- getprop injm (VStr "meta"); dpar <- getprop injm (VStr "dparent"); dpt <- getprop injm (VStr "dpath"); ky <- getprop injm (VStr "key")
+    bs <- getprop injm (Str "base"); mt <- getprop injm (Str "meta"); dpar <- getprop injm (Str "dparent"); dpt <- getprop injm (Str "dpath"); ky <- getprop injm (Str "key")
     let d = (defaultInjDef VNoval) { dBase = bs, dMeta = mt, dDparent = dpar, dDpath = dpt, dKey = ky }
     getpath (if isNullish injm then INone else IDef d) st pth))
   rsT "getpath.handler" (getpropRaw getpaths "handler") (arg1 (\vin -> do
     stv <- vget vin "store"; pth <- vget vin "path"
-    store <- omapV [("$TOP", stv), ("$FOO", VFunc (\_ _ _ _ -> return (VStr "foo")))]
+    store <- omapV [("$TOP", stv), ("$FOO", VFunc (\_ _ _ _ -> return (Str "foo")))]
     let d = (defaultInjDef VNoval) { dHandler = Just (\_inj v _ref _store -> case v of VFunc f -> f dummyInj VNoval "" VNoval; _ -> return v) }
     getpath (IDef d) store pth))
 
@@ -363,7 +363,7 @@ runAll c spec = do
     rsT ("transform." ++ gn) (getpropRaw transforms gn) (arg1 (\vin -> do dat <- vget vin "data"; sp <- vget vin "spec"; transform INone dat sp))
   rsT "transform.modify" (getpropRaw transforms "modify") (arg1 (\vin -> do
     dat <- vget vin "data"; sp <- vget vin "spec"; st <- vget vin "store"
-    let modf = \v key parent _inj -> case v of VStr s | not (isNullish key) && not (isNullish parent) -> setprop parent key (VStr ("@" ++ s)) >> return (); _ -> return ()
+    let modf = \v key parent _inj -> case v of Str s | not (isNullish key) && not (isNullish parent) -> setprop parent key (Str ("@" ++ s)) >> return (); _ -> return ()
         d = (defaultInjDef VNoval) { dModify = Just modf, dExtra = st }
     transform (IDef d) dat sp))
   rsF "transform.format" (getpropRaw transforms "format") (arg1 (\vin -> do dat <- vget vin "data"; sp <- vget vin "spec"; transform INone dat sp))
@@ -372,7 +372,7 @@ runAll c spec = do
   forM_ validateGroups $ \(gn, fl) ->
     rs ("validate." ++ gn) (getpropRaw validates gn) (arg1 (\vin -> do
       dat <- vget vin "data"; sp <- vget vin "spec"; injm <- vget vin "inj"
-      mt <- getprop injm (VStr "meta")
+      mt <- getprop injm (Str "meta")
       let d = (defaultInjDef VNoval) { dMeta = mt }
       validate (if isNullish injm then INone else IDef d) dat sp)) fl
   vkeys <- keysof validates
@@ -389,7 +389,7 @@ runAll c spec = do
   rsF "sentinels.haskey_unify" (getpropRaw sentinels "haskey_unify") (arg1 (\vin -> do val <- vget vin "val"; key <- vget vin "key"; VBool <$> haskey val key))
   rsF "sentinels.isempty_unify" (getpropRaw sentinels "isempty_unify") (arg1 (\v -> VBool <$> isempty v))
   rsF "sentinels.isnode_unify" (getpropRaw sentinels "isnode_unify") (arg1 (\v -> return (VBool (isnode v))))
-  rsF "sentinels.stringify_null" (getpropRaw sentinels "stringify_null") (arg1 (\vin -> VStr <$> stringify vin))
+  rsF "sentinels.stringify_null" (getpropRaw sentinels "stringify_null") (arg1 (\vin -> Str <$> stringify vin))
 
 runWalkLog :: Counters -> String -> Value -> IO ()
 runWalkLog c group node = do
@@ -408,12 +408,12 @@ runWalkLog c group node = do
             ps <- if isNullish parent then stringify VNoval else stringify parent
             ts <- pathify path
             sz <- size logRef
-            _ <- setprop logRef (VNum (fromIntegral sz)) (VStr ("k=" ++ ks ++ ", v=" ++ vs ++ ", p=" ++ ps ++ ", t=" ++ ts))
+            _ <- setprop logRef (VNum (fromIntegral sz)) (Str ("k=" ++ ks ++ ", v=" ++ vs ++ ", p=" ++ ps ++ ", t=" ++ ts))
             return v
       din <- getpropRaw testData "in"
       _ <- walk Nothing (Just walklogA) VNoval din
       dout <- getpropRaw testData "out"
-      expected <- getprop dout (VStr "after")
+      expected <- getprop dout (Str "after")
       e <- eqv expected logRef
       if e then record c group "log" True ""
       else do se <- stringify expected; sl <- stringify logRef; record c group "log" False ("Expected: " ++ se ++ ", got: " ++ sl)

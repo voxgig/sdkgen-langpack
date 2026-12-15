@@ -4,6 +4,7 @@
 -- non-zero on any failure.
 
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 module Testutil where
 
@@ -12,7 +13,7 @@ import Data.IORef
 import System.Exit (exitFailure)
 import System.IO (IOMode (ReadMode), hGetContents, hSetEncoding, utf8, withFile)
 
-import VoxgigStruct (Value (..), listItems)
+import VoxgigStruct (Value (..), pattern Str, listItems)
 import SdkHelpers (errCode, errMsg, getp)
 import SdkTypes (SdkException (..))
 import SdkConfig (makeConfig)
@@ -23,7 +24,7 @@ withCredential :: String -> [(String, Value)] -> IO [(String, Value)]
 withCredential value opts = do
   credV <- flip getp "credential" =<< makeConfig
   names <- case credV of VList _ -> listItems credV; _ -> pure []
-  pure (opts ++ [(n, VStr value) | VStr n <- names, n `notElem` map fst opts])
+  pure (opts ++ [(n, Str value) | Str n <- names, n `notElem` map fst opts])
 
 data Counters = Counters
   { npass    :: IORef Int

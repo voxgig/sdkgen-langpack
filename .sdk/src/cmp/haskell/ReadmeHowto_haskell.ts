@@ -13,8 +13,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
   const client = hsClient(model)
-  const route = (method: string) => `  params <- jo [(${hsString(dx.param)}, VStr "example")]
-  args <- jo [("path", VStr ${hsString(dx.path)}), ("method", VStr ${hsString(method)}), ("params", params)]`
+  const route = (method: string) => `  params <- jo [(${hsString(dx.param)}, Str "example")]
+  args <- jo [("path", Str ${hsString(dx.path)}), ("method", Str ${hsString(method)}), ("params", params)]`
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op). primaryOp is null only
@@ -41,7 +41,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   -- eDataGet reads its mock record.
   ${eFn} <- Sdk.e${primaryOp.charAt(0).toUpperCase() + primaryOp.slice(1)} ent arg ctrl
   putStrLn =<< stringify =<< Sdk.eDataGet ${eFn}`
-    : `  args <- jo [("path", VStr ${hsString(dx.path)}), ("method", VStr ${hsString(dx.method)})]
+    : `  args <- jo [("path", Str ${hsString(dx.path)}), ("method", Str ${hsString(dx.method)})]
   result <- F.direct sdk args
   putStrLn =<< stringify result`
 
@@ -51,9 +51,10 @@ For endpoints not covered by entity accessors, use \`direct\` — it never
 raises and returns a result \`Value\` you branch on via its \`ok\` field:
 
 \`\`\`haskell
+{-# LANGUAGE PatternSynonyms #-}
 ${client.imports}import qualified SdkClient as Sdk
 import qualified SdkFeatures as F
-import VoxgigStruct (Value (..), stringify)
+import VoxgigStruct (Value (..), pattern Str, stringify)
 import SdkHelpers (jo, getp)
 
 main :: IO ()
@@ -79,9 +80,10 @@ ${client.lines}${route(dx.method)}
 ### Prepare a request without sending it
 
 \`\`\`haskell
+{-# LANGUAGE PatternSynonyms #-}
 ${client.imports}import qualified SdkClient as Sdk
 import qualified SdkFeatures as F
-import VoxgigStruct (Value (..), stringify)
+import VoxgigStruct (Value (..), pattern Str, stringify)
 import SdkHelpers (jo, getp)
 
 main :: IO ()
@@ -100,9 +102,10 @@ ${client.lines}${route(dx.method)}
 Create a mock client for unit testing — no server required:
 
 \`\`\`haskell
+{-# LANGUAGE PatternSynonyms #-}
 import qualified SdkClient as Sdk
 import qualified SdkFeatures as F
-import VoxgigStruct (Value (..), emptyMap, stringify)
+import VoxgigStruct (Value (..), pattern Str, emptyMap, stringify)
 import SdkHelpers (jo)
 
 main :: IO ()
@@ -120,17 +123,18 @@ ${testModeExample}
 Replace the HTTP transport with your own \`VFunc\` under \`system.fetch\`:
 
 \`\`\`haskell
+{-# LANGUAGE PatternSynonyms #-}
 import qualified SdkClient as Sdk
-import VoxgigStruct (Value (..))
+import VoxgigStruct (Value (..), pattern Str)
 import SdkHelpers (jo, jsonThunk)
 ${hsCredential(model).imports}
 customClient :: IO Sdk.Client
 customClient = do
 ${hsCredential(model).lines}  let mockFetch = VFunc (\\_ _ _ _ -> do
-        body <- jo [("id", VStr "mock01")]
-        jo [("status", VNum 200), ("statusText", VStr "OK"), ("json", jsonThunk body)])
+        body <- jo [("id", Str "mock01")]
+        jo [("status", VNum 200), ("statusText", Str "OK"), ("json", jsonThunk body)])
   sys <- jo [("fetch", mockFetch)]
-  opts <- jo [${hsCredential(model).opts}("base", VStr "http://localhost:8080"), ("system", sys)]
+  opts <- jo [${hsCredential(model).opts}("base", Str "http://localhost:8080"), ("system", sys)]
   Sdk.newSdk opts
 \`\`\`
 

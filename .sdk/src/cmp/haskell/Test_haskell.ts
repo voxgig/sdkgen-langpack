@@ -110,7 +110,7 @@ ${parents('list').length ? `    entmap <- getp existing "${e.name}"
     case ids of
       [] -> pure True
       (id0 : _) -> do
-        m <- jo [("id", VStr id0)]; ctrl <- emptyMap
+        m <- jo [("id", Str id0)]; ctrl <- emptyMap
 ${parents('load').length ? '        rec0 <- getp entmap id0\n' + fill('m', 'rec0', 'load', '        ') : ''}        loaded <- eLoad ent m ctrl
         ld <- eDataGet loaded
         lid <- getp ld "id"
@@ -143,7 +143,7 @@ ${createFill}    ctrl <- emptyMap
     created <- eCreate ent d ctrl
     cd <- eDataGet created
     cid <- getp cd "id"
-    upd <- jo [("id", cid), (${hsString(updField)}, VStr "UpdatedMark")]
+    upd <- jo [("id", cid), (${hsString(updField)}, Str "UpdatedMark")]
 ${fill('upd', 'cd', 'update', '    ')}    ctrl2 <- emptyMap
     updated <- eUpdate ent upd ctrl2
     ud <- eDataGet updated
@@ -161,7 +161,7 @@ ${createFill}    ctrl <- emptyMap
     created <- eCreate ent d ctrl
     cd <- eDataGet created
     cid <- getp cd "id"
-    pat <- jo [("id", cid), (${hsString(updField)}, VStr "PatchedMark")]
+    pat <- jo [("id", cid), (${hsString(updField)}, Str "PatchedMark")]
 ${fill('pat', 'cd', 'patch', '    ')}    ctrl2 <- emptyMap
     patched <- ePatch ent pat ctrl2
     pd <- eDataGet patched
@@ -199,15 +199,15 @@ ${fill('rm', 'cd', 'remove', '    ')}    -- \`remove\` resolves to the entity, m
 ${directFn} :: Counters -> IO ()
 ${directFn} c = runTest c "${e.name}.direct" $ do
   calls <- newIORef (0 :: Int)
-  body <- jsonifyCompact =<< jo [("id", VStr "direct01")]
+  body <- jsonifyCompact =<< jo [("id", Str "direct01")]
   let mock = VFunc (\\_ _ _ _ -> do
         modifyIORef calls (+ 1)
-        d <- jo [("id", VStr "direct01")]
-        jo [("status", VNum 200), ("statusText", VStr "OK"), ("json", jsonThunk d), ("body", VStr body)])
+        d <- jo [("id", Str "direct01")]
+        jo [("status", VNum 200), ("statusText", Str "OK"), ("json", jsonThunk d), ("body", Str body)])
   sys <- jo [("fetch", mock)]
-  opts <- jo [("base", VStr "http://localhost:8080"), ("auth", VNull), ("system", sys)]
+  opts <- jo [("base", Str "http://localhost:8080"), ("auth", VNull), ("system", sys)]
   sdk <- C.newSdk opts
-  args <- jo [("path", VStr "/${e.name}/x"), ("method", VStr "GET")]
+  args <- jo [("path", Str "/${e.name}/x"), ("method", Str "GET")]
   res <- F.direct sdk args
   ok <- getp res "ok"
   st <- getp res "status"
@@ -216,7 +216,7 @@ ${directFn} c = runTest c "${e.name}.direct" $ do
   text <- getp res "text"
   n <- readIORef calls
   pure (isTrueV ok && toInt st == 200 && vstring did == "direct01"
-    && (case text of VStr t -> t == body; _ -> False) && n == 1)
+    && (case text of Str t -> t == body; _ -> False) && n == 1)
 `
 
         if (hasList) {
@@ -225,11 +225,11 @@ ${directFn} c = runTest c "${e.name}.direct" $ do
           defs += `
 ${streamFn} :: Counters -> IO ()
 ${streamFn} c = do
-  let parentVals = [${parents('list').map((n) => `(${hsString(n)}, VStr "P1")`).join(', ')}]
+  let parentVals = [${parents('list').map((n) => `(${hsString(n)}, Str "P1")`).join(', ')}]
       mkSeed = do
-        r1 <- jo ([("id", VStr "S1"), ("name", VStr "a")] ++ parentVals)
-        r2 <- jo ([("id", VStr "S2"), ("name", VStr "b")] ++ parentVals)
-        r3 <- jo ([("id", VStr "S3"), ("name", VStr "c")] ++ parentVals)
+        r1 <- jo ([("id", Str "S1"), ("name", Str "a")] ++ parentVals)
+        r2 <- jo ([("id", Str "S2"), ("name", Str "b")] ++ parentVals)
+        r3 <- jo ([("id", Str "S3"), ("name", Str "c")] ++ parentVals)
         recs <- jo [("S1", r1), ("S2", r2), ("S3", r3)]
         jo [("${e.name}", recs)]
       hasStreaming = do
@@ -279,6 +279,7 @@ ${streamFn} c = do
       })
 
       Content(`-- Generated model-driven entity + direct tests.
+{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
 module SdkGenTests (genTests) where
@@ -286,7 +287,7 @@ module SdkGenTests (genTests) where
 import Control.Exception (SomeException, try)
 import Data.IORef
 
-import VoxgigStruct (Value (..), emptyMap, keysof, ismap, islist, isNoval, clone)
+import VoxgigStruct (Value (..), pattern Str, emptyMap, keysof, ismap, islist, isNoval, clone)
 import SdkTypes
 import SdkHelpers
 import qualified SdkFeatures as F

@@ -19,6 +19,7 @@
 -- bought with `expires_in` is bought again a minute early, and test mode
 -- buys nothing.
 
+{-# LANGUAGE PatternSynonyms #-}
 module SecretsFeature (secretsFeature, featurePlugins) where
 
 import Control.Exception (SomeException, displayException, fromException, throwIO, toException, try)
@@ -28,7 +29,7 @@ import Data.IORef
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Numeric (showHex)
 
-import VoxgigStruct (Value (..), listItems)
+import VoxgigStruct (Value (..), pattern Str, listItems, readMap)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (authDeclared, base64Encode, cleanAddUtil, fetcherUtil, getOnlyRefusal, utf8Bytes)
@@ -99,7 +100,7 @@ moved url cur res = do
     hs <- getp res "headers"
     locV <- case hs of VMap _ -> headerCI hs "location"; _ -> pure VNoval
     case locV of
-      VStr loc | not (null loc) -> do
+      Str loc | not (null loc) -> do
         let next = resolveLink loc cur
             full = if hasScheme next then next else originOf cur ++ next
         pure (if urlOrigin full == urlOrigin url then Just full else Nothing)
@@ -111,7 +112,7 @@ expiry :: Value -> IO Double
 expiry v = do
   let secs = case v of
         VNum n -> n
-        VStr s -> let t = trimS s in if not (null t) && all isDigit t then read t else 0
+        Str s -> let t = trimS s in if not (null t) && all isDigit t then read t else 0
         _ -> 0
   if not (secs > 0) then pure 0 else do
     now <- defaultNowMs
@@ -138,7 +139,7 @@ trimStartSlashes = dropWhile ('/' ==)
 -- A `providers` entry that is not a spec, for the refusal. Never a credential.
 render :: Value -> IO String
 render v = case v of
-  VStr s -> pure s
+  Str s -> pure s
   VNum n -> pure (numToStr n)
   VBool b -> pure (if b then "true" else "false")
   VNull -> pure "null"
@@ -149,9 +150,9 @@ toPlugin :: Value -> IO P.Value
 toPlugin v = case v of
   VBool b -> pure (P.VBool b)
   VNum n -> pure (P.VNum n)
-  VStr s -> pure (P.VStr s)
+  Str s -> pure (P.VStr s)
   VList r -> P.VList <$> (mapM toPlugin =<< readIORef r)
-  VMap r -> P.VMap <$> (mapM (\(k, x) -> (,) k <$> toPlugin x) =<< readIORef r)
+  VMap r -> P.VMap <$> (mapM (\(k, x) -> (,) k <$> toPlugin x) =<< readMap r)
   _ -> pure P.VNull
 
 responseBody :: Value -> IO Value
@@ -163,7 +164,7 @@ responseBody res = case res of
       _ -> do
         b <- getp res "body"
         case b of
-          VStr t -> orNoval (jsonRead t)
+          Str t -> orNoval (jsonRead t)
           _ -> pure b
   _ -> pure VNoval
 
@@ -171,7 +172,7 @@ responseBody res = case res of
 register :: Client -> String -> IO ()
 register cl s = unless (null s) $ do
   mroot <- readIORef (clRootctx cl)
-  forM_ mroot (\root -> cleanAddUtil root (VStr s))
+  forM_ mroot (\root -> cleanAddUtil root (Str s))
 
 -- prepareAuth's decision: auth the config declares, not suppressed by
 -- `auth: null`.
@@ -197,17 +198,17 @@ reauth cl fetchdef token = do
           inV <- getp auth "in"
           basicV <- getp auth "basic"
           prefixV <- getp auth "prefix"
-          let named = case nameV of VStr s | not (null s) -> lower s; _ -> "authorization"
-              header = case inV of VStr s -> lower s `notElem` ["query", "cookie"]; _ -> True
-              pfx = case prefixV of VStr s -> s; _ -> ""
+          let named = case nameV of Str s | not (null s) -> lower s; _ -> "authorization"
+              header = case inV of Str s -> lower s `notElem` ["query", "cookie"]; _ -> True
+              pfx = case prefixV of Str s -> s; _ -> ""
           value <- if header && isTrueV basicV
             then do
               secretV <- getp options "secret"
-              let pair = base64Encode (token ++ ":" ++ (case secretV of VStr s -> s; _ -> ""))
+              let pair = base64Encode (token ++ ":" ++ (case secretV of Str s -> s; _ -> ""))
               register cl pair
               pure pair
             else pure token
-          setp headers named (VStr (if null pfx then value else pfx ++ " " ++ value))
+          setp headers named (Str (if null pfx then value else pfx ++ " " ++ value))
         _ -> delp headers "authorization"
     _ -> pure ()
 
@@ -287,20 +288,20 @@ secretsFeature = do
         headers <- if grant
           then do
             pair <- clientpair cl
-            jo [ ("content-type", VStr "application/x-www-form-urlencoded")
-               , ("authorization", VStr ("Basic " ++ pair)) ]
-          else jo [("content-type", VStr "application/json")]
+            jo [ ("content-type", Str "application/x-www-form-urlencoded")
+               , ("authorization", Str ("Basic " ++ pair)) ]
+          else jo [("content-type", Str "application/json")]
         -- Serialised from a map, never concatenated: a token carrying a quote
         -- arrives as that value.
         body <- if grant
-          then pure (VStr ("grant_type=" ++ grantClient ++
+          then pure (Str ("grant_type=" ++ grantClient ++
             (if null (xScope x) then "" else "&scope=" ++ formPart (xScope x))))
           else do
             rt <- readIORef refreshR
-            m <- jo [(xRequest x, VStr rt)]
-            VStr <$> jsonifyCompact m
-        fetchdef <- jo [ ("url", VStr url), ("method", VStr (xMethod x)), ("headers", headers)
-                       , ("body", body), ("redirect", VStr "manual")
+            m <- jo [(xRequest x, Str rt)]
+            Str <$> jsonifyCompact m
+        fetchdef <- jo [ ("url", Str url), ("method", Str (xMethod x)), ("headers", headers)
+                       , ("body", body), ("redirect", Str "manual")
                        , ("timeout", VNum exchangeTimeout) ]
         b <- bucket cl
         bumpNum b "purchases" 1
@@ -308,7 +309,7 @@ secretsFeature = do
         case mroot of
           Nothing -> Left <$> refusal ("secrets: no client to send the exchange from " ++ url)
           Just root -> do
-            let send u = do setp fetchdef "url" (VStr u); fetcherUtil root u fetchdef
+            let send u = do setp fetchdef "url" (Str u); fetcherUtil root u fetchdef
                 follow cur out n
                   | n >= redirectMax = pure out
                   | otherwise = case out of
@@ -330,7 +331,7 @@ secretsFeature = do
                     parsed <- responseBody res
                     tokV <- case parsed of VMap _ -> getp parsed (xResponse x); _ -> pure VNoval
                     case tokV of
-                      VStr token | not (null token) -> do
+                      Str token | not (null token) -> do
                         writeIORef credR token
                         register cl token
                         expV <- getp parsed "expires_in"
@@ -455,7 +456,7 @@ secretsFeature = do
                   Just x -> withrefresh x ctx u f inner
 
       refuse method url = do
-        fd <- jo [("method", VStr method)]
+        fd <- jo [("method", Str method)]
         r <- getOnlyRefusal url fd
         pure (toException . SdkException <$> r)
 
@@ -543,7 +544,7 @@ secretsFeature = do
               Left e -> writeIORef initerrR (Just (whyOf e))
 
           ie2 <- readIORef initerrR
-          forM_ ie2 $ \m -> do b <- bucket cl; setp b "initerr" (VStr m)
+          forM_ ie2 $ \m -> do b <- bucket cl; setp b "initerr" (Str m)
 
   pure Feature { fName = "secrets", fVersion = "0.1.0", fActive = active, fOptions = fopts
                , fInit = initFn, fHook = \_ _ -> pure () }
