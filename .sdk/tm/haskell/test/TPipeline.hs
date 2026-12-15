@@ -367,6 +367,58 @@ tests c = do
     r4 <- sent [] [("other", VStr "30")]
     pure ([r1, r2, r3, r4] == [Just "10", Just "20", Just "5", Nothing])
 
+  -- A list, load or remove routed to a method with a body sends the match
+  -- fields its point declares as that body, and keeps them out of the query.
+  let routedTo pointKV match = do
+        cl <- client; ctx <- mkCtx cl "list"
+        writeIORef (cPoint ctx) =<< jo pointKV
+        writeIORef (cReqmatch ctx) =<< jo match
+        writeIORef (cReqdata ctx) =<< emptyMap
+        q <- prepareQueryUtil ctx; qk <- keysof q
+        b <- prepareBodyUtil ctx
+        bk <- case b of VMap _ -> Just <$> keysof b; _ -> pure Nothing
+        pure (qk, bk)
+      strs = ja . map VStr
+      named n extra = jo (("name", VStr n) : extra)
+
+  runTest c "prepare_body.match_field_goes_in_the_body_not_the_query" $ do
+    fs <- strs ["title"]
+    r <- routedTo [("fields", fs)] [("title", VStr "t"), ("size", VStr "10")]
+    pure (r == (["size"], Just ["title"]))
+
+  runTest c "prepare_body.field_a_query_parameter_names_stays_in_the_query" $ do
+    fs <- strs ["size"]
+    q <- named "size" []; qs <- ja [q]; args <- jo [("query", qs)]
+    r <- routedTo [("fields", fs), ("args", args)] [("size", VStr "10")]
+    pure (r == (["size"], Just []))
+
+  runTest c "prepare_body.path_parameter_is_not_in_the_body" $ do
+    fs <- strs ["id", "title"]
+    p <- named "id" []; ps <- ja [p]; args <- jo [("params", ps)]
+    r <- routedTo [("fields", fs), ("args", args)] [("id", VStr "p1"), ("title", VStr "t")]
+    pure (r == ([], Just ["title"]))
+
+  runTest c "prepare_body.header_argument_is_in_the_body_only_as_a_field" $ do
+    fs <- strs ["h1", "h2"]
+    h1 <- named "h1" []; h2 <- named "h2" [("field", VBool True)]
+    hs <- ja [h1, h2]; args <- jo [("header", hs)]
+    r <- routedTo [("fields", fs), ("args", args)] [("h1", VStr "a"), ("h2", VStr "b")]
+    pure (r == ([], Just ["h2"]))
+
+  runTest c "prepare_body.action_is_never_in_the_body" $ do
+    fs <- strs ["$action", "title"]
+    r <- routedTo [("fields", fs)] [("$action", VStr "x"), ("title", VStr "t")]
+    pure (r == ([], Just ["title"]))
+
+  runTest c "prepare_body.null_field_is_left_out" $ do
+    fs <- strs ["title", "note"]
+    r <- routedTo [("fields", fs)] [("title", VStr "t"), ("note", VNull)]
+    pure (r == ([], Just ["title"]))
+
+  runTest c "prepare_body.no_fields_sends_no_body_and_keeps_the_query" $ do
+    r <- routedTo [] [("title", VStr "t")]
+    pure (r == (["title"], Nothing))
+
   -- A direct call's path has no point to name its parameters: a placeholder
   -- takes the params option under the API's name or a model name for it.
   runTest c "prepare.params_option_fills_a_direct_path" $ do
