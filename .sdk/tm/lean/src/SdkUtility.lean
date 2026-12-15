@@ -704,9 +704,12 @@ def prepareQuery (ctx : Value) : SIO Value := do
     | some (_, o) => o
     | none => k
 
-  -- A header or cookie parameter travels in the headers, which prepareHeaders
-  -- fills, unless a query parameter shares its name: then both are sent.
-  let elsewhere := ((← argNames "header") ++ (← argNames "cookie")).filter
+  -- A header or cookie argument travels in the headers, and a field the
+  -- point's body declares in the body, unless a query parameter shares its name.
+  let fields ← match (← gp point "fields") with
+    | .list i => do pure ((← listItems i).filterMap fun | .str n => some n | _ => none)
+    | _ => pure #[]
+  let elsewhere := ((← argNames "header") ++ (← argNames "cookie") ++ fields).filter
     (fun n => !(declared.contains n))
 
   let out ← emptyMap
@@ -1701,6 +1704,15 @@ def opKeys (ctx : Value) : SIO (Array String) := do
   let base := (if entity == "" then "_" else entity) ++ "." ++ name
   let action ← opAction ctx
   pure (if action == "" then #[base, name, "*"] else #[base ++ ":" ++ action, base, name, "*"])
+
+/-- The name a call is filed under: its first key, with the action cleaned as
+    the field `action` of a record, so a key name masks it as a value would. -/
+def opFileKey (ctx : Value) : SIO String := do
+  let action ← opAction ctx
+  let keys ← opKeys ctx
+  if action == "" then return keys[0]!
+  let cleaned ← gp (← clean ctx (← newMap #[("action", .str action)])) "action"
+  pure (keys[1]! ++ ":" ++ (match cleaned with | .str c => c | _ => action))
 
 /-- Select the endpoint for this operation: the single point if the call's
     `$action` agrees with its own, else the one whose `select.exist` keys are

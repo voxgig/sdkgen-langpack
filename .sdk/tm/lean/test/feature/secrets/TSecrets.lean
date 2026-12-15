@@ -125,14 +125,27 @@ def onwire (w : Wire) : SIO String := do
   let all ← w.auth.get
   pure (String.intercalate ", " (all.toList.map (fun a => "auth=" ++ (a.getD "<none>"))))
 
-/-- Is `h` the credential `token`, under whatever prefix this API declares?
-    The template cannot know the prefix (`Bearer <token>` for an http/bearer
-    scheme, the bare token for an apiKey scheme), so the check is on the
-    CREDENTIAL. -/
-def credentialIs (h : Option String) (token : String) : Bool :=
-  match h with
-  | some s => s == token || s.endsWith (" " ++ token)
-  | none => false
+/-- The form prepareAuth writes, from the default client's `auth`: its prefix,
+    and whether the token is the key half of a Basic pair. -/
+def credForm : SIO (String × Bool) := do
+  let options ← SdkUtility.makeOptions (← SdkJson.jsonRead SdkConfig.configJson) (← emptyMap)
+  let auth ← gp options "auth"
+  pure (← gpS auth "prefix", (← gp auth "basic") == .bool true)
+
+/-- Is `h` the credential `token` in that form: under Basic, the encoded
+    `token:secret` pair, behind the prefix. -/
+def credentialIs (h : Option String) (token : String) (secret : String := "") : SIO Bool := do
+  let (pfx, basic) ← credForm
+  let value := if basic then SdkUtility.base64Encode (token ++ ":" ++ secret) else token
+  pure (h == some (if pfx == "" then value else pfx ++ " " ++ value))
+
+/-- The secret `withCredential value` sets: `value` where the config's
+    credential list names `secret`. -/
+def credentialSecret (value : String) : SIO String := do
+  let given ← withCredential value #[("apikey", .str value)]
+  pure (match given.find? (·.1 == "secret") with
+    | some (_, .str s) => s
+    | _ => "")
 
 def hasText (hay needle : String) : Bool :=
   (hay.splitOn needle).length > 1
@@ -305,7 +318,7 @@ def bareCases (ent : String) : SIO Unit := do
   let w ← mkWire 401.0
   let chain ← memoryOf #[("APIKEY", .str "BAREKEY01")]
   let err ← attempt (← liveClient w (← optsWith #[] (← secretsOpts #[chain]))) ent
-  let resolved := bare err && credentialIs (← lastAuth w) "BAREKEY01"
+  let resolved := bare err && (← credentialIs (← lastAuth w) "BAREKEY01")
   check resolved s!"bare: a 401 with a credential the chain resolved reads as sent ({err})"
 
   let ep ← mkEndpoint
@@ -315,7 +328,7 @@ def bareCases (ent : String) : SIO Unit := do
     (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
       #[("name", .str "refresh_token"), ("exchange", x)]))) ent
   let purchased := bare err && (← ep.bought.get).size == 2 && (← w.sent.get) == 2 &&
-    credentialIs (← lastAuth w) "AT2"
+    (← credentialIs (← lastAuth w) "AT2")
   check purchased s!"bare: a 401 after a purchase reads as sent ({err})"
 
   let w ← mkWire 401.0
@@ -412,7 +425,7 @@ def exchangeTransportCases (ent : String) : SIO Unit := do
     let seen := s!"{sts} to {loc}: {r.1} {r.2.1}"
     match next with
     | some at2 =>
-      if r.1.isNone && r.2.1 == #[base ++ "/auth/token", at2] && credentialIs r.2.2 "AT1" then
+      if r.1.isNone && r.2.1 == #[base ++ "/auth/token", at2] && (← credentialIs r.2.2 "AT1") then
         optFollowed := optFollowed + 1
       else wrong := wrong.push seen
     | none =>
@@ -468,7 +481,7 @@ def expiryCases (ent : String) : SIO Unit := do
   let b ← ep.bought.get
   let renewed := b.size - before
   let auths ← w.auth.get
-  check (renewed == 1 && auths.size == 2 && credentialIs auths[1]! "AT2" &&
+  check (renewed == 1 && auths.size == 2 && (← credentialIs auths[1]! "AT2") &&
       b.all (fun p => hasText p.2.2 "\"refresh_token\":\"r1\""))
     s!"expiry: a token past its expires_in is renewed before it is sent ({renewed}, {← onwire w})"
   IO.println s!"secrets: refresh grant renewed {renewed} token(s) on expiry"
@@ -486,7 +499,7 @@ def urlCases (ent : String) : SIO Unit := do
   let w ← mkWire
   let err ← attempt (← endpointClient ep w (← opts url #[("path", .str "not/here")])) ent
   let asked := (← ep.bought.get).map (·.2.1)
-  check (err.isNone && asked == #[url] && (← w.sent.get) == 1 && credentialIs (← lastAuth w) "AT1")
+  check (err.isNone && asked == #[url] && (← w.sent.get) == 1 && (← credentialIs (← lastAuth w) "AT1"))
     s!"exchange: exchange.url is the token endpoint, and path is not read ({asked}, {err})"
   let mut refused := 0
   for bad in ["auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
@@ -533,7 +546,7 @@ def placementCases (ent : String) : SIO Unit := do
   let held ← jsonify (← gp c2 "options")
   let said := SdkUtility.vs (← SdkUtility.clean (← newMap #[("client", c2)])
     (.str "bought ACCESS01, then ACCESS02, with REFRESH01"))
-  check (credentialIs (← lastAuth w2) "ACCESS02" &&
+  check ((← credentialIs (← lastAuth w2) "ACCESS02") &&
       #["REFRESH01", "ACCESS01", "ACCESS02"].all (fun v => !hasText held v && !hasText said v))
     s!"exchange: a bought token is held by the feature and registered, never written into the options ({said})"
 
@@ -580,7 +593,7 @@ def grantCases (ent : String) : SIO Unit := do
       (← grantOpts #[← clients] #[("scope", .str "payments:read accounts")])) ent
     let form ← granted (grantBody ++ "&scope=payments%3Aread+accounts")
     check (err.isNone && (← ep.fetchdefs.get).size == 1 && form && (← w.sent.get) == 1 &&
-        credentialIs (← lastAuth w) "AT1")
+        (← credentialIs (← lastAuth w) "AT1"))
       s!"grant: the purchase posts a form body with Basic client authentication, and the request carries the token ({err})")
 
   (do
@@ -592,7 +605,7 @@ def grantCases (ent : String) : SIO Unit := do
     let _ ← attempt c ent
     let form ← granted grantBody
     check ((← ep.fetchdefs.get).size == 1 && form && (← w.sent.get) == 2 &&
-        credentialIs (← lastAuth w) "AT1")
+        (← credentialIs (← lastAuth w) "AT1"))
       "grant: without a scope the body is the grant alone, and a token with a life serves the next request")
 
   (do
@@ -611,7 +624,7 @@ def grantCases (ent : String) : SIO Unit := do
     let form ← granted grantBody
     let auths ← w.auth.get
     let renewed := err.isNone && (← ep.fetchdefs.get).size == 2 && form && auths.size == 2 &&
-      credentialIs auths[1]! "AT2"
+      (← credentialIs auths[1]! "AT2")
     if renewed then onRefusal.modify (· + 1)
     check renewed s!"grant: a 401 buys another token with the grant and retries the request ({err})")
 
@@ -626,7 +639,7 @@ def grantCases (ent : String) : SIO Unit := do
     let form ← granted grantBody
     let auths ← w.auth.get
     let renewed := (← ep.fetchdefs.get).size == 2 && form && auths.size == 2 &&
-      credentialIs auths[1]! "AT2"
+      (← credentialIs auths[1]! "AT2")
     if renewed then onExpiry.modify (· + 1)
     check renewed s!"grant: a token past its expires_in is renewed before it is sent ({← onwire w})")
 
@@ -764,7 +777,8 @@ def run (ent : String) : SIO Unit := do
     let w ← mkWire
     let c ← liveClient w (← optsWith (← withCredential "PLAINKEY01" #[("apikey", .str "PLAINKEY01")]))
     let _ ← listAll c ent
-    check ((← w.sent.get) == 1 && credentialIs (← lastAuth w) "PLAINKEY01")
+    check ((← w.sent.get) == 1 &&
+        (← credentialIs (← lastAuth w) "PLAINKEY01" (← credentialSecret "PLAINKEY01")))
       "inactive: apikey option behaves exactly as before")
 
   (do
@@ -792,7 +806,8 @@ def run (ent : String) : SIO Unit := do
     let feats ← match (← gp c "features") with
       | .list i => do pure (← listItems i).size
       | _ => pure 0
-    check (feats == 0 && credentialIs (← lastAuth w) "PLAINKEY01")
+    check (feats == 0 &&
+        (← credentialIs (← lastAuth w) "PLAINKEY01" (← credentialSecret "PLAINKEY01")))
       "inactive: a declared-off feature is not installed and touches nothing")
 
   -- ---- active: the chain and the explicit option ------------------------
@@ -801,7 +816,7 @@ def run (ent : String) : SIO Unit := do
     let s ← secretsOpts #[← memoryOf #[("APIKEY", .str "from-chain")]]
     let c ← liveClient w (← optsWith #[("apikey", .str "explicit")] s)
     let _ ← listAll c ent
-    check (credentialIs (← lastAuth w) "explicit")
+    check ((← credentialIs (← lastAuth w) "explicit"))
       "active: apikey option still wins over the chain")
 
   (do
@@ -809,7 +824,7 @@ def run (ent : String) : SIO Unit := do
     let s ← secretsOpts #[← memoryOf #[("APIKEY", .str "from-chain")]]
     let c ← liveClient w (← optsWith #[] s)
     let _ ← listAll c ent
-    check (credentialIs (← lastAuth w) "from-chain")
+    check ((← credentialIs (← lastAuth w) "from-chain"))
       "active: an OMITTED apikey defers to the chain")
 
   (do
@@ -817,7 +832,7 @@ def run (ent : String) : SIO Unit := do
     let s ← secretsOpts #[← memoryOf #[("APIKEY", .str "from-chain")]]
     let c ← liveClient w (← optsWith #[("apikey", .str "")] s)
     let _ ← listAll c ent
-    check (credentialIs (← lastAuth w) "from-chain")
+    check ((← credentialIs (← lastAuth w) "from-chain"))
       "active: an explicitly EMPTY apikey also defers to the chain")
 
   (do
@@ -849,7 +864,7 @@ def run (ent : String) : SIO Unit := do
     let s ← secretsOpts #[← memoryOf #[("CUSTOM_KEY", .str "named01")]] #[("name", .str "custom.key")]
     let c ← liveClient w (← optsWith #[] s)
     let _ ← listAll c ent
-    check (credentialIs (← lastAuth w) "named01") "active: secret name is configurable")
+    check ((← credentialIs (← lastAuth w) "named01")) "active: secret name is configurable")
 
   -- ---- active: a provider ERROR refuses, a construction failure refuses,
   --      a malformed entry refuses - each with its CONTROL leg ------------
@@ -867,7 +882,7 @@ def run (ent : String) : SIO Unit := do
     let cw ← mkWire
     let cc ← liveClient cw (← optsWith #[] (← secretsOpts #[working]))
     let cerr ← attempt cc ent
-    check (cerr.isNone && (← cw.sent.get) == 1 && credentialIs (← lastAuth cw) "RAWKEY01")
+    check (cerr.isNone && (← cw.sent.get) == 1 && (← credentialIs (← lastAuth cw) "RAWKEY01"))
       "control: a working provider reaches the transport exactly once, carrying the credential"
 
     -- THE RULE.
@@ -939,7 +954,7 @@ def run (ent : String) : SIO Unit := do
     writeSecret "APIKEY" "RECOVERED01"
     let second ← attempt c ent
     check (first.isSome && second.isNone && (← w.sent.get) == 1 &&
-        credentialIs (← lastAuth w) "RECOVERED01")
+        (← credentialIs (← lastAuth w) "RECOVERED01"))
       "active: a provider recovers after a transient failure"
     dropSecret "APIKEY")
 
@@ -956,7 +971,7 @@ def run (ent : String) : SIO Unit := do
     dropSecret "APIKEY"
     let e3 ← attempt c ent
     let a3 ← lastAuth w
-    check (credentialIs a1 "one" && credentialIs a2 "two")
+    check ((← credentialIs a1 "one") && (← credentialIs a2 "two"))
       "active: cache false asks the chain on every resolve"
     check (e3.isNone && (← w.sent.get) == 3 && a3.isNone)
       "active: cache false, a miss after a hit RETRACTS the credential (nothing stale goes out)")
@@ -969,7 +984,7 @@ def run (ent : String) : SIO Unit := do
     let _ ← attempt c ent
     writeSecret "APIKEY" "two"
     let _ ← attempt c ent
-    check (credentialIs (← lastAuth w) "one") "active: cache true keeps the first answer"
+    check ((← credentialIs (← lastAuth w) "one")) "active: cache true keeps the first answer"
     dropSecret "APIKEY")
 
   -- ---- active: the plugin vocabulary -----------------------------------
@@ -1048,7 +1063,7 @@ def run (ent : String) : SIO Unit := do
       (← xsecrets #[refreshChain] (← xopts)))
     let err ← attempt c ent
     let b ← bought.get
-    check (err.isNone && b.size == 1 && credentialIs (← lastAuth w) "AT1")
+    check (err.isNone && b.size == 1 && (← credentialIs (← lastAuth w) "AT1"))
       "exchange: the refresh token buys an access token, and the request carries it"
     let shown := if b.isEmpty then "<no purchase>" else b[0]!.1 ++ " " ++ b[0]!.2.1 ++ " " ++ b[0]!.2.2
     check (b.size == 1 && b[0]!.2.1 == "http://api.test/v1/auth/token" && b[0]!.1 == "POST" &&
@@ -1084,7 +1099,7 @@ def run (ent : String) : SIO Unit := do
     let err ← attempt c ent
     let auths ← w.auth.get
     check (err.isNone && (← w.sent.get) == 2 && (← bought.get).size == 2 &&
-        auths.size == 2 && credentialIs auths[0]! "AT1" && credentialIs auths[1]! "AT2")
+        auths.size == 2 && (← credentialIs auths[0]! "AT1") && (← credentialIs auths[1]! "AT2"))
       "exchange: a 401 buys another token and retries the SAME request with it"
     check ((← purchases c) == 2.0) "exchange: purchases are counted in track.secrets")
 
@@ -1146,7 +1161,7 @@ def run (ent : String) : SIO Unit := do
       (← xsecrets #[refreshChain] (← xopts)))
     let _ ← attempt c ent
     let auths ← w.auth.get
-    check (auths.size == 2 && credentialIs auths[0]! "held-access" && credentialIs auths[1]! "AT1" &&
+    check (auths.size == 2 && (← credentialIs auths[0]! "held-access") && (← credentialIs auths[1]! "AT1") &&
         (← bought.get).size == 1)
       "exchange: an explicit apikey is spent before anything is bought, then falls through on expiry")
 
@@ -1201,7 +1216,7 @@ def run (ent : String) : SIO Unit := do
         ("exchange", ← newMap #[("active", .bool false)])]))
     let _ ← attempt c ent
     check ((← bought.get).size == 0 && (← lastAuth w).isNone == false &&
-        credentialIs (← lastAuth w) "PLAINKEY01")
+        (← credentialIs (← lastAuth w) "PLAINKEY01"))
       "exchange: exchange off leaves the feature exactly as it was")
 
   (do
