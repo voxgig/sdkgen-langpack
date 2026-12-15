@@ -99,16 +99,6 @@ srcDir = "test"
 root = "Runner"
 
 [[lean_exe]]
-name = "structcorpus"
-srcDir = "test"
-root = "StructCorpus"
-
-[[lean_exe]]
-name = "primary"
-srcDir = "test"
-root = "TPrimaryUtility"
-
-[[lean_exe]]
 name = "feature"
 srcDir = "test"
 root = "TFeature"
@@ -123,12 +113,20 @@ name = "construction"
 srcDir = "test"
 root = "TConstruction"
 
-# Smoke test for the vendored engine itself: a runner that cannot FAIL a bad
-# entry would turn every corpus suite vacuously green.
-[[lean_exe]]
-name = "omnismoke"
+# The suites that run on omni, in one executable that takes the suite's name
+# (test/Corpus.lean): an executable that imports Omni links Lean's own
+# compiler library, so it is linked once. Among them the smoke test for the
+# engine itself: a runner that cannot FAIL a bad entry would turn every
+# corpus suite vacuously green.
+[[lean_lib]]
+name = "OmniSuites"
 srcDir = "test"
-root = "OmniSmoke"
+roots = ["OmniSmoke", "StructCorpus", "TPrimaryUtility"]
+
+[[lean_exe]]
+name = "corpus"
+srcDir = "test"
+root = "Corpus"
 `)
   })
 

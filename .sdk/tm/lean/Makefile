@@ -7,37 +7,38 @@
 build: ffi
 	lake build
 
-# Run the generated test executables. `omnismoke` proves the VENDORED
+# Run the generated test suites. `corpus omnismoke` proves the VENDORED
 # @voxgig/omni engine itself is alive (and can still FAIL), `runner` drives
 # the SDK pipeline and the generated entity/direct tests, `feature` the
-# feature suite, `primary` the shared primary-utility corpus, and
-# `structcorpus` the vendored voxgig/struct corpus. Any one exiting non-zero
-# fails the target, `pipeline` the request-shaping utilities driven directly,
-# `construction` a client built without a credential.
+# feature suite, `pipeline` the request-shaping utilities driven directly,
+# `construction` a client built without a credential, `corpus primary` the
+# shared primary-utility corpus, and `corpus structcorpus` the vendored
+# voxgig/struct corpus. Any one exiting non-zero fails the target.
 # The smoke test runs FIRST: a corpus suite that went green
 # on a broken engine would prove nothing. When the model ships the secrets
 # feature, `secrets` (test/feature/secrets/TSecrets.lean) runs last.
 test: ffi
-	lake exe omnismoke
+	lake exe corpus omnismoke
 	lake exe runner
 	lake exe feature
 	lake exe pipeline
 	lake exe construction
-	lake exe primary
-	lake exe structcorpus
+	lake exe corpus primary
+	lake exe corpus structcorpus
 # #SecretsTest
 
 corpus:
-	lake exe structcorpus
+	lake exe corpus structcorpus
 
 # One executable by name, under the same environment `test` runs in
-# (`make exe EXE=secrets`): the secrets ffi, when present, sets LEAN_CC for
-# every lake invocation below, and a bare `lake exe` would not see it.
+# (`make exe EXE=secrets`, `make exe EXE=corpus ARGS=primary`): the secrets
+# ffi, when present, sets LEAN_CC for every lake invocation below, and a bare
+# `lake exe` would not see it.
 exe: ffi
-	lake exe $(EXE)
+	lake exe $(EXE) $(ARGS)
 
 smoke:
-	lake exe omnismoke
+	lake exe corpus omnismoke
 
 # "Lint": a clean build means the code type-checks.
 lint:

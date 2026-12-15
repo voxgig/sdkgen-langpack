@@ -183,6 +183,33 @@ main: kit: flow: Basic${Name}Flow: {
   }).join('')
 }
 
+// The lakefile's targets: each `[[lean_lib]]` or `[[lean_exe]]` block's keys,
+// and first the keys ahead of every block, as the target of kind `package`.
+function lakeTargets(lakefile) {
+  const parts = String(lakefile).split(/^\[\[(lean_lib|lean_exe)\]\]$/m)
+  const keys = (text) => Object.fromEntries([...text.matchAll(/^(\w+) = (.*)$/gm)]
+    .map((m) => [m[1], JSON.parse(m[2])]))
+  const targets = [{ kind: 'package', ...keys(parts[0]) }]
+  for (let i = 1; i < parts.length; i += 2) targets.push({ kind: parts[i], ...keys(parts[i + 1]) })
+  return targets
+}
+
+// The modules a generated module imports, directly or not, found through
+// the lakefile's source directories.
+function leanImports(files, targets, root) {
+  const dirs = [...new Set(targets.filter((t) => null != t.srcDir).map((t) => t.srcDir))]
+  const seen = new Set()
+  const visit = (mod) => {
+    if (seen.has(mod)) return
+    seen.add(mod)
+    const rel = mod.replace(/\./g, '/') + '.lean'
+    const src = dirs.map((d) => files['lean/' + d + '/' + rel]).find((f) => null != f)
+    for (const m of String(src || '').matchAll(/^import (\S+)$/gm)) visit(m[1])
+  }
+  visit(root)
+  return seen
+}
+
 // The credential and server shapes a constructor's options follow.
 const AUTH_MODELS = {
   off: '',
@@ -804,6 +831,25 @@ describe('sdkgen-langpack', () => {
     for (const def of ['def offlineThingbm : SIO Unit', 'def liveThingbm (client : Value) : SIO Unit']) {
       ok(forty.includes(def), 'lean: the runner has no definition of its own for an entity: ' + def)
     }
+  })
+
+
+  // An executable that imports Omni links Lean's own compiler library, so the
+  // suites that run on omni share one executable and the link happens once.
+  test('lean links one test executable that imports Omni', () => {
+    const { files } = generated
+    const targets = lakeTargets(files['lean/lakefile.toml'])
+    const exes = targets.filter((t) => 'lean_exe' === t.kind)
+    ok(0 < exes.length, 'lean: the lakefile declares no executables')
+    const omni = exes.filter((t) => leanImports(files, targets, t.root).has('Omni'))
+    deepStrictEqual(omni.map((t) => t.name), ['corpus'],
+      'lean: more than one executable imports Omni')
+    const mk = String(files['lean/Makefile'])
+    for (const suite of ['omnismoke', 'primary', 'structcorpus']) {
+      ok(new RegExp('^\\tlake exe corpus ' + suite + '$', 'm').test(mk),
+        'lean: `make test` does not run the ' + suite + ' suite')
+    }
+    ok(/^test: ffi\n\tlake exe corpus omnismoke$/m.test(mk), 'lean: the omni smoke test does not run first')
   })
 
 
