@@ -141,14 +141,18 @@ def slotValue (place name url : String) (f : Value) : SIO (Option String) := do
     | .str a => pure (some a)
     | _ => pure none
 
-/-- Is `h` the credential `token`, under whatever prefix this API declares?
-    The template cannot know the prefix (`Bearer <token>` for an http/bearer
-    scheme, the bare token for an apiKey scheme), so the check is on the
-    credential. -/
-def credentialIs (h : Option String) (token : String) : Bool :=
-  match h with
-  | some s => s == token || s.endsWith (" " ++ token)
-  | none => false
+/-- Is `h` the credential `token` in the form prepareAuth writes in `place`,
+    from the default client's `auth`: in a header, behind the prefix and, under
+    Basic, as the encoded `token:secret` pair. -/
+def credentialIs (place : String) (h : Option String) (token : String) (secret : String := "") :
+    SIO Bool := do
+  if place != "header" then return h == some token
+  let options ← SdkUtility.makeOptions (← SdkJson.jsonRead SdkConfig.configJson) (← emptyMap)
+  let auth ← gp options "auth"
+  let pfx ← gpS auth "prefix"
+  let value := if (← gp auth "basic") == .bool true then
+    SdkUtility.base64Encode (token ++ ":" ++ secret) else token
+  pure (h == some (if pfx == "" then value else pfx ++ " " ++ value))
 
 /-- The first entity whose `list` a call with an empty match reaches. -/
 def findListEntity : SIO (Option String) := do
@@ -819,12 +823,16 @@ def apikeyWireCases : SIO Unit := do
       let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
                           ("body", ← emptyMap), ("headers", ← emptyMap)]
       pure (resp, none)
-    let opts ← newMap (← withCredential "WIREKEY01" #[("apikey", .str "WIREKEY01")])
+    let given ← withCredential "WIREKEY01" #[("apikey", .str "WIREKEY01")]
+    let secret := match given.find? (·.1 == "secret") with
+      | some (_, .str v) => v
+      | _ => ""
+    let opts ← newMap given
     let c ← SdkRuntime.mkClientWith opts SdkConfig.configJson stub
     let _ ← listAll c ent
     check ((← sent.get) == 1) "pipeline: the live client reached the transport exactly once"
     if (← SdkUtility.authDeclared c) then
-      check (credentialIs (← seen.get) "WIREKEY01")
+      check (← credentialIs place (← seen.get) "WIREKEY01" secret)
         "pipeline: apikey reaches the wire in the slot its scheme names"
     else
       check ((← seen.get).isNone)
