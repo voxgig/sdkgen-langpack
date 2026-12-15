@@ -1526,6 +1526,19 @@ opKeys ctx = do
       base = entity ++ "." ++ name
   pure (maybe [] (\a -> [base ++ ":" ++ a]) action ++ [base, name, "*"])
 
+-- The name a call is filed under for a consumer to read: its first key, with
+-- the caller's action cleaned as the field `action` of a record, so a key name
+-- masks it as well as a registered value.
+opFileKey :: Context -> IO String
+opFileKey ctx = do
+  action <- opAction ctx
+  keys <- opKeys ctx
+  case action of
+    Nothing -> pure (head keys)
+    Just a -> do
+      cleaned <- flip getp "action" =<< cleanUtil ctx =<< jo [("action", VStr a)]
+      pure (keys !! 1 ++ ":" ++ (case cleaned of VStr s -> s; _ -> a))
+
 makePointUtil :: Context -> UResult
 makePointUtil ctx = do
   out <- readIORef (cOut ctx)

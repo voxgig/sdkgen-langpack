@@ -526,24 +526,24 @@ rbacFeature = do
         bucket <- trackBucket cl "rbac" (jo [("allowed", VNum 0), ("denied", VNum 0), ("last", VNoval)])
         bumpNum bucket (if allowed then "allowed" else "denied") 1
         op <- readIORef (cOp ctx)
-        lastM <- jo [("required", VStr required), ("allowed", VBool allowed), ("op", VStr (opName op))]
-        setp bucket "last" lastM
+        action <- opAction ctx
+        lastM <- jo ([("required", VStr required), ("allowed", VBool allowed), ("op", VStr (opName op))]
+                     ++ maybe [] (\a -> [("action", VStr a)]) action)
+        setp bucket "last" =<< cleanUtil ctx lastM
       requiredOf ctx = do
         opts <- readIORef options
         rulesV <- getp opts "rules"
         let rules = case rulesV of { VMap _ -> rulesV; _ -> VNoval }
-        ment <- readIORef (cEntity ctx); op <- readIORef (cOp ctx)
-        let entity = case ment of Just e -> eName e; Nothing -> if opEntity op /= "" then opEntity op else ""
-            opname = opName op
-            ruleFor k = do v <- getp rules k; pure (case v of VNoval -> Nothing; VNull -> Nothing; _ -> Just (vstring v))
-        r1 <- ruleFor (entity ++ "." ++ opname)
-        case r1 of
-          Just v -> pure (Just v)
-          Nothing -> do r2 <- ruleFor opname; case r2 of Just v -> pure (Just v); Nothing -> ruleFor "*"
+            ruleFor [] = pure Nothing
+            ruleFor (k : ks) = do
+              v <- getp rules k
+              case v of VNoval -> ruleFor ks; VNull -> ruleFor ks; _ -> pure (Just (vstring v))
+        ruleFor =<< opKeys ctx
       reject ctx req = do
         track ctx req False
         op <- readIORef (cOp ctx)
-        let opname = if opName op /= "" && opName op /= "_" then opName op else "?"
+        action <- opAction ctx
+        let opname = (if opName op /= "" && opName op /= "_" then opName op else "?") ++ maybe "" (':' :) action
         e <- mkErr "rbac_denied" ("Permission \"" ++ req ++ "\" required for operation \"" ++ opname ++ "\"")
         out <- readIORef (cOut ctx); setp out "point" e
       hookFn name ctx = do
@@ -573,8 +573,7 @@ metricsFeature = do
             scratchDel ctx "metrics_start"
             opts <- readIORef options; now <- nowOf opts
             let dur = max 0 (now - start)
-            m <- metrics ctx; op <- readIORef (cOp ctx)
-            let key = opEntity op ++ "." ++ opName op
+            m <- metrics ctx; key <- opFileKey ctx
             ops <- getp m "ops"; opbV <- getp ops key
             opb <- case opbV of VMap _ -> pure opbV; _ -> do b <- jo [("count", VNum 0), ("ok", VNum 0), ("err", VNum 0), ("totalMs", VNum 0), ("maxMs", VNum 0)]; setp ops key b; pure b
             tot <- getp m "total"; bump tot ok dur; bump opb ok dur
@@ -775,11 +774,13 @@ auditFeature = do
               _ -> pure ac
             now <- nowOf opts; op <- readIORef (cOp ctx)
             rv <- readIORef (cResult ctx); statusV <- case rv of VMap _ -> getp rv "status"; _ -> pure VNoval
+            action <- opAction ctx
             record <- cleanUtil ctx =<< jo
-                         [ ("seq", vint sq), ("ts", VNum now), ("actor", actor)
-                         , ("entity", VStr (if opEntity op /= "" then opEntity op else "_"))
-                         , ("op", VStr (if opName op /= "" then opName op else "_"))
-                         , ("outcome", VStr outcome), ("status", statusV), ("correlationId", VStr (cId ctx)) ]
+                         ([ ("seq", vint sq), ("ts", VNum now), ("actor", actor)
+                          , ("entity", VStr (if opEntity op /= "" then opEntity op else "_"))
+                          , ("op", VStr (if opName op /= "" then opName op else "_"))
+                          , ("outcome", VStr outcome), ("status", statusV), ("correlationId", VStr (cId ctx)) ]
+                          ++ maybe [] (\a -> [("action", VStr a)]) action)
             a <- audit ctx; recs <- getp a "records"; appendList recs record
             mx <- optInt opts "max" 1000; trimList recs mx
             sink <- getp opts "sink"; case sink of VFunc _ -> quietly (() <$ callVfn sink record); _ -> pure ()
@@ -1161,18 +1162,16 @@ costFeature = do
           h <- getp res "headers"
           case h of VMap _ -> numOfV <$> headerCI h name; _ -> pure Nothing
         _ -> pure Nothing
-      -- The rate table reads rbac's keys: '<entity>.<op>', then '<op>', then '*'.
+      -- The rate table is keyed as rbac's rules are.
       rateOf ctx = do
         opts <- readIORef options
         rates <- getp opts "rates"
-        ment <- readIORef (cEntity ctx); op <- readIORef (cOp ctx)
-        let entity = case ment of Just e -> eName e; Nothing -> opEntity op
-            firstRate [] = pure Nothing
+        let firstRate [] = pure Nothing
             firstRate (k : ks) = do
               v <- getp rates k
               case v of VNum n -> pure (Just n); _ -> firstRate ks
         case rates of
-          VMap _ -> firstRate [entity ++ "." ++ opName op, opName op, "*"]
+          VMap _ -> firstRate =<< opKeys ctx
           _ -> pure Nothing
       priceOf ctx res = do
         opts <- readIORef options
@@ -1214,7 +1213,7 @@ costFeature = do
         setp budget "spent" (VNum spent)
         setp budget "remaining" (VNum (if lim > 0 then max 0 (lim - spent) else 0))
         when (lim > 0 && spent >= lim) (setp budget "exceeded" (VBool True))
-      commit ctx pending entity opname = do
+      commit ctx pending key entity opname action = do
         cost <- costOf ctx
         amt <- numD <$> getp pending "amount"
         rep <- numD <$> getp pending "reported"
@@ -1233,15 +1232,16 @@ costFeature = do
         oa <- getp opts "actor"
         let actor = case [a | a <- [ca, oa], truthy a] of (a : _) -> a; [] -> VStr "anonymous"
         total <- getp cost "total"; bumpNum total "calls" 1
-        ops <- getp cost "ops"; bump ops (entity ++ "." ++ opname) amount
+        ops <- getp cost "ops"; bump ops key amount
         actors <- getp cost "actors"; bump actors (vstring actor) amount
         modifyIORef seqR (+ 1); sq <- readIORef seqR
         attempts <- getp pending "attempts"
         currency <- getp cost "currency"
         record <- cleanUtil ctx =<< jo
-                    [ ("seq", vint sq), ("entity", VStr entity), ("op", VStr opname)
+                    ([ ("seq", vint sq), ("entity", VStr entity), ("op", VStr opname)
                     , ("actor", actor), ("amount", VNum amount), ("currency", currency)
                     , ("source", source), ("attempts", attempts) ]
+                    ++ maybe [] (\a -> [("action", VStr a)]) action)
         setp cost "last" record
         sink <- getp opts "sink"
         case sink of VFunc _ -> quietly (() <$ callVfn sink record); _ -> pure ()
@@ -1259,7 +1259,7 @@ costFeature = do
         total <- getp cost "total"; bumpNum total "attempts" 1
         -- direct and graphql run no hooks, so PreDone never commits for them.
         piped <- getp pending "piped"
-        unless (isTrueV piped) $ do commit ctx pending "_" "direct"; scratchDel ctx pendingKey
+        unless (isTrueV piped) $ do commit ctx pending "_.direct" "_" "direct" Nothing; scratchDel ctx pendingKey
         either throwIO pure r
       -- Once per call, by whichever of PreDone and PreUnexpected runs first. A
       -- call that failed having made no attempt never reached the network.
@@ -1272,7 +1272,9 @@ costFeature = do
             when (done || attempts > 0) $ do
               op <- readIORef (cOp ctx)
               let orUnder s = if null s then "_" else s
-              commit ctx pending (orUnder (opEntity op)) (orUnder (opName op))
+              key <- opFileKey ctx
+              action <- opAction ctx
+              commit ctx pending key (orUnder (opEntity op)) (orUnder (opName op)) action
           _ -> pure ()
       gate ctx = do
         pending <- pendingOf ctx
