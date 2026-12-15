@@ -6,6 +6,8 @@ import { KIT, getModelPath, nom } from '@voxgig/apidef'
 import { dartPackageName } from './Package_dart'
 import { dartTestCall } from './utility_dart'
 
+import { LANG } from './Language_dart'
+
 
 const ReadmeExplanation = cmp(function ReadmeExplanation(props: any) {
   const { target, ctx$: { model } } = props
@@ -54,7 +56,7 @@ brings in everything you need.
     pickExampleEntity(getModelPath(model, `main.${KIT}.entity`) || {})
   if (null != ex && null != primaryOp) {
     const eName = nom(ex, 'Name')
-    const eVar = exampleVarName(eName.toLowerCase(), 'dart')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     Content(`### Entity state
 
 Entity instances are stateful. After a successful \`${primaryOp}\`, the entity

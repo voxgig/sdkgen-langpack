@@ -10,6 +10,8 @@ import {
 import { dartPackageName } from './Package_dart'
 import { dartClient, dartOpArg, hasParamAncestors } from './utility_dart'
 
+import { LANG } from './Language_dart'
+
 
 
 
@@ -48,7 +50,7 @@ final client = ${ctor};
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
     const article = /^[aeiou]/i.test(eName) ? 'an' : 'a'
-    const eVar = exampleVarName(eName.toLowerCase(), 'dart')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
     // Model-driven id keys: `idF` is the entity's id-like MATCH field name, or
     // null when it has none. `dataIdF` is the id on the RETURNED record's data
@@ -74,8 +76,8 @@ iterate it and read each record with \`.data()\`.
 
 \`\`\`dart
 try {
-  final ${entityListVar(eVar, 'dart')} = await client.${eName}().list(${dartOpArg(exampleEntity, 'list')});
-  for (final item in ${entityListVar(eVar, 'dart')}) {
+  final ${entityListVar(eVar, LANG)} = await client.${eName}().list(${dartOpArg(exampleEntity, 'list')});
+  for (final item in ${entityListVar(eVar, LANG)}) {
     print(item.data());
   }
 } catch (err) {
@@ -89,7 +91,7 @@ try {
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
-      const neVar = exampleVarName(neName.toLowerCase(), 'dart')
+      const neVar = exampleVarName(neName.toLowerCase(), LANG)
 
       // Model-driven match: every REQUIRED load-match key. Parent keys (e.g.
       // page_id) first, the entity's own id last.

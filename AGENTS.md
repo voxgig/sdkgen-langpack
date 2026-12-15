@@ -71,6 +71,25 @@ what it excused.
 `vendor/routes.json` is outside its scope: the `local` sibling paths there are a
 fallback the vendoring runner clones past, not a dependency any install reads.
 
+## A target's language is in its own modules
+
+From the pack's floor on, sdkgen answers nothing about dart, haskell or lean
+from tables of its own, and nothing here may ask it to. What the generator
+needs to know of a language comes from the target:
+
+- `.sdk/src/cmp/<target>/Language_<target>.ts` exports `LANG`: the type
+  names, and what the target's SDK lacks that a shared document would
+  otherwise describe.
+- `.sdk/src/cmp/<target>/Wording_<target>.ts` exports `WORDING`: what the
+  target says in a README section every target shares.
+
+A component passes its own `LANG` to a helper that reads a language
+(`canonToType(type, LANG)`, `entityListVar(name, LANG)`), never the
+language's name. A difference the generator's shared components must show
+for one of these languages is a field in that target's module. Where sdkgen
+has no field for it, the field is added to sdkgen's `Language` or `Wording`
+type first, and never as a branch on a target's name there.
+
 
 ## Source code comments
 

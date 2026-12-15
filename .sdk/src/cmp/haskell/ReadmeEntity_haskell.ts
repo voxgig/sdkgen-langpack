@@ -8,6 +8,8 @@ import {
 
 import { hsVarName } from './utility_haskell'
 
+import { LANG } from './Language_haskell'
+
 
 // A type-correct Haskell `Value` literal for a field's canonical type.
 function hsLit(type: any, placeholder: string = 'example'): string {
@@ -149,8 +151,8 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
   match <- emptyMap
   ctrl <- emptyMap
   -- One ENTITY per record.
-  ${entityListVar(eFn, 'haskell')} <- Sdk.eList ent match ctrl
-  ${eFn}Datas <- mapM Sdk.eDataGet ${entityListVar(eFn, 'haskell')}
+  ${entityListVar(eFn, LANG)} <- Sdk.eList ent match ctrl
+  ${eFn}Datas <- mapM Sdk.eDataGet ${entityListVar(eFn, LANG)}
 \`\`\`
 
 `)

@@ -438,6 +438,27 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // sdkgen reads a target's language from the target. A name passed to a
+  // helper, or a missing module, falls back on tables sdkgen keeps only for
+  // older copies of a target.
+  for (const target of TARGETS) {
+    test(target + ' states its own language, and names it to no helper', () => {
+      const built = Path.join(consumer.sdk, 'dist', 'cmp', target)
+      strictEqual(require(Path.join(built, 'Language_' + target + '.js')).LANG.name, target)
+      strictEqual(typeof require(Path.join(built, 'Wording_' + target + '.js')).WORDING, 'object')
+
+      const cmpdir = Path.join(PKG, '.sdk', 'src', 'cmp', target)
+      const named = Fs.readdirSync(cmpdir)
+        .filter((f) => f.endsWith('.ts') && !f.startsWith('Language_'))
+        .flatMap((f) => Fs.readFileSync(Path.join(cmpdir, f), 'utf8').split('\n')
+          .map((line, i) => ({ at: f + ':' + (i + 1), line })))
+        .filter((l) => new RegExp("[(,]\\s*'" + target + "'\\s*[,)]").test(l.line))
+        .map((l) => l.at)
+      deepStrictEqual(named, [], target + ': a call passes the language by name')
+    })
+  }
+
+
   // Every target generates, and nothing leaks. This is the placeholder scan
   // sdkgen's `generate.test.ts` runs over the bundled targets — the only
   // content guard either suite has — and it has to run here now, or a Copy or

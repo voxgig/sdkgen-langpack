@@ -8,6 +8,8 @@ import {
 
 import { hsClient, hsCredential, hsString, hsTestCall, hsVarName } from './utility_haskell'
 
+import { LANG } from './Language_haskell'
+
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
@@ -31,8 +33,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   ctrl <- emptyMap
   -- eList returns one entity per record and raises on error;
   -- eDataGet reads each mock record.
-  ${entityListVar(eFn, 'haskell')} <- Sdk.eList ent arg ctrl
-  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, 'haskell')}`
+  ${entityListVar(eFn, LANG)} <- Sdk.eList ent arg ctrl
+  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, LANG)}`
     : primaryOp
     ? `  ent <- Sdk.${eFn} sdk VNoval
   arg <- ${testArgExpr}

@@ -10,7 +10,7 @@ voxgig-sdkgen package add @voxgig/sdkgen-langpack
 npm run generate
 ```
 
-That installs all three targets. The pack needs `@voxgig/sdkgen` 4.63.0 or
+That installs all three targets. The pack needs `@voxgig/sdkgen` 4.76.0 or
 later, so a project updates sdkgen before it updates the pack. To take just
 one:
 
@@ -87,6 +87,26 @@ name in another case. No feature writes the mark. A config without `needs`,
 as an sdkgen before 4.65.0 writes it, reads as before. None of the three
 targets has a signing scheme, so none has that exit.
 
+## Each target states its own language
+
+sdkgen reads what it needs to know of a language from the target, so each
+target here carries two modules among its components:
+
+| module | exports | holds |
+|---|---|---|
+| `Language_<target>.ts` | `LANG` | the language's type names, and what its SDK lacks that a shared document would otherwise describe |
+| `Wording_<target>.ts` | `WORDING` | what the target says in a README section every target shares |
+
+A component passes its own `LANG` to an sdkgen helper that reads a language,
+as in `canonToType(type, LANG)`, and sdkgen loads both modules for its shared
+components. `dart` declares its type names. `lean` declares that it has no
+entity object, no direct call and a fixed feature order. `haskell` and `lean`
+declare that the station library has no port for them, and `dart` what its
+port leaves out.
+
+This is why the pack needs sdkgen 4.76.0: an older generator kept these
+answers itself, and reads a `LANG` as a language it does not know.
+
 ## Lean is deliberately different
 
 Lean has no entity object. Its operations are namespaced free functions over
@@ -160,7 +180,7 @@ groups' files trimmed from the tree, the secrets suite registered, and a
 the `def: dart:`, `def: haskell:` and `def: lean:` maps; packs consume core
 feature models rather than copying them. The dart and lean entries ship from
 4.10.0 on and the haskell ones from 4.60.0; `engines.sdkgen` here requires
-`>=4.63.0`. Against an sdkgen without a target's entries the feature emits no
+`>=4.76.0`. Against an sdkgen without a target's entries the feature emits no
 plugin definitions for it, and that target's secrets test says so by name.
 
 **Haskell links OpenSSL for a group that needs it.** sekreto's haskell

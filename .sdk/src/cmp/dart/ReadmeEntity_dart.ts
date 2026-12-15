@@ -8,8 +8,10 @@ import {
 
 import { dartOpArg } from './utility_dart'
 
+import { LANG } from './Language_dart'
 
-// Type names come from the shared canonToType 'dart' column (single source of truth).
+
+// Type names are those of `LANG`, which the typed models read too.
 
 // A type-correct Dart literal for a field's canonical type. Strings render
 // the quoted placeholder (single-quoted, matching the generated Dart style).
@@ -59,7 +61,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     const fields = Object.values(entity.fields || {})
     // Model-driven id key: null when this entity has no id-like field.
     const idF = entityIdField(entity)
-    const eVar = exampleVarName(entity.name, 'dart')
+    const eVar = exampleVarName(entity.name, LANG)
 
     Content(`
 ### ${entity.Name}
@@ -103,7 +105,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
       each(fields, (field: any) => {
         const desc = fact(model.main[KIT], 'field')[entity.name]?.[field.n]?.desc.cell ?? ''
-        Content(`| \`${field.n}\` | \`${canonToType(field.t, 'dart').replace(/\|/g, '\\|')}\` | ${desc} |
+        Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${desc} |
 `)
       })
 
@@ -136,7 +138,7 @@ final ${eVar} = await client.${entity.Name}().load(${loadArg});
       Content(`#### Example: List
 
 \`\`\`dart
-final ${entityListVar(eVar, 'dart')} = await client.${entity.Name}().list(${dartOpArg(entity, 'list')});
+final ${entityListVar(eVar, LANG)} = await client.${entity.Name}().list(${dartOpArg(entity, 'list')});
 \`\`\`
 
 `)
@@ -153,7 +155,7 @@ final ${entityListVar(eVar, 'dart')} = await client.${entity.Name}().list(${dart
 final ${eVar} = await client.${entity.Name}().create({
 `)
       createItems.map((it: any) => {
-        Content(`  '${it.name}': ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, 'dart')}
+        Content(`  '${it.name}': ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, LANG)}
 `)
       })
       Content(`});

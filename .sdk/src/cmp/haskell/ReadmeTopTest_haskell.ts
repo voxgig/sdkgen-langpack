@@ -8,6 +8,8 @@ import {
 
 import { hsTestCall, hsVarName } from './utility_haskell'
 
+import { LANG } from './Language_haskell'
+
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
   const { target, ctx$: { model } } = props
@@ -30,7 +32,7 @@ main = do
     const { argExpr, seedLines } = hsTestCall(exampleEntity, primaryOp, '  ')
     const opCap = 'e' + primaryOp.charAt(0).toUpperCase() + primaryOp.slice(1)
     const one = hsVarName(exampleEntity.name)
-    const resVar = 'list' === primaryOp ? entityListVar(one, 'haskell') : one
+    const resVar = 'list' === primaryOp ? entityListVar(one, LANG) : one
     Content(`  -- The offline mock starts empty: seed the record the call reads.
 ${seedLines}
   sdk <- Sdk.testSdk seed VNoval
