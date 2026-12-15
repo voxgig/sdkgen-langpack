@@ -3,15 +3,17 @@
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
+import '../../utility/OpKeyUtility.dart' show opAction, opKeys;
 
 // Client-side role/permission enforcement. Before an operation resolves its
 // endpoint, the required permission for that entity+operation is checked
 // against the permissions the client holds; a disallowed call is
 // short-circuited with an `rbac_denied` error and never touches the
 // network. Required permissions come from `rules` (keyed by
-// `<entity>.<op>`, `<op>`, or `*`); the default when no rule matches is
-// controlled by `deny` (default: allow when unspecified). Held permissions
-// are the `permissions` list (a `*` grants everything).
+// `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, or `*`); the default
+// when no rule matches is controlled by `deny` (default: allow when
+// unspecified). Held permissions are the `permissions` list (a `*` grants
+// everything).
 class RbacFeature extends BaseFeature {
   dynamic _client;
   final Map<String, bool> _granted = {};
@@ -61,19 +63,11 @@ class RbacFeature extends BaseFeature {
 
   String? _required(dynamic ctx) {
     final rules = options['rules'] ?? {};
-    final entity = _entname(ctx.entity) != ''
-        ? _entname(ctx.entity)
-        : (null == ctx.op ? '' : (ctx.op.entity ?? '')).toString();
-    final opname = (null == ctx.op ? '' : (ctx.op.name ?? '')).toString();
-
-    if (null != vs.getprop(rules, entity + '.' + opname)) {
-      return vs.getprop(rules, entity + '.' + opname).toString();
-    }
-    if (null != vs.getprop(rules, opname)) {
-      return vs.getprop(rules, opname).toString();
-    }
-    if (null != vs.getprop(rules, '*')) {
-      return vs.getprop(rules, '*').toString();
+    for (final key in opKeys(ctx)) {
+      final rule = vs.getprop(rules, key);
+      if (null != rule) {
+        return rule.toString();
+      }
     }
     return null;
   }
@@ -85,7 +79,7 @@ class RbacFeature extends BaseFeature {
         'Permission "' +
             required +
             '" required for operation "' +
-            (null == ctx.op ? '?' : (ctx.op.name ?? '?')).toString() +
+            _opname(ctx) +
             '"');
     // Short-circuit endpoint resolution; the pipeline surfaces this error.
     ctx.out['point'] = err;
@@ -98,24 +92,21 @@ class RbacFeature extends BaseFeature {
       track['rbac'] = <String, dynamic>{'allowed': 0, 'denied': 0, 'last': null};
     }
     track['rbac'][allowed ? 'allowed' : 'denied']++;
-    track['rbac']['last'] = <String, dynamic>{
+    final last = <String, dynamic>{
       'required': required,
       'allowed': allowed,
       'op': null == ctx.op ? null : ctx.op.name,
     };
+    final action = opAction(ctx);
+    if (null != action) {
+      last['action'] = action;
+    }
+    track['rbac']['last'] = ctx.utility.clean(ctx, last);
   }
 
-  String _entname(dynamic ent) {
-    if (null == ent) {
-      return '';
-    }
-    if (ent is Map) {
-      return (vs.getprop(ent, 'name', '') ?? '').toString();
-    }
-    try {
-      return (ent.name ?? '').toString();
-    } catch (_e) {
-      return '';
-    }
+  String _opname(dynamic ctx) {
+    final name = (null == ctx.op ? '?' : (ctx.op.name ?? '?')).toString();
+    final action = opAction(ctx);
+    return null == action ? name : name + ':' + action;
   }
 }

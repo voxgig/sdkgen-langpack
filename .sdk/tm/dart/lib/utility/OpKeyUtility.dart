@@ -39,3 +39,17 @@ dynamic _entityName(dynamic entity) {
     return null;
   }
 }
+
+// The name a call is filed under for a consumer to read: its first key, with
+// the caller's action cleaned as the field `action` of a record, so a key name
+// masks it as well as a registered value.
+String opFileKey(dynamic ctx) {
+  final action = opAction(ctx);
+  final keys = opKeys(ctx);
+  if (null == action) {
+    return keys[0];
+  }
+  final cleaned =
+      vs.getprop(ctx.utility.clean(ctx, <String, dynamic>{'action': action}), 'action');
+  return keys[1] + ':' + (cleaned is String ? cleaned : action);
+}

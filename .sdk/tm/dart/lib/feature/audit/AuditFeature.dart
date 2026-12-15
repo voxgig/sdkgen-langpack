@@ -1,6 +1,7 @@
 // ignore_for_file: non_constant_identifier_names
 
 import '../base/BaseFeature.dart';
+import '../../utility/OpKeyUtility.dart' show opAction;
 
 const SEEN_KEY = 'audit_seen';
 
@@ -64,7 +65,7 @@ class AuditFeature extends BaseFeature {
     }
     ctx.out[SEEN_KEY] = true;
     _seq++;
-    final record = ctx.utility.clean(ctx, <String, dynamic>{
+    final entry = <String, dynamic>{
       'seq': _seq,
       'ts': _now(),
       'actor': (ctx.ctrl is Map ? ctx.ctrl['actor'] : null) ??
@@ -75,7 +76,12 @@ class AuditFeature extends BaseFeature {
       'outcome': outcome,
       'status': null == ctx.result ? null : ctx.result.status,
       'correlationId': ctx.id,
-    });
+    };
+    final action = opAction(ctx);
+    if (null != action) {
+      entry['action'] = action;
+    }
+    final record = ctx.utility.clean(ctx, entry);
 
     final List recs = _client.track['audit']['records'];
     recs.add(record);
