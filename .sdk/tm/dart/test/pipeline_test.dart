@@ -1748,6 +1748,46 @@ void tests() {
       }
     });
 
+    final fieldsPoint = <String, dynamic>{
+      'params': ['id'],
+      'fields': ['id', 'q', 'size', 'lang', r'$action'],
+      'args': {
+        'params': [
+          {'name': 'id'}
+        ],
+        'query': [
+          {'name': 'lang', 'orig': 'lang', 'kind': 'query'},
+        ],
+      }
+    };
+    final fieldsMatch = <String, dynamic>{
+      'id': 'i1',
+      'q': 'x',
+      'size': 2,
+      'lang': 'en',
+      'page': 1,
+      r'$action': 'search',
+    };
+
+    test('a field the body declares stays out of the query, unless a query argument shares its name', (t) {
+      deepEqual({'lang': 'en', 'page': 1},
+          stdutil.prepareQuery(hctx(fieldsPoint, fieldsMatch, {})));
+    });
+
+    test('a match op sends the fields its body declares as its body', (t) {
+      final ctx = hctx(fieldsPoint, fieldsMatch, {});
+      ctx.op = Operation({'name': 'list', 'entity': 'x', 'input': 'match'});
+      deepEqual({'q': 'x', 'size': 2}, stdutil.prepareBody(ctx));
+
+      final empty = hctx(fieldsPoint, {}, {});
+      empty.op = Operation({'name': 'list', 'entity': 'x', 'input': 'match'});
+      deepEqual({}, stdutil.prepareBody(empty));
+
+      final plain = hctx(queryPoint, fieldsMatch, {});
+      plain.op = Operation({'name': 'list', 'entity': 'x', 'input': 'match'});
+      equal(null, stdutil.prepareBody(plain));
+    });
+
     test('a raw request body is sent as given', (t) {
       final ctx = hctx(<String, dynamic>{
         'body': {'kind': 'raw', 'media': 'text/plain'},
