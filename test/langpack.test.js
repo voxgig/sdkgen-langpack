@@ -2385,3 +2385,42 @@ describe('the struct corpus runners in the templates', () => {
     deepStrictEqual(lean, dart, 'lean and dart run different validate groups')
   })
 })
+
+
+// Lean elaborates and compiles a definition as a unit, and the cost of a long
+// `do` block grows faster than its length, so test cases live in definitions
+// of their own that main calls.
+test('no definition in the lean test templates is longer than 150 lines', () => {
+  const LIMIT = 150
+  // Long before the limit was set. Each must leave this list once it fits.
+  const KNOWN = ['StructCorpus.lean runAll', 'TPipeline.lean main',
+    'TPrimaryUtility.lean main', 'TSecrets.lean run']
+  const START = /^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|partial|unsafe)\s+)*(?:def|theorem|abbrev|instance|structure|inductive)\s+(\S+)/
+  const BREAK = /^(?:\/-|--|namespace\b|end\b|open\b|section\b|set_option\b|import\b|#)/
+  const root = Path.join(PKG, '.sdk', 'tm', 'lean', 'test')
+  const files = Fs.readdirSync(root, { recursive: true })
+    .filter((f) => f.endsWith('.lean') && !f.split(Path.sep).includes('vendor'))
+  ok(files.includes('TFeature.lean'), 'lean: no test templates found under ' + root)
+  const long = []
+  for (const file of files) {
+    const lines = Fs.readFileSync(Path.join(root, file), 'utf8').split('\n')
+    let cur = null
+    const close = (i) => {
+      if (null == cur) return
+      let end = i
+      while (end > cur.at && '' === lines[end - 1].trim()) end--
+      if (LIMIT < end - cur.at) long.push(Path.basename(file) + ' ' + cur.name)
+      cur = null
+    }
+    lines.forEach((line, i) => {
+      const m = line.match(START)
+      if (m) { close(i); cur = { at: i, name: m[1] } }
+      else if (BREAK.test(line)) close(i)
+    })
+    close(lines.length)
+  }
+  deepStrictEqual(long.filter((d) => !KNOWN.includes(d)), [],
+    'lean: a test template definition is longer than ' + LIMIT + ' lines')
+  deepStrictEqual(KNOWN.filter((d) => !long.includes(d)), [],
+    'lean: a definition on the known list now fits; take it off the list')
+})
