@@ -1,0 +1,41 @@
+From 76b064033428f4544e360169606c51c5f01a837a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 10:03:00 +0000
+Subject: [PATCH] sdks: the pair and basic models run in CI too
+
+The sdks workflow ran three of the five models test/sdks.js generates. The
+two it left out are the HTTP Basic ones: basic sends the apikey and the
+secret as one encoded pair, and pair requires both. Their suites failed on
+tests that expected a raw token, and pass now that the tests expect what
+HTTP Basic sends, so each target runs all five.
+
+Delivery `issues-2026-12-followups`, task `fu15-workflow-patches`.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01U3n7wX81R76MSZS5owB2sc
+---
+ .github/workflows/sdks.yml | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/.github/workflows/sdks.yml b/.github/workflows/sdks.yml
+index 75e185c..cbf9f67 100644
+--- a/.github/workflows/sdks.yml
++++ b/.github/workflows/sdks.yml
+@@ -27,11 +27,13 @@ jobs:
+ 
+     # `required`: the same API with its credential required, which a client
+     # built without one is refused. `public`: the same API declaring none.
++    # `basic`: the same API under HTTP Basic, which sends the apikey and the
++    # secret as one encoded pair. `pair`: that, with both required.
+     strategy:
+       fail-fast: false
+       matrix:
+         target: [dart, haskell, lean]
+-        model: [open, required, public]
++        model: [open, required, public, pair, basic]
+ 
+     runs-on: ubuntu-latest
+     timeout-minutes: 40
+-- 
+2.43.0
+
