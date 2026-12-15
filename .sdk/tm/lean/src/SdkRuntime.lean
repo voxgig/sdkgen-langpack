@@ -603,7 +603,7 @@ def runOpStages (client ctx : Value) (predone : IO.Ref Bool) : SIO Value := do
     leaves before it, so it runs late, after PreUnexpected. What a late
     PreDone throws replaces the error on its way out, cleaned, and is dropped
     under `throw: false`. -/
-def runOp (client : Value) (entityName opName : String)
+def runOpBody (client : Value) (entityName opName : String)
     (matchV dataV callopts : Value) : SIO Value := do
   let ctx ← opContext client entityName opName matchV dataV callopts
   let ctrl ← gp ctx "ctrl"
@@ -628,6 +628,20 @@ def runOp (client : Value) (entityName opName : String)
   match outcome with
   | .ok v => pure v
   | .error e => throw e
+
+/-- One operation, in a `scope`: the nodes it made are released when it
+    returns, except those its result holds and those it wrote into older
+    nodes (the caller's options, the client's feature records). A scope
+    releases nothing when its body throws, so the error is carried out as
+    Lean data and raised again after the scope has closed. -/
+def runOp (client : Value) (entityName opName : String)
+    (matchV dataV callopts : Value) : SIO Value := do
+  let failed ← IO.mkRef (none : Option IO.Error)
+  let out ← scope (try runOpBody client entityName opName matchV dataV callopts
+    catch e => do failed.set (some e); pure .noval)
+  match ← failed.get with
+  | some e => throw e
+  | none => pure out
 
 -- Entity operation wrappers.
 def opList   (c : Value) (e : String) (m co : Value) : SIO Value := do runOp c e "list"   m (← emptyMap) co
