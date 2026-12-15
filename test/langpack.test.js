@@ -149,6 +149,40 @@ main: kit: flow: BasicCometFlow: {
 }
 `
 
+// `n` entities beside planet, each with the operations the lean runner
+// drives offline and live, named thingaa, thingab, ...
+function plainEntities(n) {
+  const point = (name, m, id) => `{
+        g: { ${id ? 'params: [ { k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "t01" } ]' : ''} }
+        m: "${m}", o: "/${name}${id ? '/{id}' : ''}"
+        s: [{ lit: "${name}" }${id ? ', { var: "id" }' : ''}]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }`
+  return Array.from({ length: n }, (_, i) =>
+    'thing' + String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26)).map((name) => {
+    const Name = name.charAt(0).toUpperCase() + name.slice(1)
+    return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: {
+    list: { name: "list", points: [ ${point(name, 'GET', false)} ] }
+    load: { name: "load", points: [ ${point(name, 'GET', true)} ] }
+    create: { name: "create", points: [ ${point(name, 'POST', false)} ] }
+    remove: { name: "remove", points: [ ${point(name, 'DELETE', true)} ] }
+  }
+}
+main: kit: flow: Basic${Name}Flow: {
+  entity: "${name}", kind: "basic", name: "Basic${Name}Flow"
+  step: [ { o: "list" } ]
+}
+`
+  }).join('')
+}
+
 // The credential and server shapes a constructor's options follow.
 const AUTH_MODELS = {
   off: '',
@@ -747,6 +781,28 @@ describe('sdkgen-langpack', () => {
       '    check (!(SdkUtility.isMapV (← stored tclient "star" cid))) s!"star.remove offline (id={cid})"',
     ]) {
       ok(lean.includes(line), 'lean: the star test lacks:\n' + line)
+    }
+  })
+
+
+  // Lean elaborates a definition as a unit, so the runner's main runs each
+  // entity's checks from a list, and its size does not follow the model's.
+  test('lean\'s runner main is the same size for 2 entities as for 40', async () => {
+    const runner = async (n) => String((await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, plainEntities(n)),
+    })).files['lean/test/Runner.lean'])
+    const mainOf = (text) => {
+      const lines = text.split('\n')
+      const at = lines.findIndex((l) => l.startsWith('def main '))
+      ok(-1 < at, 'lean: test/Runner.lean defines no main')
+      return lines.slice(at).filter((l) => '' !== l.trim())
+    }
+    const two = await runner(1)
+    const forty = await runner(39)
+    strictEqual(mainOf(forty).length, mainOf(two).length,
+      'lean: the runner\'s main grows with the model:\n' + mainOf(forty).join('\n'))
+    for (const def of ['def offlineThingbm : SIO Unit', 'def liveThingbm (client : Value) : SIO Unit']) {
+      ok(forty.includes(def), 'lean: the runner has no definition of its own for an entity: ' + def)
     }
   })
 

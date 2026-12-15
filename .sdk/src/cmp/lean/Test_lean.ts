@@ -125,7 +125,7 @@ const Test = cmp(async function Test(props: any) {
   const entity = each(entityCollection(model))
     .filter((e: any) => false !== e.active)
 
-  let offline = ''
+  const offline: string[] = []
   let offlineDefs = ''
   each(entity, (e: any) => {
     const ns = e.name.charAt(0).toUpperCase() + e.name.slice(1)
@@ -212,61 +212,60 @@ ${fill(e, 'patch', 'm', 'created', '  ')}  let d ← newMap #[("id", Value.str c
 
     if (0 === checks.length) return
 
-    offline += `    -- ${e.name}: offline (test-mode) entity behaviour
-    (do
-      let seedPath := "../.sdk/test/entity/${e.name}/${Name}TestData.json"
-      if !(← System.FilePath.pathExists seedPath) then
-        IO.println s!"skip - ${e.name}: no seed at {seedPath}"
-      else runTest "${e.name} offline" do
-        let seed ← SdkJson.jsonRead (← IO.FS.readFile seedPath)
-        let tclient ← Sdk.testSdk0 seed
-${checks.map((def) => `        ${def} tclient seed\n`).join('')})
+    offlineDefs += `/-- ${e.name}: offline (test-mode) entity behaviour. -/
+def offline${ns} : SIO Unit := do
+  let seedPath := "../.sdk/test/entity/${e.name}/${Name}TestData.json"
+  if !(← System.FilePath.pathExists seedPath) then
+    IO.println s!"skip - ${e.name}: no seed at {seedPath}"
+  else runTest "${e.name} offline" do
+    let seed ← SdkJson.jsonRead (← IO.FS.readFile seedPath)
+    let tclient ← Sdk.testSdk0 seed
+${checks.map((def) => `    ${def} tclient seed\n`).join('')}
 `
+    offline.push('offline' + ns)
   })
 
-  let blocks = ''
+  const live: string[] = []
+  let liveDefs = ''
   each(entity, (e: any) => {
     const ns = e.name.charAt(0).toUpperCase() + e.name.slice(1)
+    let blocks = ''
 
     if (reaches(e, 'list', [])) {
-      blocks += `    -- ${e.name}: list smoke
-    (runTest "${e.name}.list" do
-      let items ← ${ns}.list client (← emptyMap) (← emptyMap)
-      match items with
-      | Value.list lid => pass s!"${e.name}.list -> {(← listItems lid).size} items"
-      | _ => fail "${e.name}.list did not return a list")
+      blocks += `  runTest "${e.name}.list" do
+    let items ← ${ns}.list client (← emptyMap) (← emptyMap)
+    match items with
+    | Value.list lid => pass s!"${e.name}.list -> {(← listItems lid).size} items"
+    | _ => fail "${e.name}.list did not return a list"
 `
     }
 
     if (reaches(e, 'create', []) && reaches(e, 'load', ['id', ...parents(e, 'load')]) &&
       reaches(e, 'remove', ['id', ...parents(e, 'remove')])) {
       const data = JSON.stringify(synthData(e.fields))
-      blocks += `    -- ${e.name}: create / load / remove round-trip
-    (runTest "${e.name} round-trip" do
-      let d ← SdkJson.jsonRead ${JSON.stringify(data)}
-      let created ← ${ns}.create client d (← emptyMap)
-      let nid ← SdkRuntime.gpS created "id"
-      if nid == "" then fail "${e.name}.create returned no id" else do
-        let m ← newMap #[("id", .str nid)]
-${fill(e, 'load', 'm', 'created', '        ')}        let back ← ${ns}.load client m (← emptyMap)
-        let bid ← SdkRuntime.gpS back "id"
-        if bid == nid then pass s!"${e.name}.create/load round-trip (id={nid})"
-        else fail s!"${e.name}.load mismatch: {bid} != {nid}"
-        let mr ← newMap #[("id", .str nid)]
-${fill(e, 'remove', 'mr', 'created', '        ')}        let _ ← ${ns}.remove client mr (← emptyMap)
-        pass s!"${e.name}.remove (id={nid})")
+      blocks += `  runTest "${e.name} round-trip" do
+    let d ← SdkJson.jsonRead ${JSON.stringify(data)}
+    let created ← ${ns}.create client d (← emptyMap)
+    let nid ← SdkRuntime.gpS created "id"
+    if nid == "" then fail "${e.name}.create returned no id" else do
+      let m ← newMap #[("id", .str nid)]
+${fill(e, 'load', 'm', 'created', '      ')}      let back ← ${ns}.load client m (← emptyMap)
+      let bid ← SdkRuntime.gpS back "id"
+      if bid == nid then pass s!"${e.name}.create/load round-trip (id={nid})"
+      else fail s!"${e.name}.load mismatch: {bid} != {nid}"
+      let mr ← newMap #[("id", .str nid)]
+${fill(e, 'remove', 'mr', 'created', '      ')}      let _ ← ${ns}.remove client mr (← emptyMap)
+      pass s!"${e.name}.remove (id={nid})"
 `
     }
+
+    if ('' === blocks) return
+    liveDefs += `/-- ${e.name}: live list smoke and create / load / remove round-trip. -/
+def live${ns} (client : Value) : SIO Unit := do
+${blocks}
+`
+    live.push('live' + ns)
   })
-
-  const liveBlocks = blocks.split('\n').map((l) => l ? '  ' + l : l).join('\n')
-
-  // A `do` block whose last statement is a `let` is a type error in Lean
-  // ("the rest of the do block has monadic result type"), and an entirely
-  // empty one does not parse at all. An API whose entities offer no op these
-  // lanes can drive leaves both empty, so terminate them explicitly.
-  const offlineBody = '' === offline ? '    pure ()\n' : offline
-  const liveBody = '' === blocks ? '      pure ()\n' : liveBlocks
 
   // The secret-redaction sweep's candidate operations: every entity op this
   // SDK offers that a call without an action reaches, list and load first.
@@ -636,13 +635,20 @@ def newRefData (seed : Value) (entName : String) : SIO Value := do
 def stored (tclient : Value) (entName id : String) : SIO Value := do
   SdkRuntime.gp (← SdkRuntime.gp (← SdkRuntime.gp tclient "store") entName) id
 
-${offlineDefs}def defaultBase : String := "http://localhost:8901"
+${offlineDefs}${liveDefs}/-- Each entity's offline checks, run by main. -/
+def entityOfflineSuites : Array (SIO Unit) := #[${offline.join(', ')}]
+
+/-- Each entity's live checks, run by main over one live client. -/
+def entityLiveSuites : Array (Value → SIO Unit) := #[${live.join(', ')}]
+
+def defaultBase : String := "http://localhost:8901"
 
 def main : IO UInt32 := do
   let liveBase ← IO.getEnv "SDK_TEST_BASE"
+  -- A context of its own for each entity: nothing a context holds is freed.
+  for suite in entityOfflineSuites do
+    suite.run (← mkCtx)
   let ctx ← mkCtx
-  let offline : SIO Unit := do
-${offlineBody}  offline.run ctx
   let sweep : SIO Unit := do
     runTest "clean sweep" cleanSweep
     runTest "clean sensitivity" cleanSensitivity
@@ -651,9 +657,10 @@ ${offlineBody}  offline.run ctx
   | none => IO.println "skip - live lane (set SDK_TEST_BASE to enable)"
   | some base => do
     let live : SIO Unit := do
-      let opts ← newMap #[("base", .str base)]
-      let client ← Sdk.newSdk opts
-${liveBody}    live.run ctx
+      let client ← Sdk.newSdk (← newMap #[("base", .str base)])
+      for suite in entityLiveSuites do
+        suite client
+    live.run ctx
   let p ← npass.get
   let f ← nfail.get
   IO.println ""
