@@ -853,6 +853,30 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // A test target's C runs once, for a test, so it is compiled at -O0; the
+  // shipped libraries keep Lake's release build, as a user gets them.
+  test('lean compiles test-only targets at -O0 and the shipped libraries as released', () => {
+    const targets = lakeTargets(generated.files['lean/lakefile.toml'])
+    const pkg = targets.find((t) => 'package' === t.kind)
+    ok(null == pkg.buildType && null == pkg.moreLeancArgs,
+      'lean: the package sets a build type or C flags of its own: ' + JSON.stringify(pkg))
+    const testOnly = (t) => 'lean_exe' === t.kind || String(t.srcDir).startsWith('test')
+    const libs = targets.filter((t) => 'lean_lib' === t.kind)
+    ok(libs.some((t) => 'SdkClient' === t.name) && libs.some((t) => 'Omni' === t.name),
+      'lean: the lakefile lacks the libraries this test reads')
+    for (const t of targets.filter((t) => 'package' !== t.kind)) {
+      const flags = t.moreLeancArgs || []
+      if (testOnly(t)) {
+        deepStrictEqual(flags, ['-O0'], 'lean: test-only ' + t.kind + ' ' + t.name + ' is not compiled at -O0')
+      }
+      else {
+        ok(null == t.buildType && !flags.some((f) => /^-O/.test(f)),
+          'lean: shipped library ' + t.name + ' is not built as released: ' + JSON.stringify(t))
+      }
+    }
+  })
+
+
   // prepareAuth base64-encodes `key:secret` only when the config marks the
   // scheme as HTTP Basic.
   for (const repr of ['literal', 'data']) {
@@ -1961,8 +1985,8 @@ describe('sdkgen-langpack: dart secrets', () => {
       ok(new RegExp('^name = "' + lib + '"$', 'm').test(lake),
         'lean: lakefile.toml declares no lean_lib ' + lib)
     }
-    ok(/^name = "secrets"\nsrcDir = "test\/feature\/secrets"\nroot = "TSecrets"$/m.test(lake),
-      'lean: lakefile.toml has no `secrets` executable rooted at TSecrets')
+    ok(/^name = "secrets"\nsrcDir = "test\/feature\/secrets"\nroot = "TSecrets"\nmoreLeancArgs = \["-O0"\]$/m.test(lake),
+      'lean: lakefile.toml has no `secrets` executable rooted at TSecrets, compiled at -O0')
     ok(/^moreLinkArgs = \["@src\/feature\/secrets\/ffi\/link\.rsp"\]$/m.test(lake),
       'lean: the vault group is on but lakefile.toml does not link the ffi response file')
     const mk = out['lean/Makefile']

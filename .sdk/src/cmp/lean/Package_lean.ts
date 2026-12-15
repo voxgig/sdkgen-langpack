@@ -68,6 +68,7 @@ srcDir = "src/feature/secrets"
 name = "secrets"
 srcDir = "test/feature/secrets"
 root = "TSecrets"
+moreLeancArgs = ["-O0"]
 `
 
   File({ name: 'lakefile.toml' }, () => {
@@ -77,6 +78,10 @@ version = "${packageVersion(model, target.name)}"
 defaultTargets = ["SdkClient"]
 ${ffiBlock}
 ${libBlocks}${secretsBlocks}
+# Every target from here on is test-only, and its C is compiled at -O0: it
+# runs once, for a test. The shipped libraries above keep Lake's release
+# build, since a user of the SDK gets them as built.
+
 # The corpus ENGINE: the vendored @voxgig/omni Lean port, source rather than
 # a dependency. Its own lean_lib so Lake can find the module, and
 # deliberately NOT in defaultTargets: only the test executables import it, so
@@ -86,32 +91,38 @@ ${libBlocks}${secretsBlocks}
 [[lean_lib]]
 name = "Omni"
 srcDir = "test/vendor/omni"
+moreLeancArgs = ["-O0"]
 
 # The adapter that drives omni's native API with subjects built from this
 # SDK's own utilities. Imported by the corpus suites and the smoke test.
 [[lean_lib]]
 name = "OmniResolver"
 srcDir = "test"
+moreLeancArgs = ["-O0"]
 
 [[lean_exe]]
 name = "runner"
 srcDir = "test"
 root = "Runner"
+moreLeancArgs = ["-O0"]
 
 [[lean_exe]]
 name = "feature"
 srcDir = "test"
 root = "TFeature"
+moreLeancArgs = ["-O0"]
 
 [[lean_exe]]
 name = "pipeline"
 srcDir = "test"
 root = "TPipeline"
+moreLeancArgs = ["-O0"]
 
 [[lean_exe]]
 name = "construction"
 srcDir = "test"
 root = "TConstruction"
+moreLeancArgs = ["-O0"]
 
 # The suites that run on omni, in one executable that takes the suite's name
 # (test/Corpus.lean): an executable that imports Omni links Lean's own
@@ -122,11 +133,13 @@ root = "TConstruction"
 name = "OmniSuites"
 srcDir = "test"
 roots = ["OmniSmoke", "StructCorpus", "TPrimaryUtility"]
+moreLeancArgs = ["-O0"]
 
 [[lean_exe]]
 name = "corpus"
 srcDir = "test"
 root = "Corpus"
+moreLeancArgs = ["-O0"]
 `)
   })
 
