@@ -58,6 +58,35 @@ def asMap (v : Value) : SIO Value := do
   | .map i => pure (.map i)
   | _ => emptyMap
 
+/-- A node tree held as Lean data, off the heap. Each operation runs in a
+    `scope`, which releases the nodes it made, so a feature that keeps a
+    value from one operation to the next keeps it frozen. A function is
+    frozen as absent, and a cycle is cut where it closes. -/
+inductive Frozen where
+  | leaf (v : Value)
+  | list (xs : Array Frozen)
+  | map (es : Array (String × Frozen))
+  deriving Inhabited
+
+partial def freezeIn (seen : Array Value) (v : Value) : SIO Frozen := do
+  match v with
+  | .list id =>
+    if seen.contains v then return .leaf .noval
+    pure (.list (← (← listItems id).mapM (freezeIn (seen.push v))))
+  | .map id =>
+    if seen.contains v then return .leaf .noval
+    pure (.map (← (← mapEntries id).mapM fun (k, x) => do pure (k, ← freezeIn (seen.push v) x)))
+  | .func _ => pure (.leaf .noval)
+  | _ => pure (.leaf v)
+
+def freeze (v : Value) : SIO Frozen := freezeIn #[] v
+
+/-- A fresh node tree, made in the current scope. -/
+partial def thaw : Frozen → SIO Value
+  | .leaf v => pure v
+  | .list xs => do newList (← xs.mapM thaw)
+  | .map es => do newMap (← es.mapM fun (k, x) => do pure (k, ← thaw x))
+
 /-- An SDK error value: a struct map tagged `__sdkerr__`. -/
 def mkErr (code msg : String) : SIO Value :=
   newMap #[("__sdkerr__", .bool true), ("code", .str code), ("message", .str msg)]
