@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/plugin sdk-20261204-2100-0 (haskell/src/Point.hs)
--- Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261204-2100-0]
+-- VENDORED: @voxgig/plugin sdk-20261215-2315-0 (haskell/src/Point.hs)
+-- Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261215-2315-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- | Extension points (§6). Three kinds, chosen because they are what
 -- the two existing systems actually needed, and no more.
@@ -122,7 +122,9 @@ pointProvider bindings exclusive
       raise "plugin_point_exclusive"
         ("point is exclusive and has " ++ show (length bindings) ++ " bindings: " ++ commas refs)
         (details1 "refs" (VList (map VStr refs)))
-  | otherwise = return (Just (head ranked), VList (map (VStr . bRef) (tail ranked)))
+  | otherwise = case ranked of
+      [] -> return (Nothing, VList [])
+      (winner : shadowed) -> return (Just winner, VList (map (VStr . bRef) shadowed))
   where
     refs = sort (map bRef bindings)
     -- HIGHEST band wins, unlike hook and chain; ties break by ref sort,

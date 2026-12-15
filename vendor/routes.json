@@ -13,8 +13,10 @@
   "nothing verifying they still match upstream — which is what they were",
   "between the pack's creation and this table.",
   "",
-  "`version` is HAND-SET per route: the port's own declared version at the",
-  "tag where it declares one, the tag string where it declares none.",
+  "`version` is HAND-SET per route where the port declares one (dart's",
+  "pubspec, haskell struct's VERSION, lean struct's lakefile). A route whose",
+  "port declares none OMITS it and takes the tag; the runner refuses a",
+  "`version` that looks like a checkpoint tag.",
   "",
   "`local` UNDER `repo` IS A PER-MACHINE CONVENIENCE, NOT A FACT ABOUT ANY",
   "MACHINE. Those paths are one sibling-checkout layout, kept because",
@@ -49,7 +51,92 @@
   "with the haskell header like the rest; Main_haskell writes each into an",
   "SDK that compiles it, with that header as C comments."
  ],
- "tag": "sdk-20261204-2100-0",
+ "tag": "sdk-20261215-2315-0",
+ "ignorenote": [
+  "What a routed directory is EXPECTED to hold that is not vendored.",
+  "--audit reports every OTHER unrouted file, so this list is what keeps a",
+  "clean audit meaningful: each pattern is a decision already taken, and",
+  "anything not matching one is a decision still to take. Patterns are JS",
+  "regexes matched against the upstream path.",
+  "",
+  "THE ALL-PLUGINS AGGREGATE IS DELIBERATELY NOT VENDORED. Every sekreto",
+  "port ships one (`plugins/index.ts`, `Plugins.java`, `all.zig`,",
+  "`allplugins.ml`, ...) and importing it reaches EVERY provider kind -",
+  "which is exactly the cost the feature's plugin groups exist to remove.",
+  "A generated SDK imports the kinds its project activated, by name, from",
+  "the Config the generator emits. Vendoring the aggregate would give the",
+  "trim something it could not trim.",
+  "",
+  "python/voxgig_sekreto/plugins/__init__.py is the same decision in",
+  "python's spelling: it carries the PEP 562 `__getattr__` that builds ALL",
+  "on demand. Omitting it leaves a namespace package, which imports by",
+  "module path exactly as the generated Config does.",
+  "",
+  "php/src/Plugin.php is upstream's voxgig/plugin CHECKOUT FINDER, and an",
+  "`adapt` rewrites the require that reaches it to the vendored plugin",
+  "copy's own path - so vendoring the finder would be vendoring a search",
+  "for something already beside it.",
+  "",
+  "omni's fib example (Fib.cs, fib.ex) is the runner's demonstration",
+  "subject, not the runner.",
+  "",
+  "rust's `plugins/all` crate is the ALL aggregate again, in cargo's",
+  "spelling - one crate depending on every plugin crate. Same decision as",
+  "`plugins/index.ts` and `Plugins.java` above, and the same reason.",
+  "",
+  "examples/, tests/ and cli/ under a swept container are upstream's own,",
+  "not library code an SDK vendors.",
+  "",
+  "ruby keeps its port at the top of ruby/, beside its Gemfile and lockfile",
+  "(its dependency manifest), omni.rb (the bridge its own test runner",
+  "loads) and walk_bench.rb (a benchmark). None of them is library code.",
+  "",
+  "CARRIED FROM SDKGEN'S TABLE, with four changes for this pack's three",
+  "languages. haskell spells the full-set barrel `plugins/AllPlugins.hs`, so",
+  "the aggregate pattern names it too. omni's lean port keeps its demo",
+  "subject and harness at the top of lean/, beside its library (`Fib.lean`,",
+  "the subject, and `Main.lean`, the executable that runs fib's suite),",
+  "as the other ports keep theirs. A Lake package's own files (lakefile,",
+  "lake-manifest.json, lean-toolchain) are its build manifest: the SDK",
+  "writes its own.",
+  "",
+  "sekreto's lean `Minivault.lean` IS A KIND THIS PACK HAS NOT TAKEN, not a",
+  "file it never wants. It needs `ffi/sekreto_vault.c`, which no route",
+  "takes, and a minivault plugin group the lean target does not declare;",
+  "routing the file alone would ship a module nothing builds or imports.",
+  "Taking the kind is a change to the lean target, so this pattern goes",
+  "when that change routes the kind."
+ ],
+ "ignore": [
+  "(^|/)(Makefile|Dockerfile|LICENSE|VERSION)$",
+  "(^|/)(README|DOCS|AGENTS|CLAUDE|NOTES|CHANGELOG)\\.md$",
+  "(^|/)\\.[^/]+$",
+  "(^|/)(go\\.mod|go\\.sum|package\\.json|package-lock\\.json|tsconfig[^/]*\\.json|global\\.json)$",
+  "(^|/)[^/]*\\.(csproj|fsproj|vbproj|sln|cabal|opam|gemspec|podspec|nimble)$",
+  "(^|/)(Cargo\\.toml|Cargo\\.lock|pyproject\\.toml|setup\\.py|composer\\.json|build\\.gradle[^/]*|pom\\.xml|mix\\.exs|dune|dune-project|rockspec|build\\.zig|build\\.zig\\.zon|deps\\.edn|project\\.clj|Package\\.swift|build\\.sbt)$",
+  "(^|/)[^/]*[._-][Tt]est[s]?\\.[a-z]+$",
+  "(^|/)[Tt]est[s]?[._-][^/]*$",
+  "_test\\.(go|py|rb|lua|ex|exs)$",
+  "(^|/)test_[^/]*$",
+  "(^|/)plugins/(all|All|index|plugins|allplugins|AllPlugins|Plugins|SekretoPlugins)\\.[a-z]+$",
+  "(^|/)plugins/All\\.(cpp|hpp)$",
+  "(^|/)plugins/com/voxgig/sekreto/plugins/Plugins\\.java$",
+  "(^|/)voxgig_sekreto/plugins/__init__\\.py$",
+  "(^|/)lib/voxgig_sekreto/plugins\\.rb$",
+  "(^|/)src/sekreto/plugins\\.lua$",
+  "(^|/)php/src/Plugin\\.php$",
+  "(^|/)voxgig_struct/__init__\\.py$",
+  "(^|/)(src/Fib\\.cs|lib/fib\\.ex|Fib\\.lean|Main\\.lean)$",
+  "(^|/)plugins/all/",
+  "(^|/)examples?/",
+  "(^|/)tests?/",
+  "(^|/)cli/",
+  "(^|/)(lakefile\\.(toml|lean)|lake-manifest\\.json|lean-toolchain)$",
+  "(^|/)Gemfile(\\.lock)?$",
+  "^ruby/omni\\.rb$",
+  "(^|/)[^/]*_bench\\.[a-z]+$",
+  "^lean/plugins/SekretoPlugins/Minivault\\.lean$"
+ ],
  "repo": {
   "omni": {
    "url": "https://github.com/voxgig/omni",
@@ -69,16 +156,22 @@
   }
  },
  "lang": {
-  "dart": { "comment": "//" },
-  "haskell": { "comment": "--" },
-  "lean": { "comment": "--" }
+  "dart": {
+   "comment": "//"
+  },
+  "haskell": {
+   "comment": "--"
+  },
+  "lean": {
+   "comment": "--"
+  }
  },
  "route": [
   {
    "lib": "omni",
    "port": "dart",
    "lang": "dart",
-   "version": "0.2.0",
+   "version": "0.3.0",
    "dir": [
     "tm/dart/test/vendor/omni"
    ],
@@ -92,7 +185,6 @@
    "lib": "omni",
    "port": "haskell",
    "lang": "haskell",
-   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/haskell/test/vendor/omni"
    ],
@@ -104,7 +196,6 @@
    "lib": "omni",
    "port": "lean",
    "lang": "lean",
-   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/lean/test/vendor/omni"
    ],
@@ -116,7 +207,6 @@
    "lib": "plugin",
    "port": "dart",
    "lang": "dart",
-   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/dart/lib/feature/secrets/plugin"
    ],
@@ -142,7 +232,6 @@
    "lib": "plugin",
    "port": "haskell",
    "lang": "haskell",
-   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/haskell/src/feature/secrets/plugin"
    ],
@@ -169,7 +258,6 @@
    "lib": "plugin",
    "port": "lean",
    "lang": "lean",
-   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/lean/src/feature/secrets/plugin",
     "tm/lean/src/feature/secrets/plugin/Plugin"
@@ -236,7 +324,6 @@
    "lib": "sekreto",
    "port": "haskell",
    "lang": "haskell",
-   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/haskell/src/feature/secrets/sekreto",
     "tm/haskell/src/feature/secrets/sekreto/src",
@@ -273,7 +360,6 @@
    "lib": "sekreto",
    "port": "lean",
    "lang": "lean",
-   "version": "sdk-20261204-2100-0",
    "dir": [
     "tm/lean/src/feature/secrets/sekreto",
     "tm/lean/src/feature/secrets/sekreto/Sekreto",
@@ -327,7 +413,7 @@
    "lib": "struct",
    "port": "lean",
    "lang": "lean",
-   "version": "0.2.1",
+   "version": "0.2.4",
    "file": {
     "lean/src/VoxgigStruct.lean": "tm/lean/src/VoxgigStruct.lean",
     "lean/src/Vregex.lean": "tm/lean/src/Vregex.lean"

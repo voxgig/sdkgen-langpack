@@ -199,7 +199,10 @@ in `test/vendored.json`; `make vendor-check` verifies without writing, and
 stale vendored file fails the suite. sdkgen's own route table records dart,
 haskell and lean as excluded precisely because they need a route root here —
 this is it. Resyncing is a tag bump in `routes.json` followed by `make
-vendor`, not a hand copy.
+vendor`, not a hand copy. `make vendor-audit` lists what upstream ships, in
+a directory a route draws from, that no route takes and no `ignore` pattern
+in `routes.json` excuses; a write run deletes a vendored file no route
+produces any more.
 
 ## Developing
 

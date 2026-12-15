@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/plugin sdk-20261204-2100-0 (haskell/src/Depend.hs)
--- Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261204-2100-0]
+-- VENDORED: @voxgig/plugin sdk-20261215-2315-0 (haskell/src/Depend.hs)
+-- Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261215-2315-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- | Dependency cardinality, policy, and the restart graph (§11.3).
 --

@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261204-2100-0 (haskell/plugins/Minivault.hs)
--- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261204-2100-0]
+-- VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (haskell/plugins/Minivault.hs)
+-- Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- | A mini vault: every secret a project owns, encrypted, in ONE FILE.
 --
@@ -64,8 +64,10 @@ module Minivault
     VaultKeyInfo (..),
     VaultOptions (..),
     GrantSpec (..),
+    RekeyOptions (..),
     novaultoptions,
     nogrant,
+    norekey,
     createvault,
     openvault,
     vaultfile,
@@ -81,6 +83,7 @@ module Minivault
     vaultgrant,
     vaultrevoke,
     vaultrotate,
+    vaultrekey,
     vaultof,
     minivault,
     vaultexport,
@@ -200,6 +203,10 @@ labelid = "skmv1:id"
 -- the refusal names the id rather than the file.
 idmax :: Int
 idmax = 255
+
+-- | The largest round count the format's u32 field holds.
+itermax :: Int
+itermax = 0xffffffff
 
 mvfail :: String -> IO a
 mvfail why = throwIO (SekretoError ("sekreto: minivault: " ++ why))
@@ -620,6 +627,15 @@ nogrant =
   GrantSpec
     {grantkey = "", grantpassphrase = "", grantnames = [], grantwrite = False, grantiterations = 0}
 
+-- | How 'vaultrekey' re-seals a key.
+data RekeyOptions = RekeyOptions
+  { -- | PBKDF2 rounds under the new passphrase. 0 keeps the key's own.
+    rekeyiterations :: Int
+  }
+
+norekey :: RekeyOptions
+norekey = RekeyOptions {rekeyiterations = 0}
+
 -- | What a handle remembers between calls: this key's ring, unwrapped.
 data Opened = Opened
   { openedroot :: Maybe B.ByteString,
@@ -642,7 +658,7 @@ data Opened = Opened
 data Vault = Vault
   { vfile :: String,
     vkey :: String,
-    vpassphrase :: String,
+    vpassphrase :: IORef String,
     viterations :: Int,
     vcreate :: Bool,
     vopened :: IORef (Maybe Opened)
@@ -772,7 +788,8 @@ bytesofvault v = do
       if not (vcreate v)
         then mvfail ("no vault file: " ++ vfile v)
         else do
-          made <- newvault (vkey v) (vpassphrase v) (viterations v)
+          passphrase <- readIORef (vpassphrase v)
+          made <- newvault (vkey v) passphrase (viterations v)
           putnew (vfile v) made
           again <- slurp (vfile v)
           maybe (mvfail ("cannot read " ++ vfile v)) pure again
@@ -807,7 +824,8 @@ load v = do
         _ -> do
           vaultclose v
 
-          wrapping <- kek (vpassphrase v) (recsalt record) (reciters record)
+          passphrase <- readIORef (vpassphrase v)
+          wrapping <- kek passphrase (recsalt record) (reciters record)
           plain <-
             unseal
               wrapping
@@ -953,7 +971,7 @@ lockfor file = do
 
 -- | Run a mutation with that lock held.
 --
--- 'MVar' is NOT re-entrant, so the five mutating calls must not reach one
+-- 'MVar' is NOT re-entrant, so the six mutating calls must not reach one
 -- another while it is held - and none of them does: 'vaultrotate' reads
 -- through 'vaultlist' and 'vaultget', and every one of them writes
 -- through 'save', which takes no lock of its own.
@@ -1125,7 +1143,8 @@ vaultrotate v = locked v $ do
          pure (EntryRecord held' sealedname box))
       held
 
-  record <- masterrecord root (vkey v) (vpassphrase v) iters
+  passphrase <- readIORef (vpassphrase v)
+  record <- masterrecord root (vkey v) passphrase iters
 
   -- SAVE FIRST, adopt second. A handle holding the new root over a file
   -- that still holds the old one reads nothing and says the vault is
@@ -1136,6 +1155,47 @@ vaultrotate v = locked v $ do
   -- this one just wrote, which is the same rule every other change
   -- follows.
   vaultclose v
+
+-- | Re-seal this handle's own key under a new passphrase and a fresh salt.
+-- Any key may do it to itself; no root is needed.
+vaultrekey :: Vault -> String -> RekeyOptions -> IO ()
+vaultrekey v phrase options = do
+  when (null phrase) (() <$ mvfail "a rekey needs a passphrase")
+
+  let asked = rekeyiterations options
+  when
+    (0 /= asked && (0 > asked || itermax < asked))
+    (() <$ mvfail ("rekey iterations must be a whole number from 1 to " ++ show itermax))
+
+  locked v $ do
+    (file, open) <- load v
+    passphrase <- readIORef (vpassphrase v)
+
+    let (before, after) = break ((vkey v ==) . recid) (filekeys file)
+    record <- case after of
+      held : _ -> pure held
+      [] -> mvfail ("no such key: " ++ vkey v)
+
+    -- The ring's own bytes, so that a key's role and grants are carried
+    -- over exactly rather than rebuilt from what this handle derived.
+    oldwrapping <- kek passphrase (recsalt record) (reciters record)
+    plain <-
+      unseal
+        oldwrapping
+        (recring record)
+        (aadring ++ vkey v)
+        ("wrong passphrase for key " ++ vkey v ++ ", or a damaged vault")
+
+    let iters = if 0 == asked then reciters record else asked
+    salt <- randombytes saltlen
+    wrapping <- kek phrase salt iters
+    ring <- seal wrapping plain (aadring ++ vkey v)
+
+    let rekeyed = record {recsalt = salt, reciters = iters, recring = ring}
+    save v file {filekeys = before ++ [rekeyed] ++ drop 1 after}
+
+    writeIORef (vpassphrase v) phrase
+    writeIORef (vopened v) (Just open {openedring = ring})
 
 -- --------------------------------------------------- opening and creating
 
@@ -1152,12 +1212,13 @@ openvault options = do
   held <- checkid (if null (optkey options) then masterkeyid else optkey options)
             "a vault needs a key id"
   opened <- newIORef Nothing
+  phrase <- newIORef (optpassphrase options)
 
   pure
     (Vault
        { vfile = optfile options,
          vkey = held,
-         vpassphrase = optpassphrase options,
+         vpassphrase = phrase,
          viterations = if 0 < optiterations options then optiterations options else iterations,
          vcreate = optcreate options,
          vopened = opened
@@ -1171,7 +1232,7 @@ openvault options = do
 createvault :: VaultOptions -> IO Vault
 createvault options = do
   v <- openvault options
-  made <- newvault (vkey v) (vpassphrase v) (viterations v)
+  made <- newvault (vkey v) (optpassphrase options) (viterations v)
   putnew (vfile v) made
   pure v
 

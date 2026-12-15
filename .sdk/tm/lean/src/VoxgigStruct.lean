@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/struct 0.2.1 (lean/src/VoxgigStruct.lean)
--- Source: https://github.com/voxgig/struct @ a0b3c17e6a0c0ae09d1dd78567957478925955a6  [tag: sdk-20261204-2100-0]
+-- VENDORED: @voxgig/struct 0.2.4 (lean/src/VoxgigStruct.lean)
+-- Source: https://github.com/voxgig/struct @ abb39317b488636c1275037aea371d3381edf354  [tag: sdk-20261215-2315-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /- Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 
@@ -131,6 +131,11 @@ structure Ctx where
   injHeap : IO.Ref (Array InjData)
   dummyInj : IO.Ref (Option InjId)
   injectHandlerFid : IO.Ref Nat
+  slotGen : IO.Ref (Array Nat)
+  funcGen : IO.Ref (Array Nat)
+  modifyGen : IO.Ref (Array Nat)
+  injGen : IO.Ref (Array Nat)
+  scopeDepth : IO.Ref Nat
 
 end VoxgigStruct
 
@@ -151,30 +156,73 @@ abbrev ModifyFn := Value → Value → Value → InjId → SIO Unit
 -- Heap / arena / registry primitives
 -- ---------------------------------------------------------------------------
 
+/-- A handle is an index, with the generation of the slot it names above
+    bit 32. A slot `scope` releases moves to its next generation, so a handle
+    kept past the scope that made it no longer matches and raises.
+    Generation 0 is the bare index, and only a slot allocated while no scope
+    is open has it: such a slot is below every later mark, so it is never
+    moved or released and its handle needs no check. A slot allocated inside
+    a scope starts at generation 1. -/
+def handleOf (gen idx : Nat) : Nat :=
+  if gen == 0 then idx else (gen <<< 32) ||| idx
+
+def handleIdx (h : Nat) : Nat := h &&& 0xFFFFFFFF
+
+def handleGen (h : Nat) : Nat := h >>> 32
+
+def staleHandle (kind : String) (h : Nat) : IO.Error :=
+  IO.userError s!"struct: a {kind} handle ({handleIdx h} generation {handleGen h}) was used after the scope that made it ended"
+
+/-- The index `h` names, or the error naming its kind when it is stale. -/
+@[inline] def checkHandle (gens : IO.Ref (Array Nat)) (kind : String) (h : Nat) : IO Nat := do
+  if h >>> 32 == 0 then return h
+  let idx := handleIdx h
+  if ((← gens.get)[idx]?.getD 0) == handleGen h then return idx
+  throw (staleHandle kind h)
+
+def nextHandle (gens : IO.Ref (Array Nat)) (idx : Nat) : SIO Nat := do
+  let g := ((← gens.get)[idx]?).getD 0
+  if g != 0 || (← (← read).scopeDepth.get) == 0 then return handleOf g idx
+  gens.modify fun a => Id.run do
+    let mut a := a
+    while a.size ≤ idx do a := a.push 0
+    return a.set! idx 1
+  return handleOf 1 idx
+
+def slotIdx (id : Nat) : SIO Nat := do checkHandle (← read).slotGen "node" id
+
 def newList (xs : Array Value) : SIO Value := do
-  (← read).valueHeap.modifyGet fun h => (Value.list h.size, h.push (.slist xs))
+  let ctx ← read
+  let idx ← ctx.valueHeap.modifyGet fun h => (h.size, h.push (.slist xs))
+  pure (.list (← nextHandle ctx.slotGen idx))
 
 def newMap (es : Array (String × Value)) : SIO Value := do
-  (← read).valueHeap.modifyGet fun h => (Value.map h.size, h.push (.smap es))
+  let ctx ← read
+  let idx ← ctx.valueHeap.modifyGet fun h => (h.size, h.push (.smap es))
+  pure (.map (← nextHandle ctx.slotGen idx))
 
 def emptyList : SIO Value := newList #[]
 def emptyMap : SIO Value := newMap #[]
 
 def listItems (id : Nat) : SIO (Array Value) := do
-  match (← (← read).valueHeap.get)[id]? with
+  let idx ← slotIdx id
+  match (← (← read).valueHeap.get)[idx]? with
   | some (.slist xs) => pure xs
   | _ => pure #[]
 
 def setListItems (id : Nat) (xs : Array Value) : SIO Unit := do
-  (← read).valueHeap.modify (·.set! id (.slist xs))
+  let idx ← slotIdx id
+  (← read).valueHeap.modify (·.set! idx (.slist xs))
 
 def mapEntries (id : Nat) : SIO (Array (String × Value)) := do
-  match (← (← read).valueHeap.get)[id]? with
+  let idx ← slotIdx id
+  match (← (← read).valueHeap.get)[idx]? with
   | some (.smap es) => pure es
   | _ => pure #[]
 
 def setMapEntries (id : Nat) (es : Array (String × Value)) : SIO Unit := do
-  (← read).valueHeap.modify (·.set! id (.smap es))
+  let idx ← slotIdx id
+  (← read).valueHeap.modify (·.set! idx (.smap es))
 
 def listItemsOf (v : Value) : SIO (Array Value) := do
   match v with
@@ -211,13 +259,17 @@ def mapDelK (id : Nat) (k : String) : SIO Unit := do
 -- ----- injection arena -----
 
 def newInjData (d : InjData) : SIO InjId := do
-  (← read).injHeap.modifyGet fun a => (a.size, a.push d)
+  let ctx ← read
+  let idx ← ctx.injHeap.modifyGet fun a => (a.size, a.push d)
+  nextHandle ctx.injGen idx
 
 def getInj (i : InjId) : SIO InjData := do
-  pure (((← (← read).injHeap.get)[i]?).getD default)
+  let idx ← checkHandle (← read).injGen "injection" i
+  pure (((← (← read).injHeap.get)[idx]?).getD default)
 
 def modInj (i : InjId) (f : InjData → InjData) : SIO Unit := do
-  (← read).injHeap.modify fun a => a.modify i f
+  let idx ← checkHandle (← read).injGen "injection" i
+  (← read).injHeap.modify fun a => a.modify idx f
 
 def getDummyInj : SIO InjId := do
   pure ((← (← read).dummyInj.get).getD 0)
@@ -226,25 +278,29 @@ def getDummyInj : SIO InjId := do
 
 def registerFunc (f : InjectorFn) : SIO Nat := do
   let ctx ← read
-  ctx.funcReg.modifyGet fun a =>
+  let idx ← ctx.funcReg.modifyGet fun a =>
     (a.size, a.push (fun i v r st => (f i v r st).run ctx))
+  nextHandle ctx.funcGen idx
 
 def vFunc (f : InjectorFn) : SIO Value := do
   pure (.func (← registerFunc f))
 
 def callFunc (fid : Nat) (inj : InjId) (v : Value) (ref : String) (store : Value) :
     SIO Value := do
-  match (← (← read).funcReg.get)[fid]? with
+  let idx ← checkHandle (← read).funcGen "function" fid
+  match (← (← read).funcReg.get)[idx]? with
   | some f => f inj v ref store
   | none => pure .noval
 
 def registerModify (f : ModifyFn) : SIO Nat := do
   let ctx ← read
-  ctx.modifyReg.modifyGet fun a =>
+  let idx ← ctx.modifyReg.modifyGet fun a =>
     (a.size, a.push (fun v k p i => (f v k p i).run ctx))
+  nextHandle ctx.modifyGen idx
 
 def callModify (mid : Nat) (v key parent : Value) (inj : InjId) : SIO Unit := do
-  match (← (← read).modifyReg.get)[mid]? with
+  let idx ← checkHandle (← read).modifyGen "modify function" mid
+  match (← (← read).modifyReg.get)[idx]? with
   | some f => f v key parent inj
   | none => pure ()
 
@@ -2721,8 +2777,9 @@ partial def transform (data spec : Value) (inj : InjArg := .inone) : SIO Value :
         let _ ← setprop extraTransforms (.str k) v
       else
         let _ ← setprop extraData (.str k) v
-  let edPart ← if (← isempty extraData) then pure Value.noval else clone extraData
-  let dataClone ← merge (← newList #[edPart, ← clone data])
+  -- Without extra data the clone is already a private copy, so no merge.
+  let dataClone ← if (← isempty extraData) then clone data
+    else merge (← newList #[← clone extraData, ← clone data])
   let store ← emptyMap
   let put (k : String) (v : Value) : SIO Unit := do
     let _ ← setprop store (.str k) v
@@ -2801,6 +2858,50 @@ partial def validateAny : InjectorFn := fun inj _v _ref _store => do
   let d ← getInj inj
   lookupRaw d.dparent d.key
 
+/-- JSON equality: numbers by value, lists in order, maps by key in any order.
+    A node or a function equals itself whatever it holds. -/
+partial def deepEqual (a b : Value) : SIO Bool := do
+  match a, b with
+  | .noval, .noval => pure true
+  | .null, .null => pure true
+  | .bool x, .bool y => pure (x == y)
+  | .num x, .num y => pure (x == y)
+  | .str x, .str y => pure (x == y)
+  | .func x, .func y => pure (x == y)
+  | .sentinel x, .sentinel y => pure (x == y)
+  | .list x, .list y => do
+    if x == y then return true
+    let xs ← listItems x
+    let ys ← listItems y
+    if xs.size != ys.size then return false
+    for i in [0:xs.size] do
+      if !(← deepEqual xs[i]! ys[i]!) then return false
+    pure true
+  | .map x, .map y => do
+    if x == y then return true
+    let ks ← keysof a
+    if ks != (← keysof b) then return false
+    for k in ks do
+      if !(← deepEqual (← lookupRaw a (.str k)) (← lookupRaw b (.str k))) then return false
+    pure true
+  | _, _ => pure false
+
+/-- A value is the record select tagged when it equals the one meta holds.
+    No part of a record equals the whole, so a map inside it never is. -/
+def tagged (imeta v : Value) : SIO Bool := do
+  let record ← getprop imeta (.str S_BKEY)
+  if isNoval record || !(← haskey v (.str S_DKEY)) then return false
+  deepEqual v record
+
+/-- The keys of a data map that are its own. The `$KEY` that select tags a
+    record with is not one of the record's, though a query can still name it. -/
+def ownKeys (inj : InjId) (v : Value) : SIO (Array String) := do
+  let ks ← keysof v
+  let d ← getInj inj
+  if (← tagged d.imeta v) then
+    pure (ks.filter (· != S_DKEY))
+  else pure ks
+
 partial def validateChild : InjectorFn := fun inj _v _ref _store => do
   let d ← getInj inj
   let parent := d.parent
@@ -2818,7 +2919,7 @@ partial def validateChild : InjectorFn := fun inj _v _ref _store => do
       -- validation reports the mismatch, once.
       pure .noval
     else do
-      for ckey in (← keysof tval) do
+      for ckey in (← ownKeys inj tval) do
         let _ ← setprop parent (.str ckey) (← clone childtm)
         let n ← size keys
         let _ ← setprop keys (vInt n) (.str ckey)
@@ -2867,6 +2968,14 @@ partial def validateChild : InjectorFn := fun inj _v _ref _store => do
 def restMsg (path : Value) (problem : String) : SIO String := do
   pure ("The $REST validator at field " ++ (← pathify path) ++ problem)
 
+def keyOnlyMsg (name : String) (path : Value) : SIO String := do
+  pure ("The " ++ name ++ " validator at field " ++ (← pathify path (startin := .num 1.0))
+    ++ " must be a key of a map.")
+
+/-- A spec as an error message shows it. -/
+def specDesc (spec : Value) : SIO String := do
+  pure (replaceTransformNames (← stringify spec))
+
 /-- The members a spec does not name: the map form is a key, the list form a
     tuple's last item. Each places clones of its spec for the loop to check. -/
 partial def validateRest : InjectorFn := fun inj _v _ref _store => do
@@ -2877,7 +2986,7 @@ partial def validateRest : InjectorFn := fun inj _v _ref _store => do
     let resttm ← lookupRaw parent d.key
     let tval ← getprop d.dparent (← getelem d.path (.num (-2.0)))
     if ismap tval then
-      for ckey in (← keysof tval) do
+      for ckey in (← ownKeys inj tval) do
         let present ← listItemsOf keys
         if !(present.contains (.str ckey)) then
           let _ ← setprop parent (.str ckey) (← clone resttm)
@@ -2923,42 +3032,15 @@ partial def validateRest : InjectorFn := fun inj _v _ref _store => do
           modInj p (fun dd => { dd with keyi := dd.keyi - 1 })
           pure SKIP
 
-/-- JSON equality: numbers by value, lists in order, maps by key in any order.
-    A node or a function equals itself whatever it holds. -/
-partial def deepEqual (a b : Value) : SIO Bool := do
-  match a, b with
-  | .noval, .noval => pure true
-  | .null, .null => pure true
-  | .bool x, .bool y => pure (x == y)
-  | .num x, .num y => pure (x == y)
-  | .str x, .str y => pure (x == y)
-  | .func x, .func y => pure (x == y)
-  | .sentinel x, .sentinel y => pure (x == y)
-  | .list x, .list y => do
-    if x == y then return true
-    let xs ← listItems x
-    let ys ← listItems y
-    if xs.size != ys.size then return false
-    for i in [0:xs.size] do
-      if !(← deepEqual xs[i]! ys[i]!) then return false
-    pure true
-  | .map x, .map y => do
-    if x == y then return true
-    let ks ← keysof a
-    if ks != (← keysof b) then return false
-    for k in ks do
-      if !(← deepEqual (← lookupRaw a (.str k)) (← lookupRaw b (.str k))) then return false
-    pure true
-  | _, _ => pure false
-
 /-- Every member `val` has is in `out`, unchanged. A member only `out` has is a
-    default the spec supplied, and is ignored. -/
-partial def keeps (val out : Value) : SIO Bool := do
+    default the spec supplied, and is ignored. So is the tag of a tagged
+    record, which a closed spec passes over and does not give back. -/
+partial def keeps (val out : Value) (tagged : Bool := false) : SIO Bool := do
   if isNoval val then return true
   if ((T_LIST ||| T_MAP) &&& typify val) == 0 || islist val != islist out || !(isnode out) then
     return (← deepEqual val out)
   for k in (← keysof val) do
-    if !(← keeps (← lookupRaw val (.str k)) (← lookupRaw out (.str k))) then return false
+    if !(tagged && S_DKEY == k) && !(← keeps (← lookupRaw val (.str k)) (← lookupRaw out (.str k))) then return false
   pure true
 
 /-- The data value at a list directive's slot. The directive's own dparent was
@@ -3062,6 +3144,32 @@ def inRange (bound : Value) (v : Float) : SIO Bool := do
     && (← holds "gt" (fun n => decide (n < v)))
     && (← holds "lt" (fun n => decide (v < n)))
 
+/-- Open every map in a select query, so a child may hold keys the query does
+    not name, but leave a directive's literals as written: what `$EXACT`
+    compares, and the count or bound of `$NOF`, `$LEN`, `$RANGE` and
+    `$CONTAINS`. The maps `$MATCH` and `$DEFS` hold are not specs, though their
+    members are. -/
+partial def openQuery (q : Value) : SIO Unit := do
+  if ismap q then
+    let cur ← getprop q (.str S_BOPEN) (.bool true)
+    let _ ← setprop q (.str S_BOPEN) cur
+    for k in (← keysof q) do
+      let sub ← lookupRaw q (.str k)
+      if (k == "`$MATCH`" || k == "`$DEFS`") && ismap sub then
+        for hk in (← keysof sub) do
+          openQuery (← lookupRaw sub (.str hk))
+      else
+        openQuery sub
+  else if islist q then
+    let xs ← listItemsOf q
+    let head ← lookupRaw q (.num 0.0)
+    let exact := head == .str S_BEXACT
+    let bounded := head == .str "`$NOF`" || head == .str "`$LEN`" || head == .str "`$RANGE`"
+      || head == .str "`$CONTAINS`"
+    for i in [0:xs.size] do
+      if i == 0 || !(exact || (bounded && i == 1)) then
+        openQuery xs[i]!
+
 /-- Names a validate spec may use besides its checkers: those of transform that
     it keeps, and `$OPEN`. -/
 def validateNames : List String :=
@@ -3123,8 +3231,11 @@ partial def checkNames (spec store : Value) (path : Array Value) (errs : Value)
     else
       let rest ← lookupRaw spec (.str restkey)
       let child ← lookupRaw spec (.str "`$CHILD`")
-      if ismap spec && !(isNoval rest) && !(isNoval child) then
-        restAt " cannot be used with $CHILD."
+      if ismap spec && !(isNoval child) then
+        if !(isNoval rest) then restAt " cannot be used with $CHILD."
+        if !(isNoval (← lookupRaw spec (.str "`$MATCH`"))) then
+          push ("The $MATCH validator at field " ++ (← pathify (← newList path))
+            ++ " cannot be used with $CHILD.")
       let ssz ← size spec
       let lastkey : Option String := if islist spec then some (strkey (vInt (ssz - 1))) else none
       for k in (← keysof spec) do
@@ -3196,7 +3307,7 @@ partial def validation : ModifyFn := fun pval key parent inj => do
           if !(ismap pval) then
             pushErr inj (← invalidTypeMsg d.path (typename (ptype : Int)) (ctype : Int) cval)
           else do
-            let ckeys ← keysof cval
+            let ckeys ← ownKeys inj cval
             let pkeys ← keysof pval
             let bopen ← getprop pval (.str S_BOPEN)
             -- Only a spec written as {} is open, even if named keys resolved away.
@@ -3376,6 +3487,7 @@ partial def validateBound (inj : InjId) (store : Value) (name : String) : SIO Va
       return SKIP
     let len : Int ← match islen, cval with
       | true, .str s => pure (s.length : Int)
+      | true, .map _ => pure ((← ownKeys inj cval).size : Int)
       | true, _ => size cval
       | false, _ => pure 0
     let lenf := intToFloat len
@@ -3389,18 +3501,241 @@ partial def validateBound (inj : InjId) (store : Value) (name : String) : SIO Va
       pushErr inj (← invalidTypeMsg npath needtype (ctype : Int) cval)
   return SKIP
 
+/-- Every key of the data map is admitted by a spec: `` { `$KEYS`: spec } ``. -/
+partial def validateKeys : InjectorFn := fun inj _v _ref store => do
+  let d ← getInj inj
+  if d.mode != M_KEYPRE then
+    pushErr inj (← keyOnlyMsg "$KEYS" d.path)
+    return .noval
+  let keyspec ← lookupRaw d.parent d.key
+  let tval ← getprop d.dparent (← getelem d.path (.num (-2.0)))
+  if ismap tval then
+    for ckey in (← ownKeys inj tval) do
+      if !(← admits (.str ckey) keyspec inj store) then
+        pushErr inj ("Expected key " ++ ckey ++ " at field "
+          ++ (← pathify d.path (startin := .num 1.0) (endin := .num 1.0))
+          ++ " to match " ++ (← specDesc keyspec) ++ ".")
+  injSetval inj .noval
+  return .noval
+
+/-- The unnamed keys a pattern finds: `` { `$MATCH`: { pattern: spec, ... } } ``.
+    Each gets a clone of its pattern's spec, or of every one that finds it under `$ALL`. -/
+partial def validateMatch : InjectorFn := fun inj _v _ref _store => do
+  let d ← getInj inj
+  if d.mode != M_KEYPRE then
+    pushErr inj (← keyOnlyMsg "$MATCH" d.path)
+    return .noval
+  let parent := d.parent
+  let keys := d.keys
+  let matchtm ← lookupRaw parent d.key
+  let tval ← getprop d.dparent (← getelem d.path (.num (-2.0)))
+  let field := "The $MATCH validator at field "
+    ++ (← pathify d.path (startin := .num 1.0) (endin := .num 1.0))
+  injSetval inj .noval
+  -- Patterns name keys, so the map is closed even when they find none.
+  match d.prior with
+  | some p => modInj p (fun dd => { dd with named := true })
+  | none => pure ()
+  if !(ismap matchtm) then
+    pushErr inj (field ++ " must be a map of patterns.")
+    return .noval
+  let pats ← keysof matchtm
+  let mut likes : Array (String × Vregex.Re) := #[]
+  for pat in pats do
+    match likeRe (.str pat) with
+    | some re => likes := likes.push (pat, re)
+    | none =>
+      pushErr inj (field ++ " has an invalid pattern: " ++ pat ++ ".")
+      return .noval
+  if ismap tval then
+    for ckey in (← ownKeys inj tval) do
+      if (← listItemsOf keys).contains (.str ckey) then continue
+      let mut found : Array Value := #[]
+      for (pat, re) in likes do
+        if Vregex.test re ckey then
+          found := found.push (← clone (← lookupRaw matchtm (.str pat)))
+      if found.size > 0 then
+        let placed ← if found.size == 1 then pure found[0]! else newList (#[.str "`$ALL`"] ++ found)
+        let _ ← setprop parent (.str ckey) placed
+        let n ← size keys
+        let _ ← setprop keys (vInt n) (.str ckey)
+  return .noval
+
+/-- Definitions a `$REF` can name, which the data is never matched against:
+    `` { `$DEFS`: { name: spec, ... } } ``. -/
+partial def validateDefs : InjectorFn := fun inj _v _ref _store => do
+  let d ← getInj inj
+  if d.mode != M_KEYPRE then
+    pushErr inj (← keyOnlyMsg "$DEFS" d.path)
+    return .noval
+  injSetval inj .noval
+  return .noval
+
+/-- The number of a list's items that a spec admits is within a count:
+    `` [`$CONTAINS`, count, spec] ``, where the count is as for `$NOF`. -/
+partial def validateContains : InjectorFn := fun inj _v _ref store =>
+  validateItems inj store "$CONTAINS"
+
+/-- No two of a list's items are equal: `` [`$UNIQUE`] ``. With a key, no two of
+    its map items hold equal values there: `` [`$UNIQUE`, key] ``. -/
+partial def validateUnique : InjectorFn := fun inj _v _ref store =>
+  validateItems inj store "$UNIQUE"
+
+/-- The list directives that read a list's items. -/
+partial def validateItems (inj : InjId) (store : Value) (name : String) : SIO Value := do
+  let d ← getInj inj
+  if d.mode != M_VAL then return .noval
+  let parent := d.parent
+  if !(islist parent) || d.keyi != 0 then
+    pushErr inj ("The " ++ name ++ " validator at field "
+      ++ (← pathify d.path (startin := .num 1.0) (endin := .num 1.0))
+      ++ " must be the first element of an array.")
+    return .noval
+  let cval ← slotVal inj
+  let nk ← size d.keys
+  modInj inj (fun dd => { dd with keyi := nk })
+  -- As for the counting directives: SKIP keeps inject off the detached list.
+  injSetval inj cval (ancestor := 2)
+  let npath ← slice d.path (start := .num (-1.0))
+  modInj inj (fun dd => { dd with path := npath })
+  let field := "The " ++ name ++ " validator at field " ++ (← pathify npath (startin := .num 1.0))
+  let nargs := (← size parent) - 1
+  let contains := name == "$CONTAINS"
+  if (if contains then nargs != 2 else 1 < nargs) then
+    pushErr inj (field ++
+      (if contains then " must have a count and one spec." else " must have at most one key."))
+    return SKIP
+  let arg ← lookupRaw parent (.num 1.0)
+  let items ← if islist cval then listItemsOf cval else pure #[]
+  let numitems := items.size
+  let (lo, hi, countdesc) ←
+    if contains then nofCount arg numitems.toFloat
+    else pure ((0.0 : Float), (0.0 : Float), some "")
+  let validarg := if contains then countdesc.isSome
+    else nargs == 0 || (match arg with | .str a => a != "" | _ => false)
+  if !validarg then
+    pushErr inj (field ++ " has an invalid " ++ (if contains then "count" else "key") ++ ": "
+      ++ (← stringify arg) ++ ".")
+    return SKIP
+  if !(islist cval) then
+    pushErr inj (← invalidTypeMsg npath S_LIST ((typify cval : Nat) : Int) cval)
+    return SKIP
+  if contains then
+    let tval ← lookupRaw parent (.num 2.0)
+    let mut admitted : Float := 0.0
+    for i in [0:numitems] do
+      let left := (numitems - i).toFloat
+      -- Stop once the items left cannot change the verdict.
+      if hi < admitted || admitted + left < lo || (lo <= admitted && admitted + left <= hi) then
+        break
+      if (← admits items[i]! tval inj store) then admitted := admitted + 1.0
+    if admitted < lo || hi < admitted then
+      let needtype := "a list containing " ++ countdesc.getD "" ++ " of " ++ (← specDesc tval)
+      pushErr inj (← invalidTypeMsg npath needtype ((typify cval : Nat) : Int) cval)
+    return SKIP
+  -- The values to compare, and the item each came from. With a key, an item
+  -- that lacks it is not compared.
+  let ukey : Option String := if nargs == 0 then none else
+    match arg with
+    | .str a => some a
+    | _ => none
+  let mut uvals : Array Value := #[]
+  let mut uitems : Array Nat := #[]
+  for i in [0:numitems] do
+    let item := items[i]!
+    match ukey with
+    | none =>
+      uvals := uvals.push item
+      uitems := uitems.push i
+    | some k =>
+      if !(ismap item) then
+        let ipath ← newList ((← listItemsOf npath).push (.str (toString i)))
+        pushErr inj (← invalidTypeMsg ipath S_MAP ((typify item : Nat) : Int) item)
+      else
+        let iv ← lookupRaw item (.str k)
+        if !(isNoval iv) then
+          uvals := uvals.push iv
+          uitems := uitems.push i
+  for b in [1:uvals.size] do
+    for a in [0:b] do
+      if (← deepEqual uvals[a]! uvals[b]!) then
+        pushErr inj ("Expected unique " ++ ukey.getD "items" ++ " at field "
+          ++ (← pathify npath (startin := .num 1.0)) ++ ", but " ++ toString uitems[a]!
+          ++ " and " ++ toString uitems[b]! ++ " are both: " ++ (← stringify uvals[b]!) ++ ".")
+        return SKIP
+  return SKIP
+
+/-- The spec a condition picks: `` [`$IF`, cond, then, else?] ``, then when the
+    condition admits the value. The condition is read as a select query is. -/
+partial def validateIf : InjectorFn := fun inj _v _ref store => do
+  let d ← getInj inj
+  if d.mode != M_VAL then return .noval
+  let parent := d.parent
+  if !(islist parent) || d.keyi != 0 then
+    pushErr inj ("The $IF validator at field "
+      ++ (← pathify d.path (startin := .num 1.0) (endin := .num 1.0))
+      ++ " must be the first element of an array.")
+    return .noval
+  let cval ← slotVal inj
+  let nargs := (← size parent) - 1
+  let nk ← size d.keys
+  modInj inj (fun dd => { dd with keyi := nk })
+  if nargs < 2 || 3 < nargs then
+    injSetval inj cval (ancestor := 2)
+    pushErr inj ("The $IF validator at field "
+      ++ (← pathify d.path (startin := .num 1.0) (endin := .num 1.0))
+      ++ " must have a condition, a spec, and at most one other spec.")
+    return SKIP
+  let admitted ← admitsQuery cval (← lookupRaw parent (.num 1.0)) inj store
+  -- Without an else, a value the condition refuses stands as it is.
+  if !admitted && nargs == 2 then
+    injSetval inj cval (ancestor := 2)
+    return SKIP
+  let branch ← clone (← lookupRaw parent (.num (if admitted then 2.0 else 3.0)))
+  match d.prior with
+  | none => pure ()
+  | some p =>
+    -- The branch takes this list's place and is validated there. Neither this
+    -- pass nor this element leaves a value for modify to check.
+    modInj p (fun dd => { dd with modify := none })
+    if (← getInj p).prior.isNone then
+      -- A root has no enclosing loop to inject the branch, so validate it here.
+      let em ← emptyMap
+      let vstore ← merge (← newList #[em, store]) (maxdepth := .num 1.0)
+      let _ ← setprop vstore (.str S_DTOP) cval
+      let idef : InjDef := { dExtra := vstore, dErrs := d.errs, dMeta := d.imeta }
+      let out ← validate cval branch (.idef idef)
+      injSetval inj out (ancestor := 2)
+    else
+      injSetval inj branch (ancestor := 2)
+      modInj p (fun dd => { dd with keyi := dd.keyi - 1 })
+  return SKIP
+
 /-- A spec admits a value when validating the value against it finds no error
     and gives back the value as it is. -/
-partial def admits (val spec : Value) (inj : InjId) (store : Value) : SIO Bool := do
+partial def admits (val spec : Value) (inj : InjId) (store : Value) (ameta : Value := .noval) :
+    SIO Bool := do
   let d ← getInj inj
   let terrs ← emptyList
   let em ← emptyMap
   let vstore ← merge (← newList #[em, store]) (maxdepth := .num 1.0)
   let _ ← setprop vstore (.str S_DTOP) val
-  let idef : InjDef := { dExtra := vstore, dErrs := terrs, dMeta := d.imeta }
+  let vmeta := getdef ameta d.imeta
+  let idef : InjDef := { dExtra := vstore, dErrs := terrs, dMeta := vmeta }
   let out ← validate val spec (.idef idef)
   if (← size terrs) != 0 then return false
-  keeps val out
+  keeps val out (← tagged vmeta val)
+
+/-- A condition admits a value as a select query would: its maps are open and
+    its literals are what the value has to equal. -/
+partial def admitsQuery (val cond : Value) (inj : InjId) (store : Value) : SIO Bool := do
+  let d ← getInj inj
+  let query ← clone cond
+  openQuery query
+  let em ← emptyMap
+  let m ← merge (← newList #[em, d.imeta]) (maxdepth := .num 1.0)
+  let _ ← setprop m (.str S_BEXACT) (.bool true)
+  admits val query inj store m
 
 partial def validate (data spec : Value) (inj : InjArg := .inone) : SIO Value := do
   let extra := match inj with
@@ -3430,6 +3765,12 @@ partial def validate (data spec : Value) (inj : InjArg := .inone) : SIO Value :=
   put "$RANGE" (← vFunc validateRange)
   put "$LIKE" (← vFunc validateLike)
   put "$REST" (← vFunc validateRest)
+  put "$KEYS" (← vFunc validateKeys)
+  put "$MATCH" (← vFunc validateMatch)
+  put "$CONTAINS" (← vFunc validateContains)
+  put "$UNIQUE" (← vFunc validateUnique)
+  put "$IF" (← vFunc validateIf)
+  put "$DEFS" (← vFunc validateDefs)
   let extraV ← if isNoval extra then emptyMap else pure extra
   let errsWrap ← newMap #[(S_DERRS, errs)]
   let store ← merge (← newList #[base, extraV, errsWrap]) (maxdepth := .num 1.0)
@@ -3563,24 +3904,6 @@ partial def selectCmp : InjectorFn := fun inj v refstr store => do
     pure .noval
   else pure .noval
 
-/-- Open every map in a select query, so a child may hold keys the query does
-    not name, but leave a directive's literals as written: what `$EXACT`
-    compares, and the count or bound of `$NOF`, `$LEN` and `$RANGE`. -/
-partial def openQuery (q : Value) : SIO Unit := do
-  if ismap q then
-    let cur ← getprop q (.str S_BOPEN) (.bool true)
-    let _ ← setprop q (.str S_BOPEN) cur
-    for k in (← keysof q) do
-      openQuery (← lookupRaw q (.str k))
-  else if islist q then
-    let xs ← listItemsOf q
-    let head ← lookupRaw q (.num 0.0)
-    let exact := head == .str S_BEXACT
-    let bounded := head == .str "`$NOF`" || head == .str "`$LEN`" || head == .str "`$RANGE`"
-    for i in [0:xs.size] do
-      if i == 0 || !(exact || (bounded && i == 1)) then
-        openQuery xs[i]!
-
 partial def select (children query : Value) : SIO Value := do
   if !(isnode children) then emptyList
   else do
@@ -3609,10 +3932,12 @@ partial def select (children query : Value) : SIO Value := do
       let _ ← setprop extra (.str k) (← vFunc selectCmp)
     let q ← clone query
     openQuery q
+    let m ← emptyMap
+    let _ ← setprop m (.str S_BEXACT) (.bool true)
     for child in (← listItemsOf children) do
       let errs ← emptyList
-      let m ← emptyMap
-      let _ ← setprop m (.str S_BEXACT) (.bool true)
+      -- The record whose $KEY is the tag, and no key of its own.
+      let _ ← setprop m (.str S_BKEY) child
       let idef : InjDef := { dErrs := errs, dMeta := m, dExtra := extra }
       let _ ← validate child (← clone q) (.idef idef)
       if (← size errs) == 0 then do
@@ -3647,6 +3972,155 @@ def jt (v : List Value) : SIO Value := newList v.toArray
 def tn (t : Int) : String := typename t
 
 -- ---------------------------------------------------------------------------
+-- scope: release what a block allocates
+-- ---------------------------------------------------------------------------
+
+/-- The state of the copy `scope` makes of the slots and functions above its
+    mark that something older still reaches. Ids here are handles; `heap` and
+    the maps are indexed by the index a handle carries. -/
+structure ScopeCopy where
+  heap : Array Slot
+  hm : Nat
+  slotGens : Array Nat
+  slotMap : Array (Option Nat)
+  out : Array Slot
+  fm : Nat
+  funcGens : Array Nat
+  funcMap : Array (Option Nat)
+  moved : Array Nat
+
+/-- The handle a slot at `idx` takes once the scope has moved it on. -/
+def scopeHandle (gens : Array Nat) (idx : Nat) : Nat :=
+  handleOf ((gens[idx]?.getD 0) + 1) idx
+
+mutual
+partial def scopeValue (v : Value) : StateM ScopeCopy Value := do
+  match v with
+  | .list id => pure (.list (← scopeSlot id))
+  | .map id => pure (.map (← scopeSlot id))
+  | .func fid => pure (.func (← scopeFunc fid))
+  | _ => pure v
+
+/-- The new handle of slot `id`. It is reserved before the contents are
+    copied, so a cycle finds it. A handle already stale is left as it is. -/
+partial def scopeSlot (id : Nat) : StateM ScopeCopy Nat := do
+  let s ← get
+  let idx := handleIdx id
+  if idx < s.hm || s.heap.size ≤ idx then return id
+  if (s.slotGens[idx]?.getD 0) != handleGen id then return id
+  match s.slotMap[idx - s.hm]? with
+  | some (some nid) => return nid
+  | _ =>
+    let nid ← modifyGet fun s =>
+      let nid := scopeHandle s.slotGens (s.hm + s.out.size)
+      (nid, { s with out := s.out.push (.slist #[]),
+                     slotMap := s.slotMap.set! (idx - s.hm) (some nid) })
+    let copied ← scopeSlotContents (s.heap[idx]?.getD (.slist #[]))
+    modify fun s => { s with out := s.out.set! (handleIdx nid - s.hm) copied }
+    return nid
+
+partial def scopeSlotContents (slot : Slot) : StateM ScopeCopy Slot := do
+  match slot with
+  | .slist xs => pure (.slist (← xs.mapM scopeValue))
+  | .smap es => pure (.smap (← es.mapM fun (k, v) => do pure (k, ← scopeValue v)))
+
+partial def scopeFunc (fid : Nat) : StateM ScopeCopy Nat := do
+  let s ← get
+  let idx := handleIdx fid
+  if idx < s.fm then return fid
+  if (s.funcGens[idx]?.getD 0) != handleGen fid then return fid
+  match s.funcMap[idx - s.fm]? with
+  | some (some nfid) => return nfid
+  | some none =>
+    modifyGet fun s =>
+      let nfid := scopeHandle s.funcGens (s.fm + s.moved.size)
+      (nfid, { s with moved := s.moved.push idx,
+                      funcMap := s.funcMap.set! (idx - s.fm) (some nfid) })
+  | none => return fid
+end
+
+def scopeRefsNew (hm fm : Nat) (v : Value) : Bool :=
+  match v with
+  | .list id | .map id => hm ≤ handleIdx id
+  | .func fid => fm ≤ handleIdx fid
+  | _ => false
+
+def scopeSlotRefsNew (hm fm : Nat) : Slot → Bool
+  | .slist xs => xs.any (scopeRefsNew hm fm)
+  | .smap es => es.any (scopeRefsNew hm fm ·.2)
+
+def scopeInj (d : InjData) : StateM ScopeCopy InjData := do
+  pure { d with
+    keys := ← scopeValue d.keys, key := ← scopeValue d.key,
+    ival := ← scopeValue d.ival, parent := ← scopeValue d.parent,
+    path := ← scopeValue d.path, nodes := ← scopeValue d.nodes,
+    errs := ← scopeValue d.errs, imeta := ← scopeValue d.imeta,
+    dparent := ← scopeValue d.dparent, dpath := ← scopeValue d.dpath,
+    base := ← scopeValue d.base, extra := ← scopeValue d.extra,
+    handler := ← scopeFunc d.handler }
+
+/-- Every index from `lo` up to `hi` moves to its next generation. -/
+def scopeBump (gens : Array Nat) (lo hi : Nat) : Array Nat := Id.run do
+  let mut g := gens
+  while g.size < hi do g := g.push 0
+  for i in [lo:hi] do g := g.set! i (g[i]! + 1)
+  return g
+
+/-- Run `act`, then truncate the node heap, the two registries and the
+    injection arena back to their sizes before it ran. The result, and every
+    node, function or injection something older still reaches, is first
+    copied to the slots just above the mark, so every handle that survives
+    the scope resolves. Every released index moves to its next generation,
+    so a handle kept anywhere else, such as in a closure or an `IO.Ref`,
+    raises when it is next used. If `act` throws, nothing is released. -/
+def scope (act : SIO Value) : SIO Value := do
+  let ctx ← read
+  let hm := (← ctx.valueHeap.get).size
+  let fm := (← ctx.funcReg.get).size
+  let mm := (← ctx.modifyReg.get).size
+  let im := (← ctx.injHeap.get).size
+  ctx.scopeDepth.modify (· + 1)
+  let res ← try act finally ctx.scopeDepth.modify (· - 1)
+  let heap ← ctx.valueHeap.get
+  let nfuncs := (← ctx.funcReg.get).size
+  let injs ← ctx.injHeap.get
+  -- An older injection that names a newer one keeps the whole arena.
+  let keepInj := (injs.extract 0 im).any fun d => d.prior.any (im ≤ handleIdx ·)
+  let kept := injs.extract 0 (if keepInj then injs.size else im)
+  let keepMod := kept.any fun d => d.modify.any (mm ≤ handleIdx ·)
+  let st0 : ScopeCopy := {
+    heap, hm, slotGens := ← ctx.slotGen.get,
+    slotMap := Array.replicate (heap.size - hm) none, out := #[],
+    fm, funcGens := ← ctx.funcGen.get,
+    funcMap := Array.replicate (nfuncs - fm) none, moved := #[] }
+  let copy : StateM ScopeCopy (Value × Array (Nat × Slot) × Array InjData) := do
+    let r ← scopeValue res
+    let mut updates := #[]
+    for i in [0:hm] do
+      let slot := heap[i]!
+      if scopeSlotRefsNew hm fm slot then
+        updates := updates.push (i, ← scopeSlotContents slot)
+    let newInjs ← kept.mapM scopeInj
+    pure (r, updates, newInjs)
+  let ((r, updates, newInjs), st) := copy.run st0
+  let mut base := heap.extract 0 hm
+  for (i, slot) in updates do
+    base := base.set! i slot
+  ctx.valueHeap.set (base ++ st.out)
+  ctx.slotGen.set (scopeBump st.slotGens hm heap.size)
+  let funcs ← ctx.funcReg.get
+  ctx.funcReg.set ((funcs.extract 0 fm) ++ st.moved.filterMap (funcs[·]?))
+  ctx.funcGen.set (scopeBump st.funcGens fm nfuncs)
+  ctx.injHeap.set newInjs
+  unless keepInj do
+    ctx.injGen.modify (scopeBump · im injs.size)
+  unless keepMod do
+    let nmods := (← ctx.modifyReg.get).size
+    ctx.modifyReg.modify (·.extract 0 mm)
+    ctx.modifyGen.modify (scopeBump · mm nmods)
+  pure r
+
+-- ---------------------------------------------------------------------------
 -- Finish: register the default handler and the dummy inj used by the
 -- (corpus-unreached) getelem function-alt path.
 -- ---------------------------------------------------------------------------
@@ -3657,7 +4131,10 @@ def mkCtx : IO Ctx := do
   let ctx : Ctx := {
     valueHeap := ← IO.mkRef #[], funcReg := ← IO.mkRef #[],
     modifyReg := ← IO.mkRef #[], injHeap := ← IO.mkRef #[],
-    dummyInj := ← IO.mkRef none, injectHandlerFid := ← IO.mkRef 0 }
+    dummyInj := ← IO.mkRef none, injectHandlerFid := ← IO.mkRef 0,
+    slotGen := ← IO.mkRef #[], funcGen := ← IO.mkRef #[],
+    modifyGen := ← IO.mkRef #[], injGen := ← IO.mkRef #[],
+    scopeDepth := ← IO.mkRef 0 }
   let setup : SIO Unit := do
     let fid ← registerFunc injectHandler
     (← read).injectHandlerFid.set fid
