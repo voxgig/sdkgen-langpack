@@ -973,6 +973,47 @@ def requestProbeCases : SIO Unit := do
         !(← System.FilePath.pathExists failedFrom))
       s!"transport: the body file is removed when curl fails ({(failed.take 200).toString})"
 
+-- ---------------------------------------------------------------------------
+-- What reading a large response costs, measured in a child of this
+-- executable, whose own peak is nothing but the reading.
+-- ---------------------------------------------------------------------------
+
+/-- curl's output for a 200 whose body is `lines` lines of `a`. -/
+def manyLinesOutput (lines : Nat) : String := Id.run do
+  let mut s := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
+  for _ in [0:lines] do
+    s := s ++ "a\n"
+  return s ++ "\n200"
+
+/-- The process's peak resident memory in KiB, where Linux reports it. -/
+def peakKiB : IO Nat := do
+  let status : System.FilePath := "/proc/self/status"
+  if !(← status.pathExists) then return 0
+  for line in (← IO.FS.readFile status).splitOn "\n" do
+    if line.startsWith "VmHWM:" then
+      return (String.ofList (line.toList.filter Char.isDigit)).toNat?.getD 0
+  return 0
+
+/-- The child's half: parse the output, print the status and the body's
+    size, and only then the peak, so the parse cannot move past it. -/
+def parseProbe (lines : Nat) : IO Unit := do
+  let r := SdkRuntime.parseCurlStdout (manyLinesOutput lines)
+  IO.println s!"parse: {r.status} {r.body.utf8ByteSize}"
+  IO.println s!"peak: {← peakKiB}"
+
+def parseProbeCases : SIO Unit := do
+  let out ← IO.Process.output { cmd := (← IO.appPath).toString, args := #["parse-probe", "4000000"] }
+  let said := out.stdout.trimAscii.toString
+  match (said.splitOn "\n").flatMap (·.splitOn " ") with
+  | ["parse:", status, size, "peak:", peak] =>
+    check (status == "200" && size == "8000000")
+      s!"transport: an 8 MB body of short lines is read whole ({status}, {size} B)"
+    if peak == "0" then IO.println "skip - transport: no peak memory to read here"
+    else
+      check ((peak.toNat?.getD 0) < 64 * 1024)
+        s!"transport: reading an 8 MB body of short lines peaks under 64 MB ({peak} KiB)"
+  | _ => fail s!"transport: the parse probe printed {said} {out.stderr}"
+
 def transportCases : SIO Unit := do
   -- transport: curl's `-i` output, past a 100 Continue block
   (do
@@ -1025,6 +1066,7 @@ def transportCases : SIO Unit := do
       s!"transport: a config value keeps its quotes, backslashes and line breaks ({quoted})")
 
   requestProbeCases
+  parseProbeCases
 
 def routeCases : SIO Unit := do
   -- pipeline: the match becomes the query string, the point's method is sent
@@ -1633,6 +1675,9 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
 
 def main (args : List String) : IO UInt32 := do
   let sctx ← mkCtx
+  if let ["parse-probe", lines] := args then
+    parseProbe (lines.toNat?.getD 0)
+    return 0
   if let ["request-probe", size] := args then
     (requestProbe (if size == "large" then probeLargeBody else probeSmallBody)).run sctx
     return 0

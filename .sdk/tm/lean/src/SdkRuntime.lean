@@ -100,30 +100,43 @@ def reasonPhrase : Nat → String
     hides it by patching the status back to the origin's. Only a block a
     real status line FOLLOWS is skipped, so an origin response that happens
     to carry this reason phrase is still read. -/
-def connectReply (code : Nat) (reason rest : String) : Bool :=
+def connectReply (code : Nat) (reason : String) (rest : String.Slice) : Bool :=
   200 <= code && code < 300 && rest.startsWith "HTTP/" &&
   reason.trimAscii.toString.toLower.startsWith "connection established"
 
 /-- Curl's `-i` output: the final header block gives statusText and headers,
     the rest is the body. Interim 1xx blocks (Expect: 100-continue) and a
-    proxy's CONNECT reply precede the real one and are skipped. -/
-partial def parseCurlOutput (raw : String) : CurlResponse :=
+    proxy's CONNECT reply precede the real one and are skipped. Each block is
+    found by position, and the body is copied once, out of `raw`. -/
+partial def parseCurlResponse (raw : String.Slice) : CurlResponse :=
   if raw.startsWith "HTTP/" then
-    let parts := raw.splitOn "\r\n\r\n"
-    let block := parts.headD ""
-    let rest := "\r\n\r\n".intercalate (parts.drop 1)
+    let (block, rest) := match raw.find? "\r\n\r\n" with
+      | some p => ((raw.sliceTo p).toString, (raw.sliceFrom p).drop 4)
+      | none => (raw.toString, raw.sliceFrom raw.endPos)
     let lines := block.splitOn "\r\n"
     let words := (lines.headD "").splitOn " "
     let code := (words[1]?.getD "").toNat?.getD 0
     let reason := (" ".intercalate (words.drop 2)).trimAscii.toString
     if (100 <= code && code < 200) || connectReply code reason rest then
-      parseCurlOutput rest
+      parseCurlResponse rest
     else
       { status := code
       , statusText := if reason == "" then reasonPhrase code else reason
       , headers := ((lines.drop 1).filterMap parseHeaderLine).foldl addHeader #[]
-      , body := rest }
-  else { status := 0, statusText := "", headers := #[], body := raw }
+      , body := rest.toString }
+  else { status := 0, statusText := "", headers := #[], body := raw.toString }
+
+def parseCurlOutput (raw : String) : CurlResponse := parseCurlResponse raw.toSlice
+
+/-- Curl's whole standard output: the `-i` response, then the status code
+    `-w` prints after the last newline. -/
+def parseCurlStdout (out : String) : CurlResponse :=
+  let s := out.toSlice
+  let (resp, code) := match s.revFind? '\n' with
+    | some p => (s.sliceTo p, ((s.sliceFrom p).drop 1).toNat?.getD 0)
+    | none => (s.sliceTo s.startPos, s.toNat?.getD 0)
+  let parsed := parseCurlResponse resp
+  { parsed with status := if code > 0 then code else parsed.status }
 
 /-- A value in curl's config syntax: quoted, with the characters curl reads
     as escapes inside quotes written as escapes. -/
@@ -175,10 +188,7 @@ def curlRun (url config : String) : IO CurlResponse := do
   let out ← IO.Process.output { cmd := "curl", args := curlArgs url } (some config)
   if out.exitCode != 0 then
     throw (IO.userError s!"curl failed ({out.exitCode}): {out.stderr.trimAscii}")
-  let lines := out.stdout.splitOn "\n"
-  let status := (lines.getLastD "").toNat?.getD 0
-  let parsed := parseCurlOutput (String.intercalate "\n" lines.dropLast)
-  pure { parsed with status := if status > 0 then status else parsed.status }
+  pure (parseCurlStdout out.stdout)
 
 /-- A body travels in a temporary file, removed however the request ends:
     a config line has a size limit as well (10 MiB). -/
@@ -230,7 +240,7 @@ def bodyUnreadable (body : String) : Bool :=
     JSON; a scalar sent as anything else stays text. -/
 def readBody (headers : Value) (body : String) : SIO Value := do
   let ct := (asStr (← gp headers "content-type")).toLower
-  let t := body.trimAscii.toString
+  let t := body.trimAscii
   if t.isEmpty then pure .noval
   else if (ct.splitOn "json").length > 1 || t.startsWith "{" || t.startsWith "[" then
     SdkJson.jsonRead body
