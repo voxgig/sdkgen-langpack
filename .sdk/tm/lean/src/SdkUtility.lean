@@ -704,9 +704,12 @@ def prepareQuery (ctx : Value) : SIO Value := do
     | some (_, o) => o
     | none => k
 
-  -- A header or cookie parameter travels in the headers, which prepareHeaders
-  -- fills, unless a query parameter shares its name: then both are sent.
-  let elsewhere := ((← argNames "header") ++ (← argNames "cookie")).filter
+  -- A header or cookie argument travels in the headers, and a field the
+  -- point's body declares in the body, unless a query parameter shares its name.
+  let fields ← match (← gp point "fields") with
+    | .list i => do pure ((← listItems i).filterMap fun | .str n => some n | _ => none)
+    | _ => pure #[]
+  let elsewhere := ((← argNames "header") ++ (← argNames "cookie") ++ fields).filter
     (fun n => !(declared.contains n))
 
   let out ← emptyMap

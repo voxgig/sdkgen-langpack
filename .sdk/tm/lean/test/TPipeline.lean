@@ -158,6 +158,14 @@ def paramsQueryCases : SIO Unit := do
   let q3 ← query #[("page_size", .str "3")] #[("page_size", .str "5"), ("pageSize", .str "7")]
   check ((← keysof q3) == #["pageSize"] && (← gpS q3 "pageSize") == "3")
     "prepareQuery: the call's own query parameter wins over a params default"
+  let q4 ← query #[("page_size", .null), ("q", .null), ("lang", .str "en")] #[("page_size", .str "5")]
+  check ((← keysof q4) == #["lang", "pageSize"] && (← gpS q4 "pageSize") == "5")
+    s!"prepareQuery: a null in the match is skipped, and the params default fills it ({← jsonify q4})"
+  let fielded ← argCtx #[] #[("args", ← queryArgs), ("fields", ← newList #[.str "title", .str "lang"])]
+    #[("title", .str "T"), ("lang", .str "en"), ("q", .str "x")] #[]
+  let q5 ← SdkUtility.prepareQuery fielded
+  check ((← keysof q5) == #["lang", "q"])
+    s!"prepareQuery: a body field stays out unless a query parameter shares its name ({← jsonify q5})"
 
 /-- A header, cookie or query argument the point marks as a field the body
     keeps stays in the body, beside an unmarked one that leaves it. -/
