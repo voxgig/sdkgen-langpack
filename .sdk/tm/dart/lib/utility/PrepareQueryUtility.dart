@@ -27,11 +27,15 @@ dynamic prepareQuery(dynamic ctx) {
     }
   }
 
-  // A header or cookie parameter travels in the headers, which prepareHeaders
-  // fills, unless a query parameter shares its name: then both are sent.
+  // A header or cookie argument travels in the headers, and a field the point's
+  // body declares in the body, unless a query parameter shares its name.
+  final fields = pointProp(point, 'fields');
   final elsewhere = <dynamic>[];
-  for (final a in [...argList(point, 'header'), ...argList(point, 'cookie')]) {
-    final name = vs.getprop(a, 'name');
+  for (final name in [
+    for (final a in [...argList(point, 'header'), ...argList(point, 'cookie')])
+      vs.getprop(a, 'name'),
+    ...(fields is List ? fields : const []),
+  ]) {
     if (!declared.contains(name)) elsewhere.add(name);
   }
 

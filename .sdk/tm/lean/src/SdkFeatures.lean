@@ -434,12 +434,11 @@ def rbacFeature : SIO Feature := do
            if stage == "PrePoint" then do
              let o ← optsR.get
              let opname ← SdkUtility.opnameOf ctx
-             let entity ← gpS (← gp ctx "op") "entity"
+             let action ← SdkUtility.opAction ctx
              let granted ← optStrList o "permissions" #[]
              let rules ← gp o "rules"
-             -- The rule for '<entity>.<op>', else '<op>', else '*'.
              let mut required : Option String := none
-             for k in #[entity ++ "." ++ opname, opname, "*"] do
+             for k in (← SdkUtility.opKeys ctx) do
                if required.isNone then
                  let r ← gp rules k
                  if !(isNullish r) then required := some (← jsString r)
@@ -452,12 +451,15 @@ def rbacFeature : SIO Feature := do
                let b ← trackCtx ctx "rbac"
                  (newMap #[("allowed", .num 0.0), ("denied", .num 0.0), ("last", .noval)])
                bumpNum b (if allowed then "allowed" else "denied") 1.0
-               sp b "last" (← newMap #[("required", .str req), ("allowed", .bool allowed),
-                                       ("op", .str opname)])
+               let last ← newMap #[("required", .str req), ("allowed", .bool allowed),
+                                   ("op", .str opname)]
+               if action != "" then sp last "action" (.str action)
+               sp b "last" (← SdkUtility.clean ctx last)
                if !allowed then do
+                 let named := (if opname == "" then "?" else opname) ++
+                   (if action == "" then "" else ":" ++ action)
                  let e ← SdkUtility.mkErr "rbac_denied"
-                   ("Permission \"" ++ req ++ "\" required for operation \"" ++
-                     (if opname == "" then "?" else opname) ++ "\"")
+                   ("Permission \"" ++ req ++ "\" required for operation \"" ++ named ++ "\"")
                  let out ← SdkUtility.gpMap ctx "out"
                  sp out "point" e }
 
@@ -489,11 +491,8 @@ def metricsFeature : SIO Feature := do
                let dur := if elapsed > 0.0 then elapsed else 0.0
                let ok := stage == "PreDone" && truthy (← gp (← gp ctx "result") "ok")
                bump (← gp m "total") ok dur
-               let opname ← SdkUtility.opnameOf ctx
-               let entity ← gpS (← gp ctx "op") "entity"
                let ops ← gp m "ops"
-               let key := (if entity == "" then "_" else entity) ++ "." ++
-                 (if opname == "" then "_" else opname)
+               let key ← SdkUtility.opFileKey ctx
                let opb ← (match (← gp ops key) with
                  | .map i => pure (Value.map i)
                  | _ => do
@@ -624,6 +623,8 @@ def auditFeature : SIO Feature := do
                                  ("entity", ← gp (← gp ctx "op") "entity"),
                                  ("ok", .bool (truthy (← gp res "ok"))),
                                  ("at", .num (← nowMs))]
+             let action ← SdkUtility.opAction ctx
+             if action != "" then sp rec0 "action" (.str action)
              appendCapped a "records" (← SdkUtility.clean ctx rec0)
                (← optInt (← optsR.get) "max" 1000).toNat }
 
@@ -912,17 +913,11 @@ def costFeature : SIO Feature := do
       pure (hn * perUnit, "header")
     else do
       let rates ← gp o "rates"
-      let opname ← SdkUtility.opnameOf ctx
-      -- The documented grammar is '<entity>.<op>', then '<op>', then '*'.
-      -- Checking only the bare name charged `{'widget.load': 0.25, '*': 0.01}`
-      -- a widget load at 0.01, unlike every other port.
-      let ent ← gpS (← gp ctx "op") "entity"
-      let byEntOp := numOf (← gp rates (ent ++ "." ++ opname)) (-1.0)
-      let byOp := numOf (← gp rates opname) (-1.0)
-      let byAny := numOf (← gp rates "*") (-1.0)
-      if byEntOp >= 0.0 then pure (byEntOp, "table")
-      else if byOp >= 0.0 then pure (byOp, "table")
-      else if byAny >= 0.0 then pure (byAny, "table")
+      let mut rate : Option Float := none
+      for k in (← SdkUtility.opKeys ctx) do
+        if rate.isNone then
+          if let .num n := (← gp rates k) then rate := some n
+      if let some r := rate then pure (r, "table")
       else do
         let unit ← optNum o "unit" 0.0
         if unit != 0.0 then pure (unit, "unit") else pure (0.0, "none")
@@ -980,8 +975,7 @@ def costFeature : SIO Feature := do
     let actorS := match actorV with | Value.str a => a | _ => ""
     let actor ← if actorS != "" then pure actorS else optStr o "actor" "anonymous"
 
-    let opB ← bucketOf (← gp rec_ "ops")
-      ((if entity == "" then "_" else entity) ++ "." ++ (if opname == "" then "_" else opname))
+    let opB ← bucketOf (← gp rec_ "ops") (← SdkUtility.opFileKey ctx)
     bumpNum opB "calls" 1.0
     bumpNum opB "amount" amount
     let acB ← bucketOf (← gp rec_ "actors") actor
@@ -989,10 +983,14 @@ def costFeature : SIO Feature := do
     bumpNum acB "amount" amount
 
     let n ← seqR.modifyGet fun n => (n + 1, n + 1)
-    let last ← newMap #[("seq", Value.num n.toFloat), ("op", Value.str opname),
+    let last ← newMap #[("seq", Value.num n.toFloat),
+                        ("entity", Value.str (if entity == "" then "_" else entity)),
+                        ("op", Value.str (if opname == "" then "_" else opname)),
                         ("actor", Value.str actor), ("amount", Value.num amount),
                         ("currency", ← gp rec_ "currency"), ("source", ← gp p "source"),
                         ("attempts", ← gp p "attempts")]
+    let action ← SdkUtility.opAction ctx
+    if action != "" then sp last "action" (Value.str action)
     sp rec_ "last" (← SdkUtility.clean ctx last)
 
   -- Once per call, by whichever of PreDone and PreUnexpected runs first. A

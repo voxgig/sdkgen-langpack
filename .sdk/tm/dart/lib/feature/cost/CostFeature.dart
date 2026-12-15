@@ -3,6 +3,7 @@
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
+import '../../utility/OpKeyUtility.dart' show opAction, opFileKey, opKeys;
 
 const PENDING_KEY = 'cost_pending';
 
@@ -10,12 +11,12 @@ const PENDING_KEY = 'cost_pending';
 // the feature: money is spent per HTTP ATTEMPT (a retried call is charged
 // again, because the upstream API charges it again), but it is owed by an
 // OPERATION. So the transport wrap prices each attempt, and PreDone
-// attributes the running total to `<entity>.<op>` and to the caller
+// attributes the running total to the operation's key and to the caller
 // (`ctrl.actor`, the same actor the audit feature records).
 //
 // The price of an attempt comes from the first source that answers: a
-// response header (`header` x `perUnit`), the rate table (`rates`, keyed
-// '<entity>.<op>' / '<op>' / '*'), then the flat `unit`. A body figure
+// response header (`header` x `perUnit`), the rate table (`rates`, keyed as
+// rbac's rules are), then the flat `unit`. A body figure
 // (`path` x `perUnit`, e.g. 'usage.total_tokens') is read at PreDone
 // instead, from the already-parsed result. A body figure describes the
 // whole call, so it REPLACES the per-attempt estimate rather than adding
@@ -182,7 +183,7 @@ class CostFeature extends BaseFeature {
     // and could run past an onBudget = 'deny' ceiling indefinitely.
     // `piped` is set by PrePoint, so its absence is the signal.
     if (true != pending['piped']) {
-      _commit(ctx, pending, '_', 'direct');
+      _commit(ctx, pending, '_.direct', '_', 'direct', null);
       ctx.out.remove(PENDING_KEY);
     }
 
@@ -247,13 +248,14 @@ class CostFeature extends BaseFeature {
     final entity = (null == ctx.op ? '_' : (ctx.op.entity ?? '_')).toString();
     final opname = (null == ctx.op ? '_' : (ctx.op.name ?? '_')).toString();
 
-    _commit(ctx, pending, entity, opname);
+    _commit(ctx, pending, opFileKey(ctx), entity, opname, opAction(ctx));
   }
 
   // Commit one operation's spend: totals, budget, per-op and per-actor
   // attribution, and the record. Shared by _finish and the raw-request path
-  // in _charge, which has no PreDone to reach.
-  void _commit(dynamic ctx, dynamic pending, String entity, String opname) {
+  // in _charge, which has no PreDone to reach. The spend is filed under `key`.
+  void _commit(dynamic ctx, dynamic pending, String key, String entity,
+      String opname, String? action) {
     final cost = _client.track['cost'];
 
     var amount = pending['amount'];
@@ -279,11 +281,11 @@ class CostFeature extends BaseFeature {
         'anonymous';
 
     cost['total']['calls'] = cost['total']['calls'] + 1;
-    _bump(cost['ops'], entity + '.' + opname, amount);
+    _bump(cost['ops'], key, amount);
     _bump(cost['actors'], actor.toString(), amount);
 
     _seq = _seq + 1;
-    final record = ctx.utility.clean(ctx, <String, dynamic>{
+    final entry = <String, dynamic>{
       'seq': _seq,
       'entity': entity,
       'op': opname,
@@ -292,7 +294,11 @@ class CostFeature extends BaseFeature {
       'currency': cost['currency'],
       'source': source,
       'attempts': pending['attempts'],
-    });
+    };
+    if (null != action) {
+      entry['action'] = action;
+    }
+    final record = ctx.utility.clean(ctx, entry);
     cost['last'] = record;
 
     callQuietly(options['sink'], record);
@@ -322,18 +328,10 @@ class CostFeature extends BaseFeature {
     return <String, dynamic>{'amount': 0, 'source': 'none'};
   }
 
-  // The rate table uses the same lookup grammar as rbac's rules:
-  // '<entity>.<op>', then '<op>', then '*'.
+  // The rate table is keyed as rbac's rules are.
   num? _rate(dynamic ctx) {
     final rates = options['rates'] ?? {};
-
-    var entity = _entname(ctx.entity);
-    if ('' == entity) {
-      entity = (null == ctx.op ? '' : (ctx.op.entity ?? '')).toString();
-    }
-    final opname = (null == ctx.op ? '' : (ctx.op.name ?? '')).toString();
-
-    for (final key in [entity + '.' + opname, opname, '*']) {
+    for (final key in opKeys(ctx)) {
       final r = vs.getprop(rates, key);
       if (r is num) {
         return r;
@@ -411,20 +409,6 @@ class CostFeature extends BaseFeature {
       }
     }
     return null;
-  }
-
-  String _entname(dynamic ent) {
-    if (null == ent) {
-      return '';
-    }
-    if (ent is Map) {
-      return (vs.getprop(ent, 'name', '') ?? '').toString();
-    }
-    try {
-      return (ent.name ?? '').toString();
-    } catch (_e) {
-      return '';
-    }
   }
 
   num _perUnit() {

@@ -158,6 +158,14 @@ def paramsQueryCases : SIO Unit := do
   let q3 ← query #[("page_size", .str "3")] #[("page_size", .str "5"), ("pageSize", .str "7")]
   check ((← keysof q3) == #["pageSize"] && (← gpS q3 "pageSize") == "3")
     "prepareQuery: the call's own query parameter wins over a params default"
+  let q4 ← query #[("page_size", .null), ("q", .null), ("lang", .str "en")] #[("page_size", .str "5")]
+  check ((← keysof q4) == #["lang", "pageSize"] && (← gpS q4 "pageSize") == "5")
+    s!"prepareQuery: a null in the match is skipped, and the params default fills it ({← jsonify q4})"
+  let fielded ← argCtx #[] #[("args", ← queryArgs), ("fields", ← newList #[.str "title", .str "lang"])]
+    #[("title", .str "T"), ("lang", .str "en"), ("q", .str "x")] #[]
+  let q5 ← SdkUtility.prepareQuery fielded
+  check ((← keysof q5) == #["lang", "q"])
+    s!"prepareQuery: a body field stays out unless a query parameter shares its name ({← jsonify q5})"
 
 /-- A header, cookie or query argument the point marks as a field the body
     keeps stays in the body, beside an unmarked one that leaves it. -/
@@ -312,6 +320,38 @@ def selectionCases : SIO Unit := do
       && (← pickPoint "load" sys #[("x", .num 1.0), ("id", .str "s3")] #[] #[] #[]) == "byid")
     "makePoint: state beside the call does not outrank the call"
 
+/-- A list, load or remove routed to a method with a body sends the match
+    fields its point declares, and nothing routed elsewhere. -/
+def matchBodyCases : SIO Unit := do
+  let mk (fields : Option (Array String)) (opname : String) : SIO Value := do
+    let args ← newMap #[("params", ← newList #[← newMap #[("name", .str "id")]]),
+      ("header", ← newList #[← argDef ("x_trace", "X-Trace"),
+        ← newMap #[("name", .str "tag"), ("orig", .str "Tag"), ("field", .bool true)]])]
+    let point := #[("method", Value.str "POST"), ("params", ← newList #[.str "id"]), ("args", args)]
+    let ctx ← argCtx #[] point #[("title", .str "T"), ("id", .str "i1"), ("x_trace", .str "t1"),
+      ("tag", .str "g1"), ("$action", .str "a"), ("gone", .null), ("q", .str "x")] #[]
+    if let some fs := fields then
+      SdkUtility.sp (← gp ctx "point") "fields" (← newList (fs.map Value.str))
+    SdkUtility.sp ctx "opname" (.str opname)
+    pure ctx
+  let ctx ← mk (some #["title", "id", "x_trace", "tag", "$action", "gone"]) "list"
+  let b ← SdkUtility.prepareBody ctx
+  let q ← SdkUtility.prepareQuery ctx
+  check (SdkUtility.isMapV b && (← gpS b "title") == "T" && (← keysof q) == #["q"])
+    s!"prepareBody: a declared field in the match is in the body, not the query ({← jsonify b}, {← jsonify q})"
+  check (SdkUtility.isMapV b && isNov (← gp b "id"))
+    "prepareBody: a path parameter the body declares stays out of it"
+  check (SdkUtility.isMapV b && isNov (← gp b "x_trace") && (← gpS b "tag") == "g1")
+    "prepareBody: a header argument is in the body only where it is also a field"
+  check (SdkUtility.isMapV b && isNov (← gp b "$action") && isNov (← gp b "gone")
+      && (← keysof b).size == 2)
+    "prepareBody: $action and a null value are never in the body"
+  let none1 ← SdkUtility.prepareBody (← mk none "list")
+  let none2 ← SdkUtility.prepareBody (← mk none "load")
+  let none3 ← SdkUtility.prepareBody (← mk (some #[]) "remove")
+  check (isNov none1 && isNov none2 && isNov none3)
+    "prepareBody: a list, load or remove whose point declares no fields sends no body"
+
 def patchInputCase : SIO Unit := do
   check (SdkUtility.opInputOf "patch" == "data" && SdkUtility.opInputOf "update" == "data"
       && SdkUtility.opInputOf "load" == "match")
@@ -340,6 +380,7 @@ def main : IO UInt32 := do
     actionPointCases
     selectionCases
     paramsQueryCases
+    matchBodyCases
 
     (do
       let hdefs ← defs #[("idempotency_key", "Idempotency-Key"), ("page_size", "Page-Size")]

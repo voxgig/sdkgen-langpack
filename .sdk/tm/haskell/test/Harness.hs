@@ -11,6 +11,7 @@
 module Harness where
 
 import Control.Exception (SomeException, try)
+import Control.Monad (forM_)
 import Data.IORef
 import Data.List (intercalate, sort)
 
@@ -169,10 +170,11 @@ data OpArgs = OpArgs
   , oaHeaders :: [(String, Value)]
   , oaBody    :: Value
   , oaCtrl    :: Value
+  , oaAction  :: Maybe String
   }
 
 defaultOpArgs :: OpArgs
-defaultOpArgs = OpArgs "load" "widget" Nothing Nothing Nothing [] VNoval VNoval
+defaultOpArgs = OpArgs "load" "widget" Nothing Nothing Nothing [] VNoval VNoval Nothing
 
 defaultMethodH :: String -> String
 defaultMethodH op = case op of "create" -> "POST"; "update" -> "PATCH"; "patch" -> "PATCH"; "remove" -> "DELETE"; _ -> "GET"
@@ -228,6 +230,7 @@ runOpH h oa = do
   ctx <- makeContextImpl (defaultCtxSpec { csClient = Just (hClient h), csUtility = Just (hUtility h), csCtrl = Just ctrlM }) (Just (hRootctx h))
   op <- newOperation =<< jo [("name", VStr opname), ("entity", VStr entity)]
   writeIORef (cOp ctx) op
+  forM_ (oaAction oa) (\a -> writeIORef (cReqmatch ctx) =<< jo [("$action", VStr a)])
   let fh n = featureHookUtil ctx n
       finishErr err = do
         ctrl <- readIORef (cCtrl ctx); setp ctrl "err" err

@@ -1,11 +1,12 @@
 // ignore_for_file: non_constant_identifier_names
 
 import '../base/BaseFeature.dart';
+import '../../utility/OpKeyUtility.dart' show opFileKey;
 
 const START_KEY = 'metrics_start';
 
 // Statistics capture. Records per-operation counters and latency for every
-// call: totals plus a breakdown keyed by `<entity>.<op>`. Timing starts at
+// call: totals plus a breakdown keyed by the operation's key. Timing starts at
 // endpoint resolution (PrePoint) and stops when the call returns (PreDone)
 // or throws (PreUnexpected). Aggregates live on the client track
 // (`metrics`), and a `sink` receives a cleaned copy after each operation.
@@ -72,9 +73,7 @@ class MetricsFeature extends BaseFeature {
     dur = dur < 0 ? 0 : dur;
 
     final m = _client.track['metrics'];
-    final key = (null == ctx.op ? '_' : (ctx.op.entity ?? '_')).toString() +
-        '.' +
-        (null == ctx.op ? '_' : (ctx.op.name ?? '_')).toString();
+    final key = opFileKey(ctx);
 
     var op = m['ops'][key];
     if (null == op) {
@@ -86,8 +85,19 @@ class MetricsFeature extends BaseFeature {
 
     final sink = options['sink'];
     if (sink is Function) {
-      callQuietly(sink, ctx.utility.clean(ctx, m));
+      callQuietly(sink, _counters(ctx, m));
     }
+  }
+
+  // An operation name is a name, not a field: each bucket is cleaned on its
+  // own, so a sensitive word in the name cannot mask the counters under it.
+  Map<String, dynamic> _counters(dynamic ctx, dynamic m) {
+    final clean = ctx.utility.clean;
+    final ops = <String, dynamic>{};
+    (m['ops'] as Map).forEach((name, bucket) {
+      ops['$name'] = clean(ctx, bucket);
+    });
+    return <String, dynamic>{'total': clean(ctx, m['total']), 'ops': ops};
   }
 
   void _bump(dynamic bucket, bool ok, num dur) {

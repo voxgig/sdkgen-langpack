@@ -1643,5 +1643,227 @@ void tests() {
         equal(3, actors.length);
       });
     }
+
+    // --- action keys --------------------------------------------------------
+    // A custom action is `$action` in the request argument, and its keys name
+    // it: `<entity>.<op>:<action>`, most specific first.
+    describe('action-keys', () {
+      final audio = <String, dynamic>{r'$action': 'audio', 'id': 'e1'};
+      final record = <String, dynamic>{'id': 'e1'};
+
+      dynamic episode(Harness h, Map<String, dynamic> reqmatch) =>
+          h.op({'entity': 'episode', 'op': 'load', 'reqmatch': reqmatch});
+
+      if (hasFeature('rbac')) {
+        test('rbac: the record is granted and the action refused', (t) async {
+          final rec = recordingServer();
+          final h = makeClient(features: [
+            {
+              'name': 'rbac',
+              'options': {
+                'rules': {'episode.load': 'read', 'episode.load:audio': 'audio'},
+                'permissions': ['read'],
+              }
+            }
+          ], server: rec.server);
+          equal(true, (await episode(h, record))['ok']);
+          final res = await episode(h, audio);
+          equal('rbac_denied', errcode(res['error']));
+          equal(1, rec.calls.length);
+          equal('audio', h.client.track['rbac']['last']['action']);
+        });
+
+        test('rbac: the action is granted and the record refused', (t) async {
+          final h = makeClient(features: [
+            {
+              'name': 'rbac',
+              'options': {
+                'rules': {'episode.load': 'read', 'episode.load:audio': 'audio'},
+                'permissions': ['audio'],
+              }
+            }
+          ]);
+          equal('rbac_denied', errcode((await episode(h, record))['error']));
+          equal(true, (await episode(h, audio))['ok']);
+        });
+
+        test('rbac: with no action rule an action falls back to its operation',
+            (t) async {
+          final h = makeClient(features: [
+            {
+              'name': 'rbac',
+              'options': {
+                'rules': {'episode.load': 'read'},
+                'permissions': [],
+              }
+            }
+          ]);
+          equal('rbac_denied', errcode((await episode(h, audio))['error']));
+        });
+      }
+
+      if (hasFeature('metrics')) {
+        test('metrics: an action is counted apart from its operation', (t) async {
+          final h = makeClient(features: [
+            {'name': 'metrics'}
+          ]);
+          await episode(h, record);
+          await episode(h, audio);
+          await episode(h, audio);
+          final m = h.client.track['metrics'];
+          equal(3, m['total']['count']);
+          equal(1, m['ops']['episode.load']['count']);
+          equal(2, m['ops']['episode.load:audio']['count']);
+        });
+      }
+
+      if (hasFeature('audit')) {
+        test('audit: a record names its action, and a plain one has none',
+            (t) async {
+          final h = makeClient(features: [
+            {'name': 'audit'}
+          ]);
+          await episode(h, record);
+          await episode(h, audio);
+          final recs = h.client.track['audit']['records'];
+          ok(!(recs[0] as Map).containsKey('action'));
+          equal('load', recs[0]['op']);
+          equal('audio', recs[1]['action']);
+          equal('load', recs[1]['op']);
+        });
+      }
+
+      if (hasFeature('cost')) {
+        test('cost: an action is priced and attributed apart from its operation',
+            (t) async {
+          final sink = [];
+          final h = makeClient(features: [
+            {
+              'name': 'cost',
+              'options': {
+                'rates': {'episode.load': 1, 'episode.load:audio': 5},
+                'sink': (r) => sink.add(r),
+              }
+            }
+          ]);
+          await episode(h, record);
+          await episode(h, audio);
+          final cost = h.client.track['cost'];
+          equal(6, cost['total']['amount']);
+          deepEqual({'calls': 1, 'amount': 1}, cost['ops']['episode.load']);
+          deepEqual({'calls': 1, 'amount': 5}, cost['ops']['episode.load:audio']);
+          equal('audio', cost['last']['action']);
+          equal(2, sink.length);
+          ok(!(sink[0] as Map).containsKey('action'));
+          equal('audio', sink[1]['action']);
+        });
+      }
+    });
+
+    // A registered secret as the action: what a consumer reads carries it
+    // cleaned, and a rule naming the raw action still decides.
+    describe('action-keys-clean', () {
+      const secret = 'act10n-s3cret-canary';
+      final secretCall = <String, dynamic>{r'$action': secret, 'id': 'e1'};
+
+      Harness withSecret(Harness h) {
+        h.utility.cleanAdd(h.rootctx, secret);
+        return h;
+      }
+
+      List leaks(Map bucket) =>
+          bucket.keys.where((k) => '$k'.contains(secret)).toList();
+
+      dynamic episode(Harness h, Map<String, dynamic> reqmatch) =>
+          h.op({'entity': 'episode', 'op': 'load', 'reqmatch': reqmatch});
+
+      if (hasFeature('rbac')) {
+        test('rbac: the record carries the action cleaned', (t) async {
+          final h = withSecret(makeClient(features: [
+            {
+              'name': 'rbac',
+              'options': {
+                'rules': {'episode.load:' + secret: 'never'},
+                'permissions': [],
+              }
+            }
+          ]));
+          equal('rbac_denied', errcode((await episode(h, secretCall))['error']));
+          equal('[redacted]', h.client.track['rbac']['last']['action']);
+          ok(!'${h.client.track['rbac']['last']}'.contains(secret));
+        });
+      }
+
+      if (hasFeature('metrics')) {
+        test('metrics: a bucket name carries the action cleaned', (t) async {
+          final h = withSecret(makeClient(features: [
+            {'name': 'metrics'}
+          ]));
+          await episode(h, secretCall);
+          final ops = h.client.track['metrics']['ops'];
+          deepEqual([], leaks(ops));
+          equal(1, ops['episode.load:[redacted]']['count']);
+        });
+
+        test('with clean off the action is kept as given', (t) async {
+          final h = withSecret(makeClient(features: [
+            {'name': 'metrics'}
+          ]));
+          h.rootctx.cleancfg['active'] = false;
+          await episode(h, secretCall);
+          equal(1, h.client.track['metrics']['ops']['episode.load:' + secret]['count']);
+        });
+      }
+
+      if (hasFeature('cost')) {
+        test('cost: a bucket name carries the action cleaned, priced by the raw action',
+            (t) async {
+          final h = withSecret(makeClient(features: [
+            {
+              'name': 'cost',
+              'options': {
+                'rates': {'episode.load:' + secret: 7, 'episode.load': 1},
+              }
+            }
+          ]));
+          await episode(h, secretCall);
+          final ops = h.client.track['cost']['ops'];
+          deepEqual([], leaks(ops));
+          deepEqual({'calls': 1, 'amount': 7}, ops['episode.load:[redacted]']);
+        });
+      }
+
+      if (hasFeature('metrics') && hasFeature('cost') && hasFeature('rbac')) {
+        test('an action under a sensitive key name is filed and recorded under the mask',
+            (t) async {
+          final h = makeClient(options: {
+            'clean': {'keys': 'action'}
+          }, features: [
+            {'name': 'metrics'},
+            {
+              'name': 'cost',
+              'options': {
+                'rates': {'episode.load:audio': 5, 'episode.load': 1},
+              }
+            },
+            {
+              'name': 'rbac',
+              'options': {
+                'rules': {'episode.load:audio': 'audio'},
+                'permissions': ['audio'],
+              }
+            },
+          ]);
+          equal(true, (await episode(h, <String, dynamic>{r'$action': 'audio', 'id': 'e1'}))['ok']);
+          equal('audio', h.client.track['rbac']['last']['required']);
+          equal('[redacted]', h.client.track['rbac']['last']['action']);
+          deepEqual(['episode.load:[redacted]'],
+              (h.client.track['metrics']['ops'] as Map).keys.toList());
+          deepEqual({'calls': 1, 'amount': 5},
+              h.client.track['cost']['ops']['episode.load:[redacted]']);
+          equal(null, h.client.track['cost']['ops']['episode.load:audio']);
+        });
+      }
+    });
   });
 }

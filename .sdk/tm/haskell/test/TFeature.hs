@@ -1223,6 +1223,51 @@ tests c = do
     total <- flip getp "total" =<< costOf h
     calls <- bnum total "calls"; attempts <- bnum total "attempts"
     pure (orOk r && calls == 0 && attempts == 0)
+
+  ---------------------------------------------------------------- the action
+  let publish = defaultOpArgs { oaAction = Just "publish" }
+
+  runTest c "feature.rbac_rule_keyed_on_the_action" $ do
+    rules <- jo [("widget.load:publish", VStr "publisher")]
+    perms <- emptyList
+    ropts <- jo [("rules", rules), ("permissions", perms)]
+    h <- makeClientH [("rbac", ropts)] Nothing []
+    plain <- runOpH h defaultOpArgs
+    acted <- runOpH h publish
+    msg <- maybe (pure "") errMsg (orErr acted)
+    lastR <- flip getp "last" =<< trackGet (hClient h) "rbac"
+    la <- getStrD lastR "action" ""; lr <- getStrD lastR "required" ""
+    pure (orOk plain && not (orOk acted) && la == "publish" && lr == "publisher"
+          && msg == "Permission \"publisher\" required for operation \"load:publish\"")
+
+  runTest c "feature.cost_prices_and_files_by_the_action" $ do
+    rates <- jo [("widget.load:publish", VNum 3), ("widget.load", VNum 1)]
+    copts <- jo [("rates", rates)]
+    h <- makeClientH [("cost", copts)] Nothing []
+    _ <- runOpH h defaultOpArgs
+    _ <- runOpH h publish
+    cost <- costOf h
+    lo <- opBucket cost "widget.load"; lp <- opBucket cost "widget.load:publish"
+    lastR <- getp cost "last"; la <- getStrD lastR "action" ""
+    pure (lo == (1, 1) && lp == (1, 3) && la == "publish")
+
+  runTest c "feature.metrics_files_by_the_action" $ do
+    h <- makeClientH [("metrics", VNoval)] Nothing []
+    _ <- runOpH h defaultOpArgs
+    _ <- runOpH h publish
+    ops <- flip getp "ops" =<< trackGet (hClient h) "metrics"
+    lo <- flip bnum "count" =<< getp ops "widget.load"
+    lp <- flip bnum "count" =<< getp ops "widget.load:publish"
+    pure (lo == 1 && lp == 1)
+
+  runTest c "feature.audit_records_the_action" $ do
+    h <- makeClientH [("audit", VNoval)] Nothing []
+    _ <- runOpH h defaultOpArgs
+    _ <- runOpH h publish
+    recs <- flip getp "records" =<< trackGet (hClient h) "audit"
+    rs <- case recs of VList r -> readIORef r; _ -> pure []
+    acts <- mapM (\r -> getp r "action") rs
+    pure (case acts of [VNoval, VStr "publish"] -> True; _ -> False)
   where
     blen' v = case v of VList r -> length <$> readIORef r; _ -> pure (0 :: Int)
     costOf h = trackGet (hClient h) "cost"

@@ -11,7 +11,7 @@
 module SdkRuntime where
 
 import Control.Exception (throwIO, try)
-import Control.Monad (filterM, forM_, unless, when)
+import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import Data.Char (chr, isAlphaNum, isHexDigit, isSpace, digitToInt, ord, toLower, toUpper)
 import Data.IORef
@@ -999,11 +999,12 @@ prepareQueryUtil ctx = do
   let declared = [n | (n, _) <- wires, n /= ""]
       wireOf k = case [o | (n, o) <- wires, n == k, o /= ""] of (o : _) -> o; [] -> k
 
-  -- A header or cookie parameter travels in the headers, which prepareHeaders
-  -- fills, unless a query parameter shares its name: then both are sent.
+  -- A header or cookie argument travels in the headers, and a field the point's
+  -- body declares in the body, unless a query parameter shares its name.
   hnames <- argNames "header"
   cnames <- argNames "cookie"
-  let elsewhere = filter (`notElem` declared) (hnames ++ cnames)
+  fields <- pointFields point
+  let elsewhere = filter (`notElem` declared) (hnames ++ cnames ++ fields)
 
   out <- emptyMap
   ks <- keysof reqmatch
@@ -1021,16 +1022,47 @@ prepareQueryUtil ctx = do
     when (not (isNullish v)) (setp out wire v)
   pure out
 
+pointFields :: Value -> IO [String]
+pointFields point = do
+  fl <- getp point "fields"
+  items <- case fl of VList _ -> listItems fl; _ -> pure []
+  pure [s | VStr s <- items]
+
 prepareBodyUtil :: Context -> IO Value
 prepareBodyUtil ctx = do
   op <- readIORef (cOp ctx)
-  if opInput op /= "data" then pure VNoval else do
+  if opInput op /= "data" then do
+    fields <- pointFields =<< readIORef (cPoint ctx)
+    if null fields then pure VNoval else matchBody ctx fields
+  else do
     point <- readIORef (cPoint ctx)
     body <- getp point "body"
     kind <- getStrD body "kind" ""
     if kind == "raw"
       then readIORef (cReqdata ctx) >>= \rd -> getp rd "$body"
       else transformRequestUtil ctx
+
+-- A list, load or remove routed to a method with a body sends the match
+-- fields that body declares, never a path parameter, and never a header,
+-- cookie or query argument the body does not also declare as a field.
+matchBody :: Context -> [String] -> IO Value
+matchBody ctx fields = do
+  point <- readIORef (cPoint ctx)
+  pl <- getp point "params"
+  params <- case pl of VList _ -> listItems pl; _ -> pure []
+  pnames <- argDefs point "params" >>= mapM (\d -> getStrD d "name" "")
+  routedArgs <- forM ["header", "cookie", "query"] $ \kind -> do
+    defs <- argDefs point kind
+    concat <$> forM defs (\d -> do
+      f <- getp d "field"
+      if isTrueV f then pure [] else (: []) <$> getStrD d "name" "")
+  let routed = [p | VStr p <- params] ++ pnames ++ concat routedArgs
+  rmV <- readIORef (cReqmatch ctx)
+  body <- emptyMap
+  forM_ fields $ \name -> do
+    v <- case rmV of VMap _ -> getp rmV name; _ -> pure VNoval
+    when (not (isNullish v) && name /= "$action" && name `notElem` routed) (setp body name v)
+  pure body
 
 -- ------------------------------------------------------------------
 -- graphql (transport)
@@ -1525,6 +1557,19 @@ opKeys ctx = do
         _ -> "_"
       base = entity ++ "." ++ name
   pure (maybe [] (\a -> [base ++ ":" ++ a]) action ++ [base, name, "*"])
+
+-- The name a call is filed under for a consumer to read: its first key, with
+-- the caller's action cleaned as the field `action` of a record, so a key name
+-- masks it as well as a registered value.
+opFileKey :: Context -> IO String
+opFileKey ctx = do
+  action <- opAction ctx
+  keys <- opKeys ctx
+  case action of
+    Nothing -> pure (head keys)
+    Just a -> do
+      cleaned <- flip getp "action" =<< cleanUtil ctx =<< jo [("action", VStr a)]
+      pure (keys !! 1 ++ ":" ++ (case cleaned of VStr s -> s; _ -> a))
 
 makePointUtil :: Context -> UResult
 makePointUtil ctx = do
