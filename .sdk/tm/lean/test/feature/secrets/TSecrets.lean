@@ -85,7 +85,7 @@ def credHeader : SIO String := do
 structure Wire where
   sent : IO.Ref Nat
   auth : IO.Ref (Array (Option String))
-  headers : IO.Ref (Array Value)
+  headers : IO.Ref (Array SdkUtility.Frozen)
   status : IO.Ref Float
   next : IO.Ref (Option Float)
   header : String
@@ -104,8 +104,8 @@ def wireFetcher (w : Wire) : SdkFeature.Fetcher := fun _ _ f => do
     | _ => pure none
   w.auth.modify (·.push a)
   let hs ← match (← gp f "headers") with
-    | .map _ => clone (← gp f "headers")
-    | _ => emptyMap
+    | .map _ => SdkUtility.freeze (← gp f "headers")
+    | _ => pure (.map #[])
   w.headers.modify (·.push hs)
   let st ← w.status.get
   match ← w.next.get with
@@ -114,6 +114,10 @@ def wireFetcher (w : Wire) : SdkFeature.Fetcher := fun _ _ f => do
   let resp ← newMap #[("status", .num st), ("statusText", .str "OK"),
                       ("body", ← newMap #[("ok", .bool true)]), ("headers", ← emptyMap)]
   pure (resp, none)
+
+/-- The headers each request left with, as fresh nodes. -/
+def sentHeaders (w : Wire) : SIO (Array Value) := do
+  (← w.headers.get).mapM SdkUtility.thaw
 
 /-- The credential header the LAST request carried. -/
 def lastAuth (w : Wire) : SIO (Option String) := do
@@ -246,7 +250,7 @@ def dropSecret (key : String) : IO Unit := do
     sent, and what the endpoint answers. -/
 structure Endpoint where
   bought : IO.Ref (Array (String × String × String))
-  fetchdefs : IO.Ref (Array Value)
+  fetchdefs : IO.Ref (Array SdkUtility.Frozen)
   seq : IO.Ref Nat
   status : IO.Ref Nat
   -- When set, the token URL answers this status and Location instead.
@@ -272,10 +276,15 @@ def resetEndpoint (ep : Endpoint) : SIO Unit := do
   ep.okFor.set none
   ep.tokenPrefix.set "AT"
 
+/-- What each purchase sent, as fresh nodes: the operation's scope
+    released the ones the transport was handed. -/
+def sentFetchdefs (ep : Endpoint) : SIO (Array Value) := do
+  (← ep.fetchdefs.get).mapM SdkUtility.thaw
+
 def endpointFetcher (ep : Endpoint) : SdkFeature.Fetcher := fun _ u f => do
   let shown ← jsonify (← gp f "body") (← newMap #[("indent", .num 0.0)])
   ep.bought.modify (·.push ((← gpS f "method"), u, shown))
-  ep.fetchdefs.modify (·.push f)
+  ep.fetchdefs.modify (·.push (← SdkUtility.freeze f))
   if let some (st, loc) := (← ep.redirect.get) then
     if u.endsWith "/auth/token" then
       let resp ← newMap #[("status", .num st), ("statusText", .str "Moved"),
@@ -356,7 +365,7 @@ def exchangeTransportCases (ent : String) : SIO Unit := do
     let w ← mkWire
     let c ← endpointClient ep w (← optsWith #[("base", .str base)] (← xsecrets #[]))
     let err ← attempt c ent
-    let fds ← ep.fetchdefs.get
+    let fds ← sentFetchdefs ep
     let f := fds.getD 0 .noval
     check (err.isNone && fds.size == 1 && (← gpS f "redirect") == "manual" &&
         (← gp f "timeout") == .num 30.0 &&
@@ -524,7 +533,7 @@ def placementCases (ent : String) : SIO Unit := do
     (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
       #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])]))
   let _ ← attempt c ent
-  let hs ← w.headers.get
+  let hs ← sentHeaders w
   let placed ← hs.mapM fun h => gpS h "x-credential"
   let bare ← hs.mapM fun h => gp h "authorization"
   check (placed == #["Basic " ++ SdkUtility.base64Encode "AT1:PASS01",
@@ -575,7 +584,7 @@ def grantCases (ent : String) : SIO Unit := do
   -- Every purchase was the grant: this form body, and the client's own
   -- Basic credentials.
   let granted (body : String) (basic : String := pair) : SIO Bool := do
-    let fds ← ep.fetchdefs.get
+    let fds ← sentFetchdefs ep
     let mut good := true
     for f in fds do
       let h ← gp f "headers"
@@ -592,7 +601,7 @@ def grantCases (ent : String) : SIO Unit := do
     let err ← attempt (← endpointClient ep w
       (← grantOpts #[← clients] #[("scope", .str "payments:read accounts")])) ent
     let form ← granted (grantBody ++ "&scope=payments%3Aread+accounts")
-    check (err.isNone && (← ep.fetchdefs.get).size == 1 && form && (← w.sent.get) == 1 &&
+    check (err.isNone && (← sentFetchdefs ep).size == 1 && form && (← w.sent.get) == 1 &&
         (← credentialIs (← lastAuth w) "AT1"))
       s!"grant: the purchase posts a form body with Basic client authentication, and the request carries the token ({err})")
 
@@ -604,7 +613,7 @@ def grantCases (ent : String) : SIO Unit := do
     let _ ← attempt c ent
     let _ ← attempt c ent
     let form ← granted grantBody
-    check ((← ep.fetchdefs.get).size == 1 && form && (← w.sent.get) == 2 &&
+    check ((← sentFetchdefs ep).size == 1 && form && (← w.sent.get) == 2 &&
         (← credentialIs (← lastAuth w) "AT1"))
       "grant: without a scope the body is the grant alone, and a token with a life serves the next request")
 
@@ -614,7 +623,7 @@ def grantCases (ent : String) : SIO Unit := do
     let _ ← attempt (← endpointClient ep w (← grantOpts #[← clients]
       #[("clientid", .str "EXPLICITID01"), ("clientsecret", .str "EXPLICITSECRET01")])) ent
     let form ← granted grantBody (SdkUtility.base64Encode "EXPLICITID01:EXPLICITSECRET01")
-    check ((← ep.fetchdefs.get).size == 1 && form)
+    check ((← sentFetchdefs ep).size == 1 && form)
       "grant: an explicit clientid and clientsecret win over the chain")
 
   (do
@@ -623,7 +632,7 @@ def grantCases (ent : String) : SIO Unit := do
     let err ← attempt (← endpointClient ep w (← grantOpts #[← clients])) ent
     let form ← granted grantBody
     let auths ← w.auth.get
-    let renewed := err.isNone && (← ep.fetchdefs.get).size == 2 && form && auths.size == 2 &&
+    let renewed := err.isNone && (← sentFetchdefs ep).size == 2 && form && auths.size == 2 &&
       (← credentialIs auths[1]! "AT2")
     if renewed then onRefusal.modify (· + 1)
     check renewed s!"grant: a 401 buys another token with the grant and retries the request ({err})")
@@ -638,7 +647,7 @@ def grantCases (ent : String) : SIO Unit := do
     let _ ← attempt c ent
     let form ← granted grantBody
     let auths ← w.auth.get
-    let renewed := (← ep.fetchdefs.get).size == 2 && form && auths.size == 2 &&
+    let renewed := (← sentFetchdefs ep).size == 2 && form && auths.size == 2 &&
       (← credentialIs auths[1]! "AT2")
     if renewed then onExpiry.modify (· + 1)
     check renewed s!"grant: a token past its expires_in is renewed before it is sent ({← onwire w})")
@@ -648,7 +657,7 @@ def grantCases (ent : String) : SIO Unit := do
     let w ← mkWire
     let err ← attempt (← endpointClient ep w
       (← grantOpts #[← memoryOf #[("CLIENT_ID", .str clientid)]])) ent
-    check ((← w.sent.get) == 0 && (← ep.fetchdefs.get).size == 0 &&
+    check ((← w.sent.get) == 0 && (← sentFetchdefs ep).size == 0 &&
         (match err with
           | some m => hasText m "no client credentials: the provider chain has no 'client.secret'"
           | none => false))
@@ -676,7 +685,7 @@ def grantCases (ent : String) : SIO Unit := do
     ep.okFor.set (some 1)
     let c ← endpointClient ep (← mkWire 401.0) (← grantOpts #[fileSpec])
     let failed ← attempt c ent
-    let twice := (← ep.fetchdefs.get).size == 2
+    let twice := (← sentFetchdefs ep).size == 2
     -- The first purchase fails: that error is the answer.
     resetEndpoint ep
     ep.okFor.set (some 0)
@@ -716,7 +725,7 @@ def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
   let carried ← IO.mkRef 0
   -- The header prepareAuth writes, or any header holding one of the secrets.
   let tally (w : Wire) : SIO Unit := do
-    for h in (← w.headers.get) do
+    for h in (← sentHeaders w) do
       sent.modify (· + 1)
       let vals ← (← keysof h).mapM fun k => gpS h k
       if (← gp h w.header) != .noval ||
