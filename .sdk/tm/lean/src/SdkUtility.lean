@@ -1079,9 +1079,37 @@ def bodyText (point body : Value) : SIO (Option String) := do
               else return some (← jsonify body)
   | _ => return some (← jsonify body)
 
-/-- The request body: only data-input operations carry one, a raw point's as given. -/
+/-- A list, load or remove routed to a method with a body sends the match
+    fields that body declares, never a path parameter, and never a header,
+    cookie or query argument the body does not also declare as a field. -/
+def matchBody (ctx : Value) (fields : Array Value) : SIO Value := do
+  let point ← gp ctx "point"
+  let mut routed : Array String := #[]
+  if let .list i := (← gp point "params") then
+    routed := routed ++ (← listItems i).map vs
+  for ad in (← argDefs point "params") do
+    routed := routed.push (← gpS ad "name")
+  for kind in #["header", "cookie", "query"] do
+    for ad in (← argDefs point kind) do
+      if (← gp ad "field") != .bool true then routed := routed.push (← gpS ad "name")
+  let reqmatch ← gp ctx "reqmatch"
+  let body ← emptyMap
+  for f in fields do
+    if let .str name := f then
+      let v ← gp reqmatch name
+      if !(isNov v) && name != "$action" && !(routed.contains name) then sp body name v
+  pure body
+
+/-- The request body: a data-input operation's, a raw point's as given, else
+    the match fields the point's body declares. -/
 def prepareBody (ctx : Value) : SIO Value := do
-  if opInputOf (← opnameOf ctx) != "data" then return .noval
+  if opInputOf (← opnameOf ctx) != "data" then
+    match (← gp (← gp ctx "point") "fields") with
+    | .list i =>
+      let fields ← listItems i
+      if fields.isEmpty then return .noval
+      return (← matchBody ctx fields)
+    | _ => return .noval
   let body ← gp (← gp ctx "point") "body"
   if (← gpS body "kind") == "raw" then gp (← gp ctx "reqdata") "$body"
   else transformRequest ctx
