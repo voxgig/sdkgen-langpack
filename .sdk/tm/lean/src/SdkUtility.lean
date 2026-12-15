@@ -1705,6 +1705,15 @@ def opKeys (ctx : Value) : SIO (Array String) := do
   let action ← opAction ctx
   pure (if action == "" then #[base, name, "*"] else #[base ++ ":" ++ action, base, name, "*"])
 
+/-- The name a call is filed under: its first key, with the action cleaned as
+    the field `action` of a record, so a key name masks it as a value would. -/
+def opFileKey (ctx : Value) : SIO String := do
+  let action ← opAction ctx
+  let keys ← opKeys ctx
+  if action == "" then return keys[0]!
+  let cleaned ← gp (← clean ctx (← newMap #[("action", .str action)])) "action"
+  pure (keys[1]! ++ ":" ++ (match cleaned with | .str c => c | _ => action))
+
 /-- Select the endpoint for this operation: the single point if the call's
     `$action` agrees with its own, else the one whose `select.exist` keys are
     all present, whose `$action` agrees and whose path the call names most

@@ -622,6 +622,39 @@ def rbacCases : SIO Unit := do
   check (free == "" && SdkRuntime.isNv untracked)
     "rbac: with no rule and no deny an operation passes, untracked"
 
+/-- rbac, cost, metrics and audit key a call that names an action on
+    `<entity>.<op>:<action>` first, and record the action. -/
+def actionKeyCases : SIO Unit := do
+  let call (feats : Array (String × Value)) (action : Bool) : SIO (String × Value) := do
+    let c ← SdkRuntime.mkClientWith (← liveOpts feats) pipeConfig (recording (← mkWire) okReply)
+    let m ← newMap (#[("id", .str "g1")] ++ (if action then #[("$action", .str "archive")] else #[]))
+    pure (← thrown (SdkRuntime.opLoad c "gadget" m (← emptyMap)), c)
+  let rules ← newMap #[("gadget.load:archive", .str "gadget:archive"), ("gadget.load", .str "gadget:read")]
+  let rbac ← onOpts #[("rules", rules), ("permissions", ← newList #[.str "gadget:read"])]
+  let (denied, rc) ← call #[("rbac", rbac)] true
+  let last ← gp (← bucketOf rc "rbac") "last"
+  let (plain, _) ← call #[("rbac", rbac)] false
+  check (hasSub denied "Permission \"gadget:archive\" required for operation \"load:archive\"" &&
+      (← gpS last "action") == "archive" && plain == "")
+    s!"rbac: a rule for '<entity>.<op>:<action>' wins, and the action is reported ({denied})"
+  let rates ← newMap #[("gadget.load:archive", .num 5.0), ("gadget.load", .num 1.0)]
+  let feats : Array (String × Value) := #[("cost", ← onOpts #[("rates", rates)]),
+    ("metrics", ← onOpts #[]), ("audit", ← onOpts #[])]
+  let (_, c) ← call feats true
+  let cost ← bucketOf c "cost"
+  let clast ← gp cost "last"
+  check ((← numAt (← gp cost "total") "amount") == 5.0 &&
+      (← keysof (← gp cost "ops")) == #["gadget.load:archive"] &&
+      (← gpS clast "action") == "archive" && (← gpS clast "entity") == "gadget")
+    s!"cost: a rate for '<entity>.<op>:<action>' prices the call, filed under it ({← jsonify cost})"
+  check ((← keysof (← gp (← bucketOf c "metrics") "ops")) == #["gadget.load:archive"])
+    "metrics: a call with an action is filed under '<entity>.<op>:<action>'"
+  let recs ← match (← gp (← bucketOf c "audit") "records") with
+    | .list i => listItems i
+    | _ => pure #[]
+  check (recs.size == 1 && (← gpS recs[0]! "action") == "archive")
+    "audit: the record names the call's action"
+
 /-- telemetry: random W3C ids, carried on the request. -/
 def telemetryCases : SIO Unit := do
   let w ← mkWire
@@ -984,6 +1017,7 @@ def main : IO UInt32 := do
     retryCases
     cacheCases
     rbacCases
+    actionKeyCases
     telemetryCases
     pagingCases
     exitCases
