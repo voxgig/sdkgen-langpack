@@ -885,8 +885,99 @@ def apikeyWireCases : SIO Unit := do
     check ((← sent2.get) == 1 && (← seen2.get).isNone)
       "pipeline: auth null suppresses the credential on the wire"
 
-def main : IO UInt32 := do
+-- ---------------------------------------------------------------------------
+-- What curl is given for a request, recorded by a stub `curl` first on PATH.
+-- A child of this executable sends the request, since PATH is the child's.
+-- ---------------------------------------------------------------------------
+
+def probeHeaderValue : String := "HEADER-VALUE-r4t8"
+def probeProxy : String := "http://proxy.test:3128"
+def probeSmallBody : String := "BODY-VALUE-m3q7"
+/-- Longer than one command-line argument may be on Linux (128 KiB). -/
+def probeLargeBody : String := "".pushn 'b' (200 * 1024)
+
+/-- Records its arguments, the config on standard input, and the body file
+    that config names with the file's mode, then answers 201, or fails as a
+    refused connection when `PROBE_FAIL` is set. -/
+def stubCurl (dir : String) : String :=
+  "#!/bin/sh\nd='" ++ dir ++ "'\n" ++ r#"printf '%s\n' "$@" > "$d/args"
+cat > "$d/config"
+f=$(sed -n 's/^data-binary = "@\(.*\)"$/\1/p' "$d/config")
+if [ -n "$f" ]; then
+  cp "$f" "$d/body"
+  ls -ln "$f" | cut -c1-10 > "$d/mode"
+  printf '%s' "$f" > "$d/bodypath"
+fi
+if [ -n "$PROBE_FAIL" ]; then echo "curl: (7) Failed to connect" >&2; exit 7; fi
+printf 'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\r\n{"id":"w1"}\n201'
+"#
+
+/-- The child's half: a live client over curl creates a record whose body
+    holds `note`, with a header and a proxy, and prints the outcome. -/
+def requestProbe (note : String) : SIO Unit := do
+  let opts ← liveOpts #[("proxy", ← onOpts #[("url", .str probeProxy)])]
+  SdkUtility.sp opts "headers" (← newMap #[("x-probe", .str probeHeaderValue)])
+  let c ← SdkRuntime.mkClientV opts pipeConfig
+  try
+    let out ← SdkRuntime.opCreate c "widget" (← newMap #[("note", .str note)]) (← emptyMap)
+    IO.println s!"probe: created {← gpS out "id"}"
+  catch e => IO.println s!"probe: failed {e}"
+
+def readIn (dir : System.FilePath) (name : String) : IO String := do
+  if (← (dir / name).pathExists) then IO.FS.readFile (dir / name) else pure ""
+
+/-- Runs `requestProbe` in a child whose PATH starts with the stub, which
+    records into `dir`, and returns what the child printed. -/
+def runRequestProbe (dir : System.FilePath) (size : String) (failing : Bool) : SIO String := do
+  IO.FS.writeFile (dir / "curl") (stubCurl dir.toString)
+  IO.setAccessRights (dir / "curl") { user := { read := true, write := true, execution := true } }
+  let path := (← IO.getEnv "PATH").getD ""
+  let out ← IO.Process.output {
+    cmd := (← IO.appPath).toString, args := #["request-probe", size]
+    env := #[("PATH", some (dir.toString ++ ":" ++ path)),
+             ("PROBE_FAIL", if failing then some "1" else none)] }
+  pure (out.stdout.trimAscii.toString ++ out.stderr.trimAscii.toString)
+
+def requestProbeCases : SIO Unit := do
+  IO.FS.withTempDir fun dir => do
+    let said ← runRequestProbe dir "small" false
+    let args ← readIn dir "args"
+    let config ← readIn dir "config"
+    check ((args.splitOn "\n").contains "http://api.test/widget")
+      s!"transport: the URL is an argument ({(said.take 200).toString})"
+    let sentValues := (config.splitOn "\n").filterMap fun l =>
+      if l.startsWith "header = \"" then
+        some (": ".intercalate ((((l.drop 10).dropEnd 1).toString.splitOn ": ").drop 1))
+      else none
+    check (args != "" && !hasSub args probeSmallBody && !hasSub args "proxy.test" &&
+        !sentValues.isEmpty && sentValues.all (fun v => v == "" || !hasSub args v))
+      "transport: no header value, body or proxy setting is an argument"
+    check (hasSub config ("header = \"x-probe: " ++ probeHeaderValue ++ "\"") &&
+        hasSub config ("proxy = \"" ++ probeProxy ++ "\""))
+      "transport: the headers and the proxy reach curl in its config"
+    check (hasSub (← readIn dir "body") probeSmallBody) "transport: curl reads the body from a file"
+    check ((← readIn dir "mode").trimAscii.toString == "-rw-------")
+      "transport: the body file is readable by its owner alone"
+    let sentFrom ← readIn dir "bodypath"
+    check (sentFrom != "" && !(← System.FilePath.pathExists sentFrom))
+      "transport: the body file is removed once the request is answered"
+  IO.FS.withTempDir fun dir => do
+    let said ← runRequestProbe dir "large" false
+    let body ← readIn dir "body"
+    check (said == "probe: created w1" && hasSub body probeLargeBody)
+      s!"transport: a body over 128 KiB is sent whole ({(said.take 200).toString}; {body.length} chars)"
+  IO.FS.withTempDir fun dir => do
+    let failed ← runRequestProbe dir "small" true
+    let failedFrom ← readIn dir "bodypath"
+    check (hasSub failed "probe: failed" && failedFrom != "" &&
+        !(← System.FilePath.pathExists failedFrom))
+      s!"transport: the body file is removed when curl fails ({(failed.take 200).toString})"
+
+def main (args : List String) : IO UInt32 := do
   let sctx ← mkCtx
+  if let ["request-probe", size] := args then
+    (requestProbe (if size == "large" then probeLargeBody else probeSmallBody)).run sctx
+    return 0
   let go : SIO Unit := do
     -- pipeline: the apikey option reaches the wire
     apikeyWireCases
@@ -931,12 +1022,17 @@ def main : IO UInt32 := do
         s!"transport: a reason phrase the server sent is kept ({sent.statusText})")
 
     -- transport: an empty header value reaches the wire. REGRESSION PIN:
-    -- `-H "name: "` is curl's REMOVE-this-header syntax, so a header the
-    -- pipeline prepared empty was suppressed rather than sent.
+    -- `name: ` with nothing after it is curl's REMOVE-this-header syntax, so
+    -- a header the pipeline prepared empty was suppressed rather than sent.
     (do
-      let args := SdkRuntime.curlHeaderArgs #[("x-full", "v"), ("x-empty", "")]
-      check (args == #["-H", "x-full: v", "-H", "x-empty;"])
-        s!"transport: an empty header value is sent, not removed ({args})")
+      let lines := SdkRuntime.curlHeaderLines #[("x-full", "v"), ("x-empty", "")]
+      check (lines == #["header = \"x-full: v\"", "header = \"x-empty;\""])
+        s!"transport: an empty header value is sent, not removed ({lines})"
+      let quoted := SdkRuntime.curlQuote "a\"b\\c\nd"
+      check (quoted == "\"a\\\"b\\\\c\\nd\"")
+        s!"transport: a config value keeps its quotes, backslashes and line breaks ({quoted})")
+
+    requestProbeCases
 
     -- pipeline: the match becomes the query string, the point's method is sent
     (do

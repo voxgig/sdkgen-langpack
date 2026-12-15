@@ -125,37 +125,72 @@ partial def parseCurlOutput (raw : String) : CurlResponse :=
       , body := rest }
   else { status := 0, statusText := "", headers := #[], body := raw }
 
-/-- One `-H` argument per header. `-H "name: "` is curl's syntax for REMOVING
-    a header it would otherwise send, not for sending an empty one; the empty
-    value takes the `-H "name;"` form instead. Without that an empty header the
-    pipeline prepared never reached the wire, where in ts it does. -/
-def curlHeaderArgs (headers : Array (String × String)) : Array String :=
-  headers.foldl (fun acc kv =>
-    acc ++ #["-H", if kv.2 == "" then kv.1 ++ ";" else kv.1 ++ ": " ++ kv.2]) #[]
+/-- A value in curl's config syntax: quoted, with the characters curl reads
+    as escapes inside quotes written as escapes. -/
+def curlQuote (s : String) : String :=
+  let inner := s.foldl (fun acc c => match c with
+    | '\\' => acc ++ "\\\\"
+    | '"' => acc ++ "\\\""
+    | '\n' => acc ++ "\\n"
+    | '\r' => acc ++ "\\r"
+    | '\t' => acc ++ "\\t"
+    | '\x0b' => acc ++ "\\v"
+    | c => acc.push c) ""
+  "\"" ++ inner ++ "\""
 
-/-- `headers` is every header the pipeline prepared (options.headers, the
-    authorization header, whatever a feature added), each its own `-H`. -/
-def curlFetch (method url : String) (headers : Array (String × String))
-    (body : Option String) (timeoutSec : Float) (proxy : String) : IO CurlResponse := do
-  let secs := if timeoutSec > 0.0 then timeoutSec else 20.0
-  -- `--suppress-connect-headers` keeps a proxy's CONNECT reply out of the
-  -- `-i` stream in the first place; parseCurlOutput skips one anyway, for the
-  -- curl builds that do not honour it.
-  let base := #["-s", "-S", "-i", "--suppress-connect-headers",
-                "-w", "\n%{http_code}", "--max-time", numToString secs,
-                "-X", method]
+/-- One `header` line of curl's config per header. `name: ` with nothing after
+    it is curl's syntax for REMOVING a header it would otherwise send, not for
+    sending an empty one; the empty value takes the `name;` form instead.
+    Without that an empty header the pipeline prepared never reached the
+    wire, where in ts it does. -/
+def curlHeaderLines (headers : Array (String × String)) : Array String :=
+  headers.map fun kv =>
+    "header = " ++ curlQuote (if kv.2 == "" then kv.1 ++ ";" else kv.1 ++ ": " ++ kv.2)
+
+/-- Every part of a request but its URL, as the config curl reads on standard
+    input: a command-line argument has a size limit (128 KiB on Linux), so
+    nothing of a request but the URL is one. A body is read from the file
+    `bodyFile` names. `headers` is every header the pipeline prepared
+    (options.headers, the authorization header, whatever a feature added). -/
+def curlConfig (method : String) (secs : Float) (headers : Array (String × String))
+    (bodyFile : Option String) (proxy : String) : String :=
   let hasCT := headers.any (fun kv => kv.1.toLower == "content-type")
-  let hdr := curlHeaderArgs headers
-  let hdr := if body.isSome && !hasCT then hdr ++ #["-H", "Content-Type: application/json"] else hdr
-  let dat := match body with | some b => #["--data-raw", b] | none => #[]
-  let px := if proxy == "" then #[] else #["--proxy", proxy]
-  let out ← IO.Process.output { cmd := "curl", args := base ++ hdr ++ dat ++ px ++ #[url] }
+  let headers := if bodyFile.isSome && !hasCT then headers.push ("Content-Type", "application/json")
+    else headers
+  let lines := #["request = " ++ curlQuote method, "max-time = " ++ curlQuote (numToString secs)]
+    ++ curlHeaderLines headers
+    ++ (match bodyFile with | some f => #["data-binary = " ++ curlQuote ("@" ++ f)] | none => #[])
+    ++ (if proxy == "" then #[] else #["proxy = " ++ curlQuote proxy])
+  String.join (lines.toList.map (· ++ "\n"))
+
+/-- curl's command line: how it prints the response, where it reads the
+    config, and the URL. `--suppress-connect-headers` keeps a proxy's CONNECT
+    reply out of the `-i` stream in the first place; parseCurlOutput skips
+    one anyway, for the curl builds that do not honour it. -/
+def curlArgs (url : String) : Array String :=
+  #["-s", "-S", "-i", "--suppress-connect-headers", "-w", "\n%{http_code}", "--config", "-", url]
+
+/-- Run curl over one request's config, given on its standard input. -/
+def curlRun (url config : String) : IO CurlResponse := do
+  let out ← IO.Process.output { cmd := "curl", args := curlArgs url } (some config)
   if out.exitCode != 0 then
     throw (IO.userError s!"curl failed ({out.exitCode}): {out.stderr.trimAscii}")
   let lines := out.stdout.splitOn "\n"
   let status := (lines.getLastD "").toNat?.getD 0
   let parsed := parseCurlOutput (String.intercalate "\n" lines.dropLast)
   pure { parsed with status := if status > 0 then status else parsed.status }
+
+/-- A body travels in a temporary file, removed however the request ends:
+    a config line has a size limit as well (10 MiB). -/
+def curlFetch (method url : String) (headers : Array (String × String))
+    (body : Option String) (timeoutSec : Float) (proxy : String) : IO CurlResponse := do
+  let secs := if timeoutSec > 0.0 then timeoutSec else 20.0
+  match body with
+  | none => curlRun url (curlConfig method secs headers none proxy)
+  | some b => IO.FS.withTempFile fun h path => do
+    h.putStr b
+    h.flush
+    curlRun url (curlConfig method secs headers (some path.toString) proxy)
 
 /-- The fetchdef's header map as wire pairs (string and number values only). -/
 def headerPairs (headersV : Value) : SIO (Array (String × String)) := do
