@@ -12,7 +12,7 @@ const { pipeline } = require('node:stream/promises')
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { cmp, Project } = require('@voxgig/sdkgen')
 
-const { PKG, TARGETS, CHILD, SHAPES, compile, consumerModel } = require('./stage')
+const { PKG, TARGETS, CHILD, SHAPES, BINARY, compile, consumerModel } = require('./stage')
 
 
 const SCAFFOLD = Path.join('project', 'standard', '.sdk')
@@ -158,7 +158,7 @@ async function generate(out, env = process.env, name = 'open') {
     compile(consumer)
 
     const model = (plugins) =>
-      consumerModel(consumer.sdk, CHILD + SHAPES + ACTIVE + spec.auth + (plugins ? PLUGINS : ''))
+      consumerModel(consumer.sdk, CHILD + SHAPES + BINARY + ACTIVE + spec.auth + (plugins ? PLUGINS : ''))
 
     const files = await sdkFiles(consumer, model(true))
     if (0 < Object.keys(without).length) {
