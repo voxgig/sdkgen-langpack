@@ -5,8 +5,18 @@
 // success-path op never reaches. All utilities are reached through
 // `stdutil`, so this suite is API-agnostic. Port of ts test/pipeline.test.ts.
 
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show ContentType, HttpServer, InternetAddress, Platform, Process;
+import 'dart:io'
+    show
+        ContentType,
+        HttpRequest,
+        HttpServer,
+        InternetAddress,
+        Platform,
+        Process,
+        ServerSocket,
+        Socket;
 
 import 'harness.dart';
 import 'utility.dart' show resolveTestPath;
@@ -126,6 +136,120 @@ class _FeatClient {
 class _ModeClient {
   String mode = 'live';
 }
+
+// A local server answering each request with a small JSON body. `ports`
+// holds the client port of every request, one port per connection.
+class _Local {
+  final HttpServer server;
+  final List<int> ports = [];
+  final List<String> paths = [];
+  _Local(this.server);
+
+  String get url => 'http://127.0.0.1:${server.port}';
+
+  static Future<_Local> start([Future<void> Function(HttpRequest)? slow]) async {
+    final local = _Local(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
+    local.server.listen((req) async {
+      local.ports.add(req.connectionInfo!.remotePort);
+      local.paths.add(req.uri.path);
+      try {
+        if (null != slow) {
+          await slow(req);
+        }
+        req.response.headers.contentType = ContentType.json;
+        req.response.write('{"path": "${req.uri.path}"}');
+        await req.response.close();
+      } catch (_e) {
+        // The client cut the request off.
+      }
+    });
+    return local;
+  }
+}
+
+// A raw HTTP server that answers the first request on each connection and
+// lets `next` decide what a later one on the same connection gets: null
+// drops the connection without an answer, as a server does that closes an
+// idle connection just as a request arrives.
+class _Raw {
+  final ServerSocket server;
+  final List<Socket> _socks = [];
+  final List<String> requests = [];
+  int accepted = 0;
+  final Completer<void> firstClosed = Completer();
+  _Raw(this.server);
+
+  String get url => 'http://127.0.0.1:${server.port}';
+
+  Future<void> stop() async {
+    for (final sock in _socks) {
+      sock.destroy();
+    }
+    await server.close();
+  }
+
+  static Future<_Raw> start({bool dropFirst = false}) async {
+    final raw = _Raw(await ServerSocket.bind(InternetAddress.loopbackIPv4, 0));
+    raw.server.listen((Socket sock) {
+      raw._socks.add(sock);
+      raw.accepted++;
+      var seen = 0;
+      var buf = '';
+      sock.listen((data) {
+        buf += latin1.decode(data);
+        while (buf.contains('\r\n\r\n')) {
+          final head = buf.substring(0, buf.indexOf('\r\n\r\n'));
+          buf = buf.substring(buf.indexOf('\r\n\r\n') + 4);
+          raw.requests.add(head.split('\r\n').first);
+          seen++;
+          if (1 < seen || dropFirst) {
+            sock.destroy();
+            return;
+          }
+          sock.add(latin1.encode('HTTP/1.1 200 OK\r\n'
+              'content-type: application/json\r\n'
+              'content-length: 11\r\n\r\n{"ok":true}'));
+        }
+      }, onError: (_e) {}, onDone: () {
+        sock.destroy();
+        if (!raw.firstClosed.isCompleted) {
+          raw.firstClosed.complete();
+        }
+      });
+    });
+    return raw;
+  }
+}
+
+// A local server whose paths answer: /json a JSON body, /page a page,
+// /missing a JSON 404 and /blank nothing.
+Future<HttpServer> _answers() async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  server.listen((req) {
+    final path = req.uri.path;
+    if ('/page' == path) {
+      req.response.headers.contentType = ContentType.html;
+      req.response.write('<p>a page</p>');
+    } else if ('/blank' != path) {
+      req.response.statusCode = '/missing' == path ? 404 : 200;
+      req.response.headers.contentType = ContentType.json;
+      req.response.write('{"id": "t01", "n": [1, 2.5]}');
+    }
+    req.response.close();
+  });
+  return server;
+}
+
+// The SDK's own transport, called as an entity operation calls it.
+Future<dynamic> _fetchAsEntity(ProjectNameSDK client, String url) {
+  final ctx = client.utility().makeContext(
+      <String, dynamic>{'entity': _FakeEnt([])}, client.rootctx);
+  return client.utility().fetcher(ctx, url, <String, dynamic>{'method': 'GET'});
+}
+
+// A keyless live client, as every model allows one with auth off.
+ProjectNameSDK _live(String url) =>
+    ProjectNameSDK(<String, dynamic>{'base': url, 'auth': null});
 
 BaseFeature _feat(String name, [Map<String, dynamic>? opts]) {
   final f = BaseFeature();
@@ -1914,8 +2038,340 @@ void tests() {
         final data = await httpFetch('$url/json', {'method': 'GET', 'headers': own});
         equal(false, data['unreadable']);
         equal('Probe/1.0', data['json']()['agent']);
+        equal('{"agent": "Probe/1.0"}', data['body']);
         equal(1, own.length);
       } finally {
+        await server.close(force: true);
+      }
+    });
+  });
+
+  describe('fetcher:connections', () {
+    test('requests from one client share a kept-alive connection', (t) async {
+      final local = await _Local.start();
+      final client = _live(local.url);
+      try {
+        for (final path in ['/one', '/two', '/three']) {
+          final res = await client.direct({'path': path});
+          equal(true, res['ok'], 'GET $path: $res');
+          equal(path, res['data']['path']);
+        }
+        equal(3, local.ports.length);
+        equal(1, local.ports.toSet().length, 'connections: ${local.ports}');
+
+        // A write is not sent again after a failure, so it has its own.
+        final made = await client.direct({'path': '/made', 'method': 'POST', 'body': {}});
+        equal(true, made['ok'], 'POST: $made');
+        equal(2, local.ports.toSet().length, 'connections: ${local.ports}');
+
+        // Each client has its own connections.
+        final other = _live(local.url);
+        equal(true, (await other.direct({'path': '/other'}))['ok']);
+        other.close();
+        equal(3, local.ports.toSet().length, 'connections: ${local.ports}');
+      } finally {
+        client.close();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('a connection the server closed while idle is replaced', (t) async {
+      final local = await _Local.start();
+      local.server.idleTimeout = Duration(milliseconds: 100);
+      final client = _live(local.url);
+      try {
+        equal(true, (await client.direct({'path': '/one'}))['ok']);
+        await Future.delayed(Duration(milliseconds: 400));
+        final two = await client.direct({'path': '/two'});
+        equal(true, two['ok'], 'after the server closed: $two');
+        equal(2, local.ports.toSet().length);
+      } finally {
+        client.close();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('a request the server drops on a reused connection goes again on a new one',
+        (t) async {
+      final raw = await _Raw.start();
+      final client = _live(raw.url);
+      try {
+        equal(true, (await client.direct({'path': '/one'}))['ok']);
+        final two = await client.direct({'path': '/two'});
+        equal(true, two['ok'], 'the dropped request failed: $two');
+        equal(2, raw.accepted);
+        deepEqual(['GET /one HTTP/1.1', 'GET /two HTTP/1.1', 'GET /two HTTP/1.1'],
+            raw.requests);
+      } finally {
+        client.close();
+        await raw.stop();
+      }
+    });
+
+    test('a request dropped on a new connection is not sent again', (t) async {
+      final raw = await _Raw.start(dropFirst: true);
+      final client = _live(raw.url);
+      try {
+        final one = await client.direct({'path': '/one'});
+        equal(false, one['ok']);
+        equal(1, raw.accepted);
+        deepEqual(['GET /one HTTP/1.1'], raw.requests);
+      } finally {
+        client.close();
+        await raw.stop();
+      }
+    });
+
+    test('close ends the idle connection, twice is harmless, and the client still sends',
+        (t) async {
+      final raw = await _Raw.start();
+      final client = _live(raw.url);
+      try {
+        client.close();
+        equal(true, (await client.direct({'path': '/one'}))['ok']);
+        client.close();
+        await raw.firstClosed.future.timeout(Duration(milliseconds: 800),
+            onTimeout: () => fail('close() left the idle connection open'));
+        client.close();
+        equal(true, (await client.direct({'path': '/two'}))['ok']);
+        equal(2, raw.accepted);
+      } finally {
+        client.close();
+        await raw.stop();
+      }
+    });
+
+    test('a request in flight when close is called completes; with force it ends',
+        (t) async {
+      final local = await _Local.start((req) async {
+        await Future.delayed(Duration(milliseconds: 300));
+      });
+      final client = _live(local.url);
+      try {
+        var res = client.direct({'path': '/slow'});
+        await Future.delayed(Duration(milliseconds: 100));
+        client.close();
+        equal(true, (await res)['ok'], 'close() cut off a request in flight');
+
+        // On a reused connection, which a server's close would send again.
+        equal(true, (await client.direct({'path': '/warm'}))['ok']);
+        res = client.direct({'path': '/slow'});
+        await Future.delayed(Duration(milliseconds: 100));
+        client.close(force: true);
+        equal(false, (await res)['ok'], 'close(force: true) let a request finish');
+        equal(2, local.paths.where((p) => '/slow' == p).length,
+            'a request close(force: true) cut off went again: ${local.paths}');
+
+        equal(true, (await client.direct({'path': '/after'}))['ok']);
+      } finally {
+        client.close();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('a request left waiting does not hold up the next', (t) async {
+      final stalled = Completer<void>();
+      final local = await _Local.start((req) async {
+        if ('/stall' == req.uri.path) {
+          await stalled.future;
+        }
+      });
+      final client = _live(local.url);
+      try {
+        final left = client.direct({'path': '/stall'});
+        await Future.delayed(Duration(milliseconds: 100));
+        final next = await client.direct({'path': '/next'});
+        equal(true, next['ok'], 'the next request: $next');
+        equal(2, local.ports.toSet().length);
+        stalled.complete();
+        equal(true, (await left)['ok']);
+      } finally {
+        client.close();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('a bound in the fetch definition still covers a body that stalls',
+        (t) async {
+      final stalled = Completer<void>();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        try {
+          req.response.contentLength = 100;
+          req.response.add(utf8.encode('{"part":'));
+          await req.response.flush();
+          await stalled.future;
+          await req.response.close();
+        } catch (_e) {}
+      });
+      final client = _live('http://127.0.0.1:${server.port}');
+      try {
+        final started = DateTime.now();
+        dynamic failed;
+        try {
+          await client.utility().fetcher(client.rootctx,
+              'http://127.0.0.1:${server.port}/stall', {'method': 'GET', 'timeout': 300});
+        } catch (err) {
+          failed = err;
+        }
+        ok(failed is TimeoutException, 'a stalled body outlived its bound: $failed');
+        ok(DateTime.now().difference(started).inMilliseconds < 5000);
+      } finally {
+        stalled.complete();
+        client.close();
+        await server.close(force: true);
+      }
+    });
+
+    test('a timeout feature deadline leaves the client able to send', (t) async {
+      if (!config.hasFeature('timeout')) {
+        t.skip('this SDK has no timeout feature');
+        return;
+      }
+      final stalled = Completer<void>();
+      final local = await _Local.start((req) async {
+        if ('/stall' == req.uri.path) {
+          await stalled.future;
+        }
+      });
+      final client = ProjectNameSDK(<String, dynamic>{
+        'base': local.url,
+        'auth': null,
+        'feature': {
+          'timeout': {'active': true, 'ms': 200},
+        },
+      });
+      try {
+        final late = await client.direct({'path': '/stall'});
+        equal(false, late['ok']);
+        equal('timeout', errcode(late['err']), 'not a timeout: $late');
+        final next = await client.direct({'path': '/next'});
+        equal(true, next['ok'], 'after a timeout: $next');
+      } finally {
+        stalled.complete();
+        client.close();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('a program that never calls close exits soon after its last response',
+        (t) async {
+      final local = await _Local.start();
+      try {
+        final probe = await Process.start(Platform.resolvedExecutable,
+            ['run', resolveTestPath('test/transport_probe.dart'), local.url]);
+        final done = Stopwatch();
+        final lines = <String>[];
+        probe.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
+          lines.add(line);
+          if (line.startsWith('done')) {
+            done.start();
+          }
+        });
+        final err = probe.stderr.transform(utf8.decoder).join();
+        final code = await probe.exitCode.timeout(Duration(seconds: 120));
+        equal(0, code, 'the probe failed: ${lines.join('\n')} ${await err}');
+        ok(done.isRunning, 'the probe printed no done line: $lines');
+        ok(done.elapsedMilliseconds < 5000,
+            'the probe ran on ${done.elapsedMilliseconds} ms after its last response');
+        equal(1, local.ports.toSet().length, 'connections: ${local.ports}');
+      } finally {
+        await local.server.close(force: true);
+      }
+    });
+  });
+
+  describe('fetcher:the body text', () {
+    test('an entity operation keeps the parsed body and not its text', (t) async {
+      final server = await _answers();
+      final url = 'http://127.0.0.1:${server.port}';
+      final client = _live(url);
+      try {
+        final fetched = await _fetchAsEntity(client, '$url/json');
+        equal(null, fetched['body'], 'the text was kept beside the parsed body');
+        equal(true, fetched['parsed']);
+        equal(false, fetched['unreadable']);
+
+        final ctx = base({'response': fetched, 'result': <String, dynamic>{}});
+        await stdutil.resultBody(ctx);
+        deepEqual({'id': 't01', 'n': [1, 2.5]}, ctx.result.body);
+        equal(null, ctx.response.toJSON()['body']);
+
+        final blank = await _fetchAsEntity(client, '$url/blank');
+        equal(null, blank['body']);
+        equal(false, blank['parsed']);
+        equal(false, blank['unreadable']);
+      } finally {
+        client.close();
+        await server.close(force: true);
+      }
+    });
+
+    test('a body that is not JSON keeps its text for the error', (t) async {
+      final server = await _answers();
+      final url = 'http://127.0.0.1:${server.port}';
+      final client = _live(url);
+      try {
+        final fetched = await _fetchAsEntity(client, '$url/page');
+        equal('<p>a page</p>', fetched['body']);
+        equal(true, fetched['unreadable']);
+        equal(false, fetched['parsed']);
+
+        final ctx = base({
+          'response': fetched,
+          'result': <String, dynamic>{'status': 200, 'headers': fetched['headers']},
+        });
+        await stdutil.resultBody(ctx);
+        equal('response_content_type', errcode(ctx.result.err));
+        ok(ctx.result.err.message.contains('body: <p>a page</p>'),
+            'no preview: ${ctx.result.err.message}');
+        equal('<p>a page</p>', ctx.response.toJSON()['body']);
+      } finally {
+        client.close();
+        await server.close(force: true);
+      }
+    });
+
+    test('direct, an error status, the log feature and an extend feature keep the text',
+        (t) async {
+      const text = '{"id": "t01", "n": [1, 2.5]}';
+      final server = await _answers();
+      final url = 'http://127.0.0.1:${server.port}';
+      final clients = <ProjectNameSDK>[_live(url)];
+      try {
+        final direct = await clients[0].direct({'path': '/json'});
+        equal(text, direct['text']);
+        deepEqual({'id': 't01', 'n': [1, 2.5]}, direct['data']);
+
+        final missing = await _fetchAsEntity(clients[0], '$url/missing');
+        equal(404, missing['status']);
+        equal(text, missing['body']);
+
+        clients.add(ProjectNameSDK(<String, dynamic>{
+          'base': url,
+          'auth': null,
+          'extend': [_feat('zzreader')],
+        }));
+        equal(text, (await _fetchAsEntity(clients.last, '$url/json'))['body'],
+            'with an extend feature');
+
+        if (config.hasFeature('log')) {
+          clients.add(ProjectNameSDK(<String, dynamic>{
+            'base': url,
+            'auth': null,
+            'feature': {
+              'log': {'active': true, 'logger': (dynamic _record) {}},
+            },
+          }));
+          equal(text, (await _fetchAsEntity(clients.last, '$url/json'))['body'],
+              'with the log feature');
+        } else {
+          print('skip - the log feature keeps the text (this SDK has no log feature)');
+        }
+      } finally {
+        for (final client in clients) {
+          client.close();
+        }
         await server.close(force: true);
       }
     });

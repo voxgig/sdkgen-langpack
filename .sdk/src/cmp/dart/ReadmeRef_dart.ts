@@ -168,6 +168,10 @@ Make a direct HTTP request to any API endpoint. Returns a result \`Map\` with \`
 
 Prepare a fetch definition without sending. Returns the \`fetchdef\` (or an error value on failure).
 
+#### \`close({force}) -> void\`
+
+Close the connections the client keeps open between requests. Idle ones close at once, and one carrying a request closes when its response ends; with \`force: true\`, a request still in flight is cut off. The client stays usable: a later request opens a new connection. A program that never calls \`close()\` still exits, about a second after its last response.
+
 `)
 
 
