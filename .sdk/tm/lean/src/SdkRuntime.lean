@@ -643,13 +643,14 @@ def runOp (client : Value) (entityName opName : String)
   | some e => throw e
   | none => pure out
 
--- Entity operation wrappers.
-def opList   (c : Value) (e : String) (m co : Value) : SIO Value := do runOp c e "list"   m (← emptyMap) co
-def opLoad   (c : Value) (e : String) (m co : Value) : SIO Value := do runOp c e "load"   m (← emptyMap) co
-def opCreate (c : Value) (e : String) (d co : Value) : SIO Value := do runOp c e "create" (← emptyMap) d co
-def opUpdate (c : Value) (e : String) (m d co : Value) : SIO Value := do runOp c e "update" m d co
-def opPatch  (c : Value) (e : String) (m d co : Value) : SIO Value := do runOp c e "patch"  m d co
-def opRemove (c : Value) (e : String) (m co : Value) : SIO Value := do runOp c e "remove" m (← emptyMap) co
+-- Entity operation wrappers. An absent match or data is made empty inside
+-- the operation's scope, not here, where nothing would release it.
+def opList   (c : Value) (e : String) (m co : Value) : SIO Value := runOp c e "list"   m .noval co
+def opLoad   (c : Value) (e : String) (m co : Value) : SIO Value := runOp c e "load"   m .noval co
+def opCreate (c : Value) (e : String) (d co : Value) : SIO Value := runOp c e "create" .noval d co
+def opUpdate (c : Value) (e : String) (m d co : Value) : SIO Value := runOp c e "update" m d co
+def opPatch  (c : Value) (e : String) (m d co : Value) : SIO Value := runOp c e "patch"  m d co
+def opRemove (c : Value) (e : String) (m co : Value) : SIO Value := runOp c e "remove" m .noval co
 
 /-- The client value: options resolved through makeOptions (defaults, then
     the model's config.options, then the caller's), as every other target
