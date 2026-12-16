@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'voxgig_struct.dart' as vs;
 
@@ -42,7 +42,7 @@ Future<dynamic> fetcher(dynamic ctx, dynamic fullurl, dynamic fetchdef) async {
       return refused;
     }
     return _clientFetch(
-        ctx.client, fullurl, fetchdef, _showsText(ctx, options));
+        ctx.client, fullurl, fetchdef, showsText(ctx, options));
   }
 
   final response = await Future.value(fetch(fullurl, fetchdef));
@@ -53,7 +53,7 @@ Future<dynamic> fetcher(dynamic ctx, dynamic fullurl, dynamic fetchdef) async {
 // Only an entity operation reads the parsed body alone. direct() returns the
 // text, the log feature records the response, and an extend feature's hooks
 // can read it.
-bool _showsText(dynamic ctx, dynamic options) {
+bool showsText(dynamic ctx, dynamic options) {
   final extend = vs.getprop(options, 'extend');
   return null == ctx.entity ||
       true == vs.getpath(options, 'feature.log.active') ||
@@ -95,7 +95,7 @@ Future<dynamic> httpFetch(dynamic fullurl, dynamic fetchdef) =>
 // connect as well.
 Future<dynamic> _alone(
     dynamic fullurl, dynamic fetchdef, bool keepText) async {
-  final client = HttpClient();
+  final client = _httpClient(proxyRoute(fetchdef));
   final bound = _bound(fetchdef);
   if (null != bound) {
     client.connectionTimeout = bound;
@@ -113,6 +113,70 @@ Duration? _bound(dynamic fetchdef) {
   return limit is num && 0 < limit ? Duration(milliseconds: limit.toInt()) : null;
 }
 
+// A request with no route keeps HttpClient's own default, which takes a proxy
+// from http_proxy, https_proxy and no_proxy in the environment.
+HttpClient _httpClient(String? route) {
+  final http = HttpClient();
+  if (null != route) {
+    http.findProxy = (_url) => route;
+  }
+  return http;
+}
+
+// The `proxy` a fetch definition names, as HttpClient.findProxy spells it, or
+// null for none. HttpClient reaches a proxy over http alone, and tunnels an
+// https request through it with CONNECT.
+String? proxyRoute(dynamic fetchdef) {
+  final given = vs.getprop(fetchdef, 'proxy');
+  if (given is! String || '' == given.trim()) {
+    return null;
+  }
+  final text = given.trim();
+  final uri = Uri.tryParse(text.contains('://') ? text : 'http://' + text);
+  if (null == uri) {
+    throw const HttpException('proxy: the proxy URL cannot be read');
+  }
+  if ('' == uri.host) {
+    throw const HttpException('proxy: the proxy URL names no host');
+  }
+  if ('http' != uri.scheme.toLowerCase()) {
+    throw HttpException(
+        'proxy: dart:io reaches a proxy over http only, not ' + uri.scheme);
+  }
+  final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+  final address = host + ':' + uri.port.toString();
+  if ('' == uri.userInfo) {
+    return 'PROXY ' + address;
+  }
+  final pair = _credentials(uri.userInfo);
+  // HttpClient sends Basic credentials as it reads them back from the route:
+  // split at the first colon, each side trimmed, neither empty, no semicolon.
+  final colon = pair.indexOf(':');
+  final user = pair.substring(0, colon).trim();
+  final password = pair.substring(colon + 1).trim();
+  if ('' == user ||
+      '' == password ||
+      pair.contains(';') ||
+      '$user:$password' != pair) {
+    throw const HttpException('proxy: HttpClient cannot send the user and'
+        ' password of the proxy URL: one is empty, holds a semicolon, or'
+        ' starts or ends with white space');
+  }
+  return 'PROXY ' + pair + '@' + address;
+}
+
+String _credentials(String info) {
+  final at = info.indexOf(':');
+  try {
+    return Uri.decodeComponent(at < 0 ? info : info.substring(0, at)) +
+        ':' +
+        (at < 0 ? '' : Uri.decodeComponent(info.substring(at + 1)));
+  } catch (_e) {
+    throw const HttpException(
+        'proxy: the user or password of the proxy URL cannot be decoded');
+  }
+}
+
 // RFC 9110's idempotent methods: one may be sent again when the kept-alive
 // connection it went out on turns out to have been closed by the server.
 const _resendable = {'GET', 'HEAD', 'OPTIONS', 'TRACE', 'PUT', 'DELETE'};
@@ -121,19 +185,21 @@ const _resendable = {'GET', 'HEAD', 'OPTIONS', 'TRACE', 'PUT', 'DELETE'};
 // client's close() exits this long after its last response.
 const _idleTimeout = Duration(seconds: 1);
 
-// The connections one SDK client keeps between requests.
+// The connections one SDK client keeps between requests, on one HttpClient
+// for each proxy route and one for requests with none.
 class _Connections {
-  HttpClient? _http;
+  final Map<String, HttpClient> _http = {};
 
   // When each connection last finished a response, by its socket's addresses.
   final Map<String, int> _finished = {};
 
-  HttpClient open() => _http ??= HttpClient()..idleTimeout = _idleTimeout;
+  HttpClient open(String? route) =>
+      _http[route ?? ''] ??= _httpClient(route)..idleTimeout = _idleTimeout;
 
   bool reused(String? socket) => null != socket && _finished.containsKey(socket);
 
   // False once close() has run, whose force cuts a request off on purpose.
-  bool current(HttpClient http) => identical(http, _http);
+  bool current(HttpClient http) => _http.values.any((h) => identical(h, http));
 
   void finish(String? socket) {
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -145,10 +211,12 @@ class _Connections {
   }
 
   void close(bool force) {
-    final http = _http;
-    _http = null;
+    final all = _http.values.toList();
+    _http.clear();
     _finished.clear();
-    http?.close(force: force);
+    for (final http in all) {
+      http.close(force: force);
+    }
   }
 }
 
@@ -169,9 +237,10 @@ Future<dynamic> _clientFetch(
       !_resendable.contains(method)) {
     return _alone(fullurl, fetchdef, keepText);
   }
+  final route = proxyRoute(fetchdef);
   final conns = _connections[owner] ??= _Connections();
   try {
-    return await _send(conns.open(), fullurl, fetchdef, keepText, conns);
+    return await _send(conns.open(route), fullurl, fetchdef, keepText, conns);
   } on _Stale {
     return _alone(fullurl, fetchdef, keepText);
   }
@@ -191,16 +260,140 @@ String? _socketOf(HttpConnectionInfo? info) => null == info
 
 final _jsonBytes = utf8.decoder.fuse(json.decoder);
 
-// A body is decoded straight from its bytes to JSON, and its text is kept only
-// where something reads it, or where it is not JSON or not a success.
+// A fetch definition's `signal`. abort() ends the request that carries it,
+// and refuses any later one; onAbort() adds an action to the abort, and
+// returns the function that takes it back.
+class FetchSignal {
+  bool _aborted = false;
+  final Set<void Function()> _actions = {};
+
+  bool get aborted => _aborted;
+
+  void abort() {
+    if (!_aborted) {
+      _aborted = true;
+      final actions = _actions.toList();
+      _actions.clear();
+      for (final action in actions) {
+        action();
+      }
+    }
+  }
+
+  void Function() onAbort(void Function() action) {
+    if (_aborted) {
+      action();
+      return () {};
+    }
+    _actions.add(action);
+    return () {
+      _actions.remove(action);
+    };
+  }
+}
+
+class _Abandoned implements Exception {
+  const _Abandoned();
+
+  @override
+  String toString() => 'request aborted by its fetch definition signal';
+}
+
+// Ends a request whose signal aborts: one not yet sent is refused, one waiting
+// for its response is aborted, and one part way through its body is no longer
+// read. Its connection is dropped, and a client of the request's own is
+// closed, which also cancels its connect.
+class _Stop {
+  final HttpClient? _own;
+  void Function()? _off;
+  bool aborted = false;
+  HttpClientRequest? _request;
+  StreamSubscription<List<int>>? _read;
+  Completer<Uint8List>? _body;
+
+  _Stop(dynamic signal, this._own) {
+    if (signal is FetchSignal) {
+      if (signal.aborted) {
+        throw const _Abandoned();
+      }
+      _off = signal.onAbort(_abort);
+    }
+  }
+
+  void done() {
+    _off?.call();
+    _off = null;
+  }
+
+  void _abort() {
+    aborted = true;
+    _request?.abort(const _Abandoned());
+    _read?.cancel();
+    final body = _body;
+    if (null != body && !body.isCompleted) {
+      body.completeError(const _Abandoned());
+    }
+    _own?.close(force: true);
+  }
+
+  void started(HttpClientRequest req) {
+    _request = req;
+    if (aborted) {
+      req.abort(const _Abandoned());
+      req.done.ignore();
+      throw const _Abandoned();
+    }
+  }
+
+  Future<Uint8List> read(Stream<List<int>> stream) {
+    final all = BytesBuilder(copy: false);
+    final body = _body = Completer<Uint8List>();
+    _read = stream.listen(all.add, onError: (Object err, StackTrace st) {
+      if (!body.isCompleted) {
+        body.completeError(err, st);
+      }
+    }, onDone: () {
+      if (!body.isCompleted) {
+        body.complete(all.takeBytes());
+      }
+    }, cancelOnError: true);
+    if (aborted) {
+      _abort();
+    }
+    return body.future;
+  }
+}
+
 Future<dynamic> _send(
     HttpClient client, dynamic fullurl, dynamic fetchdef, bool keepText,
     [_Connections? conns]) async {
+  final stop =
+      _Stop(vs.getprop(fetchdef, 'signal'), null == conns ? client : null);
+  try {
+    return await _sendTo(client, fullurl, fetchdef, keepText, conns, stop);
+  } finally {
+    stop.done();
+  }
+}
+
+// A body is decoded straight from its bytes to JSON, and its text is kept only
+// where something reads it, or where it is not JSON or not a success.
+Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
+    bool keepText, _Connections? conns, _Stop stop) async {
   final uri = Uri.parse(fullurl.toString());
   final method =
       (vs.getprop(fetchdef, 'method', 'GET') ?? 'GET').toString();
 
-  final req = await client.openUrl(method, uri);
+  final HttpClientRequest req;
+  try {
+    req = await client.openUrl(method, uri);
+  } catch (_e) {
+    if (stop.aborted) {
+      throw const _Abandoned();
+    }
+    rethrow;
+  }
+  stop.started(req);
   final socket = null == conns ? null : _socketOf(req.connectionInfo);
   final reused = null != conns && conns.reused(socket);
 
@@ -252,7 +445,7 @@ Future<dynamic> _send(
     rethrow;
   }
   final keep = keepText || 200 > res.statusCode || 300 <= res.statusCode;
-  String? text = keep ? await res.transform(utf8.decoder).join() : null;
+  String? text = keep ? utf8.decode(await stop.read(res)) : null;
 
   dynamic parsed;
   var unreadable = false;
@@ -267,9 +460,7 @@ Future<dynamic> _send(
       }
     }
   } else {
-    final bytes = await res.fold<BytesBuilder>(
-        BytesBuilder(copy: false), (all, chunk) => all..add(chunk));
-    final whole = bytes.takeBytes();
+    final whole = await stop.read(res);
     try {
       parsed = _jsonBytes.convert(whole);
       read = true;

@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'dart:io'
     show
         ContentType,
+        HttpException,
         HttpRequest,
         HttpServer,
         InternetAddress,
@@ -30,11 +31,13 @@ import '../lib/Result.dart';
 import '../lib/Spec.dart';
 import '../lib/feature/base/BaseFeature.dart';
 import '../lib/utility/ErrUtility.dart';
-import '../lib/utility/FetcherUtility.dart' show defaultUserAgent, httpFetch;
+import '../lib/utility/FetcherUtility.dart'
+    show defaultUserAgent, httpFetch, proxyRoute;
 import '../lib/utility/ParamUtility.dart' show directParams;
 import '../lib/utility/Utility.dart';
 import '../lib/utility/voxgig_struct.dart' as vs;
 import '../lib/feature/test/TestFeature.dart';
+import '../lib/utility/FetcherUtility.dart' show FetchSignal;
 
 // Transport-shaped response with a re-readable body + lowercased headers.
 Map<String, dynamic> resp(int status, [dynamic data, Map<String, dynamic>? headers]) {
@@ -99,6 +102,67 @@ Utility utilWith(dynamic fetcher) {
   final u = Utility();
   u.fetcher = fetcher;
   return u;
+}
+
+// A server that reads each request and never answers it, or answers with
+// `head` alone and lets the rest of the body never come. It records each
+// request line, skipping a chunked body, and counts the connections the
+// client has closed.
+class _Silent {
+  final ServerSocket server;
+  final List<Socket> _socks = [];
+  final List<String> requests = [];
+  int accepted = 0;
+  int closed = 0;
+  _Silent(this.server);
+
+  String get url => 'http://127.0.0.1:${server.port}';
+
+  Future<bool> heard(int count, Duration within) async {
+    final end = DateTime.now().add(within);
+    while (requests.length < count && DateTime.now().isBefore(end)) {
+      await Future.delayed(Duration(milliseconds: 20));
+    }
+    return requests.length >= count;
+  }
+
+  Future<bool> allClosed(Duration within) async {
+    final end = DateTime.now().add(within);
+    while (closed < accepted && DateTime.now().isBefore(end)) {
+      await Future.delayed(Duration(milliseconds: 20));
+    }
+    return closed == accepted;
+  }
+
+  Future<void> stop() async {
+    for (final sock in _socks) {
+      sock.destroy();
+    }
+    await server.close();
+  }
+
+  static Future<_Silent> start([String? head]) async {
+    final silent = _Silent(await ServerSocket.bind(InternetAddress.loopbackIPv4, 0));
+    silent.server.listen((Socket sock) {
+      silent._socks.add(sock);
+      silent.accepted++;
+      var buf = '';
+      sock.listen((data) {
+        buf += latin1.decode(data);
+        while (buf.contains('\r\n\r\n')) {
+          final line = buf.substring(0, buf.indexOf('\r\n'));
+          buf = buf.substring(buf.indexOf('\r\n\r\n') + 4);
+          if (RegExp(r'^[A-Z]+ \S+ HTTP/1\.1$').hasMatch(line)) {
+            silent.requests.add(line);
+            if (null != head) {
+              sock.add(latin1.encode(head));
+            }
+          }
+        }
+      }, onError: (_e) {}, onDone: () => silent.closed++);
+    });
+    return silent;
+  }
 }
 
 // Entity fake for the list-wrapping test.
@@ -221,6 +285,94 @@ class _Raw {
   }
 }
 
+// A forward proxy on a raw socket. It records the request line and the
+// Proxy-Authorization of each request, answers a plain request itself, and
+// joins a CONNECT to the loopback port it names.
+class _Proxy {
+  final ServerSocket server;
+  final List<Socket> _socks = [];
+  final List<String> requests = [];
+  final List<String?> auths = [];
+  _Proxy(this.server);
+
+  String get address => '127.0.0.1:${server.port}';
+
+  Future<void> stop() async {
+    for (final sock in _socks) {
+      sock.destroy();
+    }
+    await server.close();
+  }
+
+  static Future<_Proxy> start() async {
+    final proxy = _Proxy(await ServerSocket.bind(InternetAddress.loopbackIPv4, 0));
+    proxy.server.listen((Socket sock) {
+      proxy._socks.add(sock);
+      Socket? tunnel;
+      var buf = '';
+      sock.listen((data) {
+        if (null != tunnel) {
+          tunnel!.add(data);
+          return;
+        }
+        buf += latin1.decode(data);
+        final end = buf.indexOf('\r\n\r\n');
+        if (end < 0) {
+          return;
+        }
+        final head = buf.substring(0, end).split('\r\n');
+        final fields = <String, String>{};
+        for (final line in head.skip(1)) {
+          final colon = line.indexOf(':');
+          fields[line.substring(0, colon).trim().toLowerCase()] =
+              line.substring(colon + 1).trim();
+        }
+        final length = int.tryParse(fields['content-length'] ?? '') ?? 0;
+        if (buf.length < end + 4 + length) {
+          return;
+        }
+        buf = buf.substring(end + 4 + length);
+        proxy.requests.add(head.first);
+        proxy.auths.add(fields['proxy-authorization']);
+        final target = head.first.split(' ');
+        if ('CONNECT' == target[0]) {
+          final at = target[1].lastIndexOf(':');
+          if ('127.0.0.1' != target[1].substring(0, at)) {
+            sock.add(latin1.encode('HTTP/1.1 403 Forbidden\r\n\r\n'));
+            sock.destroy();
+            return;
+          }
+          Socket.connect(InternetAddress.loopbackIPv4,
+                  int.parse(target[1].substring(at + 1)))
+              .then((joined) {
+            proxy._socks.add(joined);
+            tunnel = joined;
+            joined.listen(sock.add, onError: (_e) {}, onDone: sock.destroy);
+            sock.add(latin1.encode('HTTP/1.1 200 Connection established\r\n\r\n'));
+          });
+          return;
+        }
+        sock.add(latin1.encode('HTTP/1.1 200 OK\r\n'
+            'content-type: application/json\r\n'
+            'content-length: 15\r\n\r\n{"via":"proxy"}'));
+      }, onError: (_e) {}, onDone: () {
+        tunnel?.destroy();
+        sock.destroy();
+      });
+    });
+    return proxy;
+  }
+}
+
+ProjectNameSDK _proxied(String base, Map<String, dynamic> proxy) =>
+    ProjectNameSDK(<String, dynamic>{
+      'base': base,
+      'auth': null,
+      'feature': {
+        'proxy': {'active': true, ...proxy}
+      }
+    });
+
 // A local server whose paths answer: /json a JSON body, /page a page,
 // /missing a JSON 404 and /blank nothing.
 Future<HttpServer> _answers() async {
@@ -247,9 +399,48 @@ Future<dynamic> _fetchAsEntity(ProjectNameSDK client, String url) {
   return client.utility().fetcher(ctx, url, <String, dynamic>{'method': 'GET'});
 }
 
+// The same, as a read with no entity, such as direct(), calls it.
+Future<dynamic> _fetchAsReader(ProjectNameSDK client, String url) {
+  final ctx = client.utility().makeContext(<String, dynamic>{}, client.rootctx);
+  return client.utility().fetcher(ctx, url, <String, dynamic>{'method': 'GET'});
+}
+
+// An entity operation's result step over its fetch, as its caller sees it.
+Future<Map<String, dynamic>> _opShown(ProjectNameSDK client, String url) async {
+  final ctx = base({
+    'spec': {'step': 's'},
+    'response': await _fetchAsEntity(client, url),
+    'result': {'ok': false},
+  });
+  await stdutil.makeResponse(ctx);
+  return {
+    'ok': ctx.result.ok,
+    'body': ctx.result.body,
+    'err': null == ctx.result.err ? null : ctx.result.err.toString(),
+    'text': ctx.response.body,
+  };
+}
+
+// A direct() result, less the date a server stamps on each response.
+Map<String, dynamic> _directShown(dynamic res) => {
+      'ok': res['ok'],
+      'status': res['status'],
+      'headers': Map<String, dynamic>.from(res['headers'] as Map)
+        ..remove('date'),
+      'data': res['data'],
+      'text': res.containsKey('text') ? res['text'] : '(no text key)',
+      'err': null == res['err'] ? null : res['err'].toString(),
+    };
+
 // A keyless live client, as every model allows one with auth off.
-ProjectNameSDK _live(String url) =>
-    ProjectNameSDK(<String, dynamic>{'base': url, 'auth': null});
+ProjectNameSDK _live(String url, [Map<String, dynamic>? over]) =>
+    ProjectNameSDK(<String, dynamic>{'base': url, 'auth': null, ...?over});
+
+Map<String, dynamic> _cached() => {
+      'feature': {
+        'cache': {'active': true, 'ttl': 60000}
+      }
+    };
 
 BaseFeature _feat(String name, [Map<String, dynamic>? opts]) {
   final f = BaseFeature();
@@ -2046,6 +2237,196 @@ void tests() {
     });
   });
 
+  describe('fetcher:a proxy', () {
+    test('a proxy URL is spelt as HttpClient reads it, or refused', (t) {
+      String? route(dynamic proxy) => proxyRoute({'proxy': proxy});
+      equal(null, route(null));
+      equal(null, route(''));
+      equal('PROXY 127.0.0.1:3128', route('http://127.0.0.1:3128'));
+      equal('PROXY proxy.local:8080', route('proxy.local:8080'));
+      equal('PROXY proxy.local:80', route('http://proxy.local/'));
+      equal('PROXY [::1]:8080', route('http://[::1]:8080'));
+      equal('PROXY usér:p@ss:w@proxy.local:8080',
+          route('http://us%C3%A9r:p%40ss:w@proxy.local:8080'));
+      for (final refused in [
+        'https://proxy.local:8443',
+        'socks5://proxy.local:1080',
+        'http://user@proxy.local:8080',
+        'http://user:@proxy.local:8080',
+        'http://user:p%3Bw@proxy.local:8080',
+        'http://user:%20pw@proxy.local:8080',
+      ]) {
+        try {
+          route(refused);
+          fail('$refused: no error');
+        } on HttpException catch (err) {
+          ok(err.message.startsWith('proxy: '), '$refused: $err');
+          ok(!err.message.contains('pw'), '$refused: $err');
+        }
+      }
+    });
+
+    test('a request the proxy feature routes goes through the proxy', (t) async {
+      if (!config.hasFeature('proxy')) {
+        print('skip - a proxy (this SDK has no proxy feature)');
+        return;
+      }
+      final local = await _Local.start();
+      final proxy = await _Proxy.start();
+      final client = _proxied(local.url,
+          {'url': 'http://us%C3%A9r:p%40ss:w@${proxy.address}'});
+      try {
+        final got = await client.direct({'path': '/one'});
+        deepEqual({'via': 'proxy'}, got['data'], '$got');
+        await _fetchAsEntity(client, '${local.url}/two');
+        final ctx = client.utility().makeContext(<String, dynamic>{}, client.rootctx);
+        final posted = await client.utility().fetcher(ctx, '${local.url}/three',
+            <String, dynamic>{'method': 'POST', 'body': '{"a":1}'});
+        equal(200, posted['status'], '$posted');
+
+        deepEqual([
+          'GET ${local.url}/one HTTP/1.1',
+          'GET ${local.url}/two HTTP/1.1',
+          'POST ${local.url}/three HTTP/1.1',
+        ], proxy.requests);
+        final basic = 'Basic ' + base64Encode(utf8.encode('usér:p@ss:w'));
+        deepEqual([basic, basic, basic], proxy.auths);
+        deepEqual([], local.paths, 'requests went direct');
+        equal(3, client.track['proxy']['routed']);
+      } finally {
+        client.close();
+        await proxy.stop();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('an https request goes through a CONNECT tunnel to its host', (t) async {
+      if (!config.hasFeature('proxy')) {
+        print('skip - a proxy (this SDK has no proxy feature)');
+        return;
+      }
+      final proxy = await _Proxy.start();
+      final target = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final first = Completer<int>();
+      target.listen((sock) {
+        sock.listen((data) {
+          if (!first.isCompleted) {
+            first.complete(data.first);
+          }
+          sock.destroy();
+        }, onError: (_e) {});
+      });
+      final client = _proxied(
+          'https://127.0.0.1:${target.port}', {'url': 'http://user:pw@${proxy.address}'});
+      try {
+        final res = await client.direct({'path': '/one'});
+        equal(false, res['ok'], 'the target speaks no TLS: $res');
+        equal(22, await first.future.timeout(Duration(seconds: 10)),
+            'no TLS handshake record reached the target');
+        deepEqual(['CONNECT 127.0.0.1:${target.port} HTTP/1.1'], proxy.requests);
+        deepEqual(['Basic ' + base64Encode(utf8.encode('user:pw'))], proxy.auths);
+      } finally {
+        client.close(force: true);
+        await proxy.stop();
+        await target.close();
+      }
+    });
+
+    test('a host noProxy names, and a proxy feature with no url, go direct',
+        (t) async {
+      if (!config.hasFeature('proxy')) {
+        print('skip - a proxy (this SDK has no proxy feature)');
+        return;
+      }
+      final local = await _Local.start();
+      final proxy = await _Proxy.start();
+      final clients = [
+        _proxied(local.url, {'url': 'http://${proxy.address}', 'noProxy': '127.0.0.1'}),
+        _proxied(local.url, {}),
+        _proxied(local.url, {'fromEnv': false}),
+      ];
+      try {
+        for (final client in clients) {
+          equal(true, (await client.direct({'path': '/one'}))['ok']);
+          equal(null, client.track['proxy'], 'a request was counted as routed');
+        }
+        deepEqual(['/one', '/one', '/one'], local.paths);
+        deepEqual([], proxy.requests);
+      } finally {
+        for (final client in clients) {
+          client.close();
+        }
+        await proxy.stop();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('a proxy dart:io cannot reach fails the request, which is not sent',
+        (t) async {
+      if (!config.hasFeature('proxy')) {
+        print('skip - a proxy (this SDK has no proxy feature)');
+        return;
+      }
+      final local = await _Local.start();
+      final client = _proxied(local.url, {'url': 'https://user:pw@127.0.0.1:9'});
+      try {
+        final res = await client.direct({'path': '/one'});
+        equal(false, res['ok']);
+        ok(res['err'].toString().contains('over http only'), '${res['err']}');
+        deepEqual([], local.paths);
+      } finally {
+        client.close();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('fromEnv reads the proxy, and the hosts that bypass it, from the environment',
+        (t) async {
+      if (!config.hasFeature('proxy')) {
+        print('skip - a proxy (this SDK has no proxy feature)');
+        return;
+      }
+      final local = await _Local.start();
+      final proxy = await _Proxy.start();
+      final routed = 'http://localhost:${local.server.port}';
+      try {
+        // HTTP_PROXY, not HTTPS_PROXY, which the dart tool's own https
+        // requests in the child would also take.
+        final probe = await Process.run(
+            Platform.resolvedExecutable,
+            ['run', resolveTestPath('test/proxy_probe.dart'), routed, local.url],
+            environment: {
+              'HTTPS_PROXY': '',
+              'https_proxy': '',
+              'HTTP_PROXY': 'http://user:pw@${proxy.address}',
+              'NO_PROXY': '127.0.0.1',
+            }).timeout(Duration(seconds: 120));
+        equal(0, probe.exitCode, '${probe.stdout} ${probe.stderr}');
+        final reads = LineSplitter.split(probe.stdout.toString())
+            .where((line) => line.startsWith('{'))
+            .map(jsonDecode)
+            .toList();
+        equal(2, reads.length, '${probe.stdout}');
+        deepEqual({'via': 'proxy'}, reads[0]['data']);
+        equal(1, reads[0]['proxy']['routed']);
+        ok(reads[0]['proxy']['url'].toString().endsWith('@${proxy.address}'),
+            'the routed URL is not the environment\'s: ${reads[0]}');
+        deepEqual({'path': '/env'}, reads[1]['data']);
+        equal(null, reads[1]['proxy'], 'the NO_PROXY host was counted as routed');
+
+        final mine = proxy.requests.indexOf('GET $routed/env HTTP/1.1');
+        ok(0 <= mine, 'not through the proxy: ${proxy.requests}');
+        equal('Basic ' + base64Encode(utf8.encode('user:pw')), proxy.auths[mine]);
+        ok(!proxy.requests.any((line) => line.contains(local.url)),
+            'a NO_PROXY host went through the proxy: ${proxy.requests}');
+        deepEqual(['/env'], local.paths);
+      } finally {
+        await proxy.stop();
+        await local.server.close(force: true);
+      }
+    });
+  });
+
   describe('fetcher:connections', () {
     test('requests from one client share a kept-alive connection', (t) async {
       final local = await _Local.start();
@@ -2281,6 +2662,151 @@ void tests() {
     });
   });
 
+  describe('fetcher:a request the timeout feature gives up on', () {
+    test('ends at the deadline, and is not sent again', (t) async {
+      if (!config.hasFeature('timeout')) {
+        t.skip('this SDK has no timeout feature');
+        return;
+      }
+      final silent = await _Silent.start();
+      final client = ProjectNameSDK(<String, dynamic>{
+        'base': silent.url,
+        'auth': null,
+        'feature': {
+          'timeout': {'active': true, 'ms': 200},
+          if (config.hasFeature('retry')) 'retry': {'active': true},
+        },
+      });
+      try {
+        final watch = Stopwatch()..start();
+        final got = await client.direct({'path': '/get'});
+        equal('timeout', errcode(got['err']), 'not a timeout: $got');
+        final ctx = client.utility().makeContext(<String, dynamic>{}, client.rootctx);
+        final posted = await client.utility().fetcher(ctx, '${silent.url}/post',
+            <String, dynamic>{'method': 'POST', 'body': '{"a":1}'});
+        equal('timeout', errcode(posted));
+        final shut = await silent.allClosed(Duration(seconds: 2));
+        ok(shut, '${silent.accepted - silent.closed} of ${silent.accepted}'
+            ' connections stayed open ${watch.elapsedMilliseconds} ms on');
+        await Future.delayed(Duration(milliseconds: 500));
+        deepEqual(['GET /get HTTP/1.1', 'POST /post HTTP/1.1'], silent.requests);
+        equal(2, silent.accepted, 'a request was sent again');
+        equal(null, client.track['retry'], 'retried after the deadline');
+      } finally {
+        client.close(force: true);
+        await silent.stop();
+      }
+    });
+
+    test('a body that stops part way is cut off at the deadline', (t) async {
+      if (!config.hasFeature('timeout')) {
+        t.skip('this SDK has no timeout feature');
+        return;
+      }
+      final silent = await _Silent.start('HTTP/1.1 200 OK\r\n'
+          'content-type: application/json\r\n'
+          'content-length: 100\r\n\r\n{"id": "t01", ');
+      final client = ProjectNameSDK(<String, dynamic>{
+        'base': silent.url,
+        'auth': null,
+        'feature': {
+          'timeout': {'active': true, 'ms': 200},
+        },
+      });
+      try {
+        final read = await client.direct({'path': '/text'});
+        equal('timeout', errcode(read['err']), 'not a timeout: $read');
+        final ctx = client.utility().makeContext(
+            <String, dynamic>{'entity': _FakeEnt([])}, client.rootctx);
+        final parsed = await client.utility().fetcher(
+            ctx, '${silent.url}/bytes', <String, dynamic>{'method': 'GET'});
+        equal('timeout', errcode(parsed));
+        ok(await silent.allClosed(Duration(seconds: 2)),
+            '${silent.accepted - silent.closed} connections stayed open');
+      } finally {
+        client.close(force: true);
+        await silent.stop();
+      }
+    });
+
+    test('a program whose server never answers exits soon after the deadline',
+        (t) async {
+      if (!config.hasFeature('timeout')) {
+        t.skip('this SDK has no timeout feature');
+        return;
+      }
+      final silent = await _Silent.start();
+      Process? probe;
+      try {
+        probe = await Process.start(Platform.resolvedExecutable,
+            ['run', resolveTestPath('test/timeout_probe.dart'), silent.url]);
+        final done = Stopwatch();
+        final ran = Completer<void>();
+        final lines = <String>[];
+        probe.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
+          lines.add(line);
+          if (line.startsWith('done') && !ran.isCompleted) {
+            done.start();
+            ran.complete();
+          }
+        });
+        final err = StringBuffer();
+        probe.stderr.transform(utf8.decoder).listen(err.write);
+        final exited = probe.exitCode;
+        await Future.any([ran.future, exited])
+            .timeout(Duration(seconds: 120), onTimeout: () => null);
+        ok(done.isRunning, 'the probe printed no done line: $lines $err');
+        final code = await exited.timeout(Duration(seconds: 10), onTimeout: () => -1);
+        ok(-1 != code, 'the probe still ran 10 s after its deadline: $lines');
+        equal(0, code, 'the probe failed: $lines $err');
+        ok(lines.firstWhere((line) => line.startsWith('done')).contains('timeout'),
+            'not a timeout: $lines');
+        ok(done.elapsedMilliseconds < 2000,
+            'the probe ran on ${done.elapsedMilliseconds} ms after its deadline');
+      } finally {
+        probe?.kill();
+        await silent.stop();
+      }
+    });
+
+    test('a caller\'s own signal ends its request, under the timeout as well',
+        (t) async {
+      final silent = await _Silent.start();
+      final client = ProjectNameSDK(<String, dynamic>{
+        'base': silent.url,
+        'auth': null,
+        'feature': {
+          if (config.hasFeature('timeout'))
+            'timeout': {'active': true, 'ms': 30000},
+        },
+      });
+      try {
+        final before = FetchSignal()..abort();
+        final refused = await httpFetch('${silent.url}/before',
+            <String, dynamic>{'signal': before}).then((r) => r, onError: (e) => e);
+        ok('$refused'.contains('request aborted'), 'sent: $refused');
+
+        final signal = FetchSignal();
+        final ctx = client.utility().makeContext(<String, dynamic>{}, client.rootctx);
+        final sent = client.utility().fetcher(ctx, '${silent.url}/during',
+            <String, dynamic>{'method': 'GET', 'signal': signal});
+        ok(await silent.heard(1, Duration(seconds: 5)), 'the request never came');
+        final watch = Stopwatch()..start();
+        signal.abort();
+        final ended = await sent.then((r) => r, onError: (e) => e)
+            .timeout(Duration(seconds: 5), onTimeout: () => 'still waiting');
+        ok('$ended'.contains('request aborted'), 'not aborted: $ended');
+        ok(await silent.allClosed(Duration(seconds: 2)),
+            'the connection stayed open ${watch.elapsedMilliseconds} ms on');
+        deepEqual(['GET /during HTTP/1.1'], silent.requests);
+        equal(1, silent.accepted);
+      } finally {
+        client.close(force: true);
+        await silent.stop();
+      }
+    });
+  });
+
   describe('fetcher:the body text', () {
     test('an entity operation keeps the parsed body and not its text', (t) async {
       final server = await _answers();
@@ -2374,6 +2900,109 @@ void tests() {
         }
         await server.close(force: true);
       }
+    });
+  });
+
+  describe('fetcher:the cache', () {
+    test('a JSON, a text and an empty body read the same through the cache',
+        (t) async {
+      if (!config.hasFeature('cache')) {
+        print('skip - the cache (this SDK has no cache feature)');
+        return;
+      }
+      final server = await _answers();
+      final url = 'http://127.0.0.1:${server.port}';
+      final clients = <ProjectNameSDK>[_live(url)];
+      try {
+        for (final path in ['/json', '/page', '/blank']) {
+          final stored = '/page' == path ? 0 : 1;
+          final want = {'hit': stored, 'miss': stored, 'bypass': 2 - 2 * stored};
+
+          final direct = _directShown(await clients[0].direct({'path': path}));
+          clients.add(_live(url, _cached()));
+          for (final turn in ['first', 'again']) {
+            deepEqual(direct,
+                _directShown(await clients.last.direct({'path': path})),
+                'direct $path, $turn');
+          }
+          deepEqual(want, clients.last.track['cache'], 'direct $path');
+
+          final op = await _opShown(clients[0], url + path);
+          clients.add(_live(url, _cached()));
+          for (final turn in ['first', 'again']) {
+            deepEqual(op, await _opShown(clients.last, url + path),
+                'operation $path, $turn');
+          }
+          deepEqual(want, clients.last.track['cache'], 'operation $path');
+        }
+      } finally {
+        for (final client in clients) {
+          client.close();
+        }
+        await server.close(force: true);
+      }
+    });
+
+    test('an entry kept without its text does not answer a read that shows it',
+        (t) async {
+      if (!config.hasFeature('cache')) {
+        print('skip - the cache (this SDK has no cache feature)');
+        return;
+      }
+      final local = await _Local.start();
+      final client = _live(local.url, _cached());
+      final url = '${local.url}/thing';
+      try {
+        final first = await _fetchAsEntity(client, url);
+        equal(null, first['body'], 'an operation was handed text it does not read');
+
+        final read = await _fetchAsReader(client, url);
+        equal('{"path": "/thing"}', read['body']);
+        deepEqual({'path': '/thing'}, read['json']());
+
+        final again = await _fetchAsEntity(client, url);
+        equal(null, again['body']);
+        deepEqual({'path': '/thing'}, again['json']());
+        equal(true, again['parsed']);
+
+        equal(2, local.paths.length);
+        deepEqual({'hit': 1, 'miss': 2, 'bypass': 0}, client.track['cache']);
+      } finally {
+        client.close();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('a body the caller\'s fetch cannot parse passes on unstored', (t) async {
+      if (!config.hasFeature('cache')) {
+        print('skip - the cache (this SDK has no cache feature)');
+        return;
+      }
+      Future<dynamic> fetch(dynamic _url, dynamic _init) async => {
+            'status': 200,
+            'statusText': 'OK',
+            'headers': <String, dynamic>{'content-type': 'text/plain'},
+            'body': 'a note',
+            'json': () => jsonDecode('a note'),
+          };
+      const url = 'http://127.0.0.1:9/note';
+      final plain = _live('http://127.0.0.1:9', {
+        'system': {'fetch': fetch}
+      });
+      final cached = _live('http://127.0.0.1:9', {
+        'system': {'fetch': fetch},
+        ..._cached(),
+      });
+
+      final direct = _directShown(await plain.direct({'path': '/note'}));
+      final op = await _opShown(plain, url);
+      ok(op['err'].toString().contains('FormatException'), op['err'].toString());
+      for (final turn in ['first', 'again']) {
+        deepEqual(direct, _directShown(await cached.direct({'path': '/note'})),
+            'direct, $turn');
+        deepEqual(op, await _opShown(cached, url), 'operation, $turn');
+      }
+      deepEqual({'hit': 0, 'miss': 0, 'bypass': 4}, cached.track['cache']);
     });
   });
 

@@ -4,14 +4,11 @@ import 'dart:io';
 
 import '../base/BaseFeature.dart';
 
-// Outbound HTTP(S) proxy support. Wraps the active transport and attaches
-// proxy routing to each request's fetch definition. The proxy target comes
-// from options (`url`) or, when `fromEnv` is set, the standard
-// HTTPS_PROXY / HTTP_PROXY / NO_PROXY environment variables. Constructing a
-// concrete proxied client is transport-specific, so a factory may be
-// supplied via `options.agent`; when absent the request is annotated with
-// `fetchdef.proxy` for the transport to honour. Hosts matching `noProxy`
-// bypass the proxy.
+// Outbound HTTP(S) proxy routing: each request's fetch definition gets
+// `proxy`, which the live transport honours, from `url` or, with `fromEnv`
+// and no `url`, from HTTPS_PROXY or HTTP_PROXY; a host `noProxy` (or
+// NO_PROXY) names is not routed. An `agent` factory's product rides on the
+// fetch definition for a caller's own transport.
 class ProxyFeature extends BaseFeature {
   dynamic _client;
   dynamic _url;
@@ -34,17 +31,17 @@ class ProxyFeature extends BaseFeature {
       return null;
     }
 
-    _url = options['url'];
-    dynamic noProxy = options['noProxy'];
+    _url = _given(options['url']);
+    dynamic noProxy = _given(options['noProxy']);
 
     if (true == options['fromEnv']) {
       final env = Platform.environment;
       _url = _url ??
-          env['HTTPS_PROXY'] ??
-          env['https_proxy'] ??
-          env['HTTP_PROXY'] ??
-          env['http_proxy'];
-      noProxy = noProxy ?? env['NO_PROXY'] ?? env['no_proxy'];
+          _given(env['HTTPS_PROXY']) ??
+          _given(env['https_proxy']) ??
+          _given(env['HTTP_PROXY']) ??
+          _given(env['http_proxy']);
+      noProxy = noProxy ?? _given(env['NO_PROXY']) ?? _given(env['no_proxy']);
     }
 
     _noProxy = (noProxy is String
@@ -84,6 +81,10 @@ class ProxyFeature extends BaseFeature {
     };
     return null;
   }
+
+  // Empty, as the model's defaults are, is not given.
+  dynamic _given(dynamic value) =>
+      '' == value || (value is List && value.isEmpty) ? null : value;
 
   dynamic _route(dynamic url, dynamic fetchdef) {
     if (null == _url || _bypass(url.toString())) {
