@@ -27,7 +27,7 @@ test: ffi
 	lake exe corpus structcorpus
 # #SecretsTest
 
-corpus:
+corpus: ffi
 	lake exe corpus structcorpus
 
 # One executable by name, under the same environment `test` runs in
@@ -37,7 +37,7 @@ corpus:
 exe: ffi
 	lake exe $(EXE) $(ARGS)
 
-smoke:
+smoke: ffi
 	lake exe corpus omnismoke
 
 # "Lint": a clean build means the code type-checks.

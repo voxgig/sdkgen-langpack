@@ -1996,6 +1996,14 @@ describe('sdkgen-langpack: dart secrets', () => {
       /^ffi: \$\(SECRETS_FFI\)$/m.test(mk),
       'lean: the Makefile lacks the ffi rules a plugin group needs')
     ok(!/#Secrets/.test(mk), 'lean: a marker survived in the Makefile')
+    // Every executable links the response file, so every target that runs one
+    // makes it first.
+    const runs = mk.split(/\n(?=\S)/).filter((r) => /^\tlake exe /m.test(r))
+      .map((r) => r.match(/^([\w-]+):(.*)$/m))
+    deepStrictEqual(runs.map((m) => m && m[1]).sort(), ['corpus', 'exe', 'smoke', 'test'],
+      'lean: the Makefile targets that run an executable are not the four expected')
+    deepStrictEqual(runs.filter((m) => !/(^|\s)ffi(\s|$)/.test(m[2])).map((m) => m[1]), [],
+      'lean: a Makefile target runs an executable without first making the ffi its link reads')
     const suite = out['lean/test/feature/secrets/TSecrets.lean']
     ok(null != suite, 'lean: the gated secrets suite was not generated')
     ok(!/ProjectName|PROJECTENV/.test(suite), 'lean: a placeholder survived in TSecrets.lean')
