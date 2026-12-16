@@ -149,6 +149,67 @@ main: kit: flow: BasicCometFlow: {
 }
 `
 
+// `n` entities beside planet, each with the operations the lean runner
+// drives offline and live, named thingaa, thingab, ...
+function plainEntities(n) {
+  const point = (name, m, id) => `{
+        g: { ${id ? 'params: [ { k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "t01" } ]' : ''} }
+        m: "${m}", o: "/${name}${id ? '/{id}' : ''}"
+        s: [{ lit: "${name}" }${id ? ', { var: "id" }' : ''}]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }`
+  return Array.from({ length: n }, (_, i) =>
+    'thing' + String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26)).map((name) => {
+    const Name = name.charAt(0).toUpperCase() + name.slice(1)
+    return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: {
+    list: { name: "list", points: [ ${point(name, 'GET', false)} ] }
+    load: { name: "load", points: [ ${point(name, 'GET', true)} ] }
+    create: { name: "create", points: [ ${point(name, 'POST', false)} ] }
+    remove: { name: "remove", points: [ ${point(name, 'DELETE', true)} ] }
+  }
+}
+main: kit: flow: Basic${Name}Flow: {
+  entity: "${name}", kind: "basic", name: "Basic${Name}Flow"
+  step: [ { o: "list" } ]
+}
+`
+  }).join('')
+}
+
+// The lakefile's targets: each `[[lean_lib]]` or `[[lean_exe]]` block's keys,
+// and first the keys ahead of every block, as the target of kind `package`.
+function lakeTargets(lakefile) {
+  const parts = String(lakefile).split(/^\[\[(lean_lib|lean_exe)\]\]$/m)
+  const keys = (text) => Object.fromEntries([...text.matchAll(/^(\w+) = (.*)$/gm)]
+    .map((m) => [m[1], JSON.parse(m[2])]))
+  const targets = [{ kind: 'package', ...keys(parts[0]) }]
+  for (let i = 1; i < parts.length; i += 2) targets.push({ kind: parts[i], ...keys(parts[i + 1]) })
+  return targets
+}
+
+// The modules a generated module imports, directly or not, found through
+// the lakefile's source directories.
+function leanImports(files, targets, root) {
+  const dirs = [...new Set(targets.filter((t) => null != t.srcDir).map((t) => t.srcDir))]
+  const seen = new Set()
+  const visit = (mod) => {
+    if (seen.has(mod)) return
+    seen.add(mod)
+    const rel = mod.replace(/\./g, '/') + '.lean'
+    const src = dirs.map((d) => files['lean/' + d + '/' + rel]).find((f) => null != f)
+    for (const m of String(src || '').matchAll(/^import (\S+)$/gm)) visit(m[1])
+  }
+  visit(root)
+  return seen
+}
+
 // The credential and server shapes a constructor's options follow.
 const AUTH_MODELS = {
   off: '',
@@ -747,6 +808,71 @@ describe('sdkgen-langpack', () => {
       '    check (!(SdkUtility.isMapV (← stored tclient "star" cid))) s!"star.remove offline (id={cid})"',
     ]) {
       ok(lean.includes(line), 'lean: the star test lacks:\n' + line)
+    }
+  })
+
+
+  // Lean elaborates a definition as a unit, so the runner's main runs each
+  // entity's checks from a list, and its size does not follow the model's.
+  test('lean\'s runner main is the same size for 2 entities as for 40', async () => {
+    const runner = async (n) => String((await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, plainEntities(n)),
+    })).files['lean/test/Runner.lean'])
+    const mainOf = (text) => {
+      const lines = text.split('\n')
+      const at = lines.findIndex((l) => l.startsWith('def main '))
+      ok(-1 < at, 'lean: test/Runner.lean defines no main')
+      return lines.slice(at).filter((l) => '' !== l.trim())
+    }
+    const two = await runner(1)
+    const forty = await runner(39)
+    strictEqual(mainOf(forty).length, mainOf(two).length,
+      'lean: the runner\'s main grows with the model:\n' + mainOf(forty).join('\n'))
+    for (const def of ['def offlineThingbm : SIO Unit', 'def liveThingbm (client : Value) : SIO Unit']) {
+      ok(forty.includes(def), 'lean: the runner has no definition of its own for an entity: ' + def)
+    }
+  })
+
+
+  // An executable that imports Omni links Lean's own compiler library, so the
+  // suites that run on omni share one executable and the link happens once.
+  test('lean links one test executable that imports Omni', () => {
+    const { files } = generated
+    const targets = lakeTargets(files['lean/lakefile.toml'])
+    const exes = targets.filter((t) => 'lean_exe' === t.kind)
+    ok(0 < exes.length, 'lean: the lakefile declares no executables')
+    const omni = exes.filter((t) => leanImports(files, targets, t.root).has('Omni'))
+    deepStrictEqual(omni.map((t) => t.name), ['corpus'],
+      'lean: more than one executable imports Omni')
+    const mk = String(files['lean/Makefile'])
+    for (const suite of ['omnismoke', 'primary', 'structcorpus']) {
+      ok(new RegExp('^\\tlake exe corpus ' + suite + '$', 'm').test(mk),
+        'lean: `make test` does not run the ' + suite + ' suite')
+    }
+    ok(/^test: ffi\n\tlake exe corpus omnismoke$/m.test(mk), 'lean: the omni smoke test does not run first')
+  })
+
+
+  // A test target's C runs once, for a test, so it is compiled at -O0; the
+  // shipped libraries keep Lake's release build, as a user gets them.
+  test('lean compiles test-only targets at -O0 and the shipped libraries as released', () => {
+    const targets = lakeTargets(generated.files['lean/lakefile.toml'])
+    const pkg = targets.find((t) => 'package' === t.kind)
+    ok(null == pkg.buildType && null == pkg.moreLeancArgs,
+      'lean: the package sets a build type or C flags of its own: ' + JSON.stringify(pkg))
+    const testOnly = (t) => 'lean_exe' === t.kind || String(t.srcDir).startsWith('test')
+    const libs = targets.filter((t) => 'lean_lib' === t.kind)
+    ok(libs.some((t) => 'SdkClient' === t.name) && libs.some((t) => 'Omni' === t.name),
+      'lean: the lakefile lacks the libraries this test reads')
+    for (const t of targets.filter((t) => 'package' !== t.kind)) {
+      const flags = t.moreLeancArgs || []
+      if (testOnly(t)) {
+        deepStrictEqual(flags, ['-O0'], 'lean: test-only ' + t.kind + ' ' + t.name + ' is not compiled at -O0')
+      }
+      else {
+        ok(null == t.buildType && !flags.some((f) => /^-O/.test(f)),
+          'lean: shipped library ' + t.name + ' is not built as released: ' + JSON.stringify(t))
+      }
     }
   })
 
@@ -1859,8 +1985,8 @@ describe('sdkgen-langpack: dart secrets', () => {
       ok(new RegExp('^name = "' + lib + '"$', 'm').test(lake),
         'lean: lakefile.toml declares no lean_lib ' + lib)
     }
-    ok(/^name = "secrets"\nsrcDir = "test\/feature\/secrets"\nroot = "TSecrets"$/m.test(lake),
-      'lean: lakefile.toml has no `secrets` executable rooted at TSecrets')
+    ok(/^name = "secrets"\nsrcDir = "test\/feature\/secrets"\nroot = "TSecrets"\nmoreLeancArgs = \["-O0"\]$/m.test(lake),
+      'lean: lakefile.toml has no `secrets` executable rooted at TSecrets, compiled at -O0')
     ok(/^moreLinkArgs = \["@src\/feature\/secrets\/ffi\/link\.rsp"\]$/m.test(lake),
       'lean: the vault group is on but lakefile.toml does not link the ffi response file')
     const mk = out['lean/Makefile']
@@ -1870,6 +1996,14 @@ describe('sdkgen-langpack: dart secrets', () => {
       /^ffi: \$\(SECRETS_FFI\)$/m.test(mk),
       'lean: the Makefile lacks the ffi rules a plugin group needs')
     ok(!/#Secrets/.test(mk), 'lean: a marker survived in the Makefile')
+    // Every executable links the response file, so every target that runs one
+    // makes it first.
+    const runs = mk.split(/\n(?=\S)/).filter((r) => /^\tlake exe /m.test(r))
+      .map((r) => r.match(/^([\w-]+):(.*)$/m))
+    deepStrictEqual(runs.map((m) => m && m[1]).sort(), ['corpus', 'exe', 'smoke', 'test'],
+      'lean: the Makefile targets that run an executable are not the four expected')
+    deepStrictEqual(runs.filter((m) => !/(^|\s)ffi(\s|$)/.test(m[2])).map((m) => m[1]), [],
+      'lean: a Makefile target runs an executable without first making the ffi its link reads')
     const suite = out['lean/test/feature/secrets/TSecrets.lean']
     ok(null != suite, 'lean: the gated secrets suite was not generated')
     ok(!/ProjectName|PROJECTENV/.test(suite), 'lean: a placeholder survived in TSecrets.lean')
@@ -2328,4 +2462,43 @@ describe('the struct corpus runners in the templates', () => {
     deepStrictEqual(haskell, dart, 'haskell and dart run different validate groups')
     deepStrictEqual(lean, dart, 'lean and dart run different validate groups')
   })
+})
+
+
+// Lean elaborates and compiles a definition as a unit, and the cost of a long
+// `do` block grows faster than its length, so test cases live in definitions
+// of their own that main calls.
+test('no definition in the lean test templates is longer than 150 lines', () => {
+  const LIMIT = 150
+  // Long before the limit was set. Each must leave this list once it fits.
+  const KNOWN = ['StructCorpus.lean runAll', 'TPipeline.lean main',
+    'TPrimaryUtility.lean main', 'TSecrets.lean run']
+  const START = /^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|partial|unsafe)\s+)*(?:def|theorem|abbrev|instance|structure|inductive)\s+(\S+)/
+  const BREAK = /^(?:\/-|--|namespace\b|end\b|open\b|section\b|set_option\b|import\b|#)/
+  const root = Path.join(PKG, '.sdk', 'tm', 'lean', 'test')
+  const files = Fs.readdirSync(root, { recursive: true })
+    .filter((f) => f.endsWith('.lean') && !f.split(Path.sep).includes('vendor'))
+  ok(files.includes('TFeature.lean'), 'lean: no test templates found under ' + root)
+  const long = []
+  for (const file of files) {
+    const lines = Fs.readFileSync(Path.join(root, file), 'utf8').split('\n')
+    let cur = null
+    const close = (i) => {
+      if (null == cur) return
+      let end = i
+      while (end > cur.at && '' === lines[end - 1].trim()) end--
+      if (LIMIT < end - cur.at) long.push(Path.basename(file) + ' ' + cur.name)
+      cur = null
+    }
+    lines.forEach((line, i) => {
+      const m = line.match(START)
+      if (m) { close(i); cur = { at: i, name: m[1] } }
+      else if (BREAK.test(line)) close(i)
+    })
+    close(lines.length)
+  }
+  deepStrictEqual(long.filter((d) => !KNOWN.includes(d)), [],
+    'lean: a test template definition is longer than ' + LIMIT + ' lines')
+  deepStrictEqual(KNOWN.filter((d) => !long.includes(d)), [],
+    'lean: a definition on the known list now fits; take it off the list')
 })
