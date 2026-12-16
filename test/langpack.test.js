@@ -224,7 +224,7 @@ const AUTH_MODELS = {
 const AUTH_FILES = {
   dart: ['lib/utility/PrepareAuthUtility.dart', 'test/clean_test.dart', 'lib/Config.dart'],
   haskell: ['src/SdkRuntime.hs', 'test/TClean.hs', 'src/SdkConfig.hs'],
-  lean: ['src/SdkUtility.lean', 'test/Runner.lean', 'src/SdkConfig.lean'],
+  lean: ['src/SdkUtility.lean', 'test/TClean.lean', 'src/SdkConfig.lean'],
 }
 
 // The option names each options table lists: a table headed Option, or one
@@ -794,12 +794,12 @@ describe('sdkgen-langpack', () => {
   // A call without an action reaches no route of star's list or load, and its
   // remove route names the parameter `star_id`, which the test mock gives a
   // created record.
-  test('lean\'s runner calls only what a call without an action reaches', async () => {
+  test('lean\'s runner and sweep call only what a call without an action reaches', async () => {
     const { SHAPES } = require('./stage')
     const { files } = await generateInto(consumer, {
       model: consumerModel(consumer.sdk, SHAPES),
     })
-    const lean = String(files['lean/test/Runner.lean'])
+    const lean = String(files['lean/test/Runner.lean']) + String(files['lean/test/TClean.lean'])
     for (const call of ['Star.list ', 'Star.load ', 'name := "star.list"', 'name := "star.load"']) {
       ok(!lean.includes(call), 'lean: the runner calls an action-only operation: ' + call)
     }
@@ -1246,6 +1246,27 @@ describe('sdkgen-langpack', () => {
       const ref = String(files[target + '/REFERENCE.md'])
       ok(/^\| `test` \| [^|]+ \| /m.test(ref), target + ': the reference lists no test feature')
       ok(!/`elsewhere`/.test(ref), target + ': the reference lists a feature that does not apply')
+    }
+  })
+
+
+  test('each reference says how an operation sends a raw body, and only where one does', async () => {
+    const { BINARY } = require('./stage')
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, BINARY), root: docsRoot(),
+    })
+    const said = {
+      dart: 'Declares a binary `image/png` body, which this SDK cannot send yet.',
+      haskell: 'Sends its body unencoded, as `image/png`: pass it as `$body`, ' +
+        'a `VStr` holding the bytes.',
+      lean: 'Declares a binary `image/png` body, which this SDK cannot send yet.',
+    }
+    const plain = await docs('crud')
+    for (const [target, line] of Object.entries(said)) {
+      ok(String(files[target + '/REFERENCE.md']).includes(line),
+        target + ': the reference does not say how the scan image is sent')
+      ok(!/body unencoded|binary `/.test(String(plain[target + '/REFERENCE.md'])),
+        target + ': the reference names a raw body no operation sends')
     }
   })
 

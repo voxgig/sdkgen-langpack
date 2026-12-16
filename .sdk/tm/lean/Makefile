@@ -9,18 +9,20 @@ build: ffi
 
 # Run the generated test suites. `corpus omnismoke` proves the VENDORED
 # @voxgig/omni engine itself is alive (and can still FAIL), `runner` drives
-# the SDK pipeline and the generated entity/direct tests, `feature` the
-# feature suite, `pipeline` the request-shaping utilities driven directly,
-# `construction` a client built without a credential, `memory` what an
-# operation leaves on the struct heap, `corpus primary` the shared
-# primary-utility corpus, and `corpus structcorpus` the vendored
-# voxgig/struct corpus. Any one exiting non-zero fails the target.
+# the SDK pipeline and the generated entity/direct tests, `clean` the
+# secret-redaction sweep, `feature` the feature suite, `pipeline` the
+# request-shaping utilities driven directly, `construction` a client built
+# without a credential, `memory` what an operation leaves on the struct
+# heap, `corpus primary` the shared primary-utility corpus, and
+# `corpus structcorpus` the vendored voxgig/struct corpus. Any one exiting
+# non-zero fails the target.
 # The smoke test runs FIRST: a corpus suite that went green
 # on a broken engine would prove nothing. When the model ships the secrets
 # feature, `secrets` (test/feature/secrets/TSecrets.lean) runs last.
 test: ffi
 	lake exe corpus omnismoke
 	lake exe runner
+	lake exe clean
 	lake exe feature
 	lake exe pipeline
 	lake exe construction

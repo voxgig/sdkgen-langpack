@@ -2161,9 +2161,8 @@ makeEntity client name entopts = do
         -- whole result). When the streaming feature is active the result
         -- carries a stream closure and this yields from it (honouring
         -- chunkSize); otherwise it falls back to the materialised items, so
-        -- stream always yields. callopts: ctrl (per-call pipeline control),
-        -- body (an enumerable/list payload attached to the request for
-        -- outbound streaming), signal (a 0-arity fn -> Bool; stop when true).
+        -- stream always yields. callopts: ctrl (per-call pipeline control)
+        -- and signal (a 0-arity fn -> Bool; stop when true).
         , eStream = \action args callopts -> do
             ec <- entCtx
             coV <- case toMap callopts of VMap _ -> pure callopts; _ -> emptyMap
@@ -2175,12 +2174,6 @@ makeEntity client name entopts = do
             reqmatch <- case toMap args of VMap _ -> pure args; _ -> emptyMap
             let cspec = defaultCtxSpec { csOpname = Just action, csCtrl = Just ctrl, csMatch = Just mC, csData = Just dC, csReqmatch = Just reqmatch }
             ctx <- makeContextImpl cspec (Just ec)
-            body <- getp coV "body"
-            when (not (isNoval body) && not (isNullV body)) $ do
-              rdV <- readIORef (cReqdata ctx)
-              rd <- case rdV of VMap _ -> pure rdV; _ -> emptyMap
-              setp rd "body$" body
-              writeIORef (cReqdata ctx) rd
             -- The stream is read inside the operation's catch path: a feature's
             -- stream that fails leaves cleaned, like any other failure.
             withLateDone ctx $ \predone -> do

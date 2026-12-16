@@ -11,6 +11,7 @@ lake exe pipeline              # request shaping driven directly: header, cookie
 lake exe feature               # the feature catalog (retry, cache, rbac, netsim, …)
 lake exe corpus structcorpus   # shared corpus: the vendored struct model
 lake exe runner                # entity behaviour (offline; add SDK_TEST_BASE for live)
+lake exe clean                 # the secret-redaction sweep: credentials and bodies of bytes
 \`\`\`
 
 `)

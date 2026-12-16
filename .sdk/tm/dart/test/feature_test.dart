@@ -390,6 +390,27 @@ void tests() {
           await h.op({'op': 'load', 'path': '/a'}); // miss again
           equal(3, rec.calls.length);
         });
+
+        test('a body that declares another type than JSON passes by, unread',
+            (t) async {
+          final sent = <Map<String, dynamic>>[];
+          final rec = recordingServer((n, f) {
+            final res = makeResponse(200, null, {'content-type': 'audio/wav'});
+            res['body'] = 'RIFF';
+            sent.add(res);
+            return res;
+          });
+          final h = makeClient(features: [
+            {'name': 'cache'}
+          ], server: rec.server);
+          final a = await h.op({'op': 'load', 'path': '/w/1/audio'});
+          final b = await h.op({'op': 'load', 'path': '/w/1/audio'});
+          equal(2, rec.calls.length, 'the body was stored');
+          ok(identical(sent[0]['json'], a['ctx'].response.jsonFn),
+              'the cache handed on a copy it had read');
+          ok(identical(sent[1]['json'], b['ctx'].response.jsonFn));
+          equal(2, h.client.track['cache']['bypass']);
+        });
       });
     }
 

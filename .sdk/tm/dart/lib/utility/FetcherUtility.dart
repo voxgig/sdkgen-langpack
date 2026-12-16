@@ -5,6 +5,8 @@ import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'voxgig_struct.dart' as vs;
 
+import 'CleanUtility.dart' show cleanSecret;
+
 // Several CDNs refuse a library's own agent, so a request without one
 // carries the browser-shaped agent the other targets send.
 const defaultUserAgent = 'Mozilla/5.0 (compatible; ProjectNameSDK/1.0)';
@@ -41,8 +43,12 @@ Future<dynamic> fetcher(dynamic ctx, dynamic fullurl, dynamic fetchdef) async {
     if (null != refused) {
       return refused;
     }
-    return _clientFetch(
-        ctx.client, fullurl, fetchdef, showsText(ctx, options));
+    final keepText = showsText(ctx, options);
+    Future<dynamic> send(dynamic url, dynamic def) =>
+        _clientFetch(ctx.client, url, def, keepText);
+    return _follows(fetchdef)
+        ? _followRedirects(ctx, send, fullurl, fetchdef)
+        : send(fullurl, fetchdef);
   }
 
   final response = await Future.value(fetch(fullurl, fetchdef));
@@ -80,16 +86,121 @@ dynamic getOnlyRefusal(dynamic ctx, dynamic fullurl, dynamic fetchdef) {
       '[GET-ONLY GUARD] blocked ' + method + ' ' + ('' == path ? '/' : path));
 }
 
+const REDIRECT_STATUS = [301, 302, 303, 307, 308];
+const REDIRECT_MAX = 5;
+const CREDENTIAL_HEADERS = ['authorization', 'cookie', 'proxy-authorization'];
+
+bool _follows(dynamic fetchdef) {
+  final redirect = vs.getprop(fetchdef, 'redirect');
+  return null == redirect || 'follow' == redirect;
+}
+
+String _originOf(String url) {
+  try {
+    return Uri.parse(url).origin;
+  } catch (_e) {
+    return '';
+  }
+}
+
+// What another origin is not sent: a secret, by its name or by its value.
+// With no context, by the default clean keys alone.
+bool _isCredential(dynamic ctx, String name, dynamic value) =>
+    CREDENTIAL_HEADERS.contains(name.toLowerCase()) ||
+    true == (ctx?.utility?.cleanSecret ?? cleanSecret)(ctx, name, value);
+
+// HttpClient sends every custom header on wherever a redirect points, so the
+// SDK follows one itself: each hop passes the GET-only guard; past REDIRECT_MAX
+// hops, or where a body would change origin, the 3xx answers.
+Future<dynamic> _followRedirects(
+    dynamic ctx,
+    Future<dynamic> Function(dynamic url, dynamic def) fetch,
+    dynamic fullurl,
+    dynamic fetchdef) async {
+  var url = fullurl.toString();
+  dynamic def = fetchdef;
+
+  for (var hops = 0;; hops++) {
+    final res = await fetch(url, def);
+
+    final status = vs.getprop(res, 'status');
+    final location = vs.getprop(vs.getprop(res, 'headers'), 'location');
+    if (location is! String ||
+        '' == location ||
+        !REDIRECT_STATUS.contains(status) ||
+        REDIRECT_MAX <= hops) {
+      return res;
+    }
+
+    final String next;
+    try {
+      next = Uri.parse(url).resolve(location).toString();
+    } on FormatException {
+      return res;
+    }
+
+    // As the platform does: a 303, or a 301 or 302 to a POST, becomes a GET.
+    final method =
+        (vs.getprop(def, 'method', 'GET') ?? 'GET').toString().toUpperCase();
+    final toget = 303 == status
+        ? 'HEAD' != method && 'GET' != method
+        : 'POST' == method && 307 != status && 308 != status;
+    final cross = _originOf(next) != _originOf(url);
+    final body = toget ? null : vs.getprop(def, 'body');
+
+    if (null != body && cross) {
+      return res;
+    }
+
+    final headers = <String, dynamic>{};
+    final given = vs.getprop(def, 'headers');
+    if (given is Map) {
+      given.forEach((name, value) {
+        final key = name.toString();
+        final dropped = (toget && key.toLowerCase().startsWith('content-')) ||
+            (cross && _isCredential(ctx, key, value));
+        if (!dropped) {
+          headers[key] = value;
+        }
+      });
+    }
+
+    final nextdef = <String, dynamic>{};
+    if (def is Map) {
+      def.forEach((k, v) => nextdef[k.toString()] = v);
+    }
+    nextdef['method'] = toget ? 'GET' : method;
+    nextdef['headers'] = headers;
+    if (null == body) {
+      nextdef.remove('body');
+    } else {
+      nextdef['body'] = body;
+    }
+
+    final refused = null == ctx ? null : getOnlyRefusal(ctx, next, nextdef);
+    if (null != refused) {
+      return refused;
+    }
+
+    url = next;
+    def = nextdef;
+  }
+}
+
 // Default live transport over dart:io HttpClient. Returns a transport-shaped
 // map: { status, statusText, headers, body, json } — the same shape as the
 // test feature's mock, so the result pipeline treats both identically, plus
 // `unreadable` and `parsed`. A `timeout` in the fetch definition bounds the
-// whole request, in ms.
+// whole of each request, each hop of a redirect apart, in ms.
 //
 // Called directly, each request has a connection of its own. Set as
 // `system.fetch`, the default, an SDK client sends through _clientFetch.
-Future<dynamic> httpFetch(dynamic fullurl, dynamic fetchdef) =>
-    _alone(fullurl, fetchdef, true);
+Future<dynamic> httpFetch(dynamic fullurl, dynamic fetchdef) {
+  Future<dynamic> alone(dynamic url, dynamic def) => _alone(url, def, true);
+  return _follows(fetchdef)
+      ? _followRedirects(null, alone, fullurl, fetchdef)
+      : alone(fullurl, fetchdef);
+}
 
 // On a client of its own, closed when the request ends, so a bound covers the
 // connect as well.
@@ -376,6 +487,10 @@ Future<dynamic> _send(
   }
 }
 
+// As fetch's text() reads a body: a byte sequence that is not UTF-8 becomes
+// U+FFFD, so a redirect's page in another charset is still followed.
+String _text(List<int> bytes) => utf8.decode(bytes, allowMalformed: true);
+
 // A body is decoded straight from its bytes to JSON, and its text is kept only
 // where something reads it, or where it is not JSON or not a success.
 Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
@@ -397,14 +512,8 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
   final socket = null == conns ? null : _socketOf(req.connectionInfo);
   final reused = null != conns && conns.reused(socket);
 
-  // Manual redirects: fetchdef['redirect'] == 'manual' surfaces a 3xx as
-  // an ordinary response instead of auto-following it — HttpClient would
-  // otherwise replay the request, headers included, against whatever host
-  // Location names. Set by the station feature's transport middleware
-  // under an egress hosts policy (mirrors the ts fetch option).
-  if ('manual' == vs.getprop(fetchdef, 'redirect')) {
-    req.followRedirects = false;
-  }
+  // A redirect is the answer, or _followRedirects follows it.
+  req.followRedirects = false;
 
   var headers = vs.getprop(fetchdef, 'headers');
   if (headers is! Map && fetchdef is Map) {
@@ -445,7 +554,7 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
     rethrow;
   }
   final keep = keepText || 200 > res.statusCode || 300 <= res.statusCode;
-  String? text = keep ? utf8.decode(await stop.read(res)) : null;
+  String? text = keep ? _text(await stop.read(res)) : null;
 
   dynamic parsed;
   var unreadable = false;
@@ -465,7 +574,7 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
       parsed = _jsonBytes.convert(whole);
       read = true;
     } on FormatException {
-      text = utf8.decode(whole);
+      text = _text(whole);
       unreadable = '' != text.trim();
     }
   }

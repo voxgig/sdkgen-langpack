@@ -96,8 +96,6 @@ class ProjectNameEntityBase {
   // the call:
   //   - inbound (download): yields items/chunks from the streaming feature
   //     when active, else falls back to the materialised items;
-  //   - outbound (upload): an async-iterable/Stream `body` is attached to the
-  //     request so the transport can stream a request payload;
   //   - `ctrl` (pipeline control) and `signal` (cancellation) are honoured.
   Stream<dynamic> stream(String action,
       [dynamic args, dynamic callopts]) async* {
@@ -128,18 +126,6 @@ class ProjectNameEntityBase {
     }
 
     final ctx = makeContext(ctxmap, entctx);
-
-    // Outbound: expose the caller's async-iterable/Stream payload so the
-    // request builder / transport can stream it as the request body.
-    final body = callopts is Map ? callopts['body'] : null;
-    if (null != body) {
-      final rd = ctx.reqdata is Map
-          ? Map<String, dynamic>.from(ctx.reqdata)
-          : <String, dynamic>{};
-      rd[r'body$'] = body;
-      ctx.reqdata = rd;
-      ctrl['stream_out'] = body;
-    }
 
     var predone = false;
 

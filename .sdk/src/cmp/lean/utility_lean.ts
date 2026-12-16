@@ -178,6 +178,23 @@ function leanClientOptions(model: any): string {
 }
 
 
+// Every path parameter an operation's points declare, as the generated
+// config carries them (point.args.params[].name).
+function pointParams(op: any): string[] {
+  const vals = (x: any): any[] => null == x ? [] : Array.isArray(x) ? x : Object.values(x)
+  const names: string[] = []
+  for (const pt of vals(op?.points)) {
+    if (null == pt || false === pt.a) continue
+    for (const p of vals(pt.g?.params)) {
+      if (null != p && false !== p.a && 'string' === typeof p.n && !names.includes(p.n)) {
+        names.push(p.n)
+      }
+    }
+  }
+  return names
+}
+
+
 // The options of a client outside test mode where the project refuses one
 // without its credential: each option the credential needs, read from the
 // environment as the quick start reads it.
@@ -199,5 +216,6 @@ export {
   leanString,
   leanVarName,
   pkgName,
+  pointParams,
   projectPath,
 }

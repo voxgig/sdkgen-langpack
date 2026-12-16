@@ -119,6 +119,29 @@ def getOnlyRefusal (url method : String) : SIO (Option Value) := do
     ("[GET-ONLY GUARD] blocked " ++ m ++ " " ++ (if path == "" then "/" else path)))
 
 -- ---------------------------------------------------------------------------
+-- media
+-- ---------------------------------------------------------------------------
+
+/-- A header's value, whatever the case of its name. -/
+def headerText (headers : Value) (name : String) : SIO String := do
+  match headers with
+  | .map _ =>
+    for k in (← keysof headers) do
+      if k.toLower == name then return (← jsString (← gp headers k))
+    pure ""
+  | _ => pure ""
+
+def isTextMedia (t : String) : Bool :=
+  let media := ((t.splitOn ";").headD "").trimAscii.toString.toLower
+  media == "" || media.startsWith "text/" ||
+    #["json", "xml", "html", "javascript", "ecmascript", "yaml", "urlencoded", "graphql"].any
+      (fun w => (media.splitOn w).length > 1)
+
+/-- A response whose body is bytes: by the model, or by the type it declares. -/
+def isBinaryResponse (point : Value) (ctype : String) : SIO Bool := do
+  pure (truthy (← gp (← gp point "response") "binary") || !isTextMedia ctype)
+
+-- ---------------------------------------------------------------------------
 -- clean: what leaves the pipeline is masked
 --
 -- Everything that leaves the pipeline passes through `clean`; inside it data
@@ -307,14 +330,70 @@ def cleanName (r : CleanRule) (out : Array (String × Value)) (key : String) : S
     if !taken n then return n
   return name
 
+/-- A live body of this call that is bytes, and its type. A response read as
+    text does not say how many bytes it was, so it is not sized. -/
+structure BinaryBody where
+  live : Array String
+  type : Option String
+  sized : Bool
+
+/-- The request body of a point the model marks binary, and a response body
+    that is bytes. A string shorter than the registry accepts is not told
+    from ordinary text. -/
+def binaryBodies (ctx cfg : Value) : SIO (Array BinaryBody) := do
+  let mn ← cfgNat cfg "min" 4
+  let live := fun (vals : Array Value) => vals.filterMap (fun v => match v with
+    | .str s => if s.length >= mn then some s else none
+    | _ => none)
+  let known := fun (t : String) => if t == "" then none else some t
+  let point ← gp ctx "point"
+  let body ← gp point "body"
+  let kind ← gpS body "kind"
+  let specV ← gp ctx "spec"
+  let specBody ← match specV with | .map _ => gp specV "body" | _ => pure .noval
+  let mut bodies : Array BinaryBody := #[]
+  if kind == "raw" && truthy (← gp body "binary") then
+    let raw ← gp (← gp ctx "reqdata") "$body"
+    bodies := bodies.push { live := live #[specBody, raw], type := known (← gpS body "media"),
+                            sized := true }
+  -- The body is a string here, so an encoded multipart body, and a form body
+  -- that carries a file, are told by the point's kind.
+  let files ← (← listItemsOf (← gp body "fields")).anyM (fun f => do pure (truthy (← gp f "binary")))
+  if kind == "multipart" || (kind == "form" && files) then
+    let sent ← match specV with | .map _ => gp specV "headers" | _ => pure .noval
+    bodies := bodies.push { live := live #[specBody], type := known (← headerText sent "content-type"),
+                            sized := true }
+  let responseV ← gp ctx "response"
+  if isMapV responseV then
+    let ctype ← headerText (← gp responseV "headers") "content-type"
+    if (← isBinaryResponse point ctype) then
+      bodies := bodies.push { live := live #[← gp responseV "body"], type := known ctype,
+                              sized := false }
+  pure (bodies.filter (fun b => !b.live.isEmpty))
+
+/-- Bytes are described, never copied: the kind, and the size and
+    media type where they are known. A string is the only carrier here, and
+    it is bytes only as a live body. -/
+def describeBinary (bins : Array BinaryBody) (s : String) : SIO (Option Value) := do
+  match bins.find? (fun b => b.live.contains s) with
+  | some b =>
+    let size : Array (String × Value) := if b.sized then #[("size", .num s.utf8ByteSize.toFloat)] else #[]
+    let type : Array (String × Value) := match b.type with | some t => #[("type", .str t)] | none => #[]
+    pure (some (← newMap (#[("binary$", .str "bytes")] ++ size ++ type)))
+  | none => pure none
+
 /-- A masked plain-data copy: functions dropped, cycles cut, and nothing
     shared with the live value, whose spec must stay raw. -/
-partial def snapshot (r : CleanRule) (key : Option String) (depth : Nat) (seen : Array Nat)
-    (v : Value) : SIO Value := do
+partial def snapshot (r : CleanRule) (bins : Array BinaryBody) (key : Option String) (depth : Nat)
+    (seen : Array Nat) (v : Value) : SIO Value := do
   let sensitive := sensitiveKey r.keys key
   match v with
   | .noval | .null => pure v
-  | .str s => pure (.str (if sensitive then maskValue r s else cleanStr r s))
+  | .str s =>
+    if sensitive then pure (.str (maskValue r s))
+    else match (← describeBinary bins s) with
+      | some d => pure d
+      | none => pure (.str (cleanStr r s))
   | .func _ => pure .noval
   | .list id =>
     if depth >= CLEAN_MAXDEPTH || seen.contains id then pure (.str "[circular]")
@@ -322,7 +401,7 @@ partial def snapshot (r : CleanRule) (key : Option String) (depth : Nat) (seen :
     else do
       let mut out : Array Value := #[]
       for x in (← listItems id) do
-        out := out.push (← snapshot r none (depth + 1) (seen.push id) x)
+        out := out.push (← snapshot r bins none (depth + 1) (seen.push id) x)
       newList out
   | .map id =>
     if depth >= CLEAN_MAXDEPTH || seen.contains id then pure (.str "[circular]")
@@ -333,7 +412,7 @@ partial def snapshot (r : CleanRule) (key : Option String) (depth : Nat) (seen :
         match x with
         | .func _ => pure ()
         | _ =>
-          let y ← snapshot r (some k) (depth + 1) (seen.push id) x
+          let y ← snapshot r bins (some k) (depth + 1) (seen.push id) x
           out := out.push (cleanName r out k, y)
       newMap out
   | _ => pure (if sensitive then .str r.mask else v)
@@ -384,12 +463,18 @@ def cleanAddSensitiveOptions (cfg options : Value) (skip : Array String) : SIO U
 
 def cleanWithCfg (cfg : Value) (v : Value) : SIO Value := do
   let r ← cleanRule cfg
-  if r.active then snapshot r none 0 #[] v else pure v
+  if r.active then snapshot r #[] none 0 #[] v else pure v
 
 /-- Mask what is about to leave: a string has every registered value form
-    replaced; a structure comes back as a masked copy. `active: false`
-    returns the value untouched. -/
-def clean (ctx : Value) (v : Value) : SIO Value := do cleanWithCfg (← cleanConfig ctx) v
+    replaced; a structure comes back as a masked copy, its bodies of bytes
+    described. `active: false` returns the value untouched. -/
+def clean (ctx : Value) (v : Value) : SIO Value := do
+  let cfg ← cleanConfig ctx
+  let r ← cleanRule cfg
+  if !r.active then return v
+  match v with
+  | .str _ => snapshot r #[] none 0 #[] v
+  | _ => snapshot r (← binaryBodies ctx cfg) none 0 #[] v
 
 /-- The serialised context leaves the pipeline (a hook's dump, a log line),
     so it is cleaned; the live fields stay raw for the pipeline's own use. -/
@@ -590,11 +675,12 @@ def doneExplain (ctx : Value) : SIO Unit := do
   let ctrl ← gp ctx "ctrl"
   match (← gp ctrl "explain") with
   | .map id => do
-    let r ← cleanRule (← cleanConfig ctx)
+    let cfg ← cleanConfig ctx
+    let r ← cleanRule cfg
     -- A copy even with clean off, masking nothing: the result pruned below
     -- is otherwise the live one, whose error failOp has still to read.
-    let copy ← snapshot (if r.active then r else { r with keys := #[], values := #[] })
-      none 0 #[] (.map id)
+    let copy ← if r.active then snapshot r (← binaryBodies ctx cfg) none 0 #[] (.map id)
+      else snapshot { r with keys := #[], values := #[] } #[] none 0 #[] (.map id)
     -- Written back in place: the caller may hold the record it passed.
     setMapEntries id (← mapEntriesOf copy)
     let res ← gp (.map id) "result"
@@ -1344,15 +1430,6 @@ def resultHeaders (ctx : Value) : SIO Unit := do
     sp resultV "headers" out
   | _ => pure ()
 
-/-- A header's value, whatever the case of its name. -/
-def headerText (headers : Value) (name : String) : SIO String := do
-  match headers with
-  | .map _ =>
-    for k in (← keysof headers) do
-      if k.toLower == name then return (← jsString (← gp headers k))
-    pure ""
-  | _ => pure ""
-
 def cleanText (ctx : Value) (s : String) : SIO String := do
   match (← clean ctx (.str s)) with
   | .str c => pure c
@@ -1385,10 +1462,12 @@ def unreadableBody (ctx : Value) (status : Float) (headers text sent failed : Va
     SIO Value := do
   let ctype ← headerText headers "content-type"
   let agent ← cleanText ctx (← headerText sent "user-agent")
+  -- Only text is quoted: bytes are a file's, by the model or by their type.
+  let bytes ← isBinaryResponse (← gp ctx "point") ctype
   let preview ← match text with
     | .noval => pure ""
     | .null => pure ""
-    | _ => do pure (", body: " ++ (← bodyPreview ctx text))
+    | _ => if bytes then pure "" else do pure (", body: " ++ (← bodyPreview ctx text))
   let detail := "HTTP " ++ numToString status ++ ", content-type " ++
     (if ctype == "" then "none" else ctype) ++ ", user-agent " ++
     (if agent == "" then "transport default" else agent) ++ preview

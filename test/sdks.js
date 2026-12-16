@@ -12,7 +12,7 @@ const { pipeline } = require('node:stream/promises')
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { cmp, Project } = require('@voxgig/sdkgen')
 
-const { PKG, TARGETS, CHILD, SHAPES, compile, consumerModel } = require('./stage')
+const { PKG, TARGETS, CHILD, SHAPES, BINARY, compile, consumerModel } = require('./stage')
 
 
 const SCAFFOLD = Path.join('project', 'standard', '.sdk')
@@ -36,6 +36,11 @@ const GROUPS = ['aws', 'cloud', 'minivault', 'saas', 'secretspec', 'vault']
 
 const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
   GROUPS.map((g) => '  ' + g + ': active: true\n').join('') + '}\n'
+
+// The clean sweeps the staged model gives an operation, each printing
+// `clean: <name> swept N surface(s), 0 leak(s)` once it has run clean: a
+// sweep that found nothing to drive skips, and its suite passes all the same.
+const SWEPT = ['content', 'response']
 
 // `public` declares no credential: PrepareAuth places nothing and the cases
 // that need one skip. Every other model declares one, so the suites place it:
@@ -176,7 +181,7 @@ async function generate(out, env = process.env, name = 'open') {
     compile(consumer)
 
     const model = (plugins) =>
-      consumerModel(consumer.sdk, CHILD + SHAPES + ACTIVE + spec.auth + (plugins ? PLUGINS : ''))
+      consumerModel(consumer.sdk, CHILD + SHAPES + BINARY + ACTIVE + spec.auth + (plugins ? PLUGINS : ''))
 
     const files = await sdkFiles(consumer, model(true))
     if (0 < Object.keys(without).length) {
@@ -207,7 +212,7 @@ async function generate(out, env = process.env, name = 'open') {
   Fs.copyFileSync(Path.join(csg, SCAFFOLD, 'test', 'test.json'),
     Path.join(out, '.sdk', 'test', 'test.json'))
   Fs.writeFileSync(Path.join(out, RECORD),
-    JSON.stringify({ model: name, keyless: spec.keyless, without }, null, 2) + '\n')
+    JSON.stringify({ model: name, keyless: spec.keyless, swept: SWEPT, without }, null, 2) + '\n')
 
   for (const target of TARGETS) {
     if (!Fs.existsSync(Path.join(out, target))) throw new Error(target + ': nothing generated')
@@ -274,7 +279,7 @@ function buildRoot(csg) {
 }
 
 
-async function run(target, out, env = process.env, keyless = true) {
+async function run(target, out, env = process.env, held = true) {
   const suite = SUITES[target]
   if (null == suite) throw new Error('unknown target: ' + target)
 
@@ -301,18 +306,25 @@ async function run(target, out, env = process.env, keyless = true) {
       'a suite ran nothing or failed: ' + bad.map((t) => t.line).join('; ')))
   }
 
-  const printed = new Set(output.split('\n').map((line) => line.trim()))
-  const unprinted = (keyless ? record(out).keyless || [] : []).filter((line) => !printed.has(line))
+  const lines = output.split('\n').map((line) => line.trim())
+  const printed = new Set(lines)
+  const unprinted = (held ? record(out).keyless || [] : []).filter((line) => !printed.has(line))
   if (0 < unprinted.length) {
     throw new Error(target + ': the keyless construction test did not print ' +
       unprinted.map((line) => JSON.stringify(line)).join(', '))
   }
 
-  const lines = [...printed]
-  const unmatched = (keyless ? suite.printed || [] : []).filter((re) => !lines.some((l) => re.test(l)))
+  const unmatched = (held ? suite.printed || [] : []).filter((re) => !lines.some((l) => re.test(l)))
   if (0 < unmatched.length) {
     throw new Error(target + ': the suite printed no line matching ' +
       unmatched.map((re) => re.source).join(', '))
+  }
+
+  const unswept = (held ? record(out).swept || [] : []).filter((name) => !lines.some((line) =>
+    new RegExp('^clean: ' + name + ' swept [1-9]\\d* surface\\(s\\), 0 leak\\(s\\)$').test(line)))
+  if (0 < unswept.length) {
+    throw new Error(target + ': the clean sweep did not print ' +
+      unswept.map((name) => JSON.stringify('clean: ' + name + ' swept N surface(s), 0 leak(s)')).join(', '))
   }
 
   console.log('\n' + target + ': ' + tallies.map((t) => t.line).join('; ') +
@@ -441,8 +453,8 @@ async function compare(target, head, base, name, env = process.env, download = d
       ' pins did not install (' + err.message + '); this change ran under ' + headTc }
   }
 
-  // Its tallies alone: the lines this pack's keyless test prints are not the
-  // base branch's to print.
+  // Its tallies alone: the lines this pack's keyless and clean tests print are
+  // not the base branch's to print.
   try {
     const res = await run(target, base, env, false)
     return { level: 'error', message: sdk + ' passes on ' + name + ' under ' + res.toolchain +

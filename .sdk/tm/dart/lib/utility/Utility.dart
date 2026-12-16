@@ -35,6 +35,7 @@ class Utility {
   dynamic clean = u.clean;
   dynamic cleanAdd = u.cleanAdd;
   dynamic cleanExplain = u.cleanExplain;
+  dynamic cleanSecret = u.cleanSecret;
   dynamic done = u.done;
   dynamic makeError = u.makeError;
   dynamic featureAdd = u.featureAdd;
@@ -83,6 +84,9 @@ class Utility {
         break;
       case 'cleanExplain':
         cleanExplain = fn;
+        break;
+      case 'cleanSecret':
+        cleanSecret = fn;
         break;
       case 'done':
         done = fn;
@@ -188,6 +192,8 @@ class Utility {
         return cleanAdd;
       case 'cleanExplain':
         return cleanExplain;
+      case 'cleanSecret':
+        return cleanSecret;
       case 'done':
         return done;
       case 'makeError':

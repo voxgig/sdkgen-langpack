@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonKey, File, entityIdField, opRequestShape, featureDocs, fact, entityOps, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, bodyNote, canonKey, codecTier, File, entityIdField, opRequestShape, featureDocs, fact, entityOps, requiredItems } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -331,6 +331,15 @@ ${desc}
 \`\`\`
 
 `)
+          }
+
+          if ('create' === opname || 'update' === opname || 'patch' === opname) {
+            const note = bodyNote(ent.op[opname], {
+              tier: codecTier(target),
+              values: 'a `VStr` holding the bytes',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+            })
+            if ('' !== note) Content(note)
           }
         })
       }

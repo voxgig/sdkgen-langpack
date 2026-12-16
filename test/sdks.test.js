@@ -345,12 +345,13 @@ describe('sdks.js requires the lines lean\'s memory suite prints', () => {
 })
 
 
-describe('sdks.js requires the lines a keyless construction test prints', () => {
+describe('sdks.js requires the lines a keyless construction test and a clean sweep print', () => {
 
-  function keylessSdk(name, keyless, printed) {
+  function keylessSdk(name, keyless, printed, swept) {
     const out = fakeSdk(name, 'leanprover/lean4:v4.32.1')
     Fs.mkdirSync(Path.dirname(Path.join(out, RECORD)), { recursive: true })
-    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ model: 'open', keyless, without: {} }))
+    Fs.writeFileSync(Path.join(out, RECORD),
+      JSON.stringify({ model: 'open', keyless, swept, without: {} }))
     Fs.appendFileSync(Path.join(out, 'lean', 'suite.sh'),
       printed.map((line) => 'echo "' + line + '"\n').join(''))
     return out
@@ -369,6 +370,31 @@ describe('sdks.js requires the lines a keyless construction test prints', () => 
 
     const none = keylessSdk('keyless-none', ['keyless: one'], [])
     strictEqual((await run('lean', none, env(), false)).note, null)
+  })
+
+  test('a run missing a clean sweep line its record names fails, naming the sweep', async () => {
+    const swept = ['content', 'response']
+    const leaked = keylessSdk('swept-leaked', [], [
+      'clean: content swept 9 surface(s), 2 leak(s)',
+      'clean: response swept 12 surface(s), 0 leak(s)',
+    ], swept)
+    await rejects(run('lean', leaked, env()),
+      /lean: the clean sweep did not print "clean: content swept N surface\(s\), 0 leak\(s\)"$/)
+
+    const skipped = keylessSdk('swept-skipped', [], [
+      'clean: content swept 9 surface(s), 0 leak(s)',
+      'clean: response swept 0 surface(s), 0 leak(s)',
+    ], swept)
+    await rejects(run('lean', skipped, env()), /did not print "clean: response swept N/)
+
+    const both = keylessSdk('swept-both', [], [
+      'clean: response swept 12 surface(s), 0 leak(s)',
+      'clean: content swept 9 surface(s), 0 leak(s)',
+    ], swept)
+    strictEqual((await run('lean', both, env())).note, null)
+
+    const base = keylessSdk('swept-base', [], [], swept)
+    strictEqual((await run('lean', base, env(), false)).note, null)
   })
 
   test('only the models that require the credential refuse a keyless client', () => {
