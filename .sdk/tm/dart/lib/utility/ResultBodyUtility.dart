@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import '../ProjectNameError.dart';
-import 'MediaUtility.dart' show headerValue;
+import 'MediaUtility.dart' show headerValue, isBinaryResponse;
 
 const previewLength = 160;
 
@@ -32,10 +32,12 @@ Future<dynamic> resultBody(dynamic ctx) async {
 dynamic unreadableBody(dynamic ctx, dynamic status, dynamic headers,
     dynamic text, dynamic sent, dynamic failed) {
   final type = headerValue(headers, 'content-type');
+  // Only text is quoted: bytes are a file's, by the model or by their type.
+  final quoted = null != text && !isBinaryResponse(ctx.point, type);
   final agent = _clean(ctx, headerValue(sent, 'user-agent'));
   final detail = 'HTTP $status, content-type ${'' == type ? 'none' : type}'
       ', user-agent ${'' == agent ? 'transport default' : agent}'
-      '${null == text ? '' : ', body: ${_preview(ctx, text)}'}';
+      '${quoted ? ', body: ${_preview(ctx, text)}' : ''}';
 
   if (failed is ProjectNameError) {
     failed.message = '${failed.message} ($detail)';
