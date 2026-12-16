@@ -232,8 +232,10 @@ npm run sdks -- run haskell /tmp/sdk   # or dart, or lean
 `run` fails when a command fails, and when the suite prints no pass and fail
 counts or a count of no passes, since a suite that runs nothing exits cleanly.
 It fails too when the SDK's keyless construction test does not print the
-lines its model names, for the same reason. It reports the toolchain it ran
-under.
+lines its model names, and when its clean sweep does not print
+`clean: content swept N surface(s), 0 leak(s)` and the same line for
+`response` with N above zero, for the same reason: a sweep with no operation
+to drive skips, and its suite passes. It reports the toolchain it ran under.
 
 `generate` turns every feature and every secrets plugin group on, and
 declares a Bearer credential, so each suite compiles the vendored sekreto and
