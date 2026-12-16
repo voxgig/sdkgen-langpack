@@ -1250,6 +1250,27 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  test('each reference says how an operation sends a raw body, and only where one does', async () => {
+    const { BINARY } = require('./stage')
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, BINARY), root: docsRoot(),
+    })
+    const said = {
+      dart: 'Declares a binary `image/png` body, which this SDK cannot send yet.',
+      haskell: 'Sends its body unencoded, as `image/png`: pass it as `$body`, ' +
+        'a `VStr` holding the bytes.',
+      lean: 'Declares a binary `image/png` body, which this SDK cannot send yet.',
+    }
+    const plain = await docs('crud')
+    for (const [target, line] of Object.entries(said)) {
+      ok(String(files[target + '/REFERENCE.md']).includes(line),
+        target + ': the reference does not say how the scan image is sent')
+      ok(!/body unencoded|binary `/.test(String(plain[target + '/REFERENCE.md'])),
+        target + ': the reference names a raw body no operation sends')
+    }
+  })
+
+
   // Text from the spec reaches a table cell escaped, from sdkgen's facts.
   test('table rows keep their cell count with a pipe and a newline in a description', async () => {
     const { files } = await generateInto(consumer, {

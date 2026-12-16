@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, File, entityIdField, opRequestShape, safeVarName, exampleVarName, clientOptions, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, bodyNote, codecTier, canonToType, canonKey, canonScalarKey, File, entityIdField, opRequestShape, safeVarName, exampleVarName, clientOptions, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures } from '@voxgig/sdkgen'
 
 import {
@@ -324,6 +324,17 @@ ${updateLines}  // ${'patch' === opname ? 'Only the fields to change' : 'Fields 
 \`\`\`
 
 `)
+          }
+
+          // The transport writes a body as text, so bytes are not sent yet.
+          if ('create' === opname || 'update' === opname || 'patch' === opname) {
+            const note = bodyNote(ent.op[opname], {
+              tier: codecTier(target),
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+              values: 'a `String`',
+              binary: false,
+            })
+            if ('' !== note) Content(note)
           }
         })
       }
