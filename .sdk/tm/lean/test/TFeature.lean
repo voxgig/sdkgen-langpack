@@ -12,6 +12,7 @@ import SdkUtility
 import SdkFeature
 import SdkFeatures
 import SdkClient
+import Std.Async.TCP
 
 open VoxgigStruct
 
@@ -183,7 +184,7 @@ def pipeConfig : String := r#"{
         "args": {"params": [{"name": "id"}]}, "select": {}}]},
       "create": {"name": "create", "points": [{"kind": "http", "method": "POST",
         "parts": ["widget"], "transform": {"req": "`reqdata`", "res": "`body`"},
-        "args": {}, "select": {}}]}
+        "args": {"query": [{"name": "tag"}]}, "select": {}}]}
     }},
     "gadget": {"name": "gadget", "op": {
       "load": {"name": "load", "points": [
@@ -893,6 +894,8 @@ def apikeyWireCases : SIO Unit := do
 def probeHeaderValue : String := "HEADER-VALUE-r4t8"
 def probeProxy : String := "http://proxy.test:3128"
 def probeSmallBody : String := "BODY-VALUE-m3q7"
+def probeQueryValue : String := "QUERY-VALUE-k2n5"
+def probeUrl : String := "http://api.test/widget?tag=" ++ probeQueryValue
 /-- Longer than one command-line argument may be on Linux (128 KiB). -/
 def probeLargeBody : String := "".pushn 'b' (200 * 1024)
 
@@ -913,13 +916,15 @@ printf 'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\r\n{"id":"w1"
 "#
 
 /-- The child's half: a live client over curl creates a record whose body
-    holds `note`, with a header and a proxy, and prints the outcome. -/
+    holds `note`, with a query, a header and a proxy, and prints the
+    outcome. -/
 def requestProbe (note : String) : SIO Unit := do
   let opts ← liveOpts #[("proxy", ← onOpts #[("url", .str probeProxy)])]
   SdkUtility.sp opts "headers" (← newMap #[("x-probe", .str probeHeaderValue)])
   let c ← SdkRuntime.mkClientV opts pipeConfig
   try
-    let out ← SdkRuntime.opCreate c "widget" (← newMap #[("note", .str note)]) (← emptyMap)
+    let out ← SdkRuntime.opCreate c "widget"
+      (← newMap #[("note", .str note), ("tag", .str probeQueryValue)]) (← emptyMap)
     IO.println s!"probe: created {← gpS out "id"}"
   catch e => IO.println s!"probe: failed {e}"
 
@@ -943,8 +948,9 @@ def requestProbeCases : SIO Unit := do
     let said ← runRequestProbe dir "small" false
     let args ← readIn dir "args"
     let config ← readIn dir "config"
-    check ((args.splitOn "\n").contains "http://api.test/widget")
-      s!"transport: the URL is an argument ({(said.take 200).toString})"
+    check (args != "" && !hasSub args "api.test" && !hasSub args "widget" && !hasSub args probeQueryValue)
+      s!"transport: no part of the URL, path or query, is an argument ({(said.take 200).toString})"
+    check (hasSub config ("url = \"" ++ probeUrl ++ "\"")) "transport: the URL reaches curl in its config"
     let sentValues := (config.splitOn "\n").filterMap fun l =>
       if l.startsWith "header = \"" then
         some (": ".intercalate ((((l.drop 10).dropEnd 1).toString.splitOn ": ").drop 1))
@@ -957,7 +963,7 @@ def requestProbeCases : SIO Unit := do
       "transport: the headers and the proxy reach curl in its config"
     check (hasSub (← readIn dir "body") probeSmallBody) "transport: curl reads the body from a file"
     check ((← readIn dir "mode").trimAscii.toString == "-rw-------")
-      "transport: the body file is readable by its owner alone"
+      "transport: the body file is readable and writable by its owner alone"
     let sentFrom ← readIn dir "bodypath"
     check (sentFrom != "" && !(← System.FilePath.pathExists sentFrom))
       "transport: the body file is removed once the request is answered"
@@ -972,6 +978,70 @@ def requestProbeCases : SIO Unit := do
     check (hasSub failed "probe: failed" && failedFrom != "" &&
         !(← System.FilePath.pathExists failedFrom))
       s!"transport: the body file is removed when curl fails ({(failed.take 200).toString})"
+
+-- ---------------------------------------------------------------------------
+-- The real curl, where there is one, sending a request from its config to a
+-- listener of this executable's own.
+-- ---------------------------------------------------------------------------
+
+/-- Where an HTTP request's header block ends, past its blank line. -/
+def headEnd (b : ByteArray) : Option Nat := Id.run do
+  if b.size < 4 then return none
+  for i in [0:b.size - 3] do
+    if b[i]! == 13 && b[i+1]! == 10 && b[i+2]! == 13 && b[i+3]! == 10 then return some (i + 4)
+  return none
+
+partial def recvUntil (c : Std.Async.TCP.Socket.Client) (buf : ByteArray)
+    (enough : ByteArray → Bool) : Std.Async.Async ByteArray := do
+  if enough buf then return buf
+  match ← c.recv? 65536 with
+  | some more => recvUntil c (buf ++ more) enough
+  | none => return buf
+
+/-- Answers one request with a 201 naming its body's size, and returns the
+    request's header block and body. -/
+def serveOne (s : Std.Async.TCP.Socket.Server) : Std.Async.Async (String × ByteArray) := do
+  let c ← s.accept
+  let buf ← recvUntil c .empty (fun b => (headEnd b).isSome)
+  let n := (headEnd buf).getD buf.size
+  let head := (String.fromUTF8? (buf.extract 0 n)).getD ""
+  let lower := head.toLower
+  let len := ((lower.splitOn "\r\n").findSome? fun l =>
+    if l.startsWith "content-length:" then (l.drop 15).toString.trimAscii.toNat? else none).getD 0
+  if hasSub lower "expect: 100-continue" then c.send "HTTP/1.1 100 Continue\r\n\r\n".toUTF8
+  let buf ← recvUntil c buf (fun b => b.size >= n + len)
+  let body := buf.extract n (n + len)
+  let reply := s!"\{\"size\":{body.size}}"
+  c.send (s!"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n" ++
+    s!"Content-Length: {reply.utf8ByteSize}\r\nConnection: close\r\n\r\n{reply}").toUTF8
+  c.shutdown
+  return (head, body)
+
+def realCurlCases : SIO Unit := do
+  let hasCurl ← try pure ((← IO.Process.output { cmd := "curl", args := #["--version"] }).exitCode == 0)
+    catch _ => pure false
+  if !hasCurl then
+    IO.println "skip - transport: no curl here to send a request from its config"
+    return
+  let s ← Std.Async.TCP.Socket.Server.mk
+  s.bind (.v4 { addr := Std.Net.IPv4Addr.ofParts 127 0 0 1, port := 0 })
+  s.listen 8
+  let port := (← s.getSockName).port
+  let served ← (serveOne s).toIO
+  let url := s!"http://127.0.0.1:{port}/widget/a%20b?q=x%20y&tag=k"
+  try
+    let r ← SdkRuntime.curlFetch "POST" url #[("x-probe", "say \"hi\""), ("x-empty", "")]
+      (some probeLargeBody) 10.0 ""
+    let (head, body) ← served.block
+    check (head.startsWith "POST /widget/a%20b?q=x%20y&tag=k HTTP/1.1\r\n")
+      s!"transport: curl sends the method, path and query its config names ({(head.take 60).toString})"
+    check (hasSub head "\r\nx-probe: say \"hi\"\r\n" && hasSub head "\r\nx-empty:\r\n")
+      "transport: curl sends a quoted header value and an empty header from its config"
+    check (body.size == probeLargeBody.utf8ByteSize && body.toList.all (· == 98))
+      s!"transport: curl sends a 200 KiB body whole from its file ({body.size} B)"
+    check (r.status == 201 && r.body == s!"\{\"size\":{body.size}}")
+      s!"transport: curl's answer is read ({r.status} {r.body})"
+  catch e => fail s!"transport: curl sends a request from its config ({e})"
 
 -- ---------------------------------------------------------------------------
 -- What reading a large response costs, measured in a child of this
@@ -1066,6 +1136,7 @@ def transportCases : SIO Unit := do
       s!"transport: a config value keeps its quotes, backslashes and line breaks ({quoted})")
 
   requestProbeCases
+  realCurlCases
   parseProbeCases
 
 def routeCases : SIO Unit := do
