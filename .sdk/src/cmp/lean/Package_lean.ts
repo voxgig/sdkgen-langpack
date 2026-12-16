@@ -107,6 +107,12 @@ root = "Runner"
 moreLeancArgs = ["-O0"]
 
 [[lean_exe]]
+name = "clean"
+srcDir = "test"
+root = "TClean"
+moreLeancArgs = ["-O0"]
+
+[[lean_exe]]
 name = "feature"
 srcDir = "test"
 root = "TFeature"
