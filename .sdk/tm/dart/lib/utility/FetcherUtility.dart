@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'voxgig_struct.dart' as vs;
 
@@ -260,16 +260,140 @@ String? _socketOf(HttpConnectionInfo? info) => null == info
 
 final _jsonBytes = utf8.decoder.fuse(json.decoder);
 
-// A body is decoded straight from its bytes to JSON, and its text is kept only
-// where something reads it, or where it is not JSON or not a success.
+// A fetch definition's `signal`. abort() ends the request that carries it,
+// and refuses any later one; onAbort() adds an action to the abort, and
+// returns the function that takes it back.
+class FetchSignal {
+  bool _aborted = false;
+  final Set<void Function()> _actions = {};
+
+  bool get aborted => _aborted;
+
+  void abort() {
+    if (!_aborted) {
+      _aborted = true;
+      final actions = _actions.toList();
+      _actions.clear();
+      for (final action in actions) {
+        action();
+      }
+    }
+  }
+
+  void Function() onAbort(void Function() action) {
+    if (_aborted) {
+      action();
+      return () {};
+    }
+    _actions.add(action);
+    return () {
+      _actions.remove(action);
+    };
+  }
+}
+
+class _Abandoned implements Exception {
+  const _Abandoned();
+
+  @override
+  String toString() => 'request aborted by its fetch definition signal';
+}
+
+// Ends a request whose signal aborts: one not yet sent is refused, one waiting
+// for its response is aborted, and one part way through its body is no longer
+// read. Its connection is dropped, and a client of the request's own is
+// closed, which also cancels its connect.
+class _Stop {
+  final HttpClient? _own;
+  void Function()? _off;
+  bool aborted = false;
+  HttpClientRequest? _request;
+  StreamSubscription<List<int>>? _read;
+  Completer<Uint8List>? _body;
+
+  _Stop(dynamic signal, this._own) {
+    if (signal is FetchSignal) {
+      if (signal.aborted) {
+        throw const _Abandoned();
+      }
+      _off = signal.onAbort(_abort);
+    }
+  }
+
+  void done() {
+    _off?.call();
+    _off = null;
+  }
+
+  void _abort() {
+    aborted = true;
+    _request?.abort(const _Abandoned());
+    _read?.cancel();
+    final body = _body;
+    if (null != body && !body.isCompleted) {
+      body.completeError(const _Abandoned());
+    }
+    _own?.close(force: true);
+  }
+
+  void started(HttpClientRequest req) {
+    _request = req;
+    if (aborted) {
+      req.abort(const _Abandoned());
+      req.done.ignore();
+      throw const _Abandoned();
+    }
+  }
+
+  Future<Uint8List> read(Stream<List<int>> stream) {
+    final all = BytesBuilder(copy: false);
+    final body = _body = Completer<Uint8List>();
+    _read = stream.listen(all.add, onError: (Object err, StackTrace st) {
+      if (!body.isCompleted) {
+        body.completeError(err, st);
+      }
+    }, onDone: () {
+      if (!body.isCompleted) {
+        body.complete(all.takeBytes());
+      }
+    }, cancelOnError: true);
+    if (aborted) {
+      _abort();
+    }
+    return body.future;
+  }
+}
+
 Future<dynamic> _send(
     HttpClient client, dynamic fullurl, dynamic fetchdef, bool keepText,
     [_Connections? conns]) async {
+  final stop =
+      _Stop(vs.getprop(fetchdef, 'signal'), null == conns ? client : null);
+  try {
+    return await _sendTo(client, fullurl, fetchdef, keepText, conns, stop);
+  } finally {
+    stop.done();
+  }
+}
+
+// A body is decoded straight from its bytes to JSON, and its text is kept only
+// where something reads it, or where it is not JSON or not a success.
+Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
+    bool keepText, _Connections? conns, _Stop stop) async {
   final uri = Uri.parse(fullurl.toString());
   final method =
       (vs.getprop(fetchdef, 'method', 'GET') ?? 'GET').toString();
 
-  final req = await client.openUrl(method, uri);
+  final HttpClientRequest req;
+  try {
+    req = await client.openUrl(method, uri);
+  } catch (_e) {
+    if (stop.aborted) {
+      throw const _Abandoned();
+    }
+    rethrow;
+  }
+  stop.started(req);
   final socket = null == conns ? null : _socketOf(req.connectionInfo);
   final reused = null != conns && conns.reused(socket);
 
@@ -321,7 +445,7 @@ Future<dynamic> _send(
     rethrow;
   }
   final keep = keepText || 200 > res.statusCode || 300 <= res.statusCode;
-  String? text = keep ? await res.transform(utf8.decoder).join() : null;
+  String? text = keep ? utf8.decode(await stop.read(res)) : null;
 
   dynamic parsed;
   var unreadable = false;
@@ -336,9 +460,7 @@ Future<dynamic> _send(
       }
     }
   } else {
-    final bytes = await res.fold<BytesBuilder>(
-        BytesBuilder(copy: false), (all, chunk) => all..add(chunk));
-    final whole = bytes.takeBytes();
+    final whole = await stop.read(res);
     try {
       parsed = _jsonBytes.convert(whole);
       read = true;

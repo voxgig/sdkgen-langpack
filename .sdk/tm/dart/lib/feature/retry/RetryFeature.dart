@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math';
 
 import '../../utility/ErrUtility.dart';
+import '../../utility/FetcherUtility.dart' show FetchSignal;
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
@@ -53,6 +54,7 @@ class RetryFeature extends BaseFeature {
         null == opts['maxDelay'] ? 2000 : (opts['maxDelay'] as num).toInt();
     final factor = null == opts['factor'] ? 2 : opts['factor'];
 
+    final signal = vs.getprop(fetchdef, 'signal');
     var attempt = 0;
 
     for (;;) {
@@ -63,6 +65,14 @@ class RetryFeature extends BaseFeature {
       } catch (err) {
         threw = true;
         res = err;
+      }
+
+      // An abort is never retried.
+      if (signal is FetchSignal && signal.aborted) {
+        if (threw) {
+          throw res;
+        }
+        return res;
       }
 
       final retryable = _retryable(res);
