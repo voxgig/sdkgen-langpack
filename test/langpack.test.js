@@ -582,6 +582,22 @@ describe('sdkgen-langpack', () => {
   }
 
 
+  // A String costs a list cell of three words a character, and a top-level
+  // constant is kept for as long as code that names it can run.
+  test('the haskell config embedded as data is held as Text', async () => {
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, "main: kit: config: repr: 'data'"),
+    })
+    const config = String(files['haskell/src/SdkConfig.hs'])
+    const m = /^configData :: (.+)\nconfigData = T\.pack "(.*)"$/m.exec(config)
+    ok(null != m, 'haskell: no packed configData in SdkConfig.hs:\n' + config.slice(0, 1200))
+    strictEqual(m[1], 'T.Text')
+    ok(/^import qualified Data\.Text as T$/m.test(config) &&
+      /^makeConfig = jsonReadText configData$/m.test(config),
+      'haskell: makeConfig does not read the config as Text')
+  })
+
+
   // An accessor shares SdkClient's scope with the Prelude, with every name
   // SdkTypes defines and with SdkClient's own constructors, so an entity named
   // as one of them is renamed, and no other is. The prime it gets is one no

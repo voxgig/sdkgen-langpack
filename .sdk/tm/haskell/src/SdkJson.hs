@@ -1,44 +1,45 @@
 -- Self-contained JSON reader building struct `Value` nodes directly (no
--- third-party dependency beyond the `array` boot library). Uses O(1) array
--- indexing so large corpora parse in linear time.
+-- third-party dependency beyond the `text` boot library). It walks its input
+-- once, a run of characters at a time, so a large text parses in linear time
+-- without a copy of it.
 --
 -- Lives in src/ rather than test/ because SdkConfig needs it: above a size
--- threshold the API model is embedded as a JSON string constant and parsed
--- once at load (sdkgen rung L1) instead of being built as a CV literal. It is
--- still what the struct corpus runner and the entity-fixture tests use.
+-- threshold the API model is embedded as a JSON text and parsed once at load
+-- (sdkgen rung L1) instead of being built as a CV literal. It is still what
+-- the struct corpus runner and the entity-fixture tests use.
 
 {-# LANGUAGE LambdaCase #-}
 
-module SdkJson (jsonRead) where
+module SdkJson (jsonRead, jsonReadText) where
 
-import Data.Array (Array, listArray, (!))
 import Data.Char (chr)
 import Data.IORef
+import qualified Data.Text as T
 import Numeric (readHex)
 
 import VoxgigStruct
 
 jsonRead :: String -> IO Value
-jsonRead s0 = do
-  posRef <- newIORef 0
-  let n = length s0
-      a = listArray (0, max 0 (n - 1)) s0 :: Array Int Char
-      at i = a ! i
-      peek = do p <- readIORef posRef; return (if p < n then Just (at p) else Nothing)
-      adv = modifyIORef' posRef (+ 1)
-      skipWs = do
-        p <- readIORef posRef
-        if p < n && (at p `elem` " \t\n\r") then adv >> skipWs else return ()
+jsonRead = jsonReadText . T.pack
+
+-- | Each string in the result is a copy, so none keeps the input reachable.
+jsonReadText :: T.Text -> IO Value
+jsonReadText t0 = do
+  restRef <- newIORef t0
+  let peek = fmap fst . T.uncons <$> readIORef restRef
+      skip k = modifyIORef' restRef (T.drop k)
+      adv = skip 1
+      skipWs = modifyIORef' restRef (T.dropWhile (`elem` " \t\n\r"))
       pval = do
         skipWs
         mc <- peek
         case mc of
           Just '{' -> pobj
           Just '[' -> parr
-          Just '"' -> Str <$> pstr
-          Just 't' -> modifyIORef' posRef (+ 4) >> return (VBool True)
-          Just 'f' -> modifyIORef' posRef (+ 5) >> return (VBool False)
-          Just 'n' -> modifyIORef' posRef (+ 4) >> return VNull
+          Just '"' -> VStr <$> pstr
+          Just 't' -> skip 4 >> return (VBool True)
+          Just 'f' -> skip 5 >> return (VBool False)
+          Just 'n' -> skip 4 >> return VNull
           _ -> pnum
       pobj = do
         adv; skipWs
@@ -51,7 +52,7 @@ jsonRead s0 = do
                 k <- pstr
                 skipWs; adv  -- ':'
                 v <- pval
-                _ <- setprop m (Str k) v
+                _ <- setprop m (VStr k) v
                 skipWs
                 c <- peek >>= \case Just ch -> adv >> return ch; Nothing -> return '}'
                 if c == ',' then loop else return m
@@ -69,43 +70,39 @@ jsonRead s0 = do
                 c <- peek >>= \case Just ch -> adv >> return ch; Nothing -> return ']'
                 if c == ',' then loop else do acc <- readIORef accRef; mkList (reverse acc)
           loop
+      -- The pieces of a string, last first: runs of plain characters between
+      -- the escapes, each a slice of the input until the copy at the end.
       pstr = do
         adv  -- opening quote
-        bRef <- newIORef []
-        let loop = do
-              p <- readIORef posRef
-              let c = at p
-              adv
-              if c == '"' then do b <- readIORef bRef; return (reverse b)
-              else if c == '\\' then do
-                p2 <- readIORef posRef
-                let e = at p2
-                adv
-                case e of
-                  '"' -> push '"' >> loop
-                  '\\' -> push '\\' >> loop
-                  '/' -> push '/' >> loop
-                  'n' -> push '\n' >> loop
-                  't' -> push '\t' >> loop
-                  'r' -> push '\r' >> loop
-                  'b' -> push '\b' >> loop
-                  'f' -> push '\f' >> loop
-                  'u' -> do
-                    pp <- readIORef posRef
-                    let hex = [at (pp + k) | k <- [0 .. 3], pp + k < n]
-                    modifyIORef' posRef (+ 4)
-                    case readHex hex of { [(code, _)] -> push (chr code) >> loop; _ -> loop }
-                  _ -> push e >> loop
-              else push c >> loop
-            push c = modifyIORef' bRef (c :)
-        loop
+        let loop acc = do
+              (run, more) <- T.break (\c -> c == '"' || c == '\\') <$> readIORef restRef
+              let done rest = do
+                    writeIORef restRef rest
+                    return (T.copy (T.concat (reverse (run : acc))))
+              case T.uncons more of
+                Just ('\\', esc) -> case T.uncons esc of
+                  Just ('u', hexs) -> do
+                    let (hex, rest) = T.splitAt 4 hexs
+                    writeIORef restRef rest
+                    loop (case readHex (T.unpack hex) of
+                      [(code, _)] -> T.singleton (chr code) : run : acc
+                      _ -> run : acc)
+                  Just (e, rest) -> do
+                    writeIORef restRef rest
+                    loop (T.singleton (unescape e) : run : acc)
+                  Nothing -> done T.empty
+                Just (_, rest) -> done rest  -- closing quote
+                Nothing -> done T.empty
+        loop []
+      unescape = \case
+        'n' -> '\n'
+        't' -> '\t'
+        'r' -> '\r'
+        'b' -> '\b'
+        'f' -> '\f'
+        e -> e
       pnum = do
-        start <- readIORef posRef
-        let go = do
-              p <- readIORef posRef
-              if p < n && (at p `elem` "0123456789-+.eE") then adv >> go else return ()
-        go
-        end <- readIORef posRef
-        let tok = [at j | j <- [start .. end - 1]]
-        return (VNum (read tok))
+        (tok, rest) <- T.span (`elem` "0123456789-+.eE") <$> readIORef restRef
+        writeIORef restRef rest
+        return (VNum (read (T.unpack tok)))
   pval

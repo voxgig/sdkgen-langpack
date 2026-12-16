@@ -50,12 +50,13 @@ const Config = cmp(async function Config(props: any) {
 --
 -- Emitted only above a size threshold, or when \`main.kit.config.repr\` pins
 -- it: for a small model the CV literal is smaller and far easier to read when
--- debugging.
-configData :: String
-configData = ${hsString(configJson)}
+-- debugging. Held as Text: the String the literal unpacks to is garbage as
+-- soon as it is packed.
+configData :: T.Text
+configData = T.pack ${hsString(configJson)}
 
 makeConfig :: IO Value
-makeConfig = jsonRead configData`
+makeConfig = jsonReadText configData`
     : `makeConfig :: IO Value
 makeConfig = buildCV ${formatHsValue(configDef)}`
 
@@ -70,7 +71,8 @@ makeConfig = buildCV ${formatHsValue(configDef)}`
 module SdkConfig (makeConfig, makeFeature) where
 
 import VoxgigStruct (Value)
-import ${asData ? 'SdkJson (jsonRead)' : 'SdkHelpers (CV (..), buildCV)'}
+${asData ? 'import qualified Data.Text as T\nimport SdkJson (jsonReadText)' :
+  'import SdkHelpers (CV (..), buildCV)'}
 import SdkTypes (Feature)
 import qualified SdkFeatures as F
 ${secrets ? 'import qualified SecretsFeature\n' : ''}
