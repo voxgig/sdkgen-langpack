@@ -68,7 +68,9 @@ makeConfig = buildCV ${formatHsValue(configDef)}`
 -- each time the config is built.
 {-# OPTIONS_GHC -O0 #-}
 
-module SdkConfig (makeConfig, makeFeature) where
+module SdkConfig (makeConfig, makeFeature, sharedConfig) where
+
+import System.IO.Unsafe (unsafePerformIO)
 
 import VoxgigStruct (Value)
 ${asData ? 'import qualified Data.Text as T\nimport SdkJson (jsonReadText)' :
@@ -77,6 +79,12 @@ import SdkTypes (Feature)
 import qualified SdkFeatures as F
 ${secrets ? 'import qualified SecretsFeature\n' : ''}
 ${configBody}
+
+-- | The config every client reads: built on first use, then shared, since no
+-- client writes to it. makeConfig builds a copy of its own each time.
+{-# NOINLINE sharedConfig #-}
+sharedConfig :: Value
+sharedConfig = unsafePerformIO makeConfig
 
 makeFeature :: String -> IO Feature
 makeFeature name = case name of

@@ -637,6 +637,22 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // A config is the whole API model, so a client built per request would
+  // build it again each time: every client reads one, built on first use. The
+  // generated suite checks that two clients read the same node.
+  test('haskell clients share one config', () => {
+    const client = String(generated.files['haskell/src/SdkClient.hs'])
+    const config = String(generated.files['haskell/src/SdkConfig.hs'])
+    ok(/^newSdk options = F\.makeClientBase Cfg\.sharedConfig /m.test(client) &&
+      /^testSdk testopts sdkopts = F\.sdkTest Cfg\.sharedConfig /m.test(client) &&
+      !/makeConfig/.test(client), 'haskell: a client builds a config of its own:\n' + client)
+    ok(/^\{-# NOINLINE sharedConfig #-\}\nsharedConfig :: Value\nsharedConfig = unsafePerformIO makeConfig$/m
+      .test(config), 'haskell: SdkConfig.hs builds no shared config')
+    ok(/^  TConstruction\.configTests c$/m.test(String(generated.files['haskell/test/Runner.hs'])),
+      'haskell: the runner does not check the shared config')
+  })
+
+
   // lean HAS NO ENTITY OBJECT, by construction — see sdkgen's AGENTS.md.
   //
   // Its ops are namespaced free functions over the client value

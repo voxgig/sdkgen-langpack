@@ -17,13 +17,13 @@ import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, keysof, listItems
 import SdkHelpers (errCode, errMsg, getp, getpathS)
 import SdkJson (jsonRead)
 import SdkTypes (SdkException (..))
-import SdkConfig (makeConfig)
+import SdkConfig (sharedConfig)
 
 -- The options given, plus each option the config's credential list names
 -- that they leave out, set to `value`.
 withCredential :: String -> [(String, Value)] -> IO [(String, Value)]
 withCredential value opts = do
-  credV <- flip getp "credential" =<< makeConfig
+  credV <- getp sharedConfig "credential"
   names <- case credV of VList _ -> listItems credV; _ -> pure []
   pure (opts ++ [(n, Str value) | Str n <- names, n `notElem` map fst opts])
 

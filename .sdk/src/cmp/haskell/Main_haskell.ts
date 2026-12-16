@@ -125,9 +125,7 @@ import qualified SdkFeatures as F
 
 -- | Construct a live SDK client from an options map (Noval for defaults).
 newSdk :: Value -> IO Client
-newSdk options = do
-  cfg <- Cfg.makeConfig
-  F.makeClientBase cfg Cfg.makeFeature options
+newSdk options = F.makeClientBase Cfg.sharedConfig Cfg.makeFeature options
 
 -- | No-argument convenience constructor.
 newSdk0 :: IO Client
@@ -135,9 +133,7 @@ newSdk0 = newSdk VNoval
 
 -- | Construct a test-mode SDK: testSdk testopts sdkopts.
 testSdk :: Value -> Value -> IO Client
-testSdk testopts sdkopts = do
-  cfg <- Cfg.makeConfig
-  F.sdkTest cfg Cfg.makeFeature testopts sdkopts
+testSdk testopts sdkopts = F.sdkTest Cfg.sharedConfig Cfg.makeFeature testopts sdkopts
 
 -- | No-argument convenience test constructor.
 testSdk0 :: IO Client

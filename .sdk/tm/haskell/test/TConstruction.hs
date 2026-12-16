@@ -4,7 +4,7 @@
 -- created, and its one request carries what it was given.
 
 {-# LANGUAGE PatternSynonyms #-}
-module TConstruction (tests) where
+module TConstruction (tests, configTests) where
 
 import Control.Exception (throwIO, try)
 import Control.Monad (forM, forM_, unless, when)
@@ -12,13 +12,13 @@ import Data.Char (toLower, toUpper)
 import Data.IORef
 import Data.List (intercalate, isInfixOf, isPrefixOf)
 
-import VoxgigStruct (Value (..), pattern Str, emptyList, emptyMap, keysof, listItems, vint)
+import VoxgigStruct (Value (..), pattern Str, emptyList, emptyMap, keysof, listItems, stringify, vint)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (makeContextImpl, makeRequestUtil, makeResponseUtil, makeSpecUtil)
 import qualified SdkClient as C
 import qualified SdkFeatures as F
-import SdkConfig (makeConfig)
+import SdkConfig (makeConfig, sharedConfig)
 import Testutil
 
 -- A base of its own, so no server variable is needed.
@@ -147,6 +147,23 @@ tests c = do
         VMap _ -> runAction c "construction.keyed" (keyedClient cfg credential)
         _ -> putStrLn "keyed: skipped, this SDK's config declares no auth"
       runAction c "construction.keyless_401" (keyless401 cfg credential needs)
+
+-- Every client reads one config, and nothing the suites run before this
+-- does to a client changes it: it still reads as a fresh copy does.
+configTests :: Counters -> IO ()
+configTests c = do
+  runTest c "construction.shared_config" $ do
+    sent <- newIORef []
+    live <- C.newSdk =<< optionsWith sent [("auth", VNull)]
+    clients <- sequence [C.testSdk0, C.testSdk0]
+    pure (all (sameNode (clConfig live) . clConfig) clients)
+  runTest c "construction.shared_config_unchanged" $ do
+    shared <- stringify sharedConfig
+    fresh <- stringify =<< makeConfig
+    pure (shared == fresh)
+  where
+    sameNode (VMap a) (VMap b) = a == b
+    sameNode _ _ = False
 
 keyless :: Value -> [String] -> IO ()
 keyless cfg credential = do

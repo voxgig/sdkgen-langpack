@@ -1607,7 +1607,9 @@ testFeature = do
         reqdTrue <- jo [("reqd", VBool True)]
         eachSpec <- ja [Str "`$EACH`", Str "", Str "`$KEY.name`"]
         reqd <- fmap concat $ mapM (\kind -> do
-          defs <- getpathS point ("args." ++ kind)
+          -- A copy: select writes each child's $KEY into it, and every
+          -- client shares the config.
+          defs <- clone =<< getpathS point ("args." ++ kind)
           sel <- select defs reqdTrue
           names <- transform INone sel eachSpec
           case names of { VList _ -> do { its <- listItems names; pure [x | Str x <- its] }; _ -> pure [] }) ["params", "query"]

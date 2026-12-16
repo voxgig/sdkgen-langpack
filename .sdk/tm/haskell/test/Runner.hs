@@ -40,6 +40,7 @@ main = do
   TConstruction.tests c
 -- #SecretsTests
   SdkGenTests.genTests c
+  TConstruction.configTests c
 
   fs <- readIORef (failures c)
   forM_ fs putStrLn
