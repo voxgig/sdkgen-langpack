@@ -42,7 +42,7 @@ Future<dynamic> fetcher(dynamic ctx, dynamic fullurl, dynamic fetchdef) async {
       return refused;
     }
     return _clientFetch(
-        ctx.client, fullurl, fetchdef, _showsText(ctx, options));
+        ctx.client, fullurl, fetchdef, showsText(ctx, options));
   }
 
   final response = await Future.value(fetch(fullurl, fetchdef));
@@ -53,7 +53,7 @@ Future<dynamic> fetcher(dynamic ctx, dynamic fullurl, dynamic fetchdef) async {
 // Only an entity operation reads the parsed body alone. direct() returns the
 // text, the log feature records the response, and an extend feature's hooks
 // can read it.
-bool _showsText(dynamic ctx, dynamic options) {
+bool showsText(dynamic ctx, dynamic options) {
   final extend = vs.getprop(options, 'extend');
   return null == ctx.entity ||
       true == vs.getpath(options, 'feature.log.active') ||

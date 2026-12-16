@@ -247,9 +247,48 @@ Future<dynamic> _fetchAsEntity(ProjectNameSDK client, String url) {
   return client.utility().fetcher(ctx, url, <String, dynamic>{'method': 'GET'});
 }
 
+// The same, as a read with no entity, such as direct(), calls it.
+Future<dynamic> _fetchAsReader(ProjectNameSDK client, String url) {
+  final ctx = client.utility().makeContext(<String, dynamic>{}, client.rootctx);
+  return client.utility().fetcher(ctx, url, <String, dynamic>{'method': 'GET'});
+}
+
+// An entity operation's result step over its fetch, as its caller sees it.
+Future<Map<String, dynamic>> _opShown(ProjectNameSDK client, String url) async {
+  final ctx = base({
+    'spec': {'step': 's'},
+    'response': await _fetchAsEntity(client, url),
+    'result': {'ok': false},
+  });
+  await stdutil.makeResponse(ctx);
+  return {
+    'ok': ctx.result.ok,
+    'body': ctx.result.body,
+    'err': null == ctx.result.err ? null : ctx.result.err.toString(),
+    'text': ctx.response.body,
+  };
+}
+
+// A direct() result, less the date a server stamps on each response.
+Map<String, dynamic> _directShown(dynamic res) => {
+      'ok': res['ok'],
+      'status': res['status'],
+      'headers': Map<String, dynamic>.from(res['headers'] as Map)
+        ..remove('date'),
+      'data': res['data'],
+      'text': res.containsKey('text') ? res['text'] : '(no text key)',
+      'err': null == res['err'] ? null : res['err'].toString(),
+    };
+
 // A keyless live client, as every model allows one with auth off.
-ProjectNameSDK _live(String url) =>
-    ProjectNameSDK(<String, dynamic>{'base': url, 'auth': null});
+ProjectNameSDK _live(String url, [Map<String, dynamic>? over]) =>
+    ProjectNameSDK(<String, dynamic>{'base': url, 'auth': null, ...?over});
+
+Map<String, dynamic> _cached() => {
+      'feature': {
+        'cache': {'active': true, 'ttl': 60000}
+      }
+    };
 
 BaseFeature _feat(String name, [Map<String, dynamic>? opts]) {
   final f = BaseFeature();
@@ -2374,6 +2413,109 @@ void tests() {
         }
         await server.close(force: true);
       }
+    });
+  });
+
+  describe('fetcher:the cache', () {
+    test('a JSON, a text and an empty body read the same through the cache',
+        (t) async {
+      if (!config.hasFeature('cache')) {
+        print('skip - the cache (this SDK has no cache feature)');
+        return;
+      }
+      final server = await _answers();
+      final url = 'http://127.0.0.1:${server.port}';
+      final clients = <ProjectNameSDK>[_live(url)];
+      try {
+        for (final path in ['/json', '/page', '/blank']) {
+          final stored = '/page' == path ? 0 : 1;
+          final want = {'hit': stored, 'miss': stored, 'bypass': 2 - 2 * stored};
+
+          final direct = _directShown(await clients[0].direct({'path': path}));
+          clients.add(_live(url, _cached()));
+          for (final turn in ['first', 'again']) {
+            deepEqual(direct,
+                _directShown(await clients.last.direct({'path': path})),
+                'direct $path, $turn');
+          }
+          deepEqual(want, clients.last.track['cache'], 'direct $path');
+
+          final op = await _opShown(clients[0], url + path);
+          clients.add(_live(url, _cached()));
+          for (final turn in ['first', 'again']) {
+            deepEqual(op, await _opShown(clients.last, url + path),
+                'operation $path, $turn');
+          }
+          deepEqual(want, clients.last.track['cache'], 'operation $path');
+        }
+      } finally {
+        for (final client in clients) {
+          client.close();
+        }
+        await server.close(force: true);
+      }
+    });
+
+    test('an entry kept without its text does not answer a read that shows it',
+        (t) async {
+      if (!config.hasFeature('cache')) {
+        print('skip - the cache (this SDK has no cache feature)');
+        return;
+      }
+      final local = await _Local.start();
+      final client = _live(local.url, _cached());
+      final url = '${local.url}/thing';
+      try {
+        final first = await _fetchAsEntity(client, url);
+        equal(null, first['body'], 'an operation was handed text it does not read');
+
+        final read = await _fetchAsReader(client, url);
+        equal('{"path": "/thing"}', read['body']);
+        deepEqual({'path': '/thing'}, read['json']());
+
+        final again = await _fetchAsEntity(client, url);
+        equal(null, again['body']);
+        deepEqual({'path': '/thing'}, again['json']());
+        equal(true, again['parsed']);
+
+        equal(2, local.paths.length);
+        deepEqual({'hit': 1, 'miss': 2, 'bypass': 0}, client.track['cache']);
+      } finally {
+        client.close();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('a body the caller\'s fetch cannot parse passes on unstored', (t) async {
+      if (!config.hasFeature('cache')) {
+        print('skip - the cache (this SDK has no cache feature)');
+        return;
+      }
+      Future<dynamic> fetch(dynamic _url, dynamic _init) async => {
+            'status': 200,
+            'statusText': 'OK',
+            'headers': <String, dynamic>{'content-type': 'text/plain'},
+            'body': 'a note',
+            'json': () => jsonDecode('a note'),
+          };
+      const url = 'http://127.0.0.1:9/note';
+      final plain = _live('http://127.0.0.1:9', {
+        'system': {'fetch': fetch}
+      });
+      final cached = _live('http://127.0.0.1:9', {
+        'system': {'fetch': fetch},
+        ..._cached(),
+      });
+
+      final direct = _directShown(await plain.direct({'path': '/note'}));
+      final op = await _opShown(plain, url);
+      ok(op['err'].toString().contains('FormatException'), op['err'].toString());
+      for (final turn in ['first', 'again']) {
+        deepEqual(direct, _directShown(await cached.direct({'path': '/note'})),
+            'direct, $turn');
+        deepEqual(op, await _opShown(cached, url), 'operation, $turn');
+      }
+      deepEqual({'hit': 0, 'miss': 0, 'bypass': 4}, cached.track['cache']);
     });
   });
 
