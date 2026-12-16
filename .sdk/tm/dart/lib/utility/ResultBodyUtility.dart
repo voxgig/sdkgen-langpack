@@ -10,7 +10,9 @@ Future<dynamic> resultBody(dynamic ctx) async {
   final result = ctx.result;
 
   if (null != result) {
-    if (null != response && null != response.jsonFn && null != response.body) {
+    if (null != response &&
+        null != response.jsonFn &&
+        (null != response.body || true == response.parsed)) {
       final json = await response.json();
       result.body = json;
     }

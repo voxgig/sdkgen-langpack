@@ -221,6 +221,32 @@ class _Raw {
   }
 }
 
+// A local server whose paths answer: /json a JSON body, /page a page,
+// /missing a JSON 404 and /blank nothing.
+Future<HttpServer> _answers() async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  server.listen((req) {
+    final path = req.uri.path;
+    if ('/page' == path) {
+      req.response.headers.contentType = ContentType.html;
+      req.response.write('<p>a page</p>');
+    } else if ('/blank' != path) {
+      req.response.statusCode = '/missing' == path ? 404 : 200;
+      req.response.headers.contentType = ContentType.json;
+      req.response.write('{"id": "t01", "n": [1, 2.5]}');
+    }
+    req.response.close();
+  });
+  return server;
+}
+
+// The SDK's own transport, called as an entity operation calls it.
+Future<dynamic> _fetchAsEntity(ProjectNameSDK client, String url) {
+  final ctx = client.utility().makeContext(
+      <String, dynamic>{'entity': _FakeEnt([])}, client.rootctx);
+  return client.utility().fetcher(ctx, url, <String, dynamic>{'method': 'GET'});
+}
+
 // A keyless live client, as every model allows one with auth off.
 ProjectNameSDK _live(String url) =>
     ProjectNameSDK(<String, dynamic>{'base': url, 'auth': null});
@@ -2012,6 +2038,7 @@ void tests() {
         final data = await httpFetch('$url/json', {'method': 'GET', 'headers': own});
         equal(false, data['unreadable']);
         equal('Probe/1.0', data['json']()['agent']);
+        equal('{"agent": "Probe/1.0"}', data['body']);
         equal(1, own.length);
       } finally {
         await server.close(force: true);
@@ -2250,6 +2277,102 @@ void tests() {
         equal(1, local.ports.toSet().length, 'connections: ${local.ports}');
       } finally {
         await local.server.close(force: true);
+      }
+    });
+  });
+
+  describe('fetcher:the body text', () {
+    test('an entity operation keeps the parsed body and not its text', (t) async {
+      final server = await _answers();
+      final url = 'http://127.0.0.1:${server.port}';
+      final client = _live(url);
+      try {
+        final fetched = await _fetchAsEntity(client, '$url/json');
+        equal(null, fetched['body'], 'the text was kept beside the parsed body');
+        equal(true, fetched['parsed']);
+        equal(false, fetched['unreadable']);
+
+        final ctx = base({'response': fetched, 'result': <String, dynamic>{}});
+        await stdutil.resultBody(ctx);
+        deepEqual({'id': 't01', 'n': [1, 2.5]}, ctx.result.body);
+        equal(null, ctx.response.toJSON()['body']);
+
+        final blank = await _fetchAsEntity(client, '$url/blank');
+        equal(null, blank['body']);
+        equal(false, blank['parsed']);
+        equal(false, blank['unreadable']);
+      } finally {
+        client.close();
+        await server.close(force: true);
+      }
+    });
+
+    test('a body that is not JSON keeps its text for the error', (t) async {
+      final server = await _answers();
+      final url = 'http://127.0.0.1:${server.port}';
+      final client = _live(url);
+      try {
+        final fetched = await _fetchAsEntity(client, '$url/page');
+        equal('<p>a page</p>', fetched['body']);
+        equal(true, fetched['unreadable']);
+        equal(false, fetched['parsed']);
+
+        final ctx = base({
+          'response': fetched,
+          'result': <String, dynamic>{'status': 200, 'headers': fetched['headers']},
+        });
+        await stdutil.resultBody(ctx);
+        equal('response_content_type', errcode(ctx.result.err));
+        ok(ctx.result.err.message.contains('body: <p>a page</p>'),
+            'no preview: ${ctx.result.err.message}');
+        equal('<p>a page</p>', ctx.response.toJSON()['body']);
+      } finally {
+        client.close();
+        await server.close(force: true);
+      }
+    });
+
+    test('direct, an error status, the log feature and an extend feature keep the text',
+        (t) async {
+      const text = '{"id": "t01", "n": [1, 2.5]}';
+      final server = await _answers();
+      final url = 'http://127.0.0.1:${server.port}';
+      final clients = <ProjectNameSDK>[_live(url)];
+      try {
+        final direct = await clients[0].direct({'path': '/json'});
+        equal(text, direct['text']);
+        deepEqual({'id': 't01', 'n': [1, 2.5]}, direct['data']);
+
+        final missing = await _fetchAsEntity(clients[0], '$url/missing');
+        equal(404, missing['status']);
+        equal(text, missing['body']);
+
+        clients.add(ProjectNameSDK(<String, dynamic>{
+          'base': url,
+          'auth': null,
+          'extend': [_feat('zzreader')],
+        }));
+        equal(text, (await _fetchAsEntity(clients.last, '$url/json'))['body'],
+            'with an extend feature');
+
+        if (config.hasFeature('log')) {
+          clients.add(ProjectNameSDK(<String, dynamic>{
+            'base': url,
+            'auth': null,
+            'feature': {
+              'log': {'active': true, 'logger': (dynamic _record) {}},
+            },
+          }));
+          equal(text, (await _fetchAsEntity(clients.last, '$url/json'))['body'],
+              'with the log feature');
+        } else {
+          print('skip - the log feature keeps the text (this SDK has no log feature)');
+        }
+      } finally {
+        for (final client in clients) {
+          client.close();
+        }
+        await server.close(force: true);
       }
     });
   });
