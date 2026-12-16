@@ -11,8 +11,7 @@
    `matchDeep` and the pass/fail tally were this port's own copy of omni's
    algorithm. All of it is gone. What remains is what belongs to this SDK:
    which corpus section drives which utility, and how a corpus map becomes a
-   live context. The file keeps its name (and the `primary` executable keeps
-   its root), so no call site needed churn.
+   live context. `lake exe corpus primary` runs it (test/Corpus.lean).
 
    Every section uses `runsetArgs`: a `ctx` entry arrives as `args[0]`, a MAP
    on this SDK's own heap, which the call site wires to the client
@@ -33,6 +32,8 @@ import OmniResolver
 
 open VoxgigStruct
 open OmniResolver
+
+namespace TPrimaryUtility
 
 -- ---------------------------------------------------------------------------
 -- context construction
@@ -268,3 +269,5 @@ def main (argv : List String) : IO UInt32 := do
 
   go.run sctx
   report r "PRIMARY CORPUS: "
+
+end TPrimaryUtility

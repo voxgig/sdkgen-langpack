@@ -100,62 +100,134 @@ def reasonPhrase : Nat → String
     hides it by patching the status back to the origin's. Only a block a
     real status line FOLLOWS is skipped, so an origin response that happens
     to carry this reason phrase is still read. -/
-def connectReply (code : Nat) (reason rest : String) : Bool :=
+def connectReply (code : Nat) (reason : String) (rest : String.Slice) : Bool :=
   200 <= code && code < 300 && rest.startsWith "HTTP/" &&
   reason.trimAscii.toString.toLower.startsWith "connection established"
 
 /-- Curl's `-i` output: the final header block gives statusText and headers,
     the rest is the body. Interim 1xx blocks (Expect: 100-continue) and a
-    proxy's CONNECT reply precede the real one and are skipped. -/
-partial def parseCurlOutput (raw : String) : CurlResponse :=
+    proxy's CONNECT reply precede the real one and are skipped. Each block is
+    found by position, and the body is copied once, out of `raw`. -/
+partial def parseCurlResponse (raw : String.Slice) : CurlResponse :=
   if raw.startsWith "HTTP/" then
-    let parts := raw.splitOn "\r\n\r\n"
-    let block := parts.headD ""
-    let rest := "\r\n\r\n".intercalate (parts.drop 1)
+    let (block, rest) := match raw.find? "\r\n\r\n" with
+      | some p => ((raw.sliceTo p).toString, (raw.sliceFrom p).drop 4)
+      | none => (raw.toString, raw.sliceFrom raw.endPos)
     let lines := block.splitOn "\r\n"
     let words := (lines.headD "").splitOn " "
     let code := (words[1]?.getD "").toNat?.getD 0
     let reason := (" ".intercalate (words.drop 2)).trimAscii.toString
     if (100 <= code && code < 200) || connectReply code reason rest then
-      parseCurlOutput rest
+      parseCurlResponse rest
     else
       { status := code
       , statusText := if reason == "" then reasonPhrase code else reason
       , headers := ((lines.drop 1).filterMap parseHeaderLine).foldl addHeader #[]
-      , body := rest }
-  else { status := 0, statusText := "", headers := #[], body := raw }
+      , body := rest.toString }
+  else { status := 0, statusText := "", headers := #[], body := raw.toString }
 
-/-- One `-H` argument per header. `-H "name: "` is curl's syntax for REMOVING
-    a header it would otherwise send, not for sending an empty one; the empty
-    value takes the `-H "name;"` form instead. Without that an empty header the
-    pipeline prepared never reached the wire, where in ts it does. -/
-def curlHeaderArgs (headers : Array (String × String)) : Array String :=
-  headers.foldl (fun acc kv =>
-    acc ++ #["-H", if kv.2 == "" then kv.1 ++ ";" else kv.1 ++ ": " ++ kv.2]) #[]
+def parseCurlOutput (raw : String) : CurlResponse := parseCurlResponse raw.toSlice
 
-/-- `headers` is every header the pipeline prepared (options.headers, the
-    authorization header, whatever a feature added), each its own `-H`. -/
+/-- Curl's whole standard output: the `-i` response, then the status code
+    `-w` prints after the last newline. -/
+def parseCurlStdout (out : String) : CurlResponse :=
+  let s := out.toSlice
+  let (resp, code) := match s.revFind? '\n' with
+    | some p => (s.sliceTo p, ((s.sliceFrom p).drop 1).toNat?.getD 0)
+    | none => (s.sliceTo s.startPos, s.toNat?.getD 0)
+  let parsed := parseCurlResponse resp
+  { parsed with status := if code > 0 then code else parsed.status }
+
+/-- A value in curl's config syntax: quoted, with the characters curl reads
+    as escapes inside quotes written as escapes. -/
+def curlQuote (s : String) : String :=
+  let inner := s.foldl (fun acc c => match c with
+    | '\\' => acc ++ "\\\\"
+    | '"' => acc ++ "\\\""
+    | '\n' => acc ++ "\\n"
+    | '\r' => acc ++ "\\r"
+    | '\t' => acc ++ "\\t"
+    | '\x0b' => acc ++ "\\v"
+    | c => acc.push c) ""
+  "\"" ++ inner ++ "\""
+
+/-- One `header` line of curl's config per header. `name: ` with nothing after
+    it is curl's syntax for REMOVING a header it would otherwise send, not for
+    sending an empty one; the empty value takes the `name;` form instead.
+    Without that an empty header the pipeline prepared never reached the
+    wire, where in ts it does. -/
+def curlHeaderLines (headers : Array (String × String)) : Array String :=
+  headers.map fun kv =>
+    "header = " ++ curlQuote (if kv.2 == "" then kv.1 ++ ";" else kv.1 ++ ": " ++ kv.2)
+
+/-- Where a request's body travels: in curl's config, or in a file the config
+    names. -/
+inductive CurlBody where
+  | none
+  | inline (body : String)
+  | file (path : String)
+
+/-- Whether a body travels in the config: its quoted value is at most 64 KiB,
+    under the shortest config line a supported curl reads (100 KiB), and it
+    holds no control character but a line break or tab, since a quoted value
+    is a C string, which NUL ends, and a text-mode read on Windows ends at
+    0x1A. -/
+def bodyFitsConfig (body : String) : Bool :=
+  let plain (c : Char) := c == '\n' || c == '\r' || c == '\t' || (c.toNat >= 0x20 && c.toNat != 0x7F)
+  body.utf8ByteSize <= 64 * 1024 && body.all plain && (curlQuote body).utf8ByteSize <= 64 * 1024
+
+/-- The request, as the config curl reads on standard input: a command-line
+    argument has a size limit (128 KiB on Linux), so nothing of a request is
+    one. A curl that meets a line longer than it reads may apply the lines
+    before it and drop the rest, so the body comes last, after the proxy and
+    the headers the pipeline prepared. -/
+def curlConfig (method url : String) (secs : Float) (headers : Array (String × String))
+    (body : CurlBody) (proxy : String) : String :=
+  let bodyLines : Array String := match body with
+    | .none => #[]
+    | .inline b => #["data-raw = " ++ curlQuote b]
+    | .file f => #["data-binary = " ++ curlQuote ("@" ++ f)]
+  let hasCT := headers.any (fun kv => kv.1.toLower == "content-type")
+  let headers := if !bodyLines.isEmpty && !hasCT then headers.push ("Content-Type", "application/json")
+    else headers
+  let lines := #["url = " ++ curlQuote url, "request = " ++ curlQuote method,
+      "max-time = " ++ curlQuote (numToString secs)]
+    ++ (if proxy == "" then #[] else #["proxy = " ++ curlQuote proxy])
+    ++ curlHeaderLines headers
+    ++ bodyLines
+  String.join (lines.toList.map (· ++ "\n"))
+
+/-- curl's command line, the same for every request: how it prints the
+    response, and where it reads the config. `--suppress-connect-headers`
+    keeps a proxy's CONNECT reply out of the `-i` stream in the first place;
+    parseCurlOutput skips one anyway, for the curl builds that do not honour
+    it. -/
+def curlArgs : Array String :=
+  #["-s", "-S", "-i", "--suppress-connect-headers", "-w", "\n%{http_code}", "--config", "-"]
+
+/-- Run curl over one request's config, given on its standard input. -/
+def curlRun (config : String) : IO CurlResponse := do
+  let out ← IO.Process.output { cmd := "curl", args := curlArgs } (some config)
+  if out.exitCode != 0 then
+    throw (IO.userError s!"curl failed ({out.exitCode}): {out.stderr.trimAscii}")
+  pure (parseCurlStdout out.stdout)
+
+/-- A body the config cannot carry travels in a temporary file, removed
+    however the request ends. -/
 def curlFetch (method url : String) (headers : Array (String × String))
     (body : Option String) (timeoutSec : Float) (proxy : String) : IO CurlResponse := do
   let secs := if timeoutSec > 0.0 then timeoutSec else 20.0
-  -- `--suppress-connect-headers` keeps a proxy's CONNECT reply out of the
-  -- `-i` stream in the first place; parseCurlOutput skips one anyway, for the
-  -- curl builds that do not honour it.
-  let base := #["-s", "-S", "-i", "--suppress-connect-headers",
-                "-w", "\n%{http_code}", "--max-time", numToString secs,
-                "-X", method]
-  let hasCT := headers.any (fun kv => kv.1.toLower == "content-type")
-  let hdr := curlHeaderArgs headers
-  let hdr := if body.isSome && !hasCT then hdr ++ #["-H", "Content-Type: application/json"] else hdr
-  let dat := match body with | some b => #["--data-raw", b] | none => #[]
-  let px := if proxy == "" then #[] else #["--proxy", proxy]
-  let out ← IO.Process.output { cmd := "curl", args := base ++ hdr ++ dat ++ px ++ #[url] }
-  if out.exitCode != 0 then
-    throw (IO.userError s!"curl failed ({out.exitCode}): {out.stderr.trimAscii}")
-  let lines := out.stdout.splitOn "\n"
-  let status := (lines.getLastD "").toNat?.getD 0
-  let parsed := parseCurlOutput (String.intercalate "\n" lines.dropLast)
-  pure { parsed with status := if status > 0 then status else parsed.status }
+  let send (b : CurlBody) := curlRun (curlConfig method url secs headers b proxy)
+  match body with
+  | none => send .none
+  | some b =>
+    if bodyFitsConfig b then send (.inline b)
+    else
+      -- A curl that cannot read this file sends no body and reports nothing.
+      IO.FS.withTempFile fun h path => do
+        h.putStr b
+        h.flush
+        send (.file path.toString)
 
 /-- The fetchdef's header map as wire pairs (string and number values only). -/
 def headerPairs (headersV : Value) : SIO (Array (String × String)) := do
@@ -195,7 +267,7 @@ def bodyUnreadable (body : String) : Bool :=
     JSON; a scalar sent as anything else stays text. -/
 def readBody (headers : Value) (body : String) : SIO Value := do
   let ct := (asStr (← gp headers "content-type")).toLower
-  let t := body.trimAscii.toString
+  let t := body.trimAscii
   if t.isEmpty then pure .noval
   else if (ct.splitOn "json").length > 1 || t.startsWith "{" || t.startsWith "[" then
     SdkJson.jsonRead body
@@ -652,6 +724,23 @@ def opUpdate (c : Value) (e : String) (m d co : Value) : SIO Value := runOp c e 
 def opPatch  (c : Value) (e : String) (m d co : Value) : SIO Value := runOp c e "patch"  m d co
 def opRemove (c : Value) (e : String) (m co : Value) : SIO Value := runOp c e "remove" m .noval co
 
+/-- The config each client made in a context reads: parsed once for each
+    context and config text, then shared, since no client writes to it. A
+    context is known here by its `injectHandlerFid` cell, which holds only a
+    number: a module-level ref marks what it keeps as shared across threads,
+    and a cell that reached the context's heap would copy the heap on every
+    write. The eight most recent pairs are kept. -/
+initialize sharedConfigs : IO.Ref (Array (IO.Ref Nat × String × Value)) ← IO.mkRef #[]
+
+def sharedConfig (configJson : String) : SIO Value := do
+  let key := (← read).injectHandlerFid
+  for (cell, json, config) in (← sharedConfigs.get) do
+    if (← cell.ptrEq key) && json == configJson then return config
+  let config ← SdkJson.jsonRead configJson
+  sharedConfigs.modify fun kept =>
+    (kept.extract (kept.size + 1 - 8) kept.size).push (key, configJson, config)
+  pure config
+
 /-- The client value: options resolved through makeOptions (defaults, then
     the model's config.options, then the caller's), as every other target
     does before its first operation. -/
@@ -667,13 +756,13 @@ def mkClientBase (options config : Value) (mode : String) : SIO Value := do
 
 /-- Build a client Value from options + config JSON strings. -/
 def mkClient (optionsJson configJson : String) : SIO Value := do
-  let c ← mkClientBase (← SdkJson.jsonRead optionsJson) (← SdkJson.jsonRead configJson) "live"
+  let c ← mkClientBase (← SdkJson.jsonRead optionsJson) (← sharedConfig configJson) "live"
   initFeatures c
   pure c
 
 /-- Build a client from an options `Value` (the generated `newSdk` entry). -/
 def mkClientV (options : Value) (configJson : String) : SIO Value := do
-  let c ← mkClientBase options (← SdkJson.jsonRead configJson) "live"
+  let c ← mkClientBase options (← sharedConfig configJson) "live"
   initFeatures c
   pure c
 
@@ -686,7 +775,7 @@ def mkClientV (options : Value) (configJson : String) : SIO Value := do
     drive a live client and count what reaches the wire. -/
 def mkClientWith (options : Value) (configJson : String) (base : SdkFeature.Fetcher)
     : SIO Value := do
-  let c ← mkClientBase options (← SdkJson.jsonRead configJson) "live"
+  let c ← mkClientBase options (← sharedConfig configJson) "live"
   initFeaturesWith c base
   pure c
 
@@ -695,7 +784,7 @@ def mkClientWith (options : Value) (configJson : String) (base : SdkFeature.Fetc
     seeded record is found by its key, under `id` and its entity's own id
     fields. -/
 def mkTestClientV (options : Value) (configJson : String) (seed : Value) : SIO Value := do
-  let c ← mkClientBase options (← SdkJson.jsonRead configJson) "test"
+  let c ← mkClientBase options (← sharedConfig configJson) "test"
   let existing ← gp seed "existing"
   let store ← (match existing with
     | .map _ => clone existing

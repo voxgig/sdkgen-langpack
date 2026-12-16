@@ -17,6 +17,8 @@ import OmniResolver
 open VoxgigStruct
 open OmniResolver
 
+namespace OmniSmoke
+
 -- ---------------- a tiny assertion harness ----------------
 
 initialize npass : IO.Ref Nat ← IO.mkRef 0
@@ -172,3 +174,5 @@ def main : IO UInt32 := do
   IO.println ""
   IO.println s!"OMNI SMOKE: PASS {p}  FAIL {f}"
   if f > 0 then return 1 else return 0
+
+end OmniSmoke
