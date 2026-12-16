@@ -421,6 +421,63 @@ sensitiveKey keys key = case key of
 cleanKeyUtil :: Context -> Value -> IO Bool
 cleanKeyUtil ctx key = do cfg <- cleanConfigOf ctx; keys <- cfgStrings cfg "keys"; pure (sensitiveKey keys key)
 
+-- A live body of this call that is bytes, and its type. A response read as
+-- text does not say how many bytes it was, so it is not sized.
+data BinaryBody = BinaryBody { bbLive :: [String], bbType :: Maybe String, bbSized :: Bool }
+
+-- The request body of a point the model marks binary, and a response body
+-- that is bytes. A VStr shorter than the registry accepts is not told from
+-- ordinary text.
+binaryBodies :: Context -> Value -> IO [BinaryBody]
+binaryBodies ctx cfg = do
+  minLen <- cfgInt cfg "min" 4
+  let live vs = [s | VStr s <- vs, minLen <= length s]
+      known t = if null t then Nothing else Just t
+  point <- readIORef (cPoint ctx)
+  body <- getp point "body"
+  kind <- getStrD body "kind" ""
+  binary <- getp body "binary"
+  media <- getStrD body "media" ""
+  specV <- readIORef (cSpec ctx)
+  specBody <- case specV of VMap _ -> getp specV "body"; _ -> pure VNoval
+  reqdata <- readIORef (cReqdata ctx)
+  raw <- case reqdata of VMap _ -> getp reqdata "$body"; _ -> pure VNoval
+  let sent = [BinaryBody (live [specBody, raw]) (known media) True | kind == "raw", isTrueV binary]
+  -- The body is a string here, so an encoded multipart body, and a form body
+  -- that carries a file, are told by the point's kind.
+  fieldsV <- getp body "fields"
+  fields <- case fieldsV of VList _ -> listItems fieldsV; _ -> pure []
+  files <- or <$> mapM (fmap isTrueV . flip getp "binary") fields
+  encoded <- if kind == "multipart" || (kind == "form" && files)
+    then do
+      sentHeaders <- case specV of VMap _ -> getp specV "headers"; _ -> pure VNoval
+      ctype <- headerText sentHeaders "content-type"
+      pure [BinaryBody (live [specBody]) (known ctype) True]
+    else pure []
+  responseV <- readIORef (cResponse ctx)
+  answered <- case responseV of
+    VMap _ -> do
+      rheaders <- getp responseV "headers"
+      ctype <- headerText rheaders "content-type"
+      bytes <- isBinaryResponse point ctype
+      if bytes
+        then do
+          rbody <- getp responseV "body"
+          pure [BinaryBody (live [rbody]) (known ctype) False]
+        else pure []
+    _ -> pure []
+  pure (filter (not . null . bbLive) (sent ++ encoded ++ answered))
+
+-- Bytes are described, never copied: the kind, and the size and
+-- media type where they are known. A VStr is the only carrier here, and it
+-- is bytes only as a live body.
+describeBinary :: [BinaryBody] -> String -> IO (Maybe Value)
+describeBinary bins s = case filter ((s `elem`) . bbLive) bins of
+  (b : _) -> Just <$> jo ([("binary$", VStr "bytes")]
+                          ++ [("size", vint (length (utf8Bytes s))) | bbSized b]
+                          ++ [("type", VStr t) | Just t <- [bbType b]])
+  [] -> pure Nothing
+
 -- A node already on the path down: struct nodes are reference-stable, so
 -- the IORef is the identity.
 data Seen = SeenL (IORef [Value]) | SeenM (IORef [(String, Value)])
@@ -432,19 +489,21 @@ instance Eq Seen where
 
 -- A masked plain-data copy: functions dropped, cycles cut, and nothing
 -- shared with the live value, whose spec must stay raw.
-snapshot :: CleanRule -> Value -> Int -> [Seen] -> Value -> IO Value
-snapshot r key depth seen v = case v of
+snapshot :: CleanRule -> [BinaryBody] -> Value -> Int -> [Seen] -> Value -> IO Value
+snapshot r bins key depth seen v = case v of
   VNoval -> pure v
   VNull -> pure v
-  VStr s -> pure (VStr (if sensitive then maskValue r s else cleanStr r s))
+  VStr s
+    | sensitive -> pure (VStr (maskValue r s))
+    | otherwise -> maybe (VStr (cleanStr r s)) id <$> describeBinary bins s
   VFunc _ -> pure VNoval
   VList ref -> node (SeenL ref) $ do
     its <- readIORef ref
-    xs <- mapM (\(i, x) -> snapshot r (vint i) (depth + 1) (SeenL ref : seen) x) (zip [0 :: Int ..] its)
+    xs <- mapM (\(i, x) -> snapshot r bins (vint i) (depth + 1) (SeenL ref : seen) x) (zip [0 :: Int ..] its)
     mkList xs
   VMap ref -> node (SeenM ref) $ do
     es <- readIORef ref
-    es' <- mapM (\(k, x) -> do y <- snapshot r (VStr k) (depth + 1) (SeenM ref : seen) x; pure (k, y))
+    es' <- mapM (\(k, x) -> do y <- snapshot r bins (VStr k) (depth + 1) (SeenM ref : seen) x; pure (k, y))
                 [(k, x) | (k, x) <- es, not (isfunc x)]
     mkMap (cleanNames r es')
   _ -> pure (if sensitive then VStr (crMask r) else v)
@@ -517,10 +576,16 @@ addSensitiveOptions cfg skip opts = do
 cleanWithCfg :: Value -> Value -> IO Value
 cleanWithCfg cfg v = do
   r <- cleanRule cfg
-  if crActive r then snapshot r VNoval 0 [] v else pure v
+  if crActive r then snapshot r [] VNoval 0 [] v else pure v
 
 cleanUtil :: Context -> Value -> IO Value
-cleanUtil ctx v = do cfg <- cleanConfigOf ctx; cleanWithCfg cfg v
+cleanUtil ctx v = do
+  cfg <- cleanConfigOf ctx
+  r <- cleanRule cfg
+  case v of
+    _ | not (crActive r) -> pure v
+    VStr _ -> snapshot r [] VNoval 0 [] v
+    _ -> do bins <- binaryBodies ctx cfg; snapshot r bins VNoval 0 [] v
 
 -- The caller holds its own reference to the explain map, so the cleaned
 -- copy is written into that node rather than swapped in beside it.
@@ -1482,9 +1547,13 @@ unreadableBody :: Context -> Int -> Value -> Value -> Value -> Value -> IO Value
 unreadableBody ctx status headers text sent failed = do
   ctype <- headerText headers "content-type"
   agent <- headerText sent "user-agent" >>= cleanText ctx
+  point <- readIORef (cPoint ctx)
+  -- Only text is quoted: bytes are a file's, by the model or by their type.
+  bytes <- isBinaryResponse point ctype
   preview <- case text of
     VNoval -> pure ""
     VNull -> pure ""
+    _ | bytes -> pure ""
     _ -> (", body: " ++) <$> bodyPreview ctx text
   let detail = "HTTP " ++ show status ++ ", content-type " ++ (if null ctype then "none" else ctype)
         ++ ", user-agent " ++ (if null agent then "transport default" else agent) ++ preview

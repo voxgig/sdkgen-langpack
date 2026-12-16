@@ -1238,6 +1238,49 @@ void tests() {
           'content-type text/html, user-agent Probe/1.0, body: <p>down</p>)'));
     });
 
+    test('an answer of bytes is named by its type, and its body is never quoted',
+        (t) async {
+      // The first bytes of a PNG, which are not UTF-8.
+      final png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        req.response.headers.contentType = ContentType('image', 'png');
+        req.response.add(png);
+        await req.response.close();
+      });
+      final url = 'http://127.0.0.1:${server.port}';
+      try {
+        final ctx = base({
+          'spec': {'step': 's'},
+          'response': await _fetchAsEntity(_live(url), url + '/image'),
+          'result': {'ok': false},
+        });
+        await stdutil.makeResponse(ctx);
+        final err = ctx.result.err;
+        equal('response_content_type', err.code);
+        ok(err.message.contains('expected JSON, got image/png'), err.message);
+        ok(!err.message.contains('body:'), err.message);
+      } finally {
+        await server.close(force: true);
+      }
+
+      // A response the model marks as bytes, whatever type it declares.
+      final r = resp(502, null, <String, dynamic>{'content-type': 'text/plain'});
+      r['body'] = 'GIF89a';
+      r['unreadable'] = true;
+      final marked = base({
+        'spec': {'step': 's'},
+        'response': r,
+        'result': {'ok': false},
+      });
+      marked.point = Point({
+        'response': {'binary': true}
+      });
+      await stdutil.makeResponse(marked);
+      equal('request_status', marked.result.err.code);
+      ok(!marked.result.err.message.contains('GIF89a'), marked.result.err.message);
+    });
+
     test('a body-parse exception is captured on result.err', (t) async {
       final throwing = resp(200, null);
       throwing['json'] = () => throw StateError('bad json');
@@ -3354,7 +3397,9 @@ void tests() {
       final clients = <ProjectNameSDK>[_live(url)];
       try {
         for (final path in ['/json', '/page', '/blank']) {
-          final stored = '/page' == path ? 0 : 1;
+          // dart:io declares text/plain for a body given no type, so only
+          // the JSON body is stored.
+          final stored = '/json' == path ? 1 : 0;
           final want = {'hit': stored, 'miss': stored, 'bypass': 2 - 2 * stored};
 
           final direct = _directShown(await clients[0].direct({'path': path}));
