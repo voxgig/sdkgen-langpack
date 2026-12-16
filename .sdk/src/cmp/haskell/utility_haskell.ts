@@ -10,6 +10,7 @@ import {
   canonKey,
   clientOptions,
   each,
+  entityCollection,
   entityIdField,
   fact,
   opRequestShape,
@@ -265,6 +266,30 @@ function hsTestCall(ent: any, op: string, indent: string): { argExpr: string, se
 }
 
 
+// The active entities, in groups of at most HS_TEST_GROUP, each the tests of
+// one generated module: GHC compiles a module whole, so no module grows with
+// the model.
+const HS_TEST_GROUP = 20
+
+function hsTestGroups(model: any): any[][] {
+  const active = each(entityCollection(model)).filter((e: any) => false !== e.active)
+  const groups: any[][] = []
+  for (let i = 0; i < active.length; i += HS_TEST_GROUP) {
+    groups.push(active.slice(i, i + HS_TEST_GROUP))
+  }
+  return groups
+}
+
+// The entries of an import list that code uses: a group module's entities
+// need only some of what the generator can write.
+function hsUsedImports(entries: string[], code: string): string[] {
+  return entries.filter((entry) => {
+    const name = entry.replace(/^pattern /, '')
+    return new RegExp("(^|[^\\w'.])" + name + "(?![\\w'])", 'm').test(code)
+  })
+}
+
+
 // The client options SdkRuntime reads, which has no `extend`.
 const HS_OPTIONS = ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'params', 'feature', 'system']
 
@@ -385,6 +410,9 @@ export {
   hsOptionRows,
   hsSecrets,
   hsLit,
+  HS_TEST_GROUP,
+  hsTestGroups,
+  hsUsedImports,
   hsString,
   hsTestCall,
   hsVarName,

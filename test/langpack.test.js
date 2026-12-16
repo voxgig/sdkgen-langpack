@@ -757,13 +757,71 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // GHC compiles a module whole, so a test module that grew with the model
+  // would set the test build's memory: the entity tests and the clean sweep's
+  // operations go in modules of at most twenty entities each.
+  test('no haskell test module holds more than twenty entities', async () => {
+    const names = Array.from({ length: 60 }, (_x, i) => 'thing' + String(i + 1).padStart(2, '0'))
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, 'main: kit: entity: planet: active: false\n' +
+        names.map((name) => `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: list: { name: "list", points: [ {
+    g: {}, m: "GET", o: "/${name}", s: [{ lit: "${name}" }]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+  } ] }
+}
+main: kit: flow: BasicT${name.slice(1)}Flow: {
+  entity: "${name}", kind: "basic", name: "BasicT${name.slice(1)}Flow"
+  step: [ { o: "list" } ]
+}
+`).join('')),
+    })
+    const held = (family, pattern) => {
+      const mods = Object.keys(files).filter((p) => new RegExp('^haskell/test/' + family + '\\d+\\.hs$').test(p)).sort()
+      return mods.map((p) => [p, [...new Set([...String(files[p]).matchAll(pattern)].map((m) => m[1]))]])
+    }
+    for (const [family, pattern, runner, use] of [
+      ['SdkGenTests', /runTest c "(\w+)\.instance"/g, 'haskell/test/SdkGenTests.hs', '^  MOD\\.genTests c$'],
+      ['TClean', /\("(\w+)\.list", /g, 'haskell/test/TClean.hs', '\\bMOD\\.candidates\\b'],
+    ]) {
+      const mods = held(family, pattern)
+      deepStrictEqual(mods.map(([, ents]) => ents.length), [20, 20, 20], family + ': entities per module')
+      deepStrictEqual(mods.flatMap(([, ents]) => ents), names, family + ': each entity once, in order')
+      for (const [p] of mods) {
+        const mod = /(\w+)\.hs$/.exec(p)[1]
+        ok(new RegExp('^import qualified ' + mod + '$', 'm').test(String(files[runner])) &&
+          new RegExp(use.replace('MOD', mod), 'm').test(String(files[runner])),
+          runner + ' does not run ' + mod)
+        deepStrictEqual(unusedImports(String(files[p])), [], p + ': imports it does not use')
+      }
+    }
+  })
+
+  // A group's entities use only some of what a group module can import.
+  function unusedImports(src) {
+    const body = src.replace(/^import .*$/gm, '')
+    const used = (re) => re.test(body)
+    const names = (/^import VoxgigStruct \((.*)\)$/m.exec(src) || [])[1]
+    return [
+      ...(names || '').split(', ').filter((n) => 'Value (..)' !== n &&
+        !used(new RegExp("(^|[^\\w'.])" + n.replace(/^pattern /, '') + "(?![\\w'])", 'm'))),
+      ...(/^import Data\.IORef$/m.test(src) && !used(/IORef/) ? ['Data.IORef'] : []),
+      ...(/^import qualified SdkFeatures as F$/m.test(src) && !used(/\bF\./) ? ['SdkFeatures'] : []),
+    ]
+  }
+
+
   // makeUrl refuses a route with a {placeholder} left in it, so a child's test
   // call gives its parent's id beside its own, read from the record it acts on.
   test('a child entity\'s test calls give its parent\'s id', async () => {
     const { files } = await generateInto(consumer, {
       model: consumerModel(consumer.sdk, CHILD),
     })
-    const hs = String(files['haskell/test/SdkGenTests.hs'])
+    const hs = String(files['haskell/test/SdkGenTests1.hs'])
     for (const line of [
       '    em1 <- emptyMap; em2 <- emptyMap\n    entmap <- getp existing "moon"',
       '    setp em1 "planet_id" =<< getp rec0 "planet_id"\n    lst <- eList ent em1 em2',

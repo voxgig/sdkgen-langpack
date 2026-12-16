@@ -1,37 +1,34 @@
 
-import type {
-  ModelEntity
-} from '@voxgig/apidef'
+import { cmp, each, Folder, File, Content, opParams, opReachable } from '@voxgig/sdkgen'
 
-import { cmp, each, Folder, File, Content, entityCollection, opParams, opReachable } from '@voxgig/sdkgen'
-
-import { hsString, hsVarName } from './utility_haskell'
+import { hsString, hsTestGroups, hsUsedImports, hsVarName } from './utility_haskell'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_haskell'
 import { TestClean } from './TestClean_haskell'
 
 
-// test/SdkGenTests.hs — model-driven per-entity tests: an instance test, a
-// CRUD basic-flow test driven through the in-memory mock (test mode), and a
-// direct() call test against an injected system.fetch mock. Only ops the
-// entity defines, and that a call without an action reaches, are exercised.
+// Model-driven per-entity tests: an instance test, a CRUD basic-flow test
+// driven through the in-memory mock (test mode), and a direct() call test
+// against an injected system.fetch mock. Only ops the entity defines, and that
+// a call without an action reaches, are exercised. Each group of entities is a
+// module of its own, test/SdkGenTests<n>.hs, which test/SdkGenTests.hs runs.
 const Test = cmp(function Test(props: any) {
   const { model } = props.ctx$
   const { target } = props
 
-  const entity = each(entityCollection(model))
-    .filter((e: any) => false !== e.active)
+  const groups = hsTestGroups(model)
+  const mods = groups.map((_group: any[], i: number) => 'SdkGenTests' + (i + 1))
 
   Folder({ name: 'test' }, () => {
 
     ReadmeExamplesTest({ target })
     TestClean({ target })
 
-    File({ name: 'SdkGenTests.' + target.ext }, () => {
+    groups.forEach((group: any[], gi: number) => File({ name: mods[gi] + '.' + target.ext }, () => {
 
       let calls = ''
       let defs = ''
 
-      each(entity, (e: any) => {
+      each(group, (e: any) => {
         const fn = hsVarName(e.name)
 
         // A child's route names its parents, so each call gives them with its id.
@@ -278,55 +275,36 @@ ${streamFn} c = do
         }
       })
 
-      Content(`-- Generated model-driven entity + direct tests.
+      const code = calls + defs
+      const struct = ['Value (..)',
+        ...hsUsedImports(['pattern Str', 'emptyMap', 'keysof', 'ismap', 'isNoval'], code)]
+      Content(`-- Generated model-driven entity + direct tests: ${group.map((e: any) => e.name).join(', ')}.
 {-# LANGUAGE PatternSynonyms #-}
-{-# LANGUAGE ScopedTypeVariables #-}
+
+module ${mods[gi]} (genTests) where
+${/IORef\b/.test(code) ? '\nimport Data.IORef\n' : ''}
+import VoxgigStruct (${struct.join(', ')})
+import SdkTypes
+import SdkHelpers
+${/\bF\./.test(code) ? 'import qualified SdkFeatures as F\n' : ''}import qualified SdkClient as C
+import Testutil
+
+genTests :: Counters -> IO ()
+genTests c = do
+${calls}${defs}`)
+    }))
+
+    File({ name: 'SdkGenTests.' + target.ext }, () => {
+      Content(`-- Generated model-driven entity + direct tests, one module per group of entities.
 
 module SdkGenTests (genTests) where
 
-import Control.Exception (SomeException, try)
-import Data.IORef
-
-import VoxgigStruct (Value (..), pattern Str, emptyMap, keysof, ismap, islist, isNoval, clone)
-import SdkTypes
-import SdkHelpers
-import qualified SdkFeatures as F
-import qualified SdkClient as C
-import qualified TReadmeExamples
-import Testutil
-import SdkJson (jsonRead)
-
--- Load an entity fixture (../.sdk/test/entity/<name>/<Name>TestData.json).
-loadFixture :: String -> IO Value
-loadFixture entName = do
-  -- The fixture DIRECTORY is the snake_case entity name (create_result), so a
-  -- plain lowercase of the CamelCase entName (createresult) misses the
-  -- underscores for multi-word entities. Convert CamelCase -> snake_case.
-  let lname = camelToSnake entName
-  raw <- readUtf8 ("../.sdk/test/entity/" ++ lname ++ "/" ++ entName ++ "TestData.json")
-  jsonRead raw
-  where
-    toLowerCh ch = if ch >= 'A' && ch <= 'Z' then toEnum (fromEnum ch + 32) else ch
-    camelToSnake [] = []
-    camelToSnake (c0 : rest) = toLowerCh c0 : go rest
-    go [] = []
-    go (c : cs)
-      | c >= 'A' && c <= 'Z' = '_' : toLowerCh c : go cs
-      | otherwise = c : go cs
-
--- The first new-ref data map for an entity (fixture.new.<entity>.<ref0>).
-newRefData :: Value -> String -> IO Value
-newRefData fixture entName = do
-  newEnts <- getpathS fixture ("new." ++ entName)
-  refs <- keysof newEnts
-  case refs of
-    [] -> emptyMap
-    (r0 : _) -> do d <- getp newEnts r0; clone d
+${['TReadmeExamples', ...mods].map((m) => 'import qualified ' + m + '\n').join('')}import Testutil (Counters)
 
 genTests :: Counters -> IO ()
 genTests c = do
   TReadmeExamples.tests c
-${calls}${defs}`)
+${mods.map((m) => '  ' + m + '.genTests c\n').join('')}`)
     })
   })
 })

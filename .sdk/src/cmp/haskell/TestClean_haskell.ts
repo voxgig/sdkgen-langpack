@@ -1,23 +1,21 @@
 
 import {
   cmp,
-  each,
   File,
   Content,
-  entityCollection,
   fact,
 } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { hsString, hsVarName } from './utility_haskell'
+import { hsString, hsTestGroups, hsUsedImports, hsVarName } from './utility_haskell'
 
 
 // The canary sweep (port of the ts TestClean component): canaries in every
 // credential slot, every diagnostic feature capturing into a sink, a real
 // operation through every outcome, and every emitted string searched for the
-// canaries and their encoded forms. The client has no reflection, so the
-// candidate operations are listed at generation time.
+// canaries and their encoded forms. The client has no reflection, so each
+// group's candidate operations are written at generation, to TClean<n>.hs.
 const TestClean = cmp(function TestClean(props: any) {
   const { model } = props.ctx$
   const { target } = props
@@ -31,10 +29,11 @@ const TestClean = cmp(function TestClean(props: any) {
   }
 
   const rank: Record<string, number> = { list: 0, load: 1 }
-  const candidates: string[] = []
-  each(entityCollection(model))
-    .filter((e: any) => false !== e.active)
-    .forEach((ent: any) => {
+  const groups = hsTestGroups(model)
+  const mods = groups.map((_group: any[], i: number) => 'TClean' + (i + 1))
+  groups.forEach((group: any[], gi: number) => {
+    const candidates: string[] = []
+    group.forEach((ent: any) => {
       const fn = hsVarName(ent.name)
       const ops = Object.keys(ent.op || {})
         .filter((op) => ['list', 'load', 'create', 'update', 'patch', 'remove'].includes(op))
@@ -45,14 +44,33 @@ const TestClean = cmp(function TestClean(props: any) {
           : `en <- e${op.charAt(0).toUpperCase() + op.slice(1)} ent m ctrl; eDataGet en`
         const params = pointParams(ent.op[op]).map((p) => hsString(p)).join(', ')
         candidates.push(
-          `  , Candidate "${ent.name}.${op}" [${params}]\n` +
-          `      (\\sdk m ctrl -> do ent <- C.${fn} sdk VNoval; ${call})\n` +
-          `      (\\sdk m co -> do ent <- C.${fn} sdk VNoval; eStream ent "${op}" m co)`)
+          `  ${0 === candidates.length ? '[' : ','} ("${ent.name}.${op}", [${params}]\n` +
+          `    , (\\sdk m ctrl -> do ent <- C.${fn} sdk VNoval; ${call})\n` +
+          `    , (\\sdk m co -> do ent <- C.${fn} sdk VNoval; eStream ent "${op}" m co))`)
       }
     })
+    File({ name: mods[gi] + '.' + target.ext }, () => Content(renderGroup(mods[gi], group, candidates)))
+  })
 
-  File({ name: 'TClean.' + target.ext }, () => Content(render(auth, candidates)))
+  File({ name: 'TClean.' + target.ext }, () => Content(render(auth, mods)))
 })
+
+
+// One group's candidate operations, as the fields of TClean's Candidate.
+function renderGroup(mod: string, group: any[], candidates: string[]): string {
+  return `-- Generated candidate operations for the secret-redaction sweep: ${group.map((e: any) => e.name).join(', ')}.
+
+module ${mod} (candidates) where
+
+import VoxgigStruct (${['Value (..)', ...hsUsedImports(['vint'], candidates.join('\n'))].join(', ')})
+import SdkTypes
+import qualified SdkClient as C
+
+candidates :: [(String, [String], Client -> Value -> Value -> IO Value, Client -> Value -> Value -> IO [Value])]
+candidates =
+${0 === candidates.length ? '  []' : candidates.join('\n') + '\n  ]'}
+`
+}
 
 
 // Every path parameter an operation's points declare, as the generated
@@ -74,7 +92,7 @@ function pointParams(op: any): string[] {
 
 function render(
   auth: { suppressed: boolean, where: string, name: string, basic: boolean },
-  candidates: string[],
+  mods: string[],
 ): string {
   return `-- Generated secret-redaction sweep. Every credential slot holds a canary,
 -- every diagnostic feature this SDK carries captures into a sink, a real
@@ -102,7 +120,7 @@ import qualified SdkClient as C
 import qualified SdkFeatures as F
 import Harness (hasFeature)
 import Testutil
-
+${mods.map((m) => 'import qualified ' + m + '\n').join('')}
 -- Generated: the credential's wire placement is fixed when the SDK is built.
 authSuppressed :: Bool
 authSuppressed = ${auth.suppressed ? 'True' : 'False'}
@@ -264,13 +282,13 @@ data Candidate = Candidate
 -- An operation and the match it completes with.
 type Target = (Candidate, [(String, Value)])
 
--- Every entity operation this SDK offers, list and load first.
+-- Every entity operation this SDK offers, each entity's list and load first.
 candidates :: [Candidate]
 candidates =
-  [ Candidate "_.none" [] (\\_ _ _ -> ioError (userError "no candidate"))
-      (\\_ _ _ -> ioError (userError "no candidate"))
-${candidates.join('\n')}
-  ]
+  Candidate "_.none" [] (\\_ _ _ -> ioError (userError "no candidate"))
+    (\\_ _ _ -> ioError (userError "no candidate"))
+  : [Candidate n ps r s | (n, ps, r, s) <- concat
+      [${mods.map((m) => m + '.candidates').join(', ')}]]
 
 -- The first operation that completes against a plain 200: with no
 -- arguments, else with every path parameter its points declare filled in.

@@ -13,8 +13,9 @@ import Data.IORef
 import System.Exit (exitFailure)
 import System.IO (IOMode (ReadMode), hGetContents, hSetEncoding, utf8, withFile)
 
-import VoxgigStruct (Value (..), pattern Str, listItems)
-import SdkHelpers (errCode, errMsg, getp)
+import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, keysof, listItems)
+import SdkHelpers (errCode, errMsg, getp, getpathS)
+import SdkJson (jsonRead)
 import SdkTypes (SdkException (..))
 import SdkConfig (makeConfig)
 
@@ -40,6 +41,31 @@ readUtf8 path = withFile path ReadMode $ \h -> do
   s <- hGetContents h
   _ <- evaluate (length s)
   pure s
+
+-- An entity's test data, ../.sdk/test/entity/<name>/<Name>TestData.json, where
+-- <name> is the snake_case of the CamelCase <Name>.
+loadFixture :: String -> IO Value
+loadFixture entName = do
+  raw <- readUtf8 ("../.sdk/test/entity/" ++ camelToSnake entName ++ "/" ++ entName ++ "TestData.json")
+  jsonRead raw
+  where
+    toLowerCh ch = if ch >= 'A' && ch <= 'Z' then toEnum (fromEnum ch + 32) else ch
+    camelToSnake [] = []
+    camelToSnake (c0 : rest) = toLowerCh c0 : go rest
+    go [] = []
+    go (c : cs)
+      | c >= 'A' && c <= 'Z' = '_' : toLowerCh c : go cs
+      | otherwise = c : go cs
+
+-- A copy of the first new record a fixture holds for an entity
+-- (fixture.new.<entity>.<ref0>), or an empty map.
+newRefData :: Value -> String -> IO Value
+newRefData fixture entName = do
+  newEnts <- getpathS fixture ("new." ++ entName)
+  refs <- keysof newEnts
+  case refs of
+    [] -> emptyMap
+    (r0 : _) -> do d <- getp newEnts r0; clone d
 
 newCounters :: IO Counters
 newCounters = Counters <$> newIORef 0 <*> newIORef 0 <*> newIORef []
