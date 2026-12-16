@@ -29,6 +29,7 @@ const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { cmp, each, names, fact, Project, Folder, ReadmeTop, Entity, Readme } = require('@voxgig/sdkgen')
 
 const { PKG, TARGETS, CHILD, PLANET_PARENT, compile, consumerModel } = require('./stage')
+const { ONLY, PRELUDE_NAMES } = require('./sdks')
 
 
 const PLANET_REMOVE = `
@@ -563,6 +564,45 @@ describe('sdkgen-langpack', () => {
     strictEqual(keys.join(','), 'main,feature,options,entity',
       'formatHsValue reordered the config keys, so the literal would ' +
       'disagree with jsonRead of the same config')
+  })
+
+
+  // An accessor shares SdkClient's scope with the Prelude, with every name
+  // SdkTypes defines and with SdkClient's own constructors, so an entity named
+  // as one of them is renamed, and no other is. The prime it gets is one no
+  // other entity's accessor can have.
+  test('haskell renames an entity accessor the Prelude or the client already names', async () => {
+    const { hsVarName } = require(
+      Path.join(consumer.sdk, 'dist', 'cmp', 'haskell', 'utility_haskell.js'))
+    const taken = [...PRELUDE_NAMES, 'eName', 'clConfig', 'defaultCtxSpec', 'newSdk', 'testSdk0']
+    deepStrictEqual(taken.map(hsVarName), taken.map((name) => name + "'"))
+    // An escape the mapping can give another entity's name would collide:
+    // sequence_ is the Prelude's, and init_ is an entity's.
+    deepStrictEqual(['planet', 'item_list', 'ename', 'Thing', 'type', 'init_', "init'", 'foldl'].map(hsVarName),
+      ['planet', 'item_list', 'ename', 'thing', 'type_', 'init_', 'init_', "foldl''"])
+
+    // With planet off, every page leads with a Prelude-named entity.
+    const model = () =>
+      consumerModel(consumer.sdk, 'main: kit: entity: planet: active: false\n' + ONLY.haskell)
+    const { files } = await generateInto(consumer, { model: model() })
+    const pages = (await generateInto(consumer, { model: model(), root: docsRoot() })).files
+    const client = String(files['haskell/src/SdkClient.hs'])
+    const exported = (/^module SdkClient\n([\s\S]*?) where$/m.exec(client) || [])[1] || ''
+    const ref = String(pages['haskell/REFERENCE.md'])
+    for (const name of PRELUDE_NAMES) {
+      ok(new RegExp('^  , ' + name + "'$", 'm').test(exported),
+        'haskell: SdkClient does not export ' + name + "':\n" + exported)
+      ok(!new RegExp('^  , ' + name + '$', 'm').test(exported),
+        'haskell: SdkClient exports the Prelude\'s ' + name)
+      ok(ref.includes('`' + name + "' :: Client -> Value -> IO Entity`"),
+        'haskell: the reference does not document the accessor ' + name + "'")
+    }
+    const calls = (suffix) => new RegExp('\\bSdk\\.(?:' + PRELUDE_NAMES.join('|') + ')' + suffix, 'g')
+    for (const page of ['README.md', 'haskell/README.md', 'haskell/REFERENCE.md']) {
+      const text = String(pages[page])
+      ok(calls("' sdk VNoval").test(text), 'haskell: ' + page + ' calls no renamed accessor')
+      deepStrictEqual(text.match(calls("(?![\\w'])")), null, 'haskell: ' + page + ' calls the Prelude\'s name')
+    }
   })
 
 

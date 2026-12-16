@@ -37,6 +37,43 @@ const GROUPS = ['aws', 'cloud', 'minivault', 'saas', 'secretspec', 'vault']
 const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
   GROUPS.map((g) => '  ' + g + ': active: true\n').join('') + '}\n'
 
+// Entity names the Prelude exports too: haskell renames their accessors so
+// that its SDK builds. Only haskell's SDK is generated with them.
+const PRELUDE_NAMES = ['init', 'product', 'log', 'return', 'filter', 'map', 'lookup', 'print',
+  'error', 'span', 'cycle', 'round', 'sequence', 'show']
+
+const PRELUDE_NAMED = PRELUDE_NAMES.map((name) => {
+  const Name = name[0].toUpperCase() + name.slice(1)
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: list: { name: "list", points: [ {
+    g: {}, m: "GET", o: "/${name}", s: [{ lit: "${name}" }]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+  } ] }
+  op: load: { name: "load", points: [ {
+    g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ] }
+    m: "GET", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+  } ] }
+}
+main: kit: flow: Basic${Name}Flow: {
+  entity: "${name}", kind: "basic", name: "Basic${Name}Flow"
+  step: [ { o: "list" }, { o: "load", i: {
+    ref: "${name}_ref01", srcdatavar: "${name}_ref01_data", suffix: "_dt0" } } ]
+}
+`
+}).join('')
+
+// Model text each target alone is generated with.
+const ONLY = { haskell: PRELUDE_NAMED }
+
 // `public` declares no credential: PrepareAuth places nothing and the cases
 // that need one skip. Every other model declares one, so the suites place it:
 // `required` in an `api_key` header with no prefix, as petstore's scheme does,
@@ -175,24 +212,31 @@ async function generate(out, env = process.env, name = 'open') {
     }
     compile(consumer)
 
-    const model = (plugins) =>
-      consumerModel(consumer.sdk, CHILD + SHAPES + ACTIVE + spec.auth + (plugins ? PLUGINS : ''))
+    const model = (plugins, extra = '') =>
+      consumerModel(consumer.sdk, CHILD + SHAPES + ACTIVE + spec.auth + (plugins ? PLUGINS : '') + extra)
 
     const files = await sdkFiles(consumer, model(true))
+    const swap = (target, from) => {
+      for (const rel of Object.keys(files)) {
+        if (rel.startsWith(target + '/')) delete files[rel]
+      }
+      for (const rel of Object.keys(from)) {
+        if (rel.startsWith(target + '/')) files[rel] = from[rel]
+      }
+    }
+    for (const [target, extra] of Object.entries(ONLY)) {
+      if (null == without[target]) swap(target, await sdkFiles(consumer, model(true, extra)))
+    }
     if (0 < Object.keys(without).length) {
-      const plain = await sdkFiles(consumer, model(false))
       for (const [target, reason] of Object.entries(without)) {
         console.log(target + ': generated without its secrets plugin groups: ' + reason)
-        for (const rel of Object.keys(files)) {
-          if (rel.startsWith(target + '/')) delete files[rel]
-        }
-        for (const rel of Object.keys(plain)) {
-          if (rel.startsWith(target + '/')) files[rel] = plain[rel]
-        }
+        swap(target, await sdkFiles(consumer, model(false, ONLY[target])))
       }
     }
 
-    const data = await generateInto(consumer, { model: model(true), root: buildRoot(csg) })
+    const data = await generateInto(consumer, {
+      model: model(true, Object.values(ONLY).join('')), root: buildRoot(csg),
+    })
 
     Fs.rmSync(out, { recursive: true, force: true })
     for (const [rel, content] of Object.entries({ ...files, ...data.files })) {
@@ -523,6 +567,6 @@ if (require.main === module) {
 
 
 module.exports = {
-  SUITES, TALLY, FEATURES, GROUPS, MODELS, RECORD, generate, run, install, toolchain, compare, leanPin,
+  SUITES, TALLY, FEATURES, GROUPS, MODELS, ONLY, PRELUDE_NAMES, RECORD, generate, run, install, toolchain, compare, leanPin,
   leanRelease, libcurl,
 }

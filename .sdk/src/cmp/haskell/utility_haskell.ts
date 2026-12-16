@@ -1,3 +1,4 @@
+import * as Fs from 'node:fs'
 import * as Path from 'node:path'
 
 import {
@@ -40,6 +41,58 @@ const HS_RESERVED = new Set<string>([
 ])
 
 
+// The lower-case names the Prelude exports, under every base the cabal file
+// accepts.
+const HS_PRELUDE = new Set<string>([
+  'abs', 'acos', 'acosh', 'all', 'and', 'any', 'appendFile', 'asTypeOf',
+  'asin', 'asinh', 'atan', 'atan2', 'atanh', 'break', 'ceiling', 'compare',
+  'concat', 'concatMap', 'const', 'cos', 'cosh', 'curry', 'cycle',
+  'decodeFloat', 'div', 'divMod', 'drop', 'dropWhile', 'either', 'elem',
+  'encodeFloat', 'enumFrom', 'enumFromThen', 'enumFromThenTo', 'enumFromTo',
+  'error', 'errorWithoutStackTrace', 'even', 'exp', 'exponent', 'fail',
+  'filter', 'flip', 'floatDigits', 'floatRadix', 'floatRange', 'floor',
+  'fmap', 'foldMap', 'foldl', 'foldl\'', 'foldl1', 'foldr', 'foldr1',
+  'fromEnum', 'fromInteger', 'fromIntegral', 'fromRational', 'fst', 'gcd',
+  'getChar', 'getContents', 'getLine', 'head', 'id', 'init', 'interact',
+  'ioError', 'isDenormalized', 'isIEEE', 'isInfinite', 'isNaN',
+  'isNegativeZero', 'iterate', 'last', 'lcm', 'length', 'lex', 'liftA2',
+  'lines', 'log', 'logBase', 'lookup', 'map', 'mapM', 'mapM_', 'mappend',
+  'max', 'maxBound', 'maximum', 'maybe', 'mconcat', 'mempty', 'min',
+  'minBound', 'minimum', 'mod', 'negate', 'not', 'notElem', 'null', 'odd',
+  'or', 'otherwise', 'pi', 'pred', 'print', 'product', 'properFraction',
+  'pure', 'putChar', 'putStr', 'putStrLn', 'quot', 'quotRem', 'read',
+  'readFile', 'readIO', 'readList', 'readLn', 'readParen', 'reads',
+  'readsPrec', 'realToFrac', 'recip', 'rem', 'repeat', 'replicate', 'return',
+  'reverse', 'round', 'scaleFloat', 'scanl', 'scanl1', 'scanr', 'scanr1',
+  'seq', 'sequence', 'sequenceA', 'sequence_', 'show', 'showChar', 'showList',
+  'showParen', 'showString', 'shows', 'showsPrec', 'significand', 'signum',
+  'sin', 'sinh', 'snd', 'span', 'splitAt', 'sqrt', 'subtract', 'succ', 'sum',
+  'tail', 'take', 'takeWhile', 'tan', 'tanh', 'toEnum', 'toInteger',
+  'toRational', 'traverse', 'truncate', 'uncurry', 'undefined', 'unlines',
+  'until', 'unwords', 'unzip', 'unzip3', 'userError', 'words', 'writeFile',
+  'zip', 'zip3', 'zipWith', 'zipWith3',
+])
+
+
+// SdkClient's own definitions, beside the accessors.
+const HS_CLIENT = ['newSdk', 'newSdk0', 'testSdk', 'testSdk0', 'clientMode']
+
+
+// Every name an entity accessor shares SdkClient's scope with: SdkClient
+// imports SdkTypes whole, to re-export it, and the Prelude implicitly.
+let hsTaken: Set<string> | undefined
+
+function hsTakenNames(): Set<string> {
+  if (null == hsTaken) {
+    const types = Fs.readFileSync(projectPath('tm/haskell/src/SdkTypes.hs'), 'utf8')
+    const defined = [...types.matchAll(/^\s*[{,]?\s*([a-z_][\w']*(?:\s*,\s*[a-z_][\w']*)*)\s*::/gm)]
+      .flatMap((m) => m[1].split(/\s*,\s*/))
+    hsTaken = new Set([...HS_PRELUDE, ...HS_CLIENT, ...defined])
+  }
+  return hsTaken
+}
+
+
 // A collision-free lower-camel Haskell identifier for a model name.
 function hsVarName(name: string): string {
   let s = String(name).replace(/[^a-zA-Z0-9_]/g, '_')
@@ -51,7 +104,15 @@ function hsVarName(name: string): string {
   if (!/^[a-z_]/.test(s)) {
     s = 'e_' + s
   }
-  return HS_RESERVED.has(s) ? s + '_' : s
+  if (HS_RESERVED.has(s)) {
+    return s + '_'
+  }
+  // A prime, which the mapping above never gives, so a renamed accessor
+  // cannot meet another entity's.
+  while (hsTakenNames().has(s)) {
+    s += "'"
+  }
+  return s
 }
 
 

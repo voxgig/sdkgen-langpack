@@ -116,18 +116,18 @@ module SdkClient
   , testSdk0
 ${exports}  ) where
 
-import Data.IORef (readIORef)
+import qualified Data.IORef as IORef
 
 import VoxgigStruct (Value (..))
 import SdkTypes
-import SdkConfig (makeConfig, makeFeature)
+import qualified SdkConfig as Cfg
 import qualified SdkFeatures as F
 
 -- | Construct a live SDK client from an options map (Noval for defaults).
 newSdk :: Value -> IO Client
 newSdk options = do
-  cfg <- makeConfig
-  F.makeClientBase cfg makeFeature options
+  cfg <- Cfg.makeConfig
+  F.makeClientBase cfg Cfg.makeFeature options
 
 -- | No-argument convenience constructor.
 newSdk0 :: IO Client
@@ -136,8 +136,8 @@ newSdk0 = newSdk VNoval
 -- | Construct a test-mode SDK: testSdk testopts sdkopts.
 testSdk :: Value -> Value -> IO Client
 testSdk testopts sdkopts = do
-  cfg <- makeConfig
-  F.sdkTest cfg makeFeature testopts sdkopts
+  cfg <- Cfg.makeConfig
+  F.sdkTest cfg Cfg.makeFeature testopts sdkopts
 
 -- | No-argument convenience test constructor.
 testSdk0 :: IO Client
@@ -145,7 +145,7 @@ testSdk0 = testSdk VNoval VNoval
 
 -- | The active client mode ("live" or "test").
 clientMode :: Client -> IO String
-clientMode = readIORef . clMode
+clientMode = IORef.readIORef . clMode
 
 ${accessors}`)
     })
