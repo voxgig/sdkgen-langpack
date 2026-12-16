@@ -12,8 +12,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-
-const LANG = 'dart'
+import { LANG } from './Language_dart'
 
 
 // Dart reserved words that cannot be used as field names.

@@ -8,6 +8,8 @@ import {
 
 import { DART_FETCH_EXAMPLE, dartCredential, dartTestCall } from './utility_dart'
 
+import { LANG } from './Language_dart'
+
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
@@ -21,7 +23,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
-  const eVar = exampleVarName(eName.toLowerCase(), 'dart')
+  const eVar = exampleVarName(eName.toLowerCase(), LANG)
   const testCall = exampleEntity && primaryOp ? dartTestCall(exampleEntity, primaryOp, '') : null
   const testArg = testCall ? testCall.arg : ''
 
@@ -30,8 +32,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const testModeExample = 'list' === primaryOp
     ? `// list returns one entity per record and throws on error;
 // data() reads each mock record.
-final ${entityListVar(eVar, 'dart')} = await client.${eName}().list(${testArg});
-for (final item in ${entityListVar(eVar, 'dart')}) {
+final ${entityListVar(eVar, LANG)} = await client.${eName}().list(${testArg});
+for (final item in ${entityListVar(eVar, LANG)}) {
   print(item.data());
 }`
     : primaryOp

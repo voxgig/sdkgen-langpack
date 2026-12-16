@@ -7,6 +7,8 @@ import { KIT, nom } from '@voxgig/apidef'
 
 import { dartOpArg, dartString } from './utility_dart'
 
+import { LANG } from './Language_dart'
+
 
 // The paragraph on a 401 or 403 sent without a credential: none without
 // `needs`, as from an older sdkgen, or where the primary scheme signs.
@@ -69,10 +71,10 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
 
   if (null != entity && null != op) {
     const eName = nom(entity, 'Name')
-    const v = exampleVarName(eName.toLowerCase(), 'dart')
+    const v = exampleVarName(eName.toLowerCase(), LANG)
     const call = `await client.${eName}().${op}(${dartOpArg(entity, op)})`
-    const body = 'list' === op ? `  final ${entityListVar(v, 'dart')} = ${call};
-  for (final item in ${entityListVar(v, 'dart')}) {
+    const body = 'list' === op ? `  final ${entityListVar(v, LANG)} = ${call};
+  for (final item in ${entityListVar(v, LANG)}) {
     print(item.data());
   }` : 'remove' === op ? `  ${call};
   print('removed');` : `  final ${v} = ${call};

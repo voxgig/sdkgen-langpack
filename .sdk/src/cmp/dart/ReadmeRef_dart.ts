@@ -11,8 +11,10 @@ import { dartOpArg } from './utility_dart'
 
 import { dartPackageName } from './Package_dart'
 
+import { LANG } from './Language_dart'
 
-// Type names come from the shared canonToType 'dart' column (single source of truth).
+
+// Type names are those of `LANG`, which the typed models read too.
 
 // A type-correct Dart literal for a field's canonical type. Strings render
 // the quoted placeholder (single-quoted, matching the generated Dart style).
@@ -180,7 +182,7 @@ Close the connections the client keeps open between requests. Idle ones close at
       const opnames = entityOps(ent)
       const fields = Object.values(ent.fields || {})
       const idF = entityIdField(ent)
-      const eVar = exampleVarName(ent.name, 'dart')
+      const eVar = exampleVarName(ent.name, LANG)
 
       Content(`
 ---
@@ -212,7 +214,7 @@ final ${eVar} = client.${ent.Name}();
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'dart').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -301,7 +303,7 @@ for (final ${eVar} in results) {
 final result = await client.${ent.Name}().create({
 `)
             createItems.map((it: any) => {
-              Content(`  '${it.name}': ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, 'dart')}
+              Content(`  '${it.name}': ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, LANG)}
 `)
             })
             Content(`});

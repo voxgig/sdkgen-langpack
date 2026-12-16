@@ -9,6 +9,8 @@ import {
 
 import { hsClient, hsVarName } from './utility_haskell'
 
+import { LANG } from './Language_haskell'
+
 
 // A type-correct Haskell `Value` literal for a param.
 function hsLit(type: any, placeholder: string = 'example'): string {
@@ -51,8 +53,8 @@ ${client.lines}`)
   ent <- Sdk.${eFn} sdk VNoval
   match <- emptyMap
   ctrl <- emptyMap
-  ${entityListVar(eFn, 'haskell')} <- Sdk.eList ent match ctrl
-  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, 'haskell')}
+  ${entityListVar(eFn, LANG)} <- Sdk.eList ent match ctrl
+  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, LANG)}
 `)
     }
 

@@ -9,6 +9,8 @@ import {
 
 import { hasParamAncestors, hsClient, hsVarName } from './utility_haskell'
 
+import { LANG } from './Language_haskell'
+
 
 // A type-correct Haskell `Value` literal for a param. List/object params fall
 // back to VNoval (they cannot be built as a pure literal inside `jo`); scalars
@@ -85,8 +87,8 @@ error. Read a record with \`eDataGet\`.
   ent <- Sdk.${eFn} sdk VNoval
   match <- emptyMap
   ctrl <- emptyMap
-  ${entityListVar(eFn, 'haskell')} <- Sdk.eList ent match ctrl
-  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, 'haskell')}
+  ${entityListVar(eFn, LANG)} <- Sdk.eList ent match ctrl
+  mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, LANG)}
 \`\`\`
 
 `)

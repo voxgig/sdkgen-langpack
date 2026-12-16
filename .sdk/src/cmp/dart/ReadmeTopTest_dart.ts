@@ -10,6 +10,8 @@ import {
 import { dartPackageName } from './Package_dart'
 import { dartTestCall } from './utility_dart'
 
+import { LANG } from './Language_dart'
+
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
   const { target, ctx$: { model } } = props
@@ -30,8 +32,8 @@ Future<void> main() async {
   if (exampleEntity && primaryOp) {
     const eName = nom(exampleEntity, 'Name')
     const { arg, seed } = dartTestCall(exampleEntity, primaryOp, '  ')
-    const one = exampleVarName(eName.toLowerCase(), 'dart')
-    const eVar = 'list' === primaryOp ? entityListVar(one, 'dart') : one
+    const one = exampleVarName(eName.toLowerCase(), LANG)
+    const eVar = 'list' === primaryOp ? entityListVar(one, LANG) : one
     Content(`  // The offline mock starts empty: seed the record the call reads.
   final client = ${model.const.Name}SDK.test(${seed});
   final ${eVar} = await client.${eName}().${primaryOp}(${arg});

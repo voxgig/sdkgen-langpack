@@ -8,6 +8,8 @@ import { KIT } from '@voxgig/apidef'
 
 import { hsClient, hsLit, hsString, hsVarName } from './utility_haskell'
 
+import { LANG } from './Language_haskell'
+
 
 // An example call's argument: a list's required parameters, else the
 // operation's and the entity's id.
@@ -84,7 +86,7 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
     const eFn = hsVarName(entity.name)
     const fn = 'e' + op.charAt(0).toUpperCase() + op.slice(1)
     const done = 'list' === op ?
-      `Right ${entityListVar(eFn, 'haskell')} -> mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, 'haskell')}` :
+      `Right ${entityListVar(eFn, LANG)} -> mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, LANG)}` :
       'remove' === op ? 'Right _ -> putStrLn "removed"' :
         `Right ${eFn} -> putStrLn =<< stringify =<< Sdk.eDataGet ${eFn}`
 

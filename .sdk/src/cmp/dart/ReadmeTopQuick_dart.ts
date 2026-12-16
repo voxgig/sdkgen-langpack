@@ -10,6 +10,8 @@ import {
 import { dartPackageName } from './Package_dart'
 import { dartClient, dartOpArg } from './utility_dart'
 
+import { LANG } from './Language_dart'
+
 
 // A type-correct, executable Dart literal for a param: numeric/boolean/
 // array/object params render a typed literal; strings render the quoted
@@ -46,7 +48,7 @@ Future<void> main() async {
 
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
-    const eVar = exampleVarName(eName.toLowerCase(), 'dart')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
     // Model-driven id key: null when the entity has no id-like field, in which
     // case the load example takes no match argument.
@@ -54,8 +56,8 @@ Future<void> main() async {
 
     if (opnames.includes('list')) {
       Content(`  // List all ${entityItemsPhrase(eName.toLowerCase())} (one entity per record, throws on error)
-  final ${entityListVar(eVar, 'dart')} = await client.${eName}().list(${dartOpArg(exampleEntity, 'list')});
-  for (final item in ${entityListVar(eVar, 'dart')}) {
+  final ${entityListVar(eVar, LANG)} = await client.${eName}().list(${dartOpArg(exampleEntity, 'list')});
+  for (final item in ${entityListVar(eVar, LANG)}) {
     print(item.data());
   }
 `)
