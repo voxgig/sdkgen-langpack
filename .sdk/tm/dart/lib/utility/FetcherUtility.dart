@@ -487,6 +487,10 @@ Future<dynamic> _send(
   }
 }
 
+// As fetch's text() reads a body: a byte sequence that is not UTF-8 becomes
+// U+FFFD, so a redirect's page in another charset is still followed.
+String _text(List<int> bytes) => utf8.decode(bytes, allowMalformed: true);
+
 // A body is decoded straight from its bytes to JSON, and its text is kept only
 // where something reads it, or where it is not JSON or not a success.
 Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
@@ -550,7 +554,7 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
     rethrow;
   }
   final keep = keepText || 200 > res.statusCode || 300 <= res.statusCode;
-  String? text = keep ? utf8.decode(await stop.read(res)) : null;
+  String? text = keep ? _text(await stop.read(res)) : null;
 
   dynamic parsed;
   var unreadable = false;
@@ -570,7 +574,7 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
       parsed = _jsonBytes.convert(whole);
       read = true;
     } on FormatException {
-      text = utf8.decode(whole);
+      text = _text(whole);
       unreadable = '' != text.trim();
     }
   }
