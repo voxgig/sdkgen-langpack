@@ -282,6 +282,15 @@ dynamic clean(dynamic ctx, dynamic val) {
 
 bool cleanKey(dynamic ctx, dynamic key) => _sensitiveKey(_cleanConfig(ctx), key);
 
+// Whether a named value is a secret: by its name, or by a registered value
+// it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+bool cleanSecret(dynamic ctx, dynamic key, dynamic value) {
+  final cfg = _cleanConfig(ctx);
+  final List values = cfg['values'];
+  return _sensitiveKey(cfg, key) ||
+      (value is String && values.any((v) => value.contains(v)));
+}
+
 // Every scalar under a sensitive name, at any depth and of any shape: a
 // credential mistyped as a map or a number is still a credential, and the
 // validation error that rejects it quotes it.

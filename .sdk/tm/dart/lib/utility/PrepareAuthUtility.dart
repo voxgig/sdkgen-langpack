@@ -32,6 +32,8 @@ dynamic prepareAuth(dynamic ctx) {
   final where = _authIn(options);
   final name = _authName(options, where);
 
+  _cleanOwn(ctx, options);
+
   // Public APIs that need no auth omit the options.auth block entirely.
   if (null == vs.getprop(options, 'auth')) {
     _clearCredential(spec, where, name);
@@ -108,19 +110,39 @@ void _credentialMark(dynamic ctx, dynamic options, bool sent) {
 }
 
 // A header the caller set under the scheme's name in another case is not
-// cleared, and goes out. A query or cookie scheme has no header to look for.
+// cleared, and goes out.
 bool _ownSpelled(dynamic ctx, dynamic options) {
-  final declared = vs.getpath(ctx.config, 'options');
-  if ('header' != _authIn(declared)) {
-    return false;
-  }
-  final named = {
-    _authName(declared, 'header'),
-    if (null != vs.getprop(options, 'auth')) _authName(options, 'header'),
-  };
+  final named = _headerNames(ctx, options);
   final headers = ctx.spec.headers;
   return headers is Map &&
       headers.keys.any((key) => named.contains(key.toString().toLowerCase()));
+}
+
+// A call's own header of the scheme's name is the caller's credential too: a
+// redirect to another origin drops what the registry knows.
+void _cleanOwn(dynamic ctx, dynamic options) {
+  final named = _headerNames(ctx, options);
+  final headers = ctx.spec.headers;
+  if (headers is Map) {
+    headers.forEach((key, val) {
+      if (null != val && named.contains(key.toString().toLowerCase())) {
+        ctx.utility.cleanAdd(ctx, vs.stringify(val));
+      }
+    });
+  }
+}
+
+// The names a header scheme travels under, declared and as the options rename
+// it. A query or cookie scheme has none.
+Set<String> _headerNames(dynamic ctx, dynamic options) {
+  final declared = vs.getpath(ctx.config, 'options');
+  if ('header' != _authIn(declared)) {
+    return const {};
+  }
+  return {
+    _authName(declared, 'header'),
+    if (null != vs.getprop(options, 'auth')) _authName(options, 'header'),
+  };
 }
 
 String _authIn(dynamic options) {

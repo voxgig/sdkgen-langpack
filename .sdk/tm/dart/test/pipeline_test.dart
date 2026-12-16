@@ -30,6 +30,7 @@ import '../lib/Response.dart';
 import '../lib/Result.dart';
 import '../lib/Spec.dart';
 import '../lib/feature/base/BaseFeature.dart';
+import '../lib/utility/CleanUtility.dart' show CLEAN_OPTSPEC, makeCleanConfig;
 import '../lib/utility/ErrUtility.dart';
 import '../lib/utility/FetcherUtility.dart'
     show defaultUserAgent, httpFetch, proxyRoute;
@@ -231,6 +232,73 @@ class _Local {
   }
 }
 
+// A local server answering each path `moves` names with that status and, when
+// one is given, that Location, and any other path with a small JSON body.
+// `seen` holds each request's method, path, headers and body.
+class _Moves {
+  final HttpServer server;
+  final Map<String, List<dynamic>> moves = {};
+  final List<Map<String, dynamic>> seen = [];
+  _Moves(this.server);
+
+  String get url => 'http://127.0.0.1:${server.port}';
+
+  List<String> get paths => [for (final req in seen) req['path'] as String];
+
+  Future<void> stop() => server.close(force: true);
+
+  static Future<_Moves> start() async {
+    final moved = _Moves(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
+    moved.server.listen((req) async {
+      final headers = <String, String>{};
+      req.headers.forEach((name, values) => headers[name] = values.join(', '));
+      final body = await utf8.decoder.bind(req).join();
+      moved.seen.add(<String, dynamic>{
+        'method': req.method,
+        'path': req.uri.path,
+        'headers': headers,
+        'body': body,
+      });
+      final move = moved.moves[req.uri.path];
+      if (null != move) {
+        req.response.statusCode = move[0];
+        if (null != move[1]) {
+          req.response.headers.set('location', move[1]);
+        }
+      } else {
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'path': req.uri.path}));
+      }
+      await req.response.close();
+    });
+    return moved;
+  }
+}
+
+// The secret a redirect test's client registers, as its apikey option.
+const _secret = 'K3Y-REDIRECT-0001';
+
+// Each credential a redirect test sends: by name, by the clean keys, and an
+// innocuous name holding the registered secret.
+const _credentials = [
+  'x-api-key',
+  'private-token',
+  'authorization',
+  'cookie',
+  'proxy-authorization',
+  'x-note',
+];
+
+Map<String, dynamic> _credentialed() => <String, dynamic>{
+      'x-api-key': _secret,
+      'private-token': 'PRIVATE-TOKEN-0002',
+      'authorization': 'Bearer AUTH-0003',
+      'cookie': 'session=COOKIE-0004',
+      'proxy-authorization': 'Basic UFJPWFktMDAwNQ==',
+      'x-note': 'holds $_secret within',
+      'x-trace': 'trace-0006',
+    };
+
 // A raw HTTP server that answers the first request on each connection and
 // lets `next` decide what a later one on the same connection gets: null
 // drops the connection without an answer, as a server does that closes an
@@ -403,6 +471,13 @@ Future<dynamic> _fetchAsEntity(ProjectNameSDK client, String url) {
 Future<dynamic> _fetchAsReader(ProjectNameSDK client, String url) {
   final ctx = client.utility().makeContext(<String, dynamic>{}, client.rootctx);
   return client.utility().fetcher(ctx, url, <String, dynamic>{'method': 'GET'});
+}
+
+// The same, with the fetch definition given.
+Future<dynamic> _fetchWith(
+    ProjectNameSDK client, String url, Map<String, dynamic> fetchdef) {
+  final ctx = client.utility().makeContext(<String, dynamic>{}, client.rootctx);
+  return client.utility().fetcher(ctx, url, fetchdef);
 }
 
 // An entity operation's result step over its fetch, as its caller sees it.
@@ -1908,6 +1983,43 @@ void tests() {
       equal('K', ctx.spec.headers['x-api-key']);
       equal(null, ctx.spec.headers['authorization']);
     });
+
+    test('a call\'s own header of the scheme\'s name, in any case, is a credential a redirect drops',
+        (t) {
+      dynamic declared(String where) => {
+            'options': {
+              'auth': {'prefix': '', 'in': where, 'name': 'X-Ident'}
+            }
+          };
+      dynamic ownCtx(Map<String, dynamic> own, String where) {
+        final ctx = authCtx({
+          'apikey': 'K3Y-OPTION-0007',
+          'auth': {'prefix': '', 'in': where, 'name': 'X-Renamed'}
+        }, {
+          ...own,
+          'x-trace': 'trace-0009'
+        }, declared(where));
+        ctx.cleancfg = makeCleanConfig(CLEAN_OPTSPEC);
+        return ctx;
+      }
+
+      for (final own in [
+        {'X-IDENT': 'OWN-IDENT-0008'},
+        {'x-ident': 'OWN-IDENT-0008'},
+        {'X-Renamed': 'OWN-IDENT-0008'},
+      ]) {
+        final ctx = ownCtx(own, 'header');
+        equal(false, stdutil.cleanSecret(ctx, 'x-other', 'OWN-IDENT-0008'), '$own before');
+        stdutil.prepareAuth(ctx);
+        equal(true, stdutil.cleanSecret(ctx, 'x-other', 'OWN-IDENT-0008'), '$own');
+        equal(false, stdutil.cleanSecret(ctx, 'x-trace', 'trace-0009'), '$own: x-trace');
+      }
+
+      final query = ownCtx({'X-Ident': 'OWN-IDENT-0008'}, 'query');
+      stdutil.prepareAuth(query);
+      equal(false, stdutil.cleanSecret(query, 'x-other', 'OWN-IDENT-0008'),
+          'a query scheme has no header of its own');
+    });
   });
 
   describe('pipeline:result helpers', () {
@@ -2233,6 +2345,299 @@ void tests() {
         equal(1, own.length);
       } finally {
         await server.close(force: true);
+      }
+    });
+  });
+
+  describe('fetcher:a redirect', () {
+    // A Django route answers its slashless form with a relative Location.
+    test('each hop is followed, a relative Location too, and a manual fetch answers the 3xx',
+        (t) async {
+      final moves = await _Moves.start();
+      moves.moves['/redirect/r1'] = [301, '/redirect/r1/'];
+      moves.moves['/redirect/r1/'] = [308, 'done'];
+      final client = _live(moves.url);
+      try {
+        final res = await _fetchWith(client, '${moves.url}/redirect/r1',
+            {'method': 'GET', 'headers': <String, dynamic>{}});
+        equal(200, res['status'], '$res');
+        deepEqual({'path': '/redirect/r1/done'}, res['json']());
+        deepEqual(['/redirect/r1', '/redirect/r1/', '/redirect/r1/done'], moves.paths);
+
+        final manual = await _fetchWith(client, '${moves.url}/redirect/r1',
+            {'method': 'GET', 'headers': <String, dynamic>{}, 'redirect': 'manual'});
+        equal(301, manual['status']);
+        equal('/redirect/r1/', manual['headers']['location']);
+        equal(4, moves.seen.length);
+      } finally {
+        client.close();
+        await moves.stop();
+      }
+    });
+
+    test('a hop to another origin carries no credential, and one on its own origin every header',
+        (t) async {
+      final first = await _Moves.start();
+      final second = await _Moves.start();
+      final client = _live(first.url, {'apikey': _secret});
+      try {
+        for (final status in [301, 302, 303, 307, 308]) {
+          first.moves['/away/$status'] = [status, '${second.url}/landed/$status'];
+          first.moves['/home/$status'] = [status, '/landed/$status'];
+
+          final away = await _fetchWith(client, '${first.url}/away/$status',
+              {'method': 'GET', 'headers': _credentialed()});
+          equal(200, away['status'], '$status to another origin: $away');
+          final there = second.seen.last;
+          equal('GET /landed/$status', '${there['method']} ${there['path']}');
+          for (final name in _credentials) {
+            equal(null, there['headers'][name], '$status: $name reached another origin');
+          }
+          equal('trace-0006', there['headers']['x-trace'], '$status: x-trace');
+
+          final home = await _fetchWith(client, '${first.url}/home/$status',
+              {'method': 'GET', 'headers': _credentialed()});
+          equal(200, home['status'], '$status on its own origin: $home');
+          final here = first.seen.last;
+          equal('GET /landed/$status', '${here['method']} ${here['path']}');
+          _credentialed().forEach((name, value) =>
+              equal(value, here['headers'][name], '$status: $name on its own origin'));
+        }
+      } finally {
+        client.close();
+        await first.stop();
+        await second.stop();
+      }
+    });
+
+    test('the client\'s clean keys and values mark a credential with clean off, and the fixed names whatever the keys',
+        (t) async {
+      final first = await _Moves.start();
+      final second = await _Moves.start();
+      final client = _live(first.url, {
+        'apikey': _secret,
+        'clean': {'active': false, 'keys': 'apikey'},
+      });
+      first.moves['/away'] = [307, '${second.url}/landed'];
+      try {
+        final away = await _fetchWith(client, '${first.url}/away',
+            {'method': 'GET', 'headers': _credentialed()});
+        equal(200, away['status'], '$away');
+        final there = second.seen.single['headers'];
+        for (final name in _credentials.where((n) => 'private-token' != n)) {
+          equal(null, there[name], '$name reached another origin');
+        }
+        equal('PRIVATE-TOKEN-0002', there['private-token'], 'not a credential by these keys');
+        equal('trace-0006', there['x-trace']);
+      } finally {
+        client.close();
+        await first.stop();
+        await second.stop();
+      }
+    });
+
+    test('a request that keeps its body is not followed to another origin: the 3xx answers',
+        (t) async {
+      final first = await _Moves.start();
+      final second = await _Moves.start();
+      final client = _live(first.url);
+      final sends = {'POST 307': '/post307', 'POST 308': '/post308', 'PUT 301': '/put301'};
+      try {
+        for (final send in sends.entries) {
+          final status = int.parse(send.key.split(' ')[1]);
+          first.moves[send.value] = [status, '${second.url}/landed'];
+          final res = await _fetchWith(client, first.url + send.value, {
+            'method': send.key.split(' ')[0],
+            'headers': <String, dynamic>{'content-type': 'application/json'},
+            'body': '{"a":1}',
+          });
+          equal(status, res['status'], '${send.key}: $res');
+          equal('${second.url}/landed', res['headers']['location']);
+        }
+        deepEqual(sends.values.toList(), first.paths);
+        deepEqual([], second.seen, 'a body went to another origin');
+      } finally {
+        client.close();
+        await first.stop();
+        await second.stop();
+      }
+    });
+
+    test('a 307 or 308, and a PUT answered 301, on its own origin send the request again with its body',
+        (t) async {
+      final moves = await _Moves.start();
+      final client = _live(moves.url);
+      try {
+        for (final send in {'POST 307': '/post307', 'POST 308': '/post308', 'PUT 301': '/put301'}
+            .entries) {
+          final method = send.key.split(' ')[0];
+          moves.moves[send.value] = [int.parse(send.key.split(' ')[1]), '/landed'];
+          final res = await _fetchWith(client, moves.url + send.value, {
+            'method': method,
+            'headers': <String, dynamic>{'content-type': 'application/json'},
+            'body': '{"a":1}',
+          });
+          equal(200, res['status'], '${send.key}: $res');
+          final landed = moves.seen.last;
+          equal('$method /landed', '${landed['method']} ${landed['path']}', send.key);
+          equal('{"a":1}', landed['body'], send.key);
+          equal('application/json', landed['headers']['content-type'], send.key);
+        }
+      } finally {
+        client.close();
+        await moves.stop();
+      }
+    });
+
+    test('a POST answered 301 or 302, and a 303 to any method but GET or HEAD, go on as a GET without the body',
+        (t) async {
+      final moves = await _Moves.start();
+      final client = _live(moves.url);
+      try {
+        for (final send in {
+          'POST 301': '/post301',
+          'POST 302': '/post302',
+          'POST 303': '/post303',
+          'PUT 303': '/put303',
+          'DELETE 303': '/delete303',
+        }.entries) {
+          moves.moves[send.value] = [int.parse(send.key.split(' ')[1]), '/landed'];
+          final res = await _fetchWith(client, moves.url + send.value, {
+            'method': send.key.split(' ')[0],
+            'headers': <String, dynamic>{
+              'content-type': 'application/json',
+              'content-language': 'en',
+              'x-trace': 'trace-0006',
+            },
+            'body': '{"a":1}',
+          });
+          equal(200, res['status'], '${send.key}: $res');
+          final landed = moves.seen.last;
+          equal('GET /landed', '${landed['method']} ${landed['path']}', send.key);
+          equal('', landed['body'], send.key);
+          equal(null, landed['headers']['content-type'], send.key);
+          equal(null, landed['headers']['content-language'], send.key);
+          equal('trace-0006', landed['headers']['x-trace'], send.key);
+        }
+      } finally {
+        client.close();
+        await moves.stop();
+      }
+    });
+
+    test('past five hops, and with no Location or one that is not a URL, the 3xx answers',
+        (t) async {
+      final moves = await _Moves.start();
+      for (var hop = 0; hop < 7; hop++) {
+        moves.moves['/hop$hop'] = [302, '/hop${hop + 1}'];
+      }
+      moves.moves['/nowhere'] = [302, null];
+      moves.moves['/garbled'] = [301, 'http://[::1'];
+      final client = _live(moves.url);
+      try {
+        final far = await _fetchWith(client, '${moves.url}/hop0', {'method': 'GET'});
+        equal(302, far['status'], '$far');
+        equal('/hop6', far['headers']['location']);
+        deepEqual(['/hop0', '/hop1', '/hop2', '/hop3', '/hop4', '/hop5'], moves.paths);
+
+        final nowhere = await _fetchWith(client, '${moves.url}/nowhere', {'method': 'GET'});
+        equal(302, nowhere['status'], '$nowhere');
+        final garbled = await _fetchWith(client, '${moves.url}/garbled', {'method': 'GET'});
+        equal(301, garbled['status'], '$garbled');
+        equal(8, moves.seen.length);
+      } finally {
+        client.close();
+        await moves.stop();
+      }
+    });
+
+    test('a supplied system.fetch is the caller\'s own: it gets the definition as given, and its 3xx answers',
+        (t) async {
+      final defs = <dynamic>[];
+      Future<dynamic> fetch(dynamic _url, dynamic fetchdef) async {
+        defs.add(fetchdef);
+        return {
+          'status': 302,
+          'statusText': 'Found',
+          'headers': <String, dynamic>{'location': 'http://127.0.0.1:9/elsewhere'},
+          'body': null,
+          'json': () => null,
+        };
+      }
+
+      final client = _live('http://127.0.0.1:9', {
+        'system': {'fetch': fetch}
+      });
+      final fetchdef = <String, dynamic>{'method': 'GET', 'headers': _credentialed()};
+      final res = await _fetchWith(client, 'http://127.0.0.1:9/start', fetchdef);
+      equal(302, res['status'], '$res');
+      equal(1, defs.length);
+      ok(identical(fetchdef, defs.single), 'the definition was not the one given');
+      equal(false, fetchdef.containsKey('redirect'));
+      deepEqual(_credentialed(), fetchdef['headers']);
+    });
+
+    test('httpFetch called directly drops the credential names on a hop to another origin',
+        (t) async {
+      final first = await _Moves.start();
+      final second = await _Moves.start();
+      first.moves['/away'] = [302, '${second.url}/landed'];
+      first.moves['/home'] = [302, '/landed'];
+      Map<String, dynamic> sent() =>
+          _credentialed()..removeWhere((name, _v) => 'x-note' == name);
+      try {
+        final away = await httpFetch('${first.url}/away', {'method': 'GET', 'headers': sent()});
+        equal(200, away['status'], '$away');
+        final there = second.seen.single['headers'];
+        for (final name in sent().keys.where((n) => 'x-trace' != n)) {
+          equal(null, there[name], '$name reached another origin');
+        }
+        equal('trace-0006', there['x-trace']);
+
+        final home = await httpFetch('${first.url}/home', {'method': 'GET', 'headers': sent()});
+        equal(200, home['status'], '$home');
+        final here = first.seen.last;
+        equal('/landed', here['path']);
+        sent().forEach((name, value) =>
+            equal(value, here['headers'][name], '$name on its own origin'));
+
+        final manual = await httpFetch('${first.url}/away',
+            {'method': 'GET', 'headers': sent(), 'redirect': 'manual'});
+        equal(302, manual['status'], '$manual');
+        equal(1, second.seen.length);
+      } finally {
+        await first.stop();
+        await second.stop();
+      }
+    });
+
+    test('a timeout feature deadline covers the chain and ends the hop in flight',
+        (t) async {
+      if (!config.hasFeature('timeout')) {
+        t.skip('this SDK has no timeout feature');
+        return;
+      }
+      final silent = await _Silent.start();
+      final moves = await _Moves.start();
+      moves.moves['/start'] = [302, '${silent.url}/stall'];
+      final client = ProjectNameSDK(<String, dynamic>{
+        'base': moves.url,
+        'auth': null,
+        'feature': {
+          'timeout': {'active': true, 'ms': 300},
+        },
+      });
+      try {
+        final got = await client.direct({'path': '/start'});
+        equal('timeout', errcode(got['err']), 'not a timeout: $got');
+        ok(await silent.allClosed(Duration(seconds: 2)),
+            '${silent.accepted - silent.closed} connections stayed open');
+        deepEqual(['GET /stall HTTP/1.1'], silent.requests);
+        deepEqual(['/start'], moves.paths);
+      } finally {
+        client.close(force: true);
+        await silent.stop();
+        await moves.stop();
       }
     });
   });
