@@ -1,6 +1,6 @@
 # ProjectName SDK — Haskell build/test.
 # Requires GHC (`ghc`) on PATH. No third-party dependencies (only the GHC
-# boot libraries: base, containers, array, time). The vendored voxgig struct
+# boot libraries: base, containers, array, text, time). The vendored voxgig struct
 # port lives under src/ (VoxgigStruct.hs + Vregex.hs).
 
 .PHONY: test build clean

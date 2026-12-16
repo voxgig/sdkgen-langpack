@@ -288,8 +288,10 @@ def secretsFeature : SIO Feature := do
   let cacheR ← IO.mkRef true
   -- A vault provider's own request meets the GET-only guard too. sekreto
   -- raises the refusal as an IO.Error, which carries only a message, so the
-  -- guard's error is kept here and the lookup answers with it.
-  let guardR ← IO.mkRef (none : Option Value)
+  -- guard's error is kept here, as its code and message, and the lookup
+  -- answers with it. Not as a node: the guard may run in one operation's
+  -- scope and the lookup read it after that scope has closed.
+  let guardR ← IO.mkRef (none : Option (String × String))
 
   -- Observable state, in the client's `track.secrets` bucket like every
   -- other lean feature: how many tokens were bought, and the init failure
@@ -401,7 +403,7 @@ def secretsFeature : SIO Feature := do
       pure (.ok f)
     | .error msg =>
       match ← guardR.get with
-      | some e => pure (.error e)
+      | some (code, gmsg) => pure (.error (← SdkUtility.mkErr code gmsg))
       | none => pure (.error (← refusal msg))
 
   -- A starting access token is spent before one is bought: if it is stale
@@ -614,8 +616,9 @@ def secretsFeature : SIO Feature := do
                let guarded : SIO (Option IO.Error) := do
                  match ← SdkUtility.getOnlyRefusal url method with
                  | some e =>
-                   guardR.set (some e)
-                   pure (some (IO.userError (← gpS e "message")))
+                   let gmsg ← gpS e "message"
+                   guardR.set (some (← gpS e "code", gmsg))
+                   pure (some (IO.userError gmsg))
                  | none => pure none
                guarded.run sctx
              let built ← try (do

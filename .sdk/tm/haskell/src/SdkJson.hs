@@ -35,7 +35,7 @@ jsonRead s0 = do
         case mc of
           Just '{' -> pobj
           Just '[' -> parr
-          Just '"' -> VStr <$> pstr
+          Just '"' -> Str <$> pstr
           Just 't' -> modifyIORef' posRef (+ 4) >> return (VBool True)
           Just 'f' -> modifyIORef' posRef (+ 5) >> return (VBool False)
           Just 'n' -> modifyIORef' posRef (+ 4) >> return VNull
@@ -51,7 +51,7 @@ jsonRead s0 = do
                 k <- pstr
                 skipWs; adv  -- ':'
                 v <- pval
-                _ <- setprop m (VStr k) v
+                _ <- setprop m (Str k) v
                 skipWs
                 c <- peek >>= \case Just ch -> adv >> return ch; Nothing -> return '}'
                 if c == ',' then loop else return m

@@ -675,7 +675,7 @@ def runOpStages (client ctx : Value) (predone : IO.Ref Bool) : SIO Value := do
     leaves before it, so it runs late, after PreUnexpected. What a late
     PreDone throws replaces the error on its way out, cleaned, and is dropped
     under `throw: false`. -/
-def runOp (client : Value) (entityName opName : String)
+def runOpBody (client : Value) (entityName opName : String)
     (matchV dataV callopts : Value) : SIO Value := do
   let ctx ← opContext client entityName opName matchV dataV callopts
   let ctrl ← gp ctx "ctrl"
@@ -701,13 +701,28 @@ def runOp (client : Value) (entityName opName : String)
   | .ok v => pure v
   | .error e => throw e
 
--- Entity operation wrappers.
-def opList   (c : Value) (e : String) (m co : Value) : SIO Value := do runOp c e "list"   m (← emptyMap) co
-def opLoad   (c : Value) (e : String) (m co : Value) : SIO Value := do runOp c e "load"   m (← emptyMap) co
-def opCreate (c : Value) (e : String) (d co : Value) : SIO Value := do runOp c e "create" (← emptyMap) d co
-def opUpdate (c : Value) (e : String) (m d co : Value) : SIO Value := do runOp c e "update" m d co
-def opPatch  (c : Value) (e : String) (m d co : Value) : SIO Value := do runOp c e "patch"  m d co
-def opRemove (c : Value) (e : String) (m co : Value) : SIO Value := do runOp c e "remove" m (← emptyMap) co
+/-- One operation, in a `scope`: the nodes it made are released when it
+    returns, except those its result holds and those it wrote into older
+    nodes (the caller's options, the client's feature records). A scope
+    releases nothing when its body throws, so the error is carried out as
+    Lean data and raised again after the scope has closed. -/
+def runOp (client : Value) (entityName opName : String)
+    (matchV dataV callopts : Value) : SIO Value := do
+  let failed ← IO.mkRef (none : Option IO.Error)
+  let out ← scope (try runOpBody client entityName opName matchV dataV callopts
+    catch e => do failed.set (some e); pure .noval)
+  match ← failed.get with
+  | some e => throw e
+  | none => pure out
+
+-- Entity operation wrappers. An absent match or data is made empty inside
+-- the operation's scope, not here, where nothing would release it.
+def opList   (c : Value) (e : String) (m co : Value) : SIO Value := runOp c e "list"   m .noval co
+def opLoad   (c : Value) (e : String) (m co : Value) : SIO Value := runOp c e "load"   m .noval co
+def opCreate (c : Value) (e : String) (d co : Value) : SIO Value := runOp c e "create" .noval d co
+def opUpdate (c : Value) (e : String) (m d co : Value) : SIO Value := runOp c e "update" m d co
+def opPatch  (c : Value) (e : String) (m d co : Value) : SIO Value := runOp c e "patch"  m d co
+def opRemove (c : Value) (e : String) (m co : Value) : SIO Value := runOp c e "remove" m .noval co
 
 /-- The config each client made in a context reads: parsed once for each
     context and config text, then shared, since no client writes to it. A

@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/plugin sdk-20261204-2100-0 (haskell/src/Order.hs)
--- Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261204-2100-0]
+-- VENDORED: @voxgig/plugin sdk-20261216-1154-0 (haskell/src/Order.hs)
+-- Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261216-1154-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- | Ordering (§7) — one rule, one place.
 --
@@ -163,19 +163,19 @@ resolveOrder bindings pin = do
     -- Stable topological sort.
     topo ready acc = go ready indeg0 acc
       where
-        go [] _ out = out
         go rs indeg out =
-          let sorted = sortBy (\a b -> compare (rankKey a) (rankKey b)) rs
-              next = head sorted
-              nref = asStr (vget next "ref")
-              tos = vitems (vget edges nref)
-              (indeg', freed) = foldl release (indeg, []) tos
-              release (m, fs) tov =
-                let t = asStr tov
-                    d = asNum (vget m t) - 1
-                    m' = vset m t (VNum d)
-                in (m', if d == 0 then fs ++ [vget byref t] else fs)
-          in go (tail sorted ++ freed) indeg' (out ++ [nref])
+          case sortBy (\a b -> compare (rankKey a) (rankKey b)) rs of
+            [] -> out
+            (next : rest) ->
+              let nref = asStr (vget next "ref")
+                  tos = vitems (vget edges nref)
+                  (indeg', freed) = foldl release (indeg, []) tos
+                  release (m, fs) tov =
+                    let t = asStr tov
+                        d = asNum (vget m t) - 1
+                        m' = vset m t (VNum d)
+                    in (m', if d == 0 then fs ++ [vget byref t] else fs)
+              in go (rest ++ freed) indeg' (out ++ [nref])
 
 joinArrow :: [String] -> String
 joinArrow [] = ""

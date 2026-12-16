@@ -20,6 +20,7 @@
 
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 module TPrimaryCorpus (tests) where
 
@@ -32,7 +33,7 @@ import Data.Maybe (catMaybes, listToMaybe)
 import qualified Omni as O
 import OmniResolver
 
-import VoxgigStruct (Value (..), emptyMap, ismap, isNoval, keysof, mkList)
+import VoxgigStruct (Value (..), pattern Str, emptyMap, ismap, isNoval, keysof, mkList)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime
@@ -66,7 +67,7 @@ ctxFrom cl ctxmap = do
   -- corpus expects "unknown operation".
   opname <- getp ctxmap "opname"
   let cs = case opname of
-        VStr s -> defaultCtxSpec { csOpname = Just s, csClient = Just cl
+        Str s -> defaultCtxSpec { csOpname = Just s, csClient = Just cl
                                  , csUtility = Just (clUtility cl) }
         _ -> defaultCtxSpec { csClient = Just cl, csUtility = Just (clUtility cl) }
   root <- readIORef (clRootctx cl)
@@ -90,7 +91,7 @@ ctxFrom cl ctxmap = do
     when (ismap err) $ do
       m <- getp err "message"
       case m of
-        VStr msg | not (null msg) -> do e <- mkErr "" msg; setp resv "err" e
+        Str msg | not (null msg) -> do e <- mkErr "" msg; setp resv "err" e
         _ -> pure ()
   put (cPoint ctx) "point"
   put (cReqdata ctx) "reqdata"
@@ -141,7 +142,7 @@ publish ctxmap ctx = do
   rs <- readIORef (cResult ctx)
   when (not (isNoval rs)) (setp ctxmap "result" rs)
   rp <- readIORef (cResponse ctx)
-  when (not (isNoval rp)) (setp ctxmap "response" (VStr O.existsmark))
+  when (not (isNoval rp)) (setp ctxmap "response" (Str O.existsmark))
 
 
 -- A `UResult` utility reports its error in the second component. Raise it, so
@@ -154,7 +155,7 @@ ures act = do
     Just e | not (isNoval e) -> do
       msg <- getp e "message"
       case msg of
-        VStr m -> errorWithoutStackTrace m
+        Str m -> errorWithoutStackTrace m
         _ -> pure v
     _ -> pure v
 
@@ -183,10 +184,10 @@ arg vs i = if i < length vs then vs !! i else VNoval
 credential :: Client -> IO (Maybe (String, String))
 credential cl = do
   opts <- clientOptionsMap cl
-  setp opts "apikey" (VStr "PROBE")
+  setp opts "apikey" (Str "PROBE")
   authv <- getp opts "auth"
   auth <- if ismap authv then pure authv else emptyMap
-  setp auth "prefix" (VStr "")
+  setp auth "prefix" (Str "")
   setp opts "auth" auth
   optsRef <- newIORef opts
   root <- readIORef (clRootctx cl)
@@ -249,9 +250,9 @@ tests c alltests = do
   runsetCtx "prepareHeaders" prepareHeadersUtil
   runsetCtx "prepareMethod" (\ctx -> do
     m <- prepareMethodUtil ctx
-    pure (if null m then VNoval else VStr m))
+    pure (if null m then VNoval else Str m))
   runsetCtx "prepareParams" prepareParamsUtil
-  runsetCtx "preparePath" (\ctx -> VStr <$> preparePathUtil ctx)
+  runsetCtx "preparePath" (\ctx -> Str <$> preparePathUtil ctx)
   runsetCtx "prepareQuery" prepareQueryUtil
   runsetCtx "resultBasic" (\ctx -> resultBasicUtil ctx >> readIORef (cResult ctx))
   runsetCtx "resultBody" (\ctx -> resultBodyUtil ctx >> readIORef (cResult ctx))
@@ -285,8 +286,8 @@ tests c alltests = do
   runsetVals "makeContext" $ \args -> do
     ctx <- ctxFrom cl (arg args 0)
     op <- readIORef (cOp ctx)
-    inner <- jo [ ("entity", VStr (opEntity op)), ("name", VStr (opName op))
-                , ("input", VStr (opInput op)), ("points", opPoints op) ]
+    inner <- jo [ ("entity", Str (opEntity op)), ("name", Str (opName op))
+                , ("input", Str (opInput op)), ("points", opPoints op) ]
     jo [("op", inner)]
 
   runsetVals "makeOptions" $ \args -> do
@@ -302,8 +303,8 @@ tests c alltests = do
     ctx <- ctxFrom cl a0
     msg <- getp (arg args 1) "message"
     out <- case msg of
-      VStr m | not (null m) -> do
-        e <- jo [("message", VStr m)]
+      Str m | not (null m) -> do
+        e <- jo [("message", Str m)]
         makeErrorUtil ctx (Just e)
       _ -> makeErrorUtil ctx Nothing
     publish a0 ctx
@@ -311,8 +312,8 @@ tests c alltests = do
 
   runsetVals "operator" $ \args -> do
     op <- newOperation (arg args 0)
-    jo [ ("entity", VStr (opEntity op)), ("input", VStr (opInput op))
-       , ("name", VStr (opName op)), ("points", opPoints op) ]
+    jo [ ("entity", Str (opEntity op)), ("input", Str (opInput op))
+       , ("name", Str (opName op)), ("points", opPoints op) ]
 
   -- ctxFrom resolves the op from this SDK's own config, so it is resolved
   -- here from the case's, as the context resolves it; a refusal is read as
@@ -325,12 +326,12 @@ tests c alltests = do
     opname <- getStrD ctxmap "opname" ""
     let input = if opname `elem` ["update", "create", "patch"] then "data" else "match"
     points <- getpathS config ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
-    op <- newOperation =<< jo [ ("entity", VStr entname), ("name", VStr opname)
-                               , ("input", VStr input), ("points", points) ]
+    op <- newOperation =<< jo [ ("entity", Str entname), ("name", Str opname)
+                               , ("input", Str input), ("points", points) ]
     writeIORef (cOp ctx) op
     (point, merr) <- makePointUtil ctx
     case merr of
-      Just e -> do code <- errCode e; jo [("code", VStr code)]
+      Just e -> do code <- errCode e; jo [("code", Str code)]
       Nothing -> pure point
 
   runsetVals "param" $ \args -> do

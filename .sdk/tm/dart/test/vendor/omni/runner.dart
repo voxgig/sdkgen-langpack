@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/omni 0.2.0 (dart/lib/runner.dart)
-// Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261204-2100-0]
+// VENDORED: @voxgig/omni 0.3.0 (dart/lib/runner.dart)
+// Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Omni: the shared multi-language test runner (Dart port).
 //
@@ -203,6 +203,9 @@ Map<String, dynamic> errify(dynamic err) {
   if (err is OmniError) {
     return {'name': 'OmniError', 'message': err.message};
   }
+  if (err is Map) {
+    return {'name': 'Error', ...err.map((key, val) => MapEntry('$key', val))};
+  }
   return {'name': err.runtimeType.toString(), 'message': errmessage(err)};
 }
 
@@ -212,6 +215,9 @@ String errmessage(dynamic err) {
   }
   if (err is ArgumentError) {
     return '${err.message}';
+  }
+  if (err is Map && err['message'] is String) {
+    return err['message'] as String;
   }
   if (err is Exception) {
     final text = err.toString();

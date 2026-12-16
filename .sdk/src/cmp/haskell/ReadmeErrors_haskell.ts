@@ -16,7 +16,7 @@ function hsOpArg(ent: any, op: string): string {
   const items = 'list' === op ? requiredItems(ent, 'list') : matchExampleItems(ent, op, idF)
   if (0 === items.length) return 'emptyMap'
   return 'jo [' + items.map((it: any) => '(' + hsString(it.name) + ', ' +
-    (it.name === idF ? 'VStr "example_id"' : hsLit(it.type)) + ')').join(', ') + ']'
+    (it.name === idF ? 'Str "example_id"' : hsLit(it.type)) + ')').join(', ') + ']'
 }
 
 
@@ -92,9 +92,10 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
 catch the exception with \`Control.Exception.try\`:
 
 \`\`\`haskell
+{-# LANGUAGE PatternSynonyms #-}
 import Control.Exception (SomeException, try)
 ${imports}import qualified SdkClient as Sdk
-import VoxgigStruct (Value (..), emptyMap, stringify)
+import VoxgigStruct (Value (..), pattern Str, emptyMap, stringify)
 import SdkHelpers (jo)
 
 main :: IO ()
@@ -117,15 +118,16 @@ ${lines}  ent <- Sdk.${eFn} sdk VNoval
 \`err\` holds a transport error:
 
 \`\`\`haskell
+{-# LANGUAGE PatternSynonyms #-}
 ${imports}import qualified SdkClient as Sdk
 import qualified SdkFeatures as F
-import VoxgigStruct (Value (..), stringify)
+import VoxgigStruct (Value (..), pattern Str, stringify)
 import SdkHelpers (jo, getp)
 
 main :: IO ()
 main = do
-${lines}  params <- jo [(${hsString(route.param)}, VStr "example_id")]
-  args <- jo [("path", VStr ${hsString(route.path)}), ("method", VStr ${hsString(route.method)}), ("params", params)]
+${lines}  params <- jo [(${hsString(route.param)}, Str "example_id")]
+  args <- jo [("path", Str ${hsString(route.path)}), ("method", Str ${hsString(route.method)}), ("params", params)]
   result <- F.direct sdk args
   ok <- getp result "ok"
   case ok of

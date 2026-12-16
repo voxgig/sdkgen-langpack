@@ -114,6 +114,7 @@ ${field('hs-source-dirs', dirs)}    exposed-modules:  VoxgigStruct
 ${secretsFields}    build-depends:    base >=4.14 && <5
                     , containers >=0.6 && <0.8
                     , array >=0.5 && <0.6
+                    , text >=1.2 && <2.2
                     , time >=1.9 && <1.15
 ${closure.packages.map((p: string) => '                    , ' + p + '\n').join('')}`)
   })

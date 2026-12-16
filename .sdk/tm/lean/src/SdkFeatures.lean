@@ -208,12 +208,13 @@ def ratelimitFeature : SIO Feature := do
 -- ---------------------------------------------------------------------------
 
 /-- One stored response: what it answers, until when, and the path a write
-    drops it under. -/
+    drops it under. The response is frozen: the node the operation made is
+    released when it returns. -/
 structure CacheEntry where
   key : String
   expiry : Float
   scope : String
-  snapshot : Value
+  snapshot : SdkUtility.Frozen
 
 def rotl (x b : UInt64) : UInt64 := (x <<< b) ||| (x >>> (64 - b))
 
@@ -376,16 +377,16 @@ def cacheFeature : SIO Feature := do
                  match (← storeR.get).find? (fun e => e.key == key && e.expiry > now) with
                  | some e => do
                    track c "hit"
-                   pure (← clone e.snapshot, none)
+                   pure (← SdkUtility.thaw e.snapshot, none)
                  | none => do
                    let out ← inner c u f
                    let st := numOf (← gp out.1 "status") 0.0
                    if out.2.isNone && st >= 200.0 && st < 300.0 then do
-                     let snap ← clone out.1
-                     let ttl ← cacheLifetime (← gp snap "headers") (← optNum o "ttl" 5000.0)
+                     let ttl ← cacheLifetime (← gp out.1 "headers") (← optNum o "ttl" 5000.0)
                      if ttl <= 0.0 then track c "bypass"
                      else do
                        let mx := (← optInt o "max" 256).toNat
+                       let snap ← SdkUtility.freeze out.1
                        storeR.modify fun s => (cacheEvict mx (s.filter (·.key != key))).push
                          { key := key, expiry := now + ttl, scope := urlScope u, snapshot := snap }
                        track c "miss"

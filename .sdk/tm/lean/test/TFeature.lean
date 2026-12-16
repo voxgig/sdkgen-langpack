@@ -215,20 +215,24 @@ def pipeConfig : String := r#"{
   }
 }"#
 
-/-- A recording transport: counts calls and keeps the last url and fetchdef. -/
+/-- A recording transport: counts calls and keeps the last url and fetchdef.
+    The fetchdef is kept frozen: the operation's scope releases its node. -/
 structure Wire where
   calls : IO.Ref Nat
   url : IO.Ref String
-  fetchdef : IO.Ref Value
+  sent : IO.Ref SdkUtility.Frozen
 
 def mkWire : SIO Wire := do
-  pure { calls := ← IO.mkRef 0, url := ← IO.mkRef "", fetchdef := ← IO.mkRef Value.noval }
+  pure { calls := ← IO.mkRef 0, url := ← IO.mkRef "", sent := ← IO.mkRef (.leaf .noval) }
+
+/-- The last fetchdef the transport was handed, as a fresh node. -/
+def Wire.fetchdef (w : Wire) : SIO Value := do SdkUtility.thaw (← w.sent.get)
 
 def recording (w : Wire) (reply : SIO (Value × Option Value)) : SdkFeature.Fetcher :=
   fun _ u f => do
     w.calls.modify (· + 1)
     w.url.set u
-    w.fetchdef.set f
+    w.sent.set (← SdkUtility.freeze f)
     reply
 
 def answer (status : Float) (text : String) (body : Value) (headers : Array (String × Value))
@@ -604,6 +608,26 @@ def cacheCases : SIO Unit := do
   let _ ← load c2
   check ((← w2.calls.get) == 2 && (← numAt (← bucketOf c2 "cache") "bypass") == 2.0)
     "cache: a no-store response is not stored"
+  -- Each operation runs in a scope that releases the nodes it made, so a
+  -- stored response must outlive the operation that stored it.
+  let w3 ← mkWire
+  let c3 ← SdkRuntime.mkClientWith o pipeConfig (recording w3 (do
+    let id := if hasSub (← w3.url.get) "i2" then "i2" else "i1"
+    answer 200.0 "OK" (← newMap #[("widget", ← newMap #[("id", .str id),
+      ("title", .str s!"title {id}"), ("size", .num 3.0),
+      ("tags", ← newList #[.str "a", .str "b"])])]) #[]))
+  let loadId (id : String) : SIO Value := do
+    SdkRuntime.opLoad c3 "widget" (← newMap #[("id", .str id)]) (← emptyMap)
+  let _ ← loadId "i1"
+  let other ← loadId "i2"
+  let hit ← loadId "i1"
+  let tags ← listItemsOf (← gp hit "tags")
+  check ((← w3.calls.get) == 2 && (← gpS hit "id") == "i1" && (← gpS hit "title") == "title i1"
+      && (← numAt hit "size") == 3.0 && tags.size == 2
+      && (← gpS other "title") == "title i2")
+    s!"cache: a hit after another operation returns the stored record ({← w3.calls.get}, {← gpS hit "title"})"
+  check (tags.map SdkUtility.vs == #["a", "b"])
+    "cache: a hit after another operation returns the stored record's list"
 
 /-- rbac: the rule lookup, the '*' permission and deny. -/
 def rbacCases : SIO Unit := do
@@ -662,7 +686,7 @@ def telemetryCases : SIO Unit := do
   let c ← SdkRuntime.mkClientWith (← liveOpts #[("telemetry", ← onOpts #[])]) pipeConfig
     (recording w okReply)
   let _ ← SdkRuntime.opList c "widget" (← emptyMap) (← emptyMap)
-  let hdrs ← gp (← w.fetchdef.get) "headers"
+  let hdrs ← gp (← w.fetchdef) "headers"
   let parent := SdkUtility.vs (← SdkFeature.headerCI hdrs "traceparent")
   let span := (← listItemsOf (← gp (← bucketOf c "telemetry") "spans")).getD 0 .noval
   let tid ← gpS span "traceId"
@@ -1201,7 +1225,7 @@ def routeCases : SIO Unit := do
     let _ ← SdkRuntime.opList c "widget" m (← emptyMap)
     check ((← w.url.get) == "http://api.test/widget?q=x%20y")
       "pipeline: a list match reaches the wire as the query string"
-    check ((← gpS (← w.fetchdef.get) "method") == "GET")
+    check ((← gpS (← w.fetchdef) "method") == "GET")
       "pipeline: the point's method reaches the wire")
 
   -- pipeline: an unknown $action is refused, not answered by another route.
@@ -1286,7 +1310,7 @@ def requestCases : SIO Unit := do
       (recording w (do answer 201.0 "Created" (← newMap #[("id", .str "n1")]) #[]))
     let d ← newMap #[("title", .str "new")]
     let _ ← SdkRuntime.opCreate c "widget" d (← emptyMap)
-    let f ← w.fetchdef.get
+    let f ← w.fetchdef
     check ((← gpS f "method") == "POST" && (← gpS (← gp f "body") "title") == "new")
       "pipeline: a data op sends the request body")
 
@@ -1299,7 +1323,7 @@ def requestCases : SIO Unit := do
         answer 200.0 "OK" (← newMap #[("data", ← newMap #[("thing", thing)])]) #[]))
     let m ← newMap #[("id", .str "g1")]
     let got ← SdkRuntime.opLoad c "thing" m (← emptyMap)
-    let body ← gp (← w.fetchdef.get) "body"
+    let body ← gp (← w.fetchdef) "body"
     check ((← w.url.get) == "http://api.test")
       "pipeline: a graphql op posts to the endpoint with no query string"
     check ((← gpS body "query").startsWith "query Thing" &&

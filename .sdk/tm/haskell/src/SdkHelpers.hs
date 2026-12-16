@@ -2,6 +2,7 @@
 -- struct `Value` type used throughout the pipeline, plus the pipeline-object
 -- constructors (spec/response/result/operation/control are struct maps).
 
+{-# LANGUAGE PatternSynonyms #-}
 module SdkHelpers where
 
 import Data.Char (isSpace, toLower, toUpper)
@@ -9,7 +10,7 @@ import Data.IORef
 import Data.List (dropWhileEnd, isPrefixOf)
 
 import VoxgigStruct
-  ( Value (..), InjArg (..), dummyInj, emptyList, emptyMap, mkList, mkMap
+  ( Value (..), pattern Str, InjArg (..), dummyInj, emptyList, emptyMap, mkList, mkMap
   , getprop, getpropAlt, setprop, delprop, getpath, getelem, keysof, listItems
   , clone, isnode, ismap, islist, isfunc, iskey, isNoval, isNullish, vint
   , vIsTrue, vStrEq, jsonEncode )
@@ -25,16 +26,16 @@ ja :: [Value] -> IO Value
 ja = mkList
 
 getp :: Value -> String -> IO Value
-getp v k = getprop v (VStr k)
+getp v k = getprop v (Str k)
 
 setp :: Value -> String -> Value -> IO ()
-setp v k nv = () <$ setprop v (VStr k) nv
+setp v k nv = () <$ setprop v (Str k) nv
 
 delp :: Value -> String -> IO ()
-delp v k = () <$ delprop v (VStr k)
+delp v k = () <$ delprop v (Str k)
 
 getpathS :: Value -> String -> IO Value
-getpathS store p = getpath INone store (VStr p)
+getpathS store p = getpath INone store (Str p)
 
 toMap :: Value -> Value
 toMap v = case v of VMap _ -> v; _ -> VNoval
@@ -43,7 +44,7 @@ toInt :: Value -> Int
 toInt v = case v of VNum n -> truncate n; _ -> -1
 
 getStr :: Value -> String -> IO (Maybe String)
-getStr m k = (\v -> case v of VStr s -> Just s; _ -> Nothing) <$> getp m k
+getStr m k = (\v -> case v of Str s -> Just s; _ -> Nothing) <$> getp m k
 
 getStrD :: Value -> String -> String -> IO String
 getStrD m k d = maybe d id <$> getStr m k
@@ -64,7 +65,7 @@ vlistItems = listItems
 
 vstring :: Value -> String
 vstring v = case v of
-  VStr s -> s
+  Str s -> s
   VNoval -> ""
   VNull -> ""
   VBool b -> if b then "true" else "false"
@@ -107,8 +108,8 @@ isCallable = isfunc
 mkErr :: String -> String -> IO Value
 mkErr code msg = jo
   [ ("__sdkerr__", VBool True)
-  , ("code", VStr code)
-  , ("message", VStr msg)
+  , ("code", Str code)
+  , ("message", Str msg)
   , ("result", VNoval)
   , ("spec", VNoval) ]
 
@@ -129,7 +130,7 @@ errCode e = getStrD e "code" ""
 errToValue :: Value -> IO Value
 errToValue e = do
   c <- errCode e; m <- errMsg e
-  jo [("code", VStr c), ("message", VStr m)]
+  jo [("code", Str c), ("message", Str m)]
 
 -- ----- ctx utility / client unwrap -----
 
@@ -208,7 +209,7 @@ newOperation m = do
   where
     gstr k = do
       v <- getp m k
-      pure (case v of VStr s | s /= "" -> s; _ -> "_")
+      pure (case v of Str s | s /= "" -> s; _ -> "_")
     filterMaps l = do its <- listItems l; mkList [x | x <- its, ismap x]
 
 newSpec :: Value -> IO Value
@@ -222,12 +223,12 @@ newSpec m = do
   method <- gsD "method" "GET"; path <- gs "path"; url <- gs "url"
   body <- getp m "body"
   jo [ ("parts", parts), ("headers", headers), ("alias", alias)
-     , ("base", VStr base), ("prefix", VStr prefix), ("suffix", VStr suffix)
-     , ("params", params), ("query", query), ("step", VStr step)
-     , ("method", VStr method), ("body", body), ("url", VStr url), ("path", VStr path) ]
+     , ("base", Str base), ("prefix", Str prefix), ("suffix", Str suffix)
+     , ("params", params), ("query", query), ("step", Str step)
+     , ("method", Str method), ("body", body), ("url", Str url), ("path", Str path) ]
   where
-    gs k = do v <- getp m k; pure (case v of VStr s -> s; _ -> "")
-    gsD k d = do v <- getp m k; pure (case v of VStr s -> s; _ -> d)
+    gs k = do v <- getp m k; pure (case v of Str s -> s; _ -> "")
+    gsD k d = do v <- getp m k; pure (case v of Str s -> s; _ -> d)
     gv k dfl = do v <- getp m k; case v of VNoval -> dfl; _ -> pure v
 
 newResponse :: Value -> IO Value
@@ -242,7 +243,7 @@ newResponse m = do
   -- Set by a transport that could not read a non-blank body as JSON.
   unr <- getp m "unreadable"
   let unreadable = case unr of VBool True -> True; _ -> False
-  jo [ ("status", vint status), ("statusText", VStr st), ("headers", headers)
+  jo [ ("status", vint status), ("statusText", Str st), ("headers", headers)
      , ("json", jsn), ("body", body), ("err", VNoval), ("unreadable", VBool unreadable) ]
 
 newResult :: Value -> IO Value
@@ -258,7 +259,7 @@ newResult m = do
   resdata <- getp m "resdata"
   rmv <- getp m "resmatch"
   let resmatch = case rmv of VMap _ -> rmv; _ -> VNoval
-  jo [ ("ok", VBool ok), ("status", vint status), ("statusText", VStr st)
+  jo [ ("ok", VBool ok), ("status", vint status), ("statusText", Str st)
      , ("headers", headers), ("body", body), ("err", VNoval)
      , ("resdata", resdata), ("resmatch", resmatch), ("paging", VNoval)
      , ("streaming", VBool False), ("stream", VNoval) ]
@@ -302,7 +303,7 @@ substrContains hay needle
 
 -- Whether a comma-separated allow option names the item: whole names, any case.
 allowListHas :: Value -> String -> Bool
-allowListHas (VStr list) item =
+allowListHas (Str list) item =
   not (null item) && any ((== upper item) . upper . trim) (splitOnChar ',' list)
   where trim = dropWhileEnd isSpace . dropWhile isSpace
 allowListHas _ _ = False
@@ -340,7 +341,7 @@ data CV
 
 buildCV :: CV -> IO Value
 buildCV CVNull = pure VNull
-buildCV (CVStr s) = pure (VStr s)
+buildCV (CVStr s) = pure (Str s)
 buildCV (CVNum n) = pure (VNum n)
 buildCV (CVBool b) = pure (VBool b)
 buildCV (CVList xs) = mapM buildCV xs >>= mkList

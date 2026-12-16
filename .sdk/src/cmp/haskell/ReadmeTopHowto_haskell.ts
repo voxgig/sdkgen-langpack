@@ -11,15 +11,16 @@ const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
 
   Content(`**Haskell:**
 \`\`\`haskell
+{-# LANGUAGE PatternSynonyms #-}
 ${client.imports}import qualified SdkClient as Sdk
 import qualified SdkFeatures as F
-import VoxgigStruct (Value (..), stringify)
+import VoxgigStruct (Value (..), pattern Str, stringify)
 import SdkHelpers (jo)
 
 main :: IO ()
 main = do
-${client.lines}  params <- jo [(${hsString(dx.param)}, VStr "example")]
-  args <- jo [("path", VStr ${hsString(dx.path)}), ("method", VStr ${hsString(dx.method)}), ("params", params)]
+${client.lines}  params <- jo [(${hsString(dx.param)}, Str "example")]
+  args <- jo [("path", Str ${hsString(dx.path)}), ("method", Str ${hsString(dx.method)}), ("params", params)]
   result <- F.direct sdk args
   putStrLn =<< stringify result
 \`\`\`

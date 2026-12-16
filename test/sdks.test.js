@@ -56,14 +56,29 @@ function fakeToolchain(bin, version) {
 
 // An SDK root whose suite prints the lake it ran under, then a tally that
 // passes, or passes only under the lake of `passUnder`.
-function fakeSdk(name, pin, passUnder) {
+// What lean's memory suite prints, in the shape sdks.js requires.
+const MEMORY_LINES = [
+  'memory: A: features #[retry, cache], 108 operations (12 failed, cache hits 13.000000, ' +
+    'retries 42.000000): nodes +276, held by results 120, by the error on the options 156, ' +
+    'by the client 0, by the arguments 0; funcs +0, modify +0, injections +0',
+  'memory: A control without the scope: 108 operations: nodes +5076, held 276; funcs +1848, injections +132',
+  "memory: B: 108 operations, each in a scope of the caller's: nodes 7388, funcs 2101, modify 0, " +
+    'injections 151 -> nodes 7388, funcs 2101, modify 0, injections 151',
+  'memory: C: with no feature, 108 operations grow the heap by 420, all held by results, errors and arguments (420)',
+  ...['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim'].map((name) =>
+    'memory: C ' + name + ': N=108, +108 slots (exactly 108), funcs +0, injections +0'),
+]
+
+function fakeSdk(name, pin, passUnder, memory = MEMORY_LINES) {
   const out = Path.join(tmp, name)
   for (const target of ['dart', 'haskell', 'lean']) {
     Fs.mkdirSync(Path.join(out, target), { recursive: true })
   }
   const lean = Path.join(out, 'lean')
   Fs.writeFileSync(Path.join(lean, 'lean-toolchain'), pin + '\n')
-  Fs.writeFileSync(Path.join(lean, 'suite.sh'), 'lake --version\n' + (null == passUnder ?
+  Fs.writeFileSync(Path.join(lean, 'suite.sh'), 'lake --version\n' +
+    memory.map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join('') +
+    (null == passUnder ?
     'echo "PASS 1  FAIL 0"\n' :
     'if [ "$(lake --version)" = "lake ' + passUnder + '" ]; then echo "PASS 1  FAIL 0"; ' +
     'else echo "PASS 0  FAIL 1"; fi\n'))
@@ -293,6 +308,39 @@ describe('sdks.js builds lean\'s secrets plugin groups only where libcurl is', (
 
     Fs.writeFileSync(Path.join(a, RECORD), JSON.stringify({ without: {} }))
     strictEqual((await run('lean', a, env())).note, null)
+  })
+})
+
+
+describe('sdks.js requires the lines lean\'s memory suite prints', () => {
+
+  test('a lean run that prints every memory line passes', async () => {
+    strictEqual((await run('lean', fakeSdk('memory-all', 'leanprover/lean4:v4.32.1'), env())).note, null)
+  })
+
+  test('a lean run missing a part fails, naming the line it wanted', async () => {
+    for (const drop of [0, 1, 2, 3, 11]) {
+      const out = fakeSdk('memory-short-' + drop, 'leanprover/lean4:v4.32.1', undefined,
+        MEMORY_LINES.filter((_, i) => i !== drop))
+      await rejects(run('lean', out, env()), /^Error: lean: the suite printed no line matching \^memory: /)
+    }
+  })
+
+  test('part B fails where the sizes after differ from the warmed-up ones', async () => {
+    const out = fakeSdk('memory-b-grew', 'leanprover/lean4:v4.32.1', undefined,
+      MEMORY_LINES.map((line) => line.replace('-> nodes 7388', '-> nodes 7389')))
+    await rejects(run('lean', out, env()), /no line matching \^memory: B:/)
+  })
+
+  test('part A fails where the client keeps a node', async () => {
+    const out = fakeSdk('memory-a-kept', 'leanprover/lean4:v4.32.1', undefined,
+      MEMORY_LINES.map((line) => line.replace('by the client 0', 'by the client 1')))
+    await rejects(run('lean', out, env()), /no line matching \^memory: A: /)
+  })
+
+  test('a base branch run is held to none of them', async () => {
+    strictEqual((await run('lean', fakeSdk('memory-base', 'leanprover/lean4:v4.32.1', undefined, []),
+      env(), false)).note, null)
   })
 })
 
