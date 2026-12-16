@@ -567,6 +567,21 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // cabal build compiles at -O1 unless a module says otherwise, and the test
+  // build at -O0, so no test would meet the optimiser's cost on the config.
+  for (const repr of ['literal', 'data']) {
+    test('the haskell config module compiles unoptimised (' + repr + ')', async () => {
+      const { files } = await generateInto(consumer, {
+        model: consumerModel(consumer.sdk, "main: kit: config: repr: '" + repr + "'"),
+      })
+      const config = String(files['haskell/src/SdkConfig.hs'])
+      ok(/^\{-# OPTIONS_GHC -O0 #-\}\n\nmodule SdkConfig\b/m.test(config),
+        repr + ': SdkConfig.hs does not open with OPTIONS_GHC -O0:\n' + config.slice(0, 600))
+      ok(('data' === repr) === /^configData /m.test(config), repr + ': not the ' + repr + ' form')
+    })
+  }
+
+
   // An accessor shares SdkClient's scope with the Prelude, with every name
   // SdkTypes defines and with SdkClient's own constructors, so an entity named
   // as one of them is renamed, and no other is. The prime it gets is one no
