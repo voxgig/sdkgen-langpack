@@ -3,14 +3,15 @@
 import 'dart:async';
 
 import '../../utility/ErrUtility.dart';
+import '../../utility/FetcherUtility.dart' show FetchSignal;
 
 import '../base/BaseFeature.dart';
 
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a deadline; if the deadline wins, the request resolves to a
-// timeout error instead of hanging. The timer (`setTimer`/`clearTimer`)
-// is injectable so tests can drive the deadline deterministically; the
-// losing transport future is swallowed once the race is settled.
+// timeout error, and the `signal` it puts on the fetch definition, which a
+// caller's own `signal` also aborts, ends the live request. The timer
+// (`setTimer`/`clearTimer`) is injectable so tests can drive the deadline.
 class TimeoutFeature extends BaseFeature {
   dynamic _client;
 
@@ -49,12 +50,21 @@ class TimeoutFeature extends BaseFeature {
     }
 
     final completer = Completer<dynamic>();
+    final signal = FetchSignal();
+    final sent = <String, dynamic>{};
+    if (fetchdef is Map) {
+      fetchdef.forEach((k, v) => sent[k.toString()] = v);
+    }
+    final given = sent['signal'];
+    final follow = given is FetchSignal ? given.onAbort(signal.abort) : null;
+    sent['signal'] = signal;
 
     dynamic timer;
     fire() {
       if (!completer.isCompleted) {
         completer.complete(ctx.error(
             'timeout', 'Request exceeded timeout of ' + ms.toString() + 'ms'));
+        signal.abort();
       }
     }
 
@@ -65,7 +75,7 @@ class TimeoutFeature extends BaseFeature {
       timer = Timer(Duration(milliseconds: ms), fire);
     }
 
-    Future.sync(() => inner(ctx, url, fetchdef)).then((res) {
+    Future.sync(() => inner(ctx, url, sent)).then((res) {
       if (!completer.isCompleted) {
         completer.complete(res);
       }
@@ -91,6 +101,7 @@ class TimeoutFeature extends BaseFeature {
       } else if (timer is Timer) {
         timer.cancel();
       }
+      follow?.call();
     }
   }
 

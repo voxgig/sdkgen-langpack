@@ -233,7 +233,21 @@ function dartClient(model: any, pad: string): { imports: string, ctor: string } 
 }
 
 
+// The custom fetch function the README shows, which the README examples test
+// runs through resultBody.
+const DART_FETCH_EXAMPLE = `Future<dynamic> mockFetch(dynamic url, dynamic init) async {
+  return {
+    'status': 200,
+    'statusText': 'OK',
+    'headers': <String, dynamic>{},
+    'body': '{"id":"mock01"}',
+    'json': () => {'id': 'mock01'},
+  };
+}`
+
+
 export {
+  DART_FETCH_EXAMPLE,
   dartClient,
   dartCredential,
   dartStringLiteral,

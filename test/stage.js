@@ -304,6 +304,65 @@ main: kit: flow: BasicStarFlow: {
 `
 
 
+// An update whose second route sends a raw body the model marks binary, so
+// a clean sweep has an operation to send bytes through.
+const BINARY = `
+main: kit: entity: scan: {
+  alias: field: {}
+  name: "scan"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    label: { name: "label", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "label": { h: 'Label', n: "label", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }
+        ] }
+        m: "GET", o: "/scan/{id}", s: [{ lit: "scan" }, { var: "id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [
+        {
+          g: { params: [
+            { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }
+          ] }
+          m: "PUT", o: "/scan/{id}", s: [{ lit: "scan" }, { var: "id" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: { params: [
+            { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }
+          ] }
+          m: "PUT", o: "/scan/{id}/image", s: [{ lit: "scan" }, { var: "id" }, { lit: "image" }]
+          q: { "$action": "image", exist: ["id"] }
+          rb: { kind: 'raw', media: 'image/png', binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }
+  }
+}
+
+main: kit: flow: BasicScanFlow: {
+  entity: "scan", kind: "basic", name: "BasicScanFlow"
+  step: [
+    { o: "load", i: { ref: "scan_ref01", srcdatavar: "scan_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`
+
+
 function consumerModel(sdk, extra) {
   const src = [
     '@"@voxgig/apidef/model/apidef.aontu"',
@@ -327,4 +386,4 @@ function consumerModel(sdk, extra) {
 }
 
 
-module.exports = { PKG, TARGETS, API, CHILD, SHAPES, PLANET_PARENT, compile, consumerModel }
+module.exports = { PKG, TARGETS, API, CHILD, SHAPES, BINARY, PLANET_PARENT, compile, consumerModel }

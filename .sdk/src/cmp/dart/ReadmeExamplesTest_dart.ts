@@ -7,6 +7,8 @@ import {
   nom,
 } from '@voxgig/apidef'
 
+import { DART_FETCH_EXAMPLE } from './utility_dart'
+
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const { target, ctx$: { model } } = props
@@ -34,12 +36,17 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 // For each available document it partitions every block into exactly one of
 // {runnable, illustration, compiled-nonrunnable}, asserts the partition adds
 // up, and asserts the doc carries at least one runnable dart example. A
-// missing document is skipped, not failed.
+// missing document is skipped, not failed. The README's custom fetch function
+// is copied below, and an operation's result is checked to read its json.
 
 import 'dart:io';
 
 import 'harness.dart';
 import 'utility.dart';
+
+import '../lib/${sdkClass}.dart' as sdk;
+
+${DART_FETCH_EXAMPLE}
 
 // The triple-backtick markdown code fence (\\u0060 == backtick) and newline,
 // built from escapes so the generator template literal stays clean.
@@ -200,6 +207,18 @@ void tests() {
                 ' (a block that constructs the SDK or drives a client)');
       });
     }
+
+    test('the custom fetch function gives an operation its json', (t) async {
+      final client = sdk.${sdkClass}.test();
+      final utility = client.utility();
+      final ctx = utility.makeContext(<String, dynamic>{
+        'opname': 'load',
+        'response': await mockFetch('http://localhost:8080', <String, dynamic>{}),
+        'result': <String, dynamic>{},
+      }, client.rootctx);
+      await utility.resultBody(ctx);
+      deepEqual({'id': 'mock01'}, ctx.result.body);
+    });
   });
 }
 `)

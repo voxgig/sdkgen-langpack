@@ -6,7 +6,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { dartCredential, dartTestCall } from './utility_dart'
+import { DART_FETCH_EXAMPLE, dartCredential, dartTestCall } from './utility_dart'
 
 import { LANG } from './Language_dart'
 
@@ -112,17 +112,13 @@ ${testModeExample}
 
 ### Use a custom fetch function
 
-Replace the HTTP transport with your own function:
+Replace the HTTP transport with your own function. It returns the
+response as a map: its \`status\`, \`statusText\` and \`headers\`, its text
+as \`body\`, and a \`json\` function that returns the parsed body. An
+entity operation reads \`json\` only when \`body\` is set.
 
 \`\`\`dart
-Future<dynamic> mockFetch(dynamic url, dynamic init) async {
-  return {
-    'status': 200,
-    'statusText': 'OK',
-    'headers': <String, dynamic>{},
-    'json': () => {'id': 'mock01'},
-  };
-}
+${DART_FETCH_EXAMPLE}
 
 final client = ${model.const.Name}SDK({${dartCredential(model, '  ')}
   'base': 'http://localhost:8080',

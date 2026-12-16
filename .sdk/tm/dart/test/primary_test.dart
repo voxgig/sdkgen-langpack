@@ -9,6 +9,8 @@
 // one from omni's ctx map at the subject boundary and writes the Context's
 // observable state back for `match: {ctx: ...}` (test/omni.dart, decision 3).
 
+import 'dart:convert' show jsonDecode;
+
 import 'harness.dart';
 import 'omni.dart';
 
@@ -428,6 +430,44 @@ void tests() {
       equal('POST', fetchdef['method']);
       ok(fetchdef['body'] is String);
       ok(fetchdef['body'].toString().contains('"n0"'));
+    });
+
+    test('makeFetchDef-compact-body', (t) async {
+      await _setup();
+      final body = {
+        'thing': {
+          'items': [
+            1,
+            true,
+            {'box': 'a\n  b'}
+          ]
+        }
+      };
+      final ctx = _makeFullCtx();
+      ctx.spec = _specOf({
+        'base': 'http://localhost:8080',
+        'prefix': '',
+        'path': 'items',
+        'suffix': '',
+        'params': {},
+        'query': {},
+        'headers': {},
+        'method': 'POST',
+        'step': 'start',
+        'body': body,
+      });
+
+      final fetchdef = _utility.makeFetchDef(ctx);
+      ok(!iserr(fetchdef));
+      equal('{"thing":{"items":[1,true,{"box":"a\\n  b"}]}}', fetchdef['body']);
+      deepEqual(body, jsonDecode(fetchdef['body']));
+
+      // A string body goes as given.
+      const given = '{\n  "box": 1\n}';
+      ctx.spec.body = given;
+      final raw = _utility.makeFetchDef(ctx);
+      ok(!iserr(raw));
+      equal(given, raw['body']);
     });
 
     test('fetcher-live', (t) async {

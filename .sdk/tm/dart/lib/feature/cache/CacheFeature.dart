@@ -5,14 +5,18 @@ import 'dart:convert';
 import 'dart:math';
 
 import '../../utility/ErrUtility.dart';
+import '../../utility/FetcherUtility.dart' show showsText;
+import '../../utility/MediaUtility.dart' show headerValue, isJsonMedia;
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
 
 // Response caching for safe (read) requests, per client: see the features
 // reference for the key, the write invalidation and the Cache-Control rules.
-// One-shot response bodies are normalised on capture so both the current
-// caller and later hits can read the JSON body repeatedly.
+// A response is read once on capture, so its caller and later hits replay
+// the same body. An entry keeps the text only for a request that shows it,
+// as the transport does, and a body that is not JSON passes on unstored. A
+// body that declares a type other than JSON passes on unread.
 //
 // Dart's core libraries have no HMAC: SipHash-2-4 under a random per-client
 // key separates header sets within one store without holding a header value.
@@ -76,21 +80,27 @@ class CacheFeature extends BaseFeature {
         _digest(vs.getprop(fetchdef, 'headers'));
     final now = _now();
     final hit = _store[key];
+    final shows = showsText(ctx, _client.options());
 
-    if (null != hit && hit['expiry'] > now) {
+    if (null != hit && hit['expiry'] > now && _answers(hit['snapshot'], shows)) {
       _track('hit');
-      return _replay(hit['snapshot']);
+      return _replay(hit['snapshot'], shows);
     }
 
     final res = await Future.value(inner(ctx, url, fetchdef));
 
-    if (_cacheable(res)) {
-      final snapshot = await _snapshot(res);
+    if (_cacheable(res) && !_json(res)) {
+      _track('bypass');
+      return res;
+    }
+
+    if (_cacheable(res) && true != vs.getprop(res, 'unreadable')) {
+      final snapshot = await _snapshot(res, shows);
       final ttl = cacheLifetime(
           snapshot['headers'], null == options['ttl'] ? 5000 : options['ttl']);
-      if (ttl <= 0) {
+      if (null != snapshot['failed'] || ttl <= 0) {
         _track('bypass');
-        return _replay(snapshot);
+        return _replay(snapshot, shows);
       }
       _store.remove(key);
       _evict();
@@ -100,7 +110,7 @@ class CacheFeature extends BaseFeature {
         'snapshot': snapshot,
       };
       _track('miss');
-      return _replay(snapshot);
+      return _replay(snapshot, shows);
     }
 
     _track('bypass');
@@ -136,6 +146,10 @@ class CacheFeature extends BaseFeature {
     });
   }
 
+  // An entry kept without its text cannot answer a request that shows it.
+  bool _answers(dynamic snapshot, bool shows) =>
+      !shows || true != snapshot['read'] || null != snapshot['body'];
+
   bool _cacheable(dynamic res) {
     if (null == res || iserr(res)) {
       return false;
@@ -144,38 +158,51 @@ class CacheFeature extends BaseFeature {
     return status is num && status >= 200 && status < 300;
   }
 
-  Future<dynamic> _snapshot(dynamic res) async {
-    dynamic data;
-    final jsonFn = vs.getprop(res, 'json');
-    if (jsonFn is Function) {
-      try {
-        data = await Future.value(jsonFn());
-      } catch (_e) {
-        data = null;
-      }
-    }
+  bool _json(dynamic res) {
+    final type = headerValue(vs.getprop(res, 'headers'), 'content-type');
+    return '' == type || isJsonMedia(type);
+  }
+
+  // `read` says the result step reads the body: it had text, or the
+  // transport parsed it. A body whose json() fails is replayed whole, with
+  // its failure, and is not stored.
+  Future<Map<String, dynamic>> _snapshot(dynamic res, bool shows) async {
+    final body = vs.getprop(res, 'body');
     final headers = <String, dynamic>{};
     final rh = vs.getprop(res, 'headers');
     if (rh is Map) {
       rh.forEach((k, v) => headers[k.toString()] = v);
     }
-    return <String, dynamic>{
+    final snapshot = <String, dynamic>{
       'status': vs.getprop(res, 'status'),
       'statusText': vs.getprop(res, 'statusText'),
-      'data': data,
       'headers': headers,
+      'read': null != body || true == vs.getprop(res, 'parsed'),
+      'body': shows ? body : null,
     };
+    final jsonFn = vs.getprop(res, 'json');
+    if (jsonFn is Function) {
+      try {
+        snapshot['data'] = await Future.value(jsonFn());
+      } catch (err) {
+        snapshot['failed'] = err;
+        snapshot['body'] = body;
+      }
+    }
+    return snapshot;
   }
 
-  dynamic _replay(dynamic snapshot) {
-    final headers = snapshot['headers'] ?? {};
+  dynamic _replay(Map<String, dynamic> snapshot, bool shows) {
     final data = snapshot['data'];
+    final failed = snapshot['failed'];
     return <String, dynamic>{
       'status': snapshot['status'],
       'statusText': snapshot['statusText'],
-      'body': 'not-used',
-      'json': () => data,
-      'headers': headers,
+      'headers': Map<String, dynamic>.from(snapshot['headers']),
+      'body': shows || null != failed ? snapshot['body'] : null,
+      'json': null == failed ? () => data : () => throw failed,
+      'unreadable': false,
+      'parsed': snapshot['read'],
     };
   }
 

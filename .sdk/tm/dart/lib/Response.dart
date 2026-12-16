@@ -11,6 +11,8 @@ class Response {
   dynamic body;
   // Set by a transport that could not read a non-blank body as JSON.
   bool unreadable = false;
+  // Set by a transport that read the body as JSON, which may keep no text.
+  bool parsed = false;
 
   Response(dynamic resmap) {
     status = vs.getprop(resmap, 'status', -1);
@@ -20,6 +22,7 @@ class Response {
     body = vs.getprop(resmap, 'body');
     err = vs.getprop(resmap, 'err');
     unreadable = true == vs.getprop(resmap, 'unreadable');
+    parsed = true == vs.getprop(resmap, 'parsed');
   }
 
   Future<dynamic> json() async =>

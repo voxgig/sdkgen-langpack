@@ -9,6 +9,7 @@ import 'Spec.dart';
 // a Dart `export` needs no matching `import`, so importing them here too is an
 // unused_import. Keep only the imports actually referenced in this file.
 import 'utility/ErrUtility.dart';
+import 'utility/FetcherUtility.dart' show closeConnections;
 import 'utility/MediaUtility.dart' show headerValue, isBinaryResponse;
 import 'utility/ParamUtility.dart' show directParams;
 import 'utility/PrepareMethodUtility.dart' show allowed;
@@ -122,6 +123,13 @@ class ProjectNameSDK {
 
   sdkutil.Utility utility() {
     return _utility;
+  }
+
+  // Ends the connections this client keeps between requests: idle ones at
+  // once, and one carrying a request when its response ends, or at once with
+  // `force`. A later request opens new ones.
+  void close({bool force = false}) {
+    closeConnections(this, force: force);
   }
 
 // #SecretsAccessor
