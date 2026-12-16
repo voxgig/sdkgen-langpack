@@ -34,8 +34,9 @@ dynamic makeFetchDef(dynamic ctx) {
   };
 
   if (null != spec.body) {
-    fetchdef['body'] =
-        vs.isnode(spec.body) ? vs.jsonify(spec.body) : spec.body;
+    fetchdef['body'] = vs.isnode(spec.body)
+        ? vs.jsonify(spec.body, {'indent': 0})
+        : spec.body;
   }
 
   return fetchdef;
