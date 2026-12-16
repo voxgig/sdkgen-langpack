@@ -6,6 +6,7 @@ import 'dart:math';
 
 import '../../utility/ErrUtility.dart';
 import '../../utility/FetcherUtility.dart' show showsText;
+import '../../utility/MediaUtility.dart' show headerValue, isJsonMedia;
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
@@ -14,7 +15,8 @@ import '../base/BaseFeature.dart';
 // reference for the key, the write invalidation and the Cache-Control rules.
 // A response is read once on capture, so its caller and later hits replay
 // the same body. An entry keeps the text only for a request that shows it,
-// as the transport does, and a body that is not JSON passes on unstored.
+// as the transport does, and a body that is not JSON passes on unstored. A
+// body that declares a type other than JSON passes on unread.
 //
 // Dart's core libraries have no HMAC: SipHash-2-4 under a random per-client
 // key separates header sets within one store without holding a header value.
@@ -87,6 +89,11 @@ class CacheFeature extends BaseFeature {
 
     final res = await Future.value(inner(ctx, url, fetchdef));
 
+    if (_cacheable(res) && !_json(res)) {
+      _track('bypass');
+      return res;
+    }
+
     if (_cacheable(res) && true != vs.getprop(res, 'unreadable')) {
       final snapshot = await _snapshot(res, shows);
       final ttl = cacheLifetime(
@@ -149,6 +156,11 @@ class CacheFeature extends BaseFeature {
     }
     final status = vs.getprop(res, 'status');
     return status is num && status >= 200 && status < 300;
+  }
+
+  bool _json(dynamic res) {
+    final type = headerValue(vs.getprop(res, 'headers'), 'content-type');
+    return '' == type || isJsonMedia(type);
   }
 
   // `read` says the result step reads the body: it had text, or the

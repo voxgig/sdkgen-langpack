@@ -3397,7 +3397,9 @@ void tests() {
       final clients = <ProjectNameSDK>[_live(url)];
       try {
         for (final path in ['/json', '/page', '/blank']) {
-          final stored = '/page' == path ? 0 : 1;
+          // dart:io declares text/plain for a body given no type, so only
+          // the JSON body is stored.
+          final stored = '/json' == path ? 1 : 0;
           final want = {'hit': stored, 'miss': stored, 'bypass': 2 - 2 * stored};
 
           final direct = _directShown(await clients[0].direct({'path': path}));
