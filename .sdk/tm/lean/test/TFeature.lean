@@ -1673,6 +1673,23 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
     | .map _ => fail "inactive feature must not record"
     | _ => pass "inactive feature records nothing")
 
+/-- config: the clients a context makes read one parsed config, and nothing
+    the suite does to a client changes it. Runs last. -/
+def configCases : SIO Unit := do
+  let mk : SIO Value := do
+    let opts ← liveOpts #[]
+    SdkUtility.sp opts "auth" .null
+    SdkRuntime.mkClientWith opts pipeConfig (recording (← mkWire) okReply)
+  let a ← gp (← mk) "config"
+  let b ← gp (← mk) "config"
+  check (SdkUtility.isMapV a && a == b) "config: two clients made in one context read one parsed config"
+  let mut changed : Array String := #[]
+  for json in #[pipeConfig, SdkConfig.configJson] do
+    let shared ← stringify (← SdkRuntime.sharedConfig json)
+    if shared != (← stringify (← SdkJson.jsonRead json)) then changed := changed.push (shared.take 120).toString
+  check changed.isEmpty
+    s!"config: every case above leaves the shared config as parsed{if changed.isEmpty then "" else s!" ({changed})"}"
+
 def main (args : List String) : IO UInt32 := do
   let sctx ← mkCtx
   if let ["parse-probe", lines] := args then
@@ -1696,6 +1713,7 @@ def main (args : List String) : IO UInt32 := do
     | some (ent, seed, hasCreate) => do
       observeCases ent seed hasCreate
       controlCases ent seed
+    configCases
 
   go.run sctx
   let p ← npass.get

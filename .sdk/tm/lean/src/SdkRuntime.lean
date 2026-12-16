@@ -682,6 +682,23 @@ def opUpdate (c : Value) (e : String) (m d co : Value) : SIO Value := do runOp c
 def opPatch  (c : Value) (e : String) (m d co : Value) : SIO Value := do runOp c e "patch"  m d co
 def opRemove (c : Value) (e : String) (m co : Value) : SIO Value := do runOp c e "remove" m (← emptyMap) co
 
+/-- The config each client made in a context reads: parsed once for each
+    context and config text, then shared, since no client writes to it. A
+    context is known here by its `injectHandlerFid` cell, which holds only a
+    number: a module-level ref marks what it keeps as shared across threads,
+    and a cell that reached the context's heap would copy the heap on every
+    write. The eight most recent pairs are kept. -/
+initialize sharedConfigs : IO.Ref (Array (IO.Ref Nat × String × Value)) ← IO.mkRef #[]
+
+def sharedConfig (configJson : String) : SIO Value := do
+  let key := (← read).injectHandlerFid
+  for (cell, json, config) in (← sharedConfigs.get) do
+    if (← cell.ptrEq key) && json == configJson then return config
+  let config ← SdkJson.jsonRead configJson
+  sharedConfigs.modify fun kept =>
+    (kept.extract (kept.size + 1 - 8) kept.size).push (key, configJson, config)
+  pure config
+
 /-- The client value: options resolved through makeOptions (defaults, then
     the model's config.options, then the caller's), as every other target
     does before its first operation. -/
@@ -697,13 +714,13 @@ def mkClientBase (options config : Value) (mode : String) : SIO Value := do
 
 /-- Build a client Value from options + config JSON strings. -/
 def mkClient (optionsJson configJson : String) : SIO Value := do
-  let c ← mkClientBase (← SdkJson.jsonRead optionsJson) (← SdkJson.jsonRead configJson) "live"
+  let c ← mkClientBase (← SdkJson.jsonRead optionsJson) (← sharedConfig configJson) "live"
   initFeatures c
   pure c
 
 /-- Build a client from an options `Value` (the generated `newSdk` entry). -/
 def mkClientV (options : Value) (configJson : String) : SIO Value := do
-  let c ← mkClientBase options (← SdkJson.jsonRead configJson) "live"
+  let c ← mkClientBase options (← sharedConfig configJson) "live"
   initFeatures c
   pure c
 
@@ -716,7 +733,7 @@ def mkClientV (options : Value) (configJson : String) : SIO Value := do
     drive a live client and count what reaches the wire. -/
 def mkClientWith (options : Value) (configJson : String) (base : SdkFeature.Fetcher)
     : SIO Value := do
-  let c ← mkClientBase options (← SdkJson.jsonRead configJson) "live"
+  let c ← mkClientBase options (← sharedConfig configJson) "live"
   initFeaturesWith c base
   pure c
 
@@ -725,7 +742,7 @@ def mkClientWith (options : Value) (configJson : String) (base : SdkFeature.Fetc
     seeded record is found by its key, under `id` and its entity's own id
     fields. -/
 def mkTestClientV (options : Value) (configJson : String) (seed : Value) : SIO Value := do
-  let c ← mkClientBase options (← SdkJson.jsonRead configJson) "test"
+  let c ← mkClientBase options (← sharedConfig configJson) "test"
   let existing ← gp seed "existing"
   let store ← (match existing with
     | .map _ => clone existing
