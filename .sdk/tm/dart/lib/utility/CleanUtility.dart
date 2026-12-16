@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import '../ProjectNameError.dart';
 import '../Schema.dart';
 
+import 'ErrUtility.dart' show iserr;
 import 'MediaUtility.dart';
 import 'ParamUtility.dart';
 import 'voxgig_struct.dart' as vs;
@@ -205,7 +206,9 @@ List<_BinaryBody> _binaryBodies(dynamic ctx, Map cfg) {
   bool known(dynamic v) => null != v && (v is! String || min <= v.length);
   final bodies = <_BinaryBody>[];
 
-  final point = _field(ctx, 'point', (c) => c.point);
+  // A feature that refuses the call puts its error where the point goes.
+  final placed = _field(ctx, 'point', (c) => c.point);
+  final point = iserr(placed) ? null : placed;
   final spec = _field(ctx, 'spec', (c) => c.spec);
   final specBody = _field(spec, 'body', (s) => s.body);
   final body = pointProp(point, 'body');
