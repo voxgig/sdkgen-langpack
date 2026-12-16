@@ -652,11 +652,28 @@ describe('sdkgen-langpack', () => {
 
 
   // The corpus comes from the scaffold, not the port's tag, so a case the
-  // vendored port cannot settle can allocate without bound.
-  test('the haskell test runner caps its heap', () => {
+  // vendored port cannot settle can allocate without bound; ghc's memory
+  // grows with the model. A cap far above the need fails only once a small
+  // machine is already swapping.
+  test('haskell caps the heap of ghc and of the test runner', () => {
     const make = String(generated.files['haskell/Makefile'])
-    ok(/^\tghc [^\n]*-with-rtsopts=-M\d+[gm]\b[^\n]*-o \$\(BUILDDIR\)\/runner /m.test(make),
-      'haskell: make test links the runner with no heap cap:\n' + make)
+    const vars = Object.fromEntries([...make.matchAll(/^(\w+) \?= (\S+)$/gm)].map((m) => [m[1], m[2]]))
+    const expand = (line) => line.replace(/\$\((\w+)\)/g, (all, name) => vars[name] ?? all)
+    const mb = (size) => {
+      const m = /^(\d+)([gm])$/.exec(size)
+      return null == m ? Infinity : Number(m[1]) * ('g' === m[2] ? 1024 : 1)
+    }
+    const ghc = make.split('\n').filter((line) => line.startsWith('\tghc '))
+    ok(0 < ghc.length, 'haskell: the Makefile runs no ghc:\n' + make)
+    for (const line of ghc) {
+      const cap = /^\tghc \+RTS -M(\S+) -RTS /.exec(expand(line))
+      ok(null != cap && mb(cap[1]) < Infinity, 'haskell: ghc runs with no heap cap:\n' + line)
+    }
+    const runner = ghc.map((line) => / -rtsopts -with-rtsopts=-M(\S+) .*-o \$\(BUILDDIR\)\/runner /.exec(expand(line)))
+      .find((m) => null != m)
+    ok(null != runner && mb(runner[1]) <= 512,
+      'haskell: make test links the runner with no heap cap of 512 MB or less, ' +
+      'or one GHCRTS cannot raise:\n' + make)
   })
 
 
