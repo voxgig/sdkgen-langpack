@@ -896,8 +896,10 @@ def probeProxy : String := "http://proxy.test:3128"
 def probeSmallBody : String := "BODY-VALUE-m3q7"
 def probeQueryValue : String := "QUERY-VALUE-k2n5"
 def probeUrl : String := "http://api.test/widget?tag=" ++ probeQueryValue
-/-- Longer than one command-line argument may be on Linux (128 KiB). -/
+/-- Longer than one command-line argument may be on Linux (128 KiB), and
+    than a body curl's config carries. -/
 def probeLargeBody : String := "".pushn 'b' (200 * 1024)
+def probeControlBody : String := "BODY-\x01-CONTROL"
 
 /-- Records its arguments, the config on standard input, and the body file
     that config names with the file's mode, then answers 201, or fails as a
@@ -928,6 +930,15 @@ def requestProbe (note : String) : SIO Unit := do
     IO.println s!"probe: created {← gpS out "id"}"
   catch e => IO.println s!"probe: failed {e}"
 
+/-- The child's half for a body no JSON encoder writes, one holding a control
+    character, sent straight through the transport. -/
+def controlProbe : IO Unit := do
+  try
+    let r ← SdkRuntime.curlFetch "POST" probeUrl #[("x-probe", probeHeaderValue)]
+      (some probeControlBody) 10.0 ""
+    IO.println s!"probe: answered {r.status}"
+  catch e => IO.println s!"probe: failed {e}"
+
 def readIn (dir : System.FilePath) (name : String) : IO String := do
   if (← (dir / name).pathExists) then IO.FS.readFile (dir / name) else pure ""
 
@@ -944,14 +955,18 @@ def runRequestProbe (dir : System.FilePath) (size : String) (failing : Bool) : S
   pure (out.stdout.trimAscii.toString ++ out.stderr.trimAscii.toString)
 
 def requestProbeCases : SIO Unit := do
+  if System.Platform.isWindows then
+    IO.println "skip - transport: the stub curl these cases put first on PATH is a POSIX shell script"
+    return
   IO.FS.withTempDir fun dir => do
     let said ← runRequestProbe dir "small" false
     let args ← readIn dir "args"
     let config ← readIn dir "config"
+    let lines := (config.splitOn "\n").filter (· != "")
     check (args != "" && !hasSub args "api.test" && !hasSub args "widget" && !hasSub args probeQueryValue)
       s!"transport: no part of the URL, path or query, is an argument ({(said.take 200).toString})"
     check (hasSub config ("url = \"" ++ probeUrl ++ "\"")) "transport: the URL reaches curl in its config"
-    let sentValues := (config.splitOn "\n").filterMap fun l =>
+    let sentValues := lines.filterMap fun l =>
       if l.startsWith "header = \"" then
         some (": ".intercalate ((((l.drop 10).dropEnd 1).toString.splitOn ": ").drop 1))
       else none
@@ -961,23 +976,38 @@ def requestProbeCases : SIO Unit := do
     check (hasSub config ("header = \"x-probe: " ++ probeHeaderValue ++ "\"") &&
         hasSub config ("proxy = \"" ++ probeProxy ++ "\""))
       "transport: the headers and the proxy reach curl in its config"
-    check (hasSub (← readIn dir "body") probeSmallBody) "transport: curl reads the body from a file"
+    check (hasSub config "data-raw = \"" && hasSub config probeSmallBody &&
+        !hasSub config "data-binary" && (← readIn dir "bodypath") == "")
+      "transport: a small body travels in curl's config, with no file"
+    let proxyAt := lines.findIdx? (·.startsWith "proxy = ")
+    let headerAt := lines.findIdx? (·.startsWith "header = ")
+    check ((match proxyAt, headerAt with | some p, some h => decide (p < h) | _, _ => false) &&
+        (lines.getLast?.getD "").startsWith "data-raw = ")
+      s!"transport: the proxy comes before the headers in curl's config, and the body last ({lines.map (fun l => (l.splitOn " ").headD "")})"
+  IO.FS.withTempDir fun dir => do
+    let said ← runRequestProbe dir "large" false
+    let config ← readIn dir "config"
+    let body ← readIn dir "body"
+    check (said == "probe: created w1" && hasSub body probeLargeBody)
+      s!"transport: a body over 128 KiB is sent whole ({(said.take 200).toString}; {body.length} chars)"
+    check (hasSub config "data-binary = \"@" && !hasSub config "data-raw" && !hasSub config "bbbbbbbb")
+      "transport: curl reads a body too long for its config from a file"
     check ((← readIn dir "mode").trimAscii.toString == "-rw-------")
       "transport: the body file is readable and writable by its owner alone"
     let sentFrom ← readIn dir "bodypath"
     check (sentFrom != "" && !(← System.FilePath.pathExists sentFrom))
       "transport: the body file is removed once the request is answered"
   IO.FS.withTempDir fun dir => do
-    let said ← runRequestProbe dir "large" false
-    let body ← readIn dir "body"
-    check (said == "probe: created w1" && hasSub body probeLargeBody)
-      s!"transport: a body over 128 KiB is sent whole ({(said.take 200).toString}; {body.length} chars)"
-  IO.FS.withTempDir fun dir => do
-    let failed ← runRequestProbe dir "small" true
+    let failed ← runRequestProbe dir "large" true
     let failedFrom ← readIn dir "bodypath"
     check (hasSub failed "probe: failed" && failedFrom != "" &&
         !(← System.FilePath.pathExists failedFrom))
       s!"transport: the body file is removed when curl fails ({(failed.take 200).toString})"
+  IO.FS.withTempDir fun dir => do
+    let said ← runRequestProbe dir "control" false
+    check (said == "probe: answered 201" && hasSub (← readIn dir "config") "data-binary = \"@" &&
+        (← readIn dir "body") == probeControlBody)
+      s!"transport: a body holding a control character travels in a file ({(said.take 200).toString})"
 
 -- ---------------------------------------------------------------------------
 -- The real curl, where there is one, sending a request from its config to a
@@ -1017,6 +1047,20 @@ def serveOne (s : Std.Async.TCP.Socket.Server) : Std.Async.Async (String × Byte
   c.shutdown
   return (head, body)
 
+/-- Every character curl's config quotes or escapes, a leading `@` that
+    `data-binary` would read as a file name, and a character past ASCII. -/
+def probeAwkwardBody : String := "@say \"hi\" \\ back\nslash\r\ttab é"
+
+/-- Sends one POST with `body` to `s` through the transport, and returns what
+    curl read back and what the listener received. -/
+def sendThrough (s : Std.Async.TCP.Socket.Server) (url body : String) :
+    IO (Nat × String × String × ByteArray) := do
+  let served ← (serveOne s).toIO
+  let r ← SdkRuntime.curlFetch "POST" url #[("x-probe", "say \"hi\""), ("x-empty", "")]
+    (some body) 10.0 ""
+  let (head, got) ← served.block
+  pure (r.status, r.body, head, got)
+
 def realCurlCases : SIO Unit := do
   let hasCurl ← try pure ((← IO.Process.output { cmd := "curl", args := #["--version"] }).exitCode == 0)
     catch _ => pure false
@@ -1026,21 +1070,20 @@ def realCurlCases : SIO Unit := do
   let s ← Std.Async.TCP.Socket.Server.mk
   s.bind (.v4 { addr := Std.Net.IPv4Addr.ofParts 127 0 0 1, port := 0 })
   s.listen 8
-  let port := (← s.getSockName).port
-  let served ← (serveOne s).toIO
-  let url := s!"http://127.0.0.1:{port}/widget/a%20b?q=x%20y&tag=k"
+  let url := s!"http://127.0.0.1:{(← s.getSockName).port}/widget/a%20b?q=x%20y&tag=k"
   try
-    let r ← SdkRuntime.curlFetch "POST" url #[("x-probe", "say \"hi\""), ("x-empty", "")]
-      (some probeLargeBody) 10.0 ""
-    let (head, body) ← served.block
+    let (status, answer, head, got) ← sendThrough s url probeAwkwardBody
     check (head.startsWith "POST /widget/a%20b?q=x%20y&tag=k HTTP/1.1\r\n")
       s!"transport: curl sends the method, path and query its config names ({(head.take 60).toString})"
     check (hasSub head "\r\nx-probe: say \"hi\"\r\n" && hasSub head "\r\nx-empty:\r\n")
       "transport: curl sends a quoted header value and an empty header from its config"
-    check (body.size == probeLargeBody.utf8ByteSize && body.toList.all (· == 98))
-      s!"transport: curl sends a 200 KiB body whole from its file ({body.size} B)"
-    check (r.status == 201 && r.body == s!"\{\"size\":{body.size}}")
-      s!"transport: curl's answer is read ({r.status} {r.body})"
+    check (got.toList == probeAwkwardBody.toUTF8.toList)
+      s!"transport: curl sends quotes, a backslash, line breaks, a tab, a leading @ and non-ASCII from its config byte for byte ({String.fromUTF8? got})"
+    check (status == 201 && answer == s!"\{\"size\":{got.size}}")
+      s!"transport: curl's answer is read ({status} {answer})"
+    let (_, _, _, large) ← sendThrough s url probeLargeBody
+    check (large.size == probeLargeBody.utf8ByteSize && large.toList.all (· == 98))
+      s!"transport: curl sends a 200 KiB body whole from its file ({large.size} B)"
   catch e => fail s!"transport: curl sends a request from its config ({e})"
 
 -- ---------------------------------------------------------------------------
@@ -1134,6 +1177,15 @@ def transportCases : SIO Unit := do
     let quoted := SdkRuntime.curlQuote "a\"b\\c\nd"
     check (quoted == "\"a\\\"b\\\\c\\nd\"")
       s!"transport: a config value keeps its quotes, backslashes and line breaks ({quoted})")
+
+  -- transport: which bodies curl's config carries, at the edges.
+  (do
+    let fits := SdkRuntime.bodyFitsConfig
+    check (fits ("".pushn 'a' (64 * 1024 - 2)) && !fits ("".pushn 'a' (64 * 1024 - 1)) &&
+        fits ("".pushn '"' (32 * 1024 - 1)) && !fits ("".pushn '"' (32 * 1024)))
+      "transport: a body travels in curl's config while its quoted value is at most 64 KiB"
+    check (fits "a\nb\r\nc\td é" && !fits "a\x00b" && !fits "a\x1ab" && !fits "a\x7fb")
+      "transport: a body with a control character but a line break or tab does not travel in curl's config")
 
   requestProbeCases
   realCurlCases
@@ -1765,6 +1817,9 @@ def main (args : List String) : IO UInt32 := do
   let sctx ← mkCtx
   if let ["parse-probe", lines] := args then
     parseProbe (lines.toNat?.getD 0)
+    return 0
+  if let ["request-probe", "control"] := args then
+    controlProbe
     return 0
   if let ["request-probe", size] := args then
     (requestProbe (if size == "large" then probeLargeBody else probeSmallBody)).run sctx

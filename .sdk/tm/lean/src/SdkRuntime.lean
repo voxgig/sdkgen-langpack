@@ -160,21 +160,41 @@ def curlHeaderLines (headers : Array (String × String)) : Array String :=
   headers.map fun kv =>
     "header = " ++ curlQuote (if kv.2 == "" then kv.1 ++ ";" else kv.1 ++ ": " ++ kv.2)
 
+/-- Where a request's body travels: in curl's config, or in a file the config
+    names. -/
+inductive CurlBody where
+  | none
+  | inline (body : String)
+  | file (path : String)
+
+/-- Whether a body travels in the config: its quoted value is at most 64 KiB,
+    under the shortest config line a supported curl reads (100 KiB), and it
+    holds no control character but a line break or tab, since a quoted value
+    is a C string, which NUL ends, and a text-mode read on Windows ends at
+    0x1A. -/
+def bodyFitsConfig (body : String) : Bool :=
+  let plain (c : Char) := c == '\n' || c == '\r' || c == '\t' || (c.toNat >= 0x20 && c.toNat != 0x7F)
+  body.utf8ByteSize <= 64 * 1024 && body.all plain && (curlQuote body).utf8ByteSize <= 64 * 1024
+
 /-- The request, as the config curl reads on standard input: a command-line
     argument has a size limit (128 KiB on Linux), so nothing of a request is
-    one. A body is read from the file `bodyFile` names. `headers` is every
-    header the pipeline prepared (options.headers, the authorization header,
-    whatever a feature added). -/
+    one. A curl that meets a line longer than it reads may apply the lines
+    before it and drop the rest, so the body comes last, after the proxy and
+    the headers the pipeline prepared. -/
 def curlConfig (method url : String) (secs : Float) (headers : Array (String × String))
-    (bodyFile : Option String) (proxy : String) : String :=
+    (body : CurlBody) (proxy : String) : String :=
+  let bodyLines : Array String := match body with
+    | .none => #[]
+    | .inline b => #["data-raw = " ++ curlQuote b]
+    | .file f => #["data-binary = " ++ curlQuote ("@" ++ f)]
   let hasCT := headers.any (fun kv => kv.1.toLower == "content-type")
-  let headers := if bodyFile.isSome && !hasCT then headers.push ("Content-Type", "application/json")
+  let headers := if !bodyLines.isEmpty && !hasCT then headers.push ("Content-Type", "application/json")
     else headers
   let lines := #["url = " ++ curlQuote url, "request = " ++ curlQuote method,
       "max-time = " ++ curlQuote (numToString secs)]
-    ++ curlHeaderLines headers
-    ++ (match bodyFile with | some f => #["data-binary = " ++ curlQuote ("@" ++ f)] | none => #[])
     ++ (if proxy == "" then #[] else #["proxy = " ++ curlQuote proxy])
+    ++ curlHeaderLines headers
+    ++ bodyLines
   String.join (lines.toList.map (· ++ "\n"))
 
 /-- curl's command line, the same for every request: how it prints the
@@ -192,17 +212,22 @@ def curlRun (config : String) : IO CurlResponse := do
     throw (IO.userError s!"curl failed ({out.exitCode}): {out.stderr.trimAscii}")
   pure (parseCurlStdout out.stdout)
 
-/-- A body travels in a temporary file, removed however the request ends:
-    a config line has a size limit as well (10 MiB). -/
+/-- A body the config cannot carry travels in a temporary file, removed
+    however the request ends. -/
 def curlFetch (method url : String) (headers : Array (String × String))
     (body : Option String) (timeoutSec : Float) (proxy : String) : IO CurlResponse := do
   let secs := if timeoutSec > 0.0 then timeoutSec else 20.0
+  let send (b : CurlBody) := curlRun (curlConfig method url secs headers b proxy)
   match body with
-  | none => curlRun (curlConfig method url secs headers none proxy)
-  | some b => IO.FS.withTempFile fun h path => do
-    h.putStr b
-    h.flush
-    curlRun (curlConfig method url secs headers (some path.toString) proxy)
+  | none => send .none
+  | some b =>
+    if bodyFitsConfig b then send (.inline b)
+    else
+      -- A curl that cannot read this file sends no body and reports nothing.
+      IO.FS.withTempFile fun h path => do
+        h.putStr b
+        h.flush
+        send (.file path.toString)
 
 /-- The fetchdef's header map as wire pairs (string and number values only). -/
 def headerPairs (headersV : Value) : SIO (Array (String × String)) := do
