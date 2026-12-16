@@ -30,6 +30,7 @@ import '../lib/Response.dart';
 import '../lib/Result.dart';
 import '../lib/Spec.dart';
 import '../lib/feature/base/BaseFeature.dart';
+import '../lib/utility/CleanUtility.dart' show CLEAN_OPTSPEC, makeCleanConfig;
 import '../lib/utility/ErrUtility.dart';
 import '../lib/utility/FetcherUtility.dart'
     show defaultUserAgent, httpFetch, proxyRoute;
@@ -1981,6 +1982,43 @@ void tests() {
       stdutil.prepareAuth(ctx);
       equal('K', ctx.spec.headers['x-api-key']);
       equal(null, ctx.spec.headers['authorization']);
+    });
+
+    test('a call\'s own header of the scheme\'s name, in any case, is a credential a redirect drops',
+        (t) {
+      dynamic declared(String where) => {
+            'options': {
+              'auth': {'prefix': '', 'in': where, 'name': 'X-Ident'}
+            }
+          };
+      dynamic ownCtx(Map<String, dynamic> own, String where) {
+        final ctx = authCtx({
+          'apikey': 'K3Y-OPTION-0007',
+          'auth': {'prefix': '', 'in': where, 'name': 'X-Renamed'}
+        }, {
+          ...own,
+          'x-trace': 'trace-0009'
+        }, declared(where));
+        ctx.cleancfg = makeCleanConfig(CLEAN_OPTSPEC);
+        return ctx;
+      }
+
+      for (final own in [
+        {'X-IDENT': 'OWN-IDENT-0008'},
+        {'x-ident': 'OWN-IDENT-0008'},
+        {'X-Renamed': 'OWN-IDENT-0008'},
+      ]) {
+        final ctx = ownCtx(own, 'header');
+        equal(false, stdutil.cleanSecret(ctx, 'x-other', 'OWN-IDENT-0008'), '$own before');
+        stdutil.prepareAuth(ctx);
+        equal(true, stdutil.cleanSecret(ctx, 'x-other', 'OWN-IDENT-0008'), '$own');
+        equal(false, stdutil.cleanSecret(ctx, 'x-trace', 'trace-0009'), '$own: x-trace');
+      }
+
+      final query = ownCtx({'X-Ident': 'OWN-IDENT-0008'}, 'query');
+      stdutil.prepareAuth(query);
+      equal(false, stdutil.cleanSecret(query, 'x-other', 'OWN-IDENT-0008'),
+          'a query scheme has no header of its own');
     });
   });
 
