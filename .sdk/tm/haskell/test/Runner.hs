@@ -34,6 +34,7 @@ main = do
   TFeature.tests c
   TNetsim.tests c
   TCustomUtility.tests c
+  jsonTests c
   TPrimaryUtility.tests c alltests
   TPrimaryCorpus.tests c alltests
   TClean.tests c

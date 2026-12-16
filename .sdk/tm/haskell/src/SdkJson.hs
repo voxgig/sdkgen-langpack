@@ -90,10 +90,13 @@ jsonReadText t0 = do
                   Just (e, rest) -> do
                     writeIORef restRef rest
                     loop (T.singleton (unescape e) : run : acc)
-                  Nothing -> done T.empty
+                  Nothing -> cut
                 Just (_, rest) -> done rest  -- closing quote
-                Nothing -> done T.empty
+                Nothing -> cut
         loop []
+      -- A text that ends inside a string is not a document: a caller reading
+      -- a response cut off there must not take the part for the whole.
+      cut = ioError (userError "SdkJson: the text ends inside a string")
       unescape = \case
         'n' -> '\n'
         't' -> '\t'

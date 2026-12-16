@@ -653,6 +653,19 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // The secrets feature gives the reader a response's text, so a text that
+  // ends inside a string is refused and never read as far as it goes. The
+  // generated suite runs the reader on such texts.
+  test('the haskell JSON reader refuses a text that ends inside a string', () => {
+    const reader = String(generated.files['haskell/src/SdkJson.hs'])
+    ok(/^ {6}cut = ioError \(userError "/m.test(reader) && !/done T\.empty/.test(reader),
+      'haskell: SdkJson.hs returns the part of a string it read before the text ended:\n' + reader)
+    ok(/^  jsonTests c$/m.test(String(generated.files['haskell/test/Runner.hs'])) &&
+      /^  runTest c "json\.cut_inside_string" /m.test(String(generated.files['haskell/test/Testutil.hs'])),
+      'haskell: the runner does not check the reader on a text that is cut off')
+  })
+
+
   // lean HAS NO ENTITY OBJECT, by construction — see sdkgen's AGENTS.md.
   //
   // Its ops are namespaced free functions over the client value

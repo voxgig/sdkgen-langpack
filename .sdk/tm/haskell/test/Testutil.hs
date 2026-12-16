@@ -97,6 +97,17 @@ runTest c name act = do
     Right False -> recordFail c (name ++ " (assertion false)")
     Left e -> do t <- failureText e; recordFail c (name ++ " (exception: " ++ t ++ ")")
 
+-- A text that ends inside a string, or inside an escape, is not a document.
+-- The reader refuses it and does not return what it had read.
+jsonTests :: Counters -> IO ()
+jsonTests c =
+  runTest c "json.cut_inside_string" $ do
+    cut <- mapM (\t -> try (jsonRead t) :: IO (Either SomeException Value))
+      ["{\"a\":\"bc", "\"bc\\", "[\"b\\u00"]
+    whole <- jsonRead "{\"a\":\"b\\\"c\"}" >>= \v -> getp v "a"
+    pure (all (either (const True) (const False)) cut
+      && (case whole of Str s -> s == "b\"c"; _ -> False))
+
 -- Run an IO action that raises on failure (used for imperative-style checks).
 runAction :: Counters -> String -> IO () -> IO ()
 runAction c name act = do
