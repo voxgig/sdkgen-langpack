@@ -265,6 +265,9 @@ class _Moves {
         if (null != move[1]) {
           req.response.headers.set('location', move[1]);
         }
+        if (2 < move.length) {
+          req.response.add(move[2] as List<int>);
+        }
       } else {
         req.response.headers.contentType = ContentType.json;
         req.response.write(jsonEncode({'path': req.uri.path}));
@@ -2350,6 +2353,37 @@ void tests() {
   });
 
   describe('fetcher:a redirect', () {
+    // An older server sends its 3xx page in Latin-1.
+    test('a body that is not UTF-8 reads with replacement characters, and a redirect carrying one is followed',
+        (t) async {
+      final latin = [0x52, 0xE9, 0x73, 0x75, 0x6D, 0xE9];
+      final moves = await _Moves.start();
+      moves.moves['/latin'] = [302, '/latin/done', latin];
+      moves.moves['/gone'] = [410, null, latin];
+      moves.moves['/page'] = [200, null, latin];
+      final client = _live(moves.url);
+      try {
+        final res = await _fetchWith(client, '${moves.url}/latin',
+            {'method': 'GET', 'headers': <String, dynamic>{}});
+        equal(200, res['status'], '$res');
+        deepEqual({'path': '/latin/done'}, res['json']());
+
+        final gone = await _fetchWith(client, '${moves.url}/gone',
+            {'method': 'GET', 'headers': <String, dynamic>{}});
+        equal(410, gone['status'], '$gone');
+        equal('R\uFFFDsum\uFFFD', gone['body']);
+        equal(true, gone['unreadable']);
+
+        final page = await _fetchAsEntity(client, '${moves.url}/page');
+        equal(200, page['status'], '$page');
+        equal('R\uFFFDsum\uFFFD', page['body']);
+        equal(true, page['unreadable']);
+      } finally {
+        client.close();
+        await moves.stop();
+      }
+    });
+
     // A Django route answers its slashless form with a relative Location.
     test('each hop is followed, a relative Location too, and a manual fetch answers the 3xx',
         (t) async {
