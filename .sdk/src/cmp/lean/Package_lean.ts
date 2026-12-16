@@ -123,6 +123,11 @@ name = "construction"
 srcDir = "test"
 root = "TConstruction"
 
+[[lean_exe]]
+name = "memory"
+srcDir = "test"
+root = "TMemory"
+
 # Smoke test for the vendored engine itself: a runner that cannot FAIL a bad
 # entry would turn every corpus suite vacuously green.
 [[lean_exe]]

@@ -13,7 +13,8 @@ build: ffi
 # feature suite, `primary` the shared primary-utility corpus, and
 # `structcorpus` the vendored voxgig/struct corpus. Any one exiting non-zero
 # fails the target, `pipeline` the request-shaping utilities driven directly,
-# `construction` a client built without a credential.
+# `construction` a client built without a credential, `memory` what an
+# operation leaves on the struct heap.
 # The smoke test runs FIRST: a corpus suite that went green
 # on a broken engine would prove nothing. When the model ships the secrets
 # feature, `secrets` (test/feature/secrets/TSecrets.lean) runs last.
@@ -23,6 +24,7 @@ test: ffi
 	lake exe feature
 	lake exe pipeline
 	lake exe construction
+	lake exe memory
 	lake exe primary
 	lake exe structcorpus
 # #SecretsTest
