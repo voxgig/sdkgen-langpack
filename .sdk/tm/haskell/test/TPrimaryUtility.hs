@@ -5,6 +5,7 @@
 -- feature*/fetcher/clean/done/makeError with deterministic assertions.
 
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 module TPrimaryUtility (tests) where
 
@@ -13,7 +14,7 @@ import Control.Monad (when)
 import Data.IORef
 import Data.Maybe (isNothing)
 
-import VoxgigStruct (Value (..), ismap, emptyMap, emptyList, isNoval, keysof)
+import VoxgigStruct (Value (..), pattern Str, ismap, readMap, emptyMap, emptyList, isNoval, keysof)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime
@@ -34,25 +35,25 @@ mkCtxCtrl cl opname ctrl = do
 mkFullCtx :: Client -> IO Context
 mkFullCtx cl = do
   ctx <- mkCtx cl "load"
-  idp <- jo [("name", VStr "id"), ("reqd", VBool True)]
+  idp <- jo [("name", Str "id"), ("reqd", VBool True)]
   pl <- ja [idp]
   argsm <- jo [("params", pl)]
-  partsL <- ja [VStr "items", VStr "{id}"]
-  paramsL <- ja [VStr "id"]
+  partsL <- ja [Str "items", Str "{id}"]
+  paramsL <- ja [Str "id"]
   al <- emptyMap; sel <- emptyMap; tr <- emptyMap
   point <- jo [ ("parts", partsL), ("args", argsm), ("params", paramsL)
               , ("alias", al), ("select", sel), ("active", VBool True), ("transform", tr) ]
   writeIORef (cPoint ctx) point
-  m <- jo [("id", VStr "item01")]; writeIORef (cMatch ctx) m
-  rm <- jo [("id", VStr "item01")]; writeIORef (cReqmatch ctx) rm
+  m <- jo [("id", Str "item01")]; writeIORef (cMatch ctx) m
+  rm <- jo [("id", Str "item01")]; writeIORef (cReqmatch ctx) rm
   pure ctx
 
 fullSpec :: IO Value
 fullSpec = do
   pm <- emptyMap; qm <- emptyMap; hm <- emptyMap
-  newSpec =<< jo [ ("base", VStr "http://h"), ("prefix", VStr ""), ("suffix", VStr "")
-                 , ("path", VStr "a"), ("method", VStr "GET"), ("params", pm)
-                 , ("query", qm), ("headers", hm), ("step", VStr "s") ]
+  newSpec =<< jo [ ("base", Str "http://h"), ("prefix", Str ""), ("suffix", Str "")
+                 , ("path", Str "a"), ("method", Str "GET"), ("params", pm)
+                 , ("query", qm), ("headers", hm), ("step", Str "s") ]
 
 namedFeature :: String -> Value -> IO Feature
 namedFeature nm opts = do
@@ -74,7 +75,7 @@ argCtx opname headers point reqmatch reqdata = do
   pure ctx
 
 argDef :: (String, String) -> IO Value
-argDef (name, orig) = jo [("name", VStr name), ("orig", VStr orig)]
+argDef (name, orig) = jo [("name", Str name), ("orig", Str orig)]
 
 cookieArgs :: IO Value
 cookieArgs = do
@@ -84,7 +85,7 @@ cookieArgs = do
 
 queryArgs :: IO Value
 queryArgs = do
-  p <- ja =<< mapM (\n -> jo [("name", VStr n)]) ["id"]
+  p <- ja =<< mapM (\n -> jo [("name", Str n)]) ["id"]
   q <- ja =<< mapM argDef [("page_size", "pageSize"), ("lang", "lang"), ("trace", "trace")]
   h <- ja =<< mapM argDef [("x_trace", "X-Trace"), ("trace", "trace")]
   c <- ja =<< mapM argDef [("session_id", "SESSIONID"), ("lang", "lang")]
@@ -109,17 +110,17 @@ tests c alltests = do
     p <- prepareParamsUtil ctx
     raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
-    cv <- cleanUtil ctx (VStr "x")
+    cv <- cleanUtil ctx (Str "x")
     pure (m == "GET" && ismap h && ismap q && ismap p && ismap o && vstring cv == "x")
 
   runTest c "primary.clean_identity" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    r <- cleanUtil ctx (VStr "x")
+    r <- cleanUtil ctx (Str "x")
     pure (vstring r == "x")
 
   runTest c "primary.clean_map" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    v <- jo [("key", VStr "secret"), ("name", VStr "test")]
+    v <- jo [("key", Str "secret"), ("name", Str "test")]
     r <- cleanUtil ctx v
     pure (ismap r)
 
@@ -132,7 +133,7 @@ tests c alltests = do
   runTest c "primary.make_error_no_throw" $ do
     cl <- C.testSdk0; ctrl <- jo [("throw_err", VBool False)]
     ctx <- mkCtxCtrl cl "load" ctrl
-    res <- newResult =<< jo [("ok", VBool False), ("resdata", VStr "fallback")]; writeIORef (cResult ctx) res
+    res <- newResult =<< jo [("ok", VBool False), ("resdata", Str "fallback")]; writeIORef (cResult ctx) res
     r <- makeErrorUtil ctx Nothing
     pure (vstring r == "fallback")
 
@@ -185,17 +186,17 @@ tests c alltests = do
 
   runTest c "primary.fetcher_blocked_test_mode" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    hm <- emptyMap; fd <- jo [("method", VStr "GET"), ("headers", hm)]
+    hm <- emptyMap; fd <- jo [("method", Str "GET"), ("headers", hm)]
     (_, merr) <- fetcherUtil ctx "http://x" fd
     case merr of Just e -> errCodeIs e "fetch_mode_block"; Nothing -> pure False
 
   runTest c "primary.fetcher_live_calls_system_fetch" $ do
     recRef <- newIORef ([] :: [Value])
-    let fetchFn = VFunc (\_ args _ _ -> do modifyIORef recRef (++ [args]); jo [("status", VNum 200), ("statusText", VStr "OK")])
+    let fetchFn = VFunc (\_ args _ _ -> do modifyIORef recRef (++ [args]); jo [("status", VNum 200), ("statusText", Str "OK")])
     sys <- jo [("fetch", fetchFn)]; opts <- jo [("auth", VNull), ("system", sys)]
     cl <- C.newSdk opts
     ctx <- mkCtx cl "load"
-    hm <- emptyMap; fd <- jo [("method", VStr "GET"), ("headers", hm)]
+    hm <- emptyMap; fd <- jo [("method", Str "GET"), ("headers", hm)]
     (_, merr) <- fetcherUtil ctx "http://example.com/test" fd
     calls <- readIORef recRef
     first <- case calls of (x : _) -> vlistItems x; [] -> pure []
@@ -214,7 +215,7 @@ tests c alltests = do
   runTest c "primary.make_fetch_def_basic" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
     writeIORef (cResult ctx) VNoval
-    sp <- newSpec =<< jo [("base", VStr "http://localhost:8080"), ("path", VStr "items/x"), ("method", VStr "GET")]
+    sp <- newSpec =<< jo [("base", Str "http://localhost:8080"), ("path", Str "items/x"), ("method", Str "GET")]
     writeIORef (cSpec ctx) sp
     (fd, merr) <- makeFetchDefUtil ctx
     method <- getp fd "method"; url <- getStrD fd "url" ""
@@ -223,12 +224,12 @@ tests c alltests = do
   runTest c "primary.make_fetch_def_with_body" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
     writeIORef (cResult ctx) VNoval
-    b <- jo [("name", VStr "test")]
-    sp <- newSpec =<< jo [("base", VStr "http://h"), ("path", VStr "items"), ("method", VStr "POST"), ("body", b)]
+    b <- jo [("name", Str "test")]
+    sp <- newSpec =<< jo [("base", Str "http://h"), ("path", Str "items"), ("method", Str "POST"), ("body", b)]
     writeIORef (cSpec ctx) sp
     (fd, merr) <- makeFetchDefUtil ctx
     bs <- getp fd "body"
-    pure (isNothing merr && (case bs of VStr s -> substrContains s "name"; _ -> False))
+    pure (isNothing merr && (case bs of Str s -> substrContains s "name"; _ -> False))
 
   runTest c "primary.make_options_map" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
@@ -238,7 +239,7 @@ tests c alltests = do
 
   runTest c "primary.make_options_derives_clean_config" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- jo =<< withCredential "SECRET-abcdef" [("apikey", VStr "SECRET-abcdef")]
+    raw <- jo =<< withCredential "SECRET-abcdef" [("apikey", Str "SECRET-abcdef")]
     writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     -- The registry sits on the context, beside the options, not in them.
@@ -253,12 +254,12 @@ tests c alltests = do
 
   runTest c "primary.clean_masks_registered_and_named" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- jo =<< withCredential "SECRET-abcdef" [("apikey", VStr "SECRET-abcdef")]
+    raw <- jo =<< withCredential "SECRET-abcdef" [("apikey", Str "SECRET-abcdef")]
     writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
-    h <- jo [("authorization", VStr "Bearer SECRET-abcdef"), ("x-custom-token", VStr "tok-123456"), ("accept", VStr "json")]
-    v <- jo [("headers", h), ("note", VStr "key SECRET-abcdef sent")]
+    h <- jo [("authorization", Str "Bearer SECRET-abcdef"), ("x-custom-token", Str "tok-123456"), ("accept", Str "json")]
+    v <- jo [("headers", h), ("note", Str "key SECRET-abcdef sent")]
     r <- cleanUtil ctx v
     rh <- getp r "headers"
     auth <- getp rh "authorization"; tok <- getp rh "x-custom-token"; acc <- getp rh "accept"; note <- getp r "note"
@@ -273,7 +274,7 @@ tests c alltests = do
     raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
-    cleanAddUtil ctx (VStr "CODE-SECRET-12")
+    cleanAddUtil ctx (Str "CODE-SECRET-12")
     e <- mkErr "refused_CODE-SECRET-12" "refused"
     _ <- makeErrorUtil ctx (Just e)
     made <- (`getp` "err") =<< readIORef (cCtrl ctx)
@@ -282,12 +283,12 @@ tests c alltests = do
 
   runTest c "primary.clean_with_a_huge_hint_still_masks" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    hc <- jo [("hint", VStr "5000000000000000000")]
-    raw <- jo =<< withCredential "HINT-SECRET-abcdef" [("apikey", VStr "HINT-SECRET-abcdef"), ("clean", hc)]
+    hc <- jo [("hint", Str "5000000000000000000")]
+    raw <- jo =<< withCredential "HINT-SECRET-abcdef" [("apikey", Str "HINT-SECRET-abcdef"), ("clean", hc)]
     writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
-    s <- cleanUtil ctx (VStr "k HINT-SECRET-abcdef")
+    s <- cleanUtil ctx (Str "k HINT-SECRET-abcdef")
     pure (vstring s == "k [redacted]")
 
   runTest c "primary.clean_masks_registered_property_names" $ do
@@ -295,11 +296,11 @@ tests c alltests = do
     raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
-    cleanAddUtil ctx (VStr "ZZVAL-abc123")
-    cleanAddUtil ctx (VStr "ZZVAL-xyz789")
+    cleanAddUtil ctx (Str "ZZVAL-abc123")
+    cleanAddUtil ctx (Str "ZZVAL-xyz789")
     v <- jo [("ZZVAL-abc123", VNum 1), ("ZZVAL-xyz789", VNum 2), ("plain", VNum 3)]
     r <- cleanUtil ctx v
-    ks <- case r of VMap ref -> map fst <$> readIORef ref; _ -> pure []
+    ks <- case r of VMap ref -> map fst <$> readMap ref; _ -> pure []
     pure (ks == ["[redacted]", "[redacted]#1", "plain"])
 
   runTest c "primary.clean_add_sensitive_every_scalar" $ do
@@ -307,13 +308,13 @@ tests c alltests = do
     raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
-    apikey <- jo [("value", VStr "NESTED-SECRET-1")]
-    listed <- ja [VStr "LISTED-SECRET-2"]
+    apikey <- jo [("value", Str "NESTED-SECRET-1")]
+    listed <- ja [Str "LISTED-SECRET-2"]
     hdrs <- jo [("X-Api-Token", listed)]
-    loop <- jo [("token", VStr "LOOP-SECRET-3")]
+    loop <- jo [("token", Str "LOOP-SECRET-3")]
     setp loop "self" loop
     v <- jo [("apikey", apikey), ("headers", hdrs), ("secret", VNum 123456789)
-            , ("name", VStr "not-a-secret"), ("loop", loop)]
+            , ("name", Str "not-a-secret"), ("loop", loop)]
     cleanAddSensitiveUtil ctx v
     values <- flip getp "values" =<< readIORef (cCleancfg ctx)
     vals <- case values of VList _ -> map vstring <$> vlistItems values; _ -> pure []
@@ -322,16 +323,16 @@ tests c alltests = do
 
   runTest c "primary.clean_honours_the_config_clean_block" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    cfgclean <- jo [("keys", VStr "zzsens"), ("values", VStr "CONFIG-SEEDED-1")]
+    cfgclean <- jo [("keys", Str "zzsens"), ("values", Str "CONFIG-SEEDED-1")]
     cfgopts <- jo [("clean", cfgclean)]
     config <- jo [("options", cfgopts)]
     writeIORef (cConfig ctx) config
-    uclean <- jo [("values", VStr "CALLER-SEEDED-2")]
+    uclean <- jo [("values", Str "CALLER-SEEDED-2")]
     raw <- jo [("clean", uclean)]; writeIORef (cOptions ctx) raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
-    s <- cleanUtil ctx (VStr "a CONFIG-SEEDED-1 b CALLER-SEEDED-2")
-    m <- jo [("my_zzsens", VStr "x"), ("other", VStr "y")]
+    s <- cleanUtil ctx (Str "a CONFIG-SEEDED-1 b CALLER-SEEDED-2")
+    m <- jo [("my_zzsens", Str "x"), ("other", Str "y")]
     mc <- cleanUtil ctx m
     sens <- getp mc "my_zzsens"; other <- getp mc "other"
     seeded <- getp cfgclean "values"
@@ -340,7 +341,7 @@ tests c alltests = do
 
   runTest c "primary.feature_names_do_not_make_settings_sensitive" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    provider <- jo [("kind", VStr "vaultish"), ("token", VStr "REAL-TOKEN-1")]
+    provider <- jo [("kind", Str "vaultish"), ("token", Str "REAL-TOKEN-1")]
     providers <- ja [provider]
     sec <- jo [("active", VBool False), ("providers", providers)]
     fm <- jo [("secrets", sec)]
@@ -352,17 +353,17 @@ tests c alltests = do
 
   runTest c "primary.entity_blocks_are_not_read" $ do
     let seeded kvs = do
-          rec <- jo [("id", VStr "ZZTOKEN01"), ("note", VStr "PLAINRECORD-t5r3e1w9")]
+          rec <- jo [("id", Str "ZZTOKEN01"), ("note", Str "PLAINRECORD-t5r3e1w9")]
           ids <- jo [("ZZTOKEN01", rec)]
           block <- jo kvs; setp block "entity" =<< jo [("zztoken", ids)]; pure block
         feature = do
-          token <- jo [("active", VBool False), ("apitoken", VStr "FEATTOKEN-z9y8x7w6")]
+          token <- jo [("active", VBool False), ("apitoken", Str "FEATTOKEN-z9y8x7w6")]
           test <- seeded [("active", VBool False)]
           pure [("zzfeat", token), ("test", test)]
-        named (n, f) = do setp f "name" (VStr n); pure f
+        named (n, f) = do setp f "name" (Str n); pure f
     fmap and $ mapM (\mkFeature -> do
       cl <- C.testSdk0; ctx <- mkCtx cl "load"
-      alias <- jo [("zzkey", VStr "PLAINALIAS-m2n4b6v8")]
+      alias <- jo [("zzkey", Str "PLAINALIAS-m2n4b6v8")]
       ent <- jo [("zztoken", VNull)]; setp ent "zztoken" =<< jo [("alias", alias)]
       test <- seeded []
       fv <- mkFeature
@@ -372,8 +373,8 @@ tests c alltests = do
       writeIORef (cOptions ctx) o
       values <- flip getp "values" =<< readIORef (cCleancfg ctx)
       vals <- case values of VList _ -> map vstring <$> vlistItems values; _ -> pure []
-      record <- cleanUtil ctx (VStr "record PLAINRECORD-t5r3e1w9")
-      aliased <- cleanUtil ctx (VStr "alias PLAINALIAS-m2n4b6v8")
+      record <- cleanUtil ctx (Str "record PLAINRECORD-t5r3e1w9")
+      aliased <- cleanUtil ctx (Str "alias PLAINALIAS-m2n4b6v8")
       pure ("FEATTOKEN-z9y8x7w6" `elem` vals
             && all (`notElem` vals) ["ZZTOKEN01", "PLAINRECORD-t5r3e1w9", "PLAINALIAS-m2n4b6v8"]
             && vstring record == "record PLAINRECORD-t5r3e1w9"
@@ -390,7 +391,7 @@ tests c alltests = do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
     sp <- fullSpec; writeIORef (cSpec ctx) sp
     d <- jo [("v", VNum 1)]
-    resp <- newResponse =<< jo [("status", VNum 200), ("statusText", VStr "OK"), ("json", jsonThunk d), ("body", VStr "raw")]
+    resp <- newResponse =<< jo [("status", VNum 200), ("statusText", Str "OK"), ("json", jsonThunk d), ("body", Str "raw")]
     writeIORef (cResponse ctx) resp
     res <- newResult =<< emptyMap; writeIORef (cResult ctx) res
     (_, merr) <- makeResponseUtil ctx
@@ -400,7 +401,7 @@ tests c alltests = do
   runTest c "primary.make_result_basic" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
     sp <- fullSpec; writeIORef (cSpec ctx) sp
-    rd <- jo [("id", VStr "item01")]
+    rd <- jo [("id", Str "item01")]
     res <- newResult =<< jo [("ok", VBool True), ("status", VNum 200), ("resdata", rd)]; writeIORef (cResult ctx) res
     (ro, merr) <- makeResultUtil ctx
     st <- getp ro "status"
@@ -415,7 +416,7 @@ tests c alltests = do
 
   runTest c "primary.make_result_no_result" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    sp <- newSpec =<< jo [("step", VStr "start")]; writeIORef (cSpec ctx) sp
+    sp <- newSpec =<< jo [("step", Str "start")]; writeIORef (cSpec ctx) sp
     writeIORef (cResult ctx) VNoval
     (_, merr) <- makeResultUtil ctx
     case merr of Just e -> errCodeIs e "result_no_result"; Nothing -> pure False
@@ -428,10 +429,10 @@ tests c alltests = do
 
   runTest c "primary.make_point_basic" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    parts <- ja [VStr "items", VStr "{id}"]
-    point <- jo [("method", VStr "GET"), ("parts", parts)]
+    parts <- ja [Str "items", Str "{id}"]
+    point <- jo [("method", Str "GET"), ("parts", parts)]
     pts <- ja [point]
-    op <- newOperation =<< jo [("name", VStr "load"), ("points", pts)]
+    op <- newOperation =<< jo [("name", Str "load"), ("points", pts)]
     writeIORef (cOp ctx) op
     (_, merr) <- makePointUtil ctx
     pt <- readIORef (cPoint ctx)
@@ -439,8 +440,8 @@ tests c alltests = do
 
   runTest c "primary.make_url_basic" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    p <- jo [("id", VStr "item01")]
-    sp <- newSpec =<< jo [("base", VStr "http://h"), ("path", VStr "items/{id}"), ("params", p), ("method", VStr "GET")]
+    p <- jo [("id", Str "item01")]
+    sp <- newSpec =<< jo [("base", Str "http://h"), ("path", Str "items/{id}"), ("params", p), ("method", Str "GET")]
     writeIORef (cSpec ctx) sp
     res <- newResult =<< emptyMap; writeIORef (cResult ctx) res
     (urlV, merr) <- makeUrlUtil ctx
@@ -450,7 +451,7 @@ tests c alltests = do
   let urlFor base path = do
         cl <- C.testSdk0; ctx <- mkCtx cl "load"
         p <- emptyMap
-        sp <- newSpec =<< jo [("base", VStr base), ("path", VStr path), ("params", p), ("method", VStr "GET")]
+        sp <- newSpec =<< jo [("base", Str base), ("path", Str path), ("params", p), ("method", Str "GET")]
         writeIORef (cSpec ctx) sp
         res <- newResult =<< emptyMap; writeIORef (cResult ctx) res
         makeUrlUtil ctx
@@ -473,18 +474,18 @@ tests c alltests = do
 
   runTest c "primary.operator_basic" $ do
     pts <- emptyList
-    op <- newOperation =<< jo [("entity", VStr "planet"), ("name", VStr "load"), ("input", VStr "match"), ("points", pts)]
+    op <- newOperation =<< jo [("entity", Str "planet"), ("name", Str "load"), ("input", Str "match"), ("points", pts)]
     pure (opEntity op == "planet" && opName op == "load" && opInput op == "match")
 
   runTest c "primary.param_basic" $ do
     cl <- C.testSdk0; ctx <- mkFullCtx cl
-    v <- paramUtil ctx (VStr "id")
+    v <- paramUtil ctx (Str "id")
     pure (vstring v == "item01")
 
   runTest c "primary.prepare_auth_apikey" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    a <- jo [("prefix", VStr "Bearer")]; d <- jo [("auth", a)]; writeIORef (cConfig ctx) =<< jo [("options", d)]
-    ap <- jo [("prefix", VStr "Bearer")]; o <- jo [("apikey", VStr "K"), ("auth", ap)]; writeIORef (clOptions cl) o
+    a <- jo [("prefix", Str "Bearer")]; d <- jo [("auth", a)]; writeIORef (cConfig ctx) =<< jo [("options", d)]
+    ap <- jo [("prefix", Str "Bearer")]; o <- jo [("apikey", Str "K"), ("auth", ap)]; writeIORef (clOptions cl) o
     hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
@@ -505,8 +506,8 @@ tests c alltests = do
   runTest c "primary.prepare_headers_header_arg_replaces_default" $ do
     hdefs <- ja =<< mapM argDef [("idempotency_key", "Idempotency-Key"), ("page_size", "Page-Size")]
     args <- jo [("header", hdefs)]
-    ctx <- argCtx "load" [("Idempotency-Key", VStr "default"), ("user-agent", VStr "sdk")]
-      [("args", args)] [("idempotency_key", VStr "k1")] [("page_size", VStr "3")]
+    ctx <- argCtx "load" [("Idempotency-Key", Str "default"), ("user-agent", Str "sdk")]
+      [("args", args)] [("idempotency_key", Str "k1")] [("page_size", Str "3")]
     h <- prepareHeadersUtil ctx
     k <- getp h "idempotency-key"; old <- getp h "Idempotency-Key"
     ps <- getp h "page-size"; ua <- getp h "user-agent"
@@ -514,9 +515,9 @@ tests c alltests = do
 
   runTest c "primary.prepare_headers_cookie_pairs" $ do
     args <- cookieArgs
-    theme <- ja [VStr "dark", VStr "x y"]
-    prefs <- jo [("lang", VStr "en gb"), ("size", VStr "2")]
-    ctx <- argCtx "load" [] [("args", args)] [("session_id", VStr "a b;c,d")]
+    theme <- ja [Str "dark", Str "x y"]
+    prefs <- jo [("lang", Str "en gb"), ("size", Str "2")]
+    ctx <- argCtx "load" [] [("args", args)] [("session_id", Str "a b;c,d")]
       [("theme", theme), ("prefs", prefs)]
     h <- prepareHeadersUtil ctx
     cv <- getp h "cookie"
@@ -524,8 +525,8 @@ tests c alltests = do
 
   runTest c "primary.prepare_headers_cookie_replaces_same_name_keeps_others_whole" $ do
     args <- cookieArgs
-    ctx <- argCtx "load" [("Cookie", VStr "SESSIONID=old; session=a=b&theme=old ;lang=en"), ("user-agent", VStr "sdk")]
-      [("args", args)] [("session_id", VStr "s1")] [("theme", VStr "dark")]
+    ctx <- argCtx "load" [("Cookie", Str "SESSIONID=old; session=a=b&theme=old ;lang=en"), ("user-agent", Str "sdk")]
+      [("args", args)] [("session_id", Str "s1")] [("theme", Str "dark")]
     h <- prepareHeadersUtil ctx
     cv <- getp h "cookie"; old <- getp h "Cookie"; ua <- getp h "user-agent"
     pure (vstring cv == "session=a=b&theme=old; lang=en; SESSIONID=s1; theme=dark"
@@ -533,28 +534,28 @@ tests c alltests = do
 
   runTest c "primary.prepare_headers_cookie_map_replaces_encoded_key" $ do
     args <- cookieArgs
-    prefs <- jo [("x y", VStr "new")]
-    ctx <- argCtx "load" [("Cookie", VStr "x%20y=old; theme=dark")] [("args", args)]
-      [("session_id", VStr "s1")] [("prefs", prefs)]
+    prefs <- jo [("x y", Str "new")]
+    ctx <- argCtx "load" [("Cookie", Str "x%20y=old; theme=dark")] [("args", args)]
+      [("session_id", Str "s1")] [("prefs", prefs)]
     h <- prepareHeadersUtil ctx
     cv <- getp h "cookie"
     pure (vstring cv == "theme=dark; SESSIONID=s1; x%20y=new")
 
   runTest c "primary.prepare_headers_null_cookie_leaves_headers" $ do
     args <- cookieArgs
-    ctx <- argCtx "load" [("Cookie", VStr "lang=en")] [("args", args)] [("session_id", VNull)] []
+    ctx <- argCtx "load" [("Cookie", Str "lang=en")] [("args", args)] [("session_id", VNull)] []
     h <- prepareHeadersUtil ctx
     cv <- getp h "Cookie"; lc <- getp h "cookie"
     pure (vstring cv == "lang=en" && isNoval lc)
 
   runTest c "primary.prepare_headers_media" $ do
-    res <- jo [("kind", VStr "json"), ("media", VStr "application/vnd.api+json")]
-    body <- jo [("kind", VStr "json"), ("media", VStr "application/vnd.api+json")]
-    ctx <- argCtx "load" [("content-type", VStr "application/json")]
+    res <- jo [("kind", Str "json"), ("media", Str "application/vnd.api+json")]
+    body <- jo [("kind", Str "json"), ("media", Str "application/vnd.api+json")]
+    ctx <- argCtx "load" [("content-type", Str "application/json")]
       [("response", res), ("body", body)] [] []
     h <- prepareHeadersUtil ctx
     a <- getp h "accept"; ct <- getp h "content-type"
-    ctx2 <- argCtx "load" [("Accept", VStr "text/plain"), ("content-type", VStr "text/plain")]
+    ctx2 <- argCtx "load" [("Accept", Str "text/plain"), ("content-type", Str "text/plain")]
       [("response", res), ("body", body)] [] []
     h2 <- prepareHeadersUtil ctx2
     a2 <- getp h2 "Accept"; la2 <- getp h2 "accept"; ct2 <- getp h2 "content-type"
@@ -563,10 +564,10 @@ tests c alltests = do
 
   runTest c "primary.prepare_query_routes_arguments" $ do
     args <- queryArgs
-    paramsL <- ja [VStr "id"]
+    paramsL <- ja [Str "id"]
     ctx <- argCtx "load" [] [("params", paramsL), ("args", args)]
-      [ ("id", VStr "i1"), ("x_trace", VStr "t1"), ("session_id", VStr "s1"), ("q", VStr "x")
-      , ("$action", VStr "a"), ("page_size", VStr "3"), ("lang", VStr "en"), ("trace", VStr "t1") ] []
+      [ ("id", Str "i1"), ("x_trace", Str "t1"), ("session_id", Str "s1"), ("q", Str "x")
+      , ("$action", Str "a"), ("page_size", Str "3"), ("lang", Str "en"), ("trace", Str "t1") ] []
     q <- prepareQueryUtil ctx
     ks <- keysof q
     ps <- getp q "pageSize"; l <- getp q "lang"; t <- getp q "trace"; qq <- getp q "q"
@@ -575,30 +576,30 @@ tests c alltests = do
 
   runTest c "primary.prepare_query_from_data" $ do
     args <- queryArgs
-    ctx <- argCtx "create" [] [("args", args)] [] [("page_size", VStr "3"), ("lang", VStr "en")]
+    ctx <- argCtx "create" [] [("args", args)] [] [("page_size", Str "3"), ("lang", Str "en")]
     q <- prepareQueryUtil ctx
     ks <- keysof q; ps <- getp q "pageSize"
     pure (ks == ["lang", "pageSize"] && vstring ps == "3")
 
   runTest c "primary.transform_request_omits_routed_arguments" $ do
     args <- queryArgs
-    tr <- jo [("req", VStr "`reqdata`")]
+    tr <- jo [("req", Str "`reqdata`")]
     ctx <- argCtx "create" [] [("args", args), ("transform", tr)] []
-      [ ("x_trace", VStr "t1"), ("session_id", VStr "s1"), ("page_size", VStr "2")
-      , ("title", VStr "T"), ("$action", VStr "a") ]
+      [ ("x_trace", Str "t1"), ("session_id", Str "s1"), ("page_size", Str "2")
+      , ("title", Str "T"), ("$action", Str "a") ]
     b <- transformRequestUtil ctx
     ks <- keysof b
     t <- getp b "title"
     pure (ks == ["title"] && vstring t == "T")
 
   runTest c "primary.transform_request_keeps_field_arguments" $ do
-    tr <- jo [("req", VStr "`reqdata`")]
+    tr <- jo [("req", Str "`reqdata`")]
     kept <- mapM (\kind -> do
-      locale <- jo [("name", VStr "locale"), ("orig", VStr "Locale"), ("field", VBool True)]
+      locale <- jo [("name", Str "locale"), ("orig", Str "Locale"), ("field", VBool True)]
       session <- argDef ("session_id", "SESSIONID")
       args <- jo . (\defs -> [(kind, defs)]) =<< ja [locale, session]
       ctx <- argCtx "create" [] [("args", args), ("transform", tr)] []
-        [("name", VStr "n"), ("locale", VStr "en"), ("session_id", VStr "s1")]
+        [("name", Str "n"), ("locale", Str "en"), ("session_id", Str "s1")]
       b <- transformRequestUtil ctx
       ks <- keysof b
       l <- getp b "locale"
@@ -606,8 +607,8 @@ tests c alltests = do
     pure (and kept)
 
   runTest c "primary.prepare_body_raw" $ do
-    body <- jo [("kind", VStr "raw"), ("media", VStr "text/plain")]
-    ctx <- argCtx "create" [] [("body", body)] [] [("$body", VStr "hello")]
+    body <- jo [("kind", Str "raw"), ("media", Str "text/plain")]
+    ctx <- argCtx "create" [] [("body", body)] [] [("$body", Str "hello")]
     b <- prepareBodyUtil ctx
     pure (vstring b == "hello")
 
@@ -633,7 +634,7 @@ tests c alltests = do
 
   runTest c "primary.prepare_path_single" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    parts <- ja [VStr "items"]
+    parts <- ja [Str "items"]
     point <- jo [("parts", parts)]
     writeIORef (cPoint ctx) point
     p <- preparePathUtil ctx
@@ -646,7 +647,7 @@ tests c alltests = do
 
   runTest c "primary.result_basic_sets_status" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    resp <- newResponse =<< jo [("status", VNum 200), ("statusText", VStr "OK")]; writeIORef (cResponse ctx) resp
+    resp <- newResponse =<< jo [("status", VNum 200), ("statusText", Str "OK")]; writeIORef (cResponse ctx) resp
     res <- newResult =<< emptyMap; writeIORef (cResult ctx) res
     resultBasicUtil ctx
     rv <- readIORef (cResult ctx); st <- getp rv "status"
@@ -655,7 +656,7 @@ tests c alltests = do
   runTest c "primary.result_body_parses_json" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
     d <- jo [("a", VNum 1)]
-    resp <- newResponse =<< jo [("status", VNum 200), ("json", jsonThunk d), ("body", VStr "raw")]; writeIORef (cResponse ctx) resp
+    resp <- newResponse =<< jo [("status", VNum 200), ("json", jsonThunk d), ("body", Str "raw")]; writeIORef (cResponse ctx) resp
     res <- newResult =<< emptyMap; writeIORef (cResult ctx) res
     resultBodyUtil ctx
     rv <- readIORef (cResult ctx); a <- getp rv "body" >>= \b -> getp b "a"
@@ -663,7 +664,7 @@ tests c alltests = do
 
   runTest c "primary.result_headers_copies" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    hm <- jo [("x-a", VStr "1")]
+    hm <- jo [("x-a", Str "1")]
     resp <- newResponse =<< jo [("status", VNum 200), ("headers", hm)]; writeIORef (cResponse ctx) resp
     res <- newResult =<< emptyMap; writeIORef (cResult ctx) res
     resultHeadersUtil ctx
@@ -672,14 +673,14 @@ tests c alltests = do
 
   runTest c "primary.transform_request_sets_step" $ do
     cl <- C.testSdk0; ctx <- mkFullCtx cl
-    sp <- newSpec =<< jo [("method", VStr "GET")]; writeIORef (cSpec ctx) sp
+    sp <- newSpec =<< jo [("method", Str "GET")]; writeIORef (cSpec ctx) sp
     _ <- transformRequestUtil ctx
     spv <- readIORef (cSpec ctx); step <- getStrD spv "step" ""
     pure (step == "reqform")
 
   runTest c "primary.transform_response_sets_step" $ do
     cl <- C.testSdk0; ctx <- mkFullCtx cl
-    sp <- newSpec =<< jo [("method", VStr "GET")]; writeIORef (cSpec ctx) sp
+    sp <- newSpec =<< jo [("method", Str "GET")]; writeIORef (cSpec ctx) sp
     res <- newResult =<< jo [("ok", VBool True)]; writeIORef (cResult ctx) res
     _ <- transformResponseUtil ctx
     spv <- readIORef (cSpec ctx); step <- getStrD spv "step" ""

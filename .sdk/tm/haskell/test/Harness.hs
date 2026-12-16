@@ -7,6 +7,7 @@
 -- so only features present in this SDK are exercised (see hasFeature).
 
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 module Harness where
 
@@ -16,7 +17,7 @@ import Data.IORef
 import Data.List (intercalate, sort)
 
 import VoxgigStruct
-  ( Value (..), emptyMap, emptyList, mkList, keysof, clone, ismap, escurl, vint
+  ( Value (..), pattern Str, emptyMap, emptyList, mkList, keysof, clone, ismap, escurl, vint
   , isNoval, isNullish, setprop )
 import SdkTypes
 import SdkHelpers
@@ -51,8 +52,8 @@ makeResponse status dat headers = do
   lower <- emptyMap
   mapM_ (\(k, v) -> setp lower (lower' k) v) headers
   jo [ ("status", vint status)
-     , ("statusText", VStr (if status < 400 then "OK" else "ERR"))
-     , ("body", VStr "not-used"), ("json", jsonThunk dat), ("headers", lower) ]
+     , ("statusText", Str (if status < 400 then "OK" else "ERR"))
+     , ("body", Str "not-used"), ("json", jsonThunk dat), ("headers", lower) ]
   where lower' = map toLowerC
         toLowerC ch = if ch >= 'A' && ch <= 'Z' then toEnum (fromEnum ch + 32) else ch
 
@@ -61,17 +62,17 @@ type Server = Fetcher
 defaultServer :: Server
 defaultServer = \_ _ fetchdef -> do
   m <- getp fetchdef "method"
-  let meth = case m of VStr s -> upper s; _ -> "GET"
+  let meth = case m of Str s -> upper s; _ -> "GET"
   if meth == "GET"
-    then do d <- jo [("ok", VBool True), ("method", VStr meth)]; r <- makeResponse 200 d []; pure (r, Nothing)
-    else do b <- getp fetchdef "body"; d <- jo [("ok", VBool True), ("method", VStr meth), ("echo", b)]; r <- makeResponse 200 d []; pure (r, Nothing)
+    then do d <- jo [("ok", VBool True), ("method", Str meth)]; r <- makeResponse 200 d []; pure (r, Nothing)
+    else do b <- getp fetchdef "body"; d <- jo [("ok", VBool True), ("method", Str meth), ("echo", b)]; r <- makeResponse 200 d []; pure (r, Nothing)
 
 -- A recorder: records every call; optional reply (callNo, fetchdef) -> (resp, err).
 recordingServer :: Maybe (Int -> Value -> IO (Value, Maybe Value)) -> IO (Server, IORef [Value])
 recordingServer mreply = do
   callsRef <- newIORef []
   let srv _ url fetchdef = do
-        rec0 <- jo [("url", VStr url), ("fetchdef", fetchdef)]
+        rec0 <- jo [("url", Str url), ("fetchdef", fetchdef)]
         modifyIORef callsRef (++ [rec0])
         cs <- readIORef callsRef
         let n = length cs
@@ -122,13 +123,13 @@ makeClientH features mServer headers = do
   modeR <- newIORef "test"; featsR <- newIORef []; rootR <- newIORef Nothing; trackR <- newIORef =<< emptyMap
   hh <- clone hheaders
   fm0 <- emptyMap
-  optsMap <- jo [("base", VStr "http://api.test"), ("headers", hh), ("feature", fm0)]
+  optsMap <- jo [("base", Str "http://api.test"), ("headers", hh), ("feature", fm0)]
   optsR <- newIORef optsMap
   cfg <- Cfg.makeConfig
   let client = Client { clMode = modeR, clFeatures = featsR, clOptions = optsR, clUtility = utility
                       , clRootctx = rootR, clTrack = trackR, clConfig = cfg, clMakeFeature = Cfg.makeFeature }
   rootctx <- makeContextImpl (defaultCtxSpec { csClient = Just client, csUtility = Just utility }) Nothing
-  rootOp <- newOperation =<< jo [("name", VStr "root"), ("entity", VStr "_")]
+  rootOp <- newOperation =<< jo [("name", Str "root"), ("entity", Str "_")]
   writeIORef (cOp rootctx) rootOp
   writeIORef rootR (Just rootctx)
   mapM_ (addFeature client rootctx) features
@@ -136,7 +137,7 @@ makeClientH features mServer headers = do
   pure Harness { hBase = "http://api.test", hHeaders = hheaders, hClient = client, hUtility = utility, hRootctx = rootctx }
   where
     paramFn ctx name = do
-      let key = case name of VStr s -> s; _ -> ""
+      let key = case name of Str s -> s; _ -> ""
       specV <- readIORef (cSpec ctx)
       case specV of
         VMap _ -> do
@@ -208,7 +209,7 @@ populateResultH ctx response fetchErr = do
         else case response of
           VMap _ -> do
             st <- getp response "status"; setp result "status" st
-            stt <- getStrD response "statusText" ""; setp result "statusText" (VStr stt)
+            stt <- getStrD response "statusText" ""; setp result "statusText" (Str stt)
             h <- getp response "headers"; hc <- case h of { VMap _ -> clone h; _ -> emptyMap }; setp result "headers" hc
             jsn <- getp response "json"
             case jsn of VFunc _ -> do { d <- callJson jsn; setp result "body" d }; _ -> pure ()
@@ -228,9 +229,9 @@ runOpH h oa = do
       meth = maybe (defaultMethodH opname) id (oaMethod oa)
   ctrlM <- case oaCtrl oa of VMap _ -> pure (oaCtrl oa); _ -> emptyMap
   ctx <- makeContextImpl (defaultCtxSpec { csClient = Just (hClient h), csUtility = Just (hUtility h), csCtrl = Just ctrlM }) (Just (hRootctx h))
-  op <- newOperation =<< jo [("name", VStr opname), ("entity", VStr entity)]
+  op <- newOperation =<< jo [("name", Str opname), ("entity", Str entity)]
   writeIORef (cOp ctx) op
-  forM_ (oaAction oa) (\a -> writeIORef (cReqmatch ctx) =<< jo [("$action", VStr a)])
+  forM_ (oaAction oa) (\a -> writeIORef (cReqmatch ctx) =<< jo [("$action", Str a)])
   let fh n = featureHookUtil ctx n
       finishErr err = do
         ctrl <- readIORef (cCtrl ctx); setp ctrl "err" err
@@ -252,19 +253,19 @@ runOpH h oa = do
         mapM_ (\(k, v) -> setp mm k v) (oaHeaders oa)
         q <- case oaQuery oa of Just qq -> pure qq; Nothing -> emptyMap
         pm <- emptyMap
-        newSpec =<< jo [ ("method", VStr meth), ("base", VStr (hBase h))
-                       , ("path", VStr (maybe ("/" ++ entity) id (oaPath oa)))
+        newSpec =<< jo [ ("method", Str meth), ("base", Str (hBase h))
+                       , ("path", Str (maybe ("/" ++ entity) id (oaPath oa)))
                        , ("params", pm), ("headers", mm), ("query", q)
-                       , ("body", oaBody oa), ("step", VStr "start") ]
+                       , ("body", oaBody oa), ("step", Str "start") ]
     writeIORef (cSpec ctx) spec
     fh "PreRequest"
-    url <- buildUrl spec; setp spec "url" (VStr url)
+    url <- buildUrl spec; setp spec "url" (Str url)
     preReq <- getp out "request"
     (response, fetchErr) <- case preReq of
       VMap _ -> pure (preReq, Nothing)
       _ -> do
         method0 <- getp spec "method"; headers0 <- getp spec "headers"; body0 <- getp spec "body"
-        fetchdef <- jo [("url", VStr url), ("method", method0), ("headers", headers0), ("body", body0)]
+        fetchdef <- jo [("url", Str url), ("method", method0), ("headers", headers0), ("body", body0)]
         fetcher <- readIORef (uFetcher (hUtility h))
         fetcher ctx url fetchdef
     writeIORef (cResponse ctx) (case response of VMap _ -> response; _ -> VNoval)

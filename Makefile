@@ -1,5 +1,5 @@
 
-.PHONY: comments comments-test deps deps-test hooks vendor vendor-check
+.PHONY: comments comments-test deps deps-test hooks vendor vendor-check vendor-audit
 comments:
 	node tools/comment-gate.cjs
 
@@ -20,3 +20,6 @@ vendor:
 
 vendor-check:
 	node build/vendor.js --check
+
+vendor-audit:
+	node build/vendor.js --audit

@@ -778,7 +778,7 @@ describe('sdkgen-langpack', () => {
       '    em1 <- emptyMap; em2 <- emptyMap\n    entmap <- getp existing "moon"',
       '    setp em1 "planet_id" =<< getp rec0 "planet_id"\n    lst <- eList ent em1 em2',
       '        setp m "planet_id" =<< getp rec0 "planet_id"\n        loaded <- eLoad ent m ctrl',
-      '  let parentVals = [("planet_id", VStr "P1")]',
+      '  let parentVals = [("planet_id", Str "P1")]',
       '    setp d "planet_id" =<< getp rec0 "planet_id"\n    ctrl <- emptyMap\n    created <- eCreate ent d ctrl',
     ]) {
       ok(hs.includes(line), 'haskell: the moon test lacks:\n' + line)
@@ -1385,7 +1385,7 @@ describe('sdkgen-langpack', () => {
         'dart: the quick start does not pass the required server variable alone:\n' + code)
     }
     for (const code of quick(server, 'haskell')) {
-      ok(code.includes('server <- jo [("tenant", VStr "<tenant>")]') && code.includes('("server", server)'),
+      ok(code.includes('server <- jo [("tenant", Str "<tenant>")]') && code.includes('("server", server)'),
         'haskell: the quick start does not pass the required server variable:\n' + code)
     }
     const basic = await docs(AUTH_MODELS.basic)
@@ -1395,7 +1395,7 @@ describe('sdkgen-langpack', () => {
     }
     for (const code of quick(basic, 'haskell')) {
       ok(code.includes('msecret <- lookupEnv "DEMO_SECRET"') &&
-        code.includes('("secret", maybe VNoval VStr msecret)'),
+        code.includes('("secret", maybe VNoval Str msecret)'),
       'haskell: the quick start does not pass the Basic secret:\n' + code)
     }
   })
@@ -1513,7 +1513,7 @@ describe('sdkgen-langpack', () => {
 
     const routes = new Set(['/planet', '/planet/{id}'])
     for (const path of ['README.md', 'dart/README.md', 'haskell/README.md']) {
-      const used = [...String(files[path]).matchAll(/'path': '([^']*)'|\("path", VStr "([^"]*)"\)/g)]
+      const used = [...String(files[path]).matchAll(/'path': '([^']*)'|\("path", Str "([^"]*)"\)/g)]
         .map((m) => m[1] || m[2])
       ok(0 < used.length, path + ': no direct example')
       deepStrictEqual(used.filter((r) => !routes.has(r)), [], path + ': a direct example calls a route the API lacks')
@@ -2217,7 +2217,7 @@ describe('sdkgen-langpack: dart secrets', () => {
     deepStrictEqual([cabalField(cabal, 'c-sources'), cabalField(cabal, 'extra-libraries')],
       [[P + 'minivault.c', P + 'tls.c'].map((p) => p.replace(/^haskell\//, '')), ['ssl', 'crypto']],
       'haskell: the cabal manifest does not compile and link the selected groups\' C')
-    deepStrictEqual(cabalDepends(cabal), ['base', 'containers', 'array', 'time',
+    deepStrictEqual(cabalDepends(cabal), ['base', 'containers', 'array', 'text', 'time',
       'bytestring', 'directory', 'filepath', 'process', 'unix'],
     'haskell: the cabal manifest does not depend on the packages the secrets modules import')
 
@@ -2264,7 +2264,7 @@ describe('sdkgen-langpack: dart secrets', () => {
       const c = cabalOf(files)
       ok(!/secrets|other-modules|c-sources/.test(c),
         'haskell: ' + label + ' still names the secrets feature in the cabal manifest')
-      deepStrictEqual(cabalDepends(c), ['base', 'containers', 'array', 'time'],
+      deepStrictEqual(cabalDepends(c), ['base', 'containers', 'array', 'text', 'time'],
         'haskell: ' + label + ' still depends on a package only the secrets modules need')
     }
     offclean(off, 'an inactive model')

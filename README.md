@@ -147,6 +147,22 @@ environment included. `SdkRuntime.mkClientWith` builds a live client over a
 caller-supplied transport, which is how `.sdk/tm/lean/test/TFeature.lean`
 pins the wire without a server.
 
+Each operation runs in voxgig/struct's `scope`, so it releases the heap
+slots and the function, modify and injection ids it made, keeping only its
+result and what it wrote into the caller's options and the client's `track`
+records; a failed operation releases too. A handle kept past its operation
+raises rather than reading another node. So a caller builds a client outside
+any scope of its own, keeps nothing an operation made in Lean state (nor may
+a transport or a project's own feature keep a node it was handed), uses one
+struct context per thread, and runs long-lived work in scopes of its own,
+since a node that outlives one scope is never released later. The generated
+README says this in full, with what each recording feature keeps.
+`.sdk/tm/lean/test/TMemory.lean` measures it: with the features that keep no
+records on, the heap grows by exactly what the results and errors hold, and
+the function, modify and injection arrays not at all; the same calls in the
+caller's own scopes leave all four arrays where they were; and each recording
+feature grows by its stated count.
+
 **What the shared corpus covers, and what it does not.** The corpus pins the
 utility FUNCTIONS one at a time — `makeSpec`, `makeUrl`, `prepareMethod` and
 the rest, each against its own fixture. It says nothing about how `runOp`
@@ -219,7 +235,34 @@ in `test/vendored.json`; `make vendor-check` verifies without writing, and
 stale vendored file fails the suite. sdkgen's own route table records dart,
 haskell and lean as excluded precisely because they need a route root here —
 this is it. Resyncing is a tag bump in `routes.json` followed by `make
-vendor`, not a hand copy.
+vendor`, not a hand copy. `make vendor-audit` lists what upstream ships, in
+a directory a route draws from, that no route takes and no `ignore` pattern
+in `routes.json` excuses; a write run deletes a vendored file no route
+produces any more.
+
+## Moving a project from 0.10 to 0.11
+
+0.11.0 takes voxgig/struct, omni, plugin and sekreto from the checkpoint
+`sdk-20261216-1154-0`. Two targets change for code a project wrote itself:
+
+- **`haskell` holds a string as `Data.Text`.** The `VStr` constructor takes a
+  `Text`, and so does each key of a map, so code that builds or matches a
+  `VStr` with a `String` no longer compiles. Write the `Str` pattern in its
+  place, which takes and gives a `String`: `Str "mercury"`, in a module that
+  turns on `PatternSynonyms` and imports `pattern Str` from `VoxgigStruct`. A
+  `VStr` with a literal also compiles under `OverloadedStrings`. `jo` and
+  `getp` still take `String` keys, and the generated cabal file depends on
+  `text`.
+- **`lean` releases what each operation made.** A `Value` handle kept past
+  its operation raises when it is next used, and a transport or a feature of
+  the project's own may not keep a node it was handed.
+  [Lean is deliberately different](#lean-is-deliberately-different) says
+  what an operation keeps, and the generated README gives the rules in full.
+
+In all three targets the vendored `transform` now copies a map in the order
+of its keys, where it sorted them by name. A request body shows the change
+wherever the target's maps keep the order their keys were added in. `dart`
+changes in its vendored files alone.
 
 ## Developing
 

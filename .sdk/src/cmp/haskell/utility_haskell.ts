@@ -154,7 +154,7 @@ function hsLit(type: any): string {
   if ('INTEGER' === k || 'NUMBER' === k) return 'VNum 1'
   if ('BOOLEAN' === k) return 'VBool True'
   if ('ARRAY' === k || 'OBJECT' === k) return 'VNoval'
-  return 'VStr "example"'
+  return 'Str "example"'
 }
 
 
@@ -167,7 +167,7 @@ const TEST_ID = 'test01'
 function hsTestCall(ent: any, op: string, indent: string): { argExpr: string, seedLines: string } {
   const idF = entityIdField(ent)
   const isId = (it: any) => it.name === idF || 'id' === it.name
-  const idLit = 'VStr ' + hsString(TEST_ID)
+  const idLit = 'Str ' + hsString(TEST_ID)
   const lit = (it: any) => isId(it) ? idLit : hsLit(it.type)
 
   const data = 'create' === op || 'update' === op || 'patch' === op
@@ -225,16 +225,16 @@ function hsClient(model: any): { imports: string, lines: string } {
   const opts: string[] = []
   if (auth.apikey) {
     lines.push('mkey <- lookupEnv ' + hsString(fact(kit, 'env').apikey))
-    opts.push('("apikey", maybe VNoval VStr mkey)')
+    opts.push('("apikey", maybe VNoval Str mkey)')
   }
   if (auth.secret) {
     lines.push('msecret <- lookupEnv ' + hsString(fact(kit, 'env').secret))
-    opts.push('("secret", maybe VNoval VStr msecret)')
+    opts.push('("secret", maybe VNoval Str msecret)')
   }
   const svars = fact(kit, 'server').filter((v: any) => v.required)
   if (0 < svars.length) {
     lines.push('server <- jo [' + svars.map((v: any) =>
-      '(' + hsString(v.name) + ', VStr ' + hsString('<' + v.name + '>') + ')').join(', ') + ']')
+      '(' + hsString(v.name) + ', Str ' + hsString('<' + v.name + '>') + ')').join(', ') + ']')
     opts.push('("server", server)')
   }
   lines.push(...(0 === opts.length ? ['sdk <- Sdk.newSdk0'] :
@@ -258,7 +258,7 @@ function hsCredential(model: any): { imports: string, lines: string, opts: strin
     imports: 0 === names.length ? '' : 'import System.Environment (lookupEnv)\n',
     lines: names.map((name, i) => '  ' + vars[i] + ' <- lookupEnv ' + hsString(env[name]) + '\n')
       .join(''),
-    opts: names.map((name, i) => '(' + hsString(name) + ', maybe VNoval VStr ' + vars[i] + '), ')
+    opts: names.map((name, i) => '(' + hsString(name) + ', maybe VNoval Str ' + vars[i] + '), ')
       .join(''),
   }
 }

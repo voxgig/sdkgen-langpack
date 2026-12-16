@@ -3,11 +3,12 @@
 -- failing and offline conditions without a live server. These drive the
 -- transport through direct(), which needs no entity.
 
+{-# LANGUAGE PatternSynonyms #-}
 module TNetsim (tests) where
 
 import Data.IORef (readIORef)
 
-import VoxgigStruct (Value (..))
+import VoxgigStruct (Value (..), pattern Str)
 import SdkTypes
 import SdkHelpers
 import qualified SdkFeatures as F
@@ -20,7 +21,7 @@ tests c = do
     net <- jo [("offline", VBool True)]
     opt <- jo [("net", net)]
     sdk <- C.testSdk opt VNoval
-    args <- jo [("path", VStr "/ping")]
+    args <- jo [("path", Str "/ping")]
     res <- F.direct sdk args
     ok <- getp res "ok"
     pure (not (isTrueV ok))
@@ -29,7 +30,7 @@ tests c = do
     net <- jo [("failTimes", VNum 1), ("failStatus", VNum 503)]
     opt <- jo [("net", net)]
     sdk <- C.testSdk opt VNoval
-    args <- jo [("path", VStr "/ping")]
+    args <- jo [("path", Str "/ping")]
     res <- F.direct sdk args
     ok <- getp res "ok"
     st <- getp res "status"
@@ -39,7 +40,7 @@ tests c = do
     net <- jo [("errorTimes", VNum 1)]
     opt <- jo [("net", net)]
     sdk <- C.testSdk opt VNoval
-    args <- jo [("path", VStr "/ping")]
+    args <- jo [("path", Str "/ping")]
     res <- F.direct sdk args
     ok <- getp res "ok"
     pure (not (isTrueV ok))

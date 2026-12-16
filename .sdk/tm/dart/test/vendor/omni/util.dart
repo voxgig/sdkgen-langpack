@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/omni 0.2.0 (dart/lib/util.dart)
-// Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261204-2100-0]
+// VENDORED: @voxgig/omni 0.3.0 (dart/lib/util.dart)
+// Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Omni internal JSON utilities.
 //
@@ -192,7 +192,11 @@ String quote(String val) {
 }
 
 /// Compact JSON text with map keys sorted, identical in every port.
-String jsonstr(dynamic val) {
+String jsonstr(dynamic val) => _jsonstr(val, Set<Object>.identity());
+
+// `seen` holds the ancestors of `val` by identity, so a cycle renders as
+// "[Circular]" while a value shared by two siblings renders in full.
+String _jsonstr(dynamic val, Set<Object> seen) {
   if (isabsent(val)) {
     return 'undefined';
   }
@@ -213,13 +217,20 @@ String jsonstr(dynamic val) {
     return numstr(val as num);
   }
 
-  if (val is List) {
-    return '[${val.map<String>(jsonstr).join(',')}]';
-  }
-
-  if (val is Map) {
-    final keys = val.keys.map((key) => '$key').toList()..sort();
-    return '{${keys.map((key) => '${quote(key)}:${jsonstr(val[key])}').join(',')}}';
+  if (val is List || val is Map) {
+    if (!seen.add(val as Object)) {
+      return quote('[Circular]');
+    }
+    final String out;
+    if (val is List) {
+      out = '[${val.map<String>((entry) => _jsonstr(entry, seen)).join(',')}]';
+    } else {
+      final map = val as Map;
+      final keys = map.keys.map((key) => '$key').toList()..sort();
+      out = '{${keys.map((key) => '${quote(key)}:${_jsonstr(map[key], seen)}').join(',')}}';
+    }
+    seen.remove(val);
+    return out;
   }
 
   return quote('$val');

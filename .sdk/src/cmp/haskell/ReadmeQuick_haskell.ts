@@ -20,7 +20,7 @@ function hsLit(type: any, placeholder: string = 'example'): string {
   if ('INTEGER' === k || 'NUMBER' === k) return 'VNum 1'
   if ('BOOLEAN' === k) return 'VBool True'
   if ('ARRAY' === k || 'OBJECT' === k) return 'VNoval'
-  return `VStr "${placeholder}"`
+  return `Str "${placeholder}"`
 }
 
 
@@ -52,8 +52,9 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   Content(`### ${++step}. Create a client
 
 \`\`\`haskell
+{-# LANGUAGE PatternSynonyms #-}
 ${client.imports}${ioref}import qualified SdkClient as Sdk
-import VoxgigStruct (Value (..), emptyMap, stringify)
+import VoxgigStruct (Value (..), pattern Str, emptyMap, stringify)
 import SdkHelpers (jo)
 
 main :: IO ()

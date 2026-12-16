@@ -112,13 +112,31 @@ const MODELS = {
   },
 }
 
+// The lines lean's memory suite prints for its three parts, each with its
+// count of operations and what they grew. Part C names every feature that
+// keeps records, since the SDKs are generated with all of them.
+function leanMemory() {
+  const recording = ['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim']
+  return [
+    new RegExp('^memory: A: features .*, \\d+ operations \\([1-9]\\d* failed, ' +
+      'cache hits [1-9][\\d.]*, retries [1-9][\\d.]*\\): nodes \\+\\d+, held by results \\d+, ' +
+      'by the error on the options \\d+, by the client 0, by the arguments 0; ' +
+      'funcs \\+0, modify \\+0, injections \\+0$'),
+    /^memory: A control without the scope: \d+ operations: nodes \+\d+, held \d+; funcs \+[1-9]/,
+    /^memory: B: \d+ operations, each in a scope of the caller's: (nodes \d+, funcs \d+, modify \d+, injections \d+) -> \1$/,
+    /^memory: C: with no feature, \d+ operations grow the heap by \d+/,
+    ...recording.map((name) =>
+      new RegExp('^memory: C ' + name + ': N=\\d+, \\+\\d+ slots \\((exactly|at most) \\d+\\)')),
+  ]
+}
+
 const SUITES = {
   dart: {
     version: ['dart', '--version'],
     steps: [['dart', 'pub', 'get'], ['dart', 'analyze'], ['dart', 'run', 'test/main.dart']],
   },
   haskell: { version: ['ghc', '--version'], steps: [['make', 'test']] },
-  lean: { version: ['lean', '--version'], steps: [['make', 'test']] },
+  lean: { version: ['lean', '--version'], steps: [['make', 'test']], printed: leanMemory() },
 }
 
 // A tally names a count of passes and of failures, as each suite prints them:
@@ -294,6 +312,12 @@ async function run(target, out, env = process.env, held = true) {
   if (0 < unprinted.length) {
     throw new Error(target + ': the keyless construction test did not print ' +
       unprinted.map((line) => JSON.stringify(line)).join(', '))
+  }
+
+  const unmatched = (held ? suite.printed || [] : []).filter((re) => !lines.some((l) => re.test(l)))
+  if (0 < unmatched.length) {
+    throw new Error(target + ': the suite printed no line matching ' +
+      unmatched.map((re) => re.source).join(', '))
   }
 
   const unswept = (held ? record(out).swept || [] : []).filter((name) => !lines.some((line) =>

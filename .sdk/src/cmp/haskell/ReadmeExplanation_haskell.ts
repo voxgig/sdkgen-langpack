@@ -18,7 +18,10 @@ that works with \`Value\` needs no new datatypes when the API schema changes.
 
 Build request maps with \`jo [(key, value)]\` and read fields back with
 \`getp value "field"\`; scalars are the \`VStr\` / \`VNum\` / \`VBool\`
-constructors, and \`VNoval\` stands for an absent property.
+constructors, and \`VNoval\` stands for an absent property. A \`VStr\` holds
+\`Data.Text\`; the \`Str\` pattern takes and gives a \`String\`, so the
+examples here write \`Str "..."\` under \`PatternSynonyms\`, and
+\`VStr "..."\` works as well under \`OverloadedStrings\`.
 
 ### Module structure
 

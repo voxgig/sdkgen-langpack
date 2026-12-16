@@ -130,6 +130,12 @@ srcDir = "test"
 root = "TConstruction"
 moreLeancArgs = ["-O0"]
 
+[[lean_exe]]
+name = "memory"
+srcDir = "test"
+root = "TMemory"
+moreLeancArgs = ["-O0"]
+
 # The suites that run on omni, in one executable that takes the suite's name
 # (test/Corpus.lean): an executable that imports Omni links Lean's own
 # compiler library, so it is linked once. Among them the smoke test for the
