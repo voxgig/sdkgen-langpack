@@ -95,7 +95,7 @@ Future<dynamic> httpFetch(dynamic fullurl, dynamic fetchdef) =>
 // connect as well.
 Future<dynamic> _alone(
     dynamic fullurl, dynamic fetchdef, bool keepText) async {
-  final client = HttpClient();
+  final client = _httpClient(proxyRoute(fetchdef));
   final bound = _bound(fetchdef);
   if (null != bound) {
     client.connectionTimeout = bound;
@@ -113,6 +113,70 @@ Duration? _bound(dynamic fetchdef) {
   return limit is num && 0 < limit ? Duration(milliseconds: limit.toInt()) : null;
 }
 
+// A request with no route keeps HttpClient's own default, which takes a proxy
+// from http_proxy, https_proxy and no_proxy in the environment.
+HttpClient _httpClient(String? route) {
+  final http = HttpClient();
+  if (null != route) {
+    http.findProxy = (_url) => route;
+  }
+  return http;
+}
+
+// The `proxy` a fetch definition names, as HttpClient.findProxy spells it, or
+// null for none. HttpClient reaches a proxy over http alone, and tunnels an
+// https request through it with CONNECT.
+String? proxyRoute(dynamic fetchdef) {
+  final given = vs.getprop(fetchdef, 'proxy');
+  if (given is! String || '' == given.trim()) {
+    return null;
+  }
+  final text = given.trim();
+  final uri = Uri.tryParse(text.contains('://') ? text : 'http://' + text);
+  if (null == uri) {
+    throw const HttpException('proxy: the proxy URL cannot be read');
+  }
+  if ('' == uri.host) {
+    throw const HttpException('proxy: the proxy URL names no host');
+  }
+  if ('http' != uri.scheme.toLowerCase()) {
+    throw HttpException(
+        'proxy: dart:io reaches a proxy over http only, not ' + uri.scheme);
+  }
+  final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+  final address = host + ':' + uri.port.toString();
+  if ('' == uri.userInfo) {
+    return 'PROXY ' + address;
+  }
+  final pair = _credentials(uri.userInfo);
+  // HttpClient sends Basic credentials as it reads them back from the route:
+  // split at the first colon, each side trimmed, neither empty, no semicolon.
+  final colon = pair.indexOf(':');
+  final user = pair.substring(0, colon).trim();
+  final password = pair.substring(colon + 1).trim();
+  if ('' == user ||
+      '' == password ||
+      pair.contains(';') ||
+      '$user:$password' != pair) {
+    throw const HttpException('proxy: HttpClient cannot send the user and'
+        ' password of the proxy URL: one is empty, holds a semicolon, or'
+        ' starts or ends with white space');
+  }
+  return 'PROXY ' + pair + '@' + address;
+}
+
+String _credentials(String info) {
+  final at = info.indexOf(':');
+  try {
+    return Uri.decodeComponent(at < 0 ? info : info.substring(0, at)) +
+        ':' +
+        (at < 0 ? '' : Uri.decodeComponent(info.substring(at + 1)));
+  } catch (_e) {
+    throw const HttpException(
+        'proxy: the user or password of the proxy URL cannot be decoded');
+  }
+}
+
 // RFC 9110's idempotent methods: one may be sent again when the kept-alive
 // connection it went out on turns out to have been closed by the server.
 const _resendable = {'GET', 'HEAD', 'OPTIONS', 'TRACE', 'PUT', 'DELETE'};
@@ -121,19 +185,21 @@ const _resendable = {'GET', 'HEAD', 'OPTIONS', 'TRACE', 'PUT', 'DELETE'};
 // client's close() exits this long after its last response.
 const _idleTimeout = Duration(seconds: 1);
 
-// The connections one SDK client keeps between requests.
+// The connections one SDK client keeps between requests, on one HttpClient
+// for each proxy route and one for requests with none.
 class _Connections {
-  HttpClient? _http;
+  final Map<String, HttpClient> _http = {};
 
   // When each connection last finished a response, by its socket's addresses.
   final Map<String, int> _finished = {};
 
-  HttpClient open() => _http ??= HttpClient()..idleTimeout = _idleTimeout;
+  HttpClient open(String? route) =>
+      _http[route ?? ''] ??= _httpClient(route)..idleTimeout = _idleTimeout;
 
   bool reused(String? socket) => null != socket && _finished.containsKey(socket);
 
   // False once close() has run, whose force cuts a request off on purpose.
-  bool current(HttpClient http) => identical(http, _http);
+  bool current(HttpClient http) => _http.values.any((h) => identical(h, http));
 
   void finish(String? socket) {
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -145,10 +211,12 @@ class _Connections {
   }
 
   void close(bool force) {
-    final http = _http;
-    _http = null;
+    final all = _http.values.toList();
+    _http.clear();
     _finished.clear();
-    http?.close(force: force);
+    for (final http in all) {
+      http.close(force: force);
+    }
   }
 }
 
@@ -169,9 +237,10 @@ Future<dynamic> _clientFetch(
       !_resendable.contains(method)) {
     return _alone(fullurl, fetchdef, keepText);
   }
+  final route = proxyRoute(fetchdef);
   final conns = _connections[owner] ??= _Connections();
   try {
-    return await _send(conns.open(), fullurl, fetchdef, keepText, conns);
+    return await _send(conns.open(route), fullurl, fetchdef, keepText, conns);
   } on _Stale {
     return _alone(fullurl, fetchdef, keepText);
   }

@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'dart:io'
     show
         ContentType,
+        HttpException,
         HttpRequest,
         HttpServer,
         InternetAddress,
@@ -30,7 +31,8 @@ import '../lib/Result.dart';
 import '../lib/Spec.dart';
 import '../lib/feature/base/BaseFeature.dart';
 import '../lib/utility/ErrUtility.dart';
-import '../lib/utility/FetcherUtility.dart' show defaultUserAgent, httpFetch;
+import '../lib/utility/FetcherUtility.dart'
+    show defaultUserAgent, httpFetch, proxyRoute;
 import '../lib/utility/ParamUtility.dart' show directParams;
 import '../lib/utility/Utility.dart';
 import '../lib/utility/voxgig_struct.dart' as vs;
@@ -220,6 +222,94 @@ class _Raw {
     return raw;
   }
 }
+
+// A forward proxy on a raw socket. It records the request line and the
+// Proxy-Authorization of each request, answers a plain request itself, and
+// joins a CONNECT to the loopback port it names.
+class _Proxy {
+  final ServerSocket server;
+  final List<Socket> _socks = [];
+  final List<String> requests = [];
+  final List<String?> auths = [];
+  _Proxy(this.server);
+
+  String get address => '127.0.0.1:${server.port}';
+
+  Future<void> stop() async {
+    for (final sock in _socks) {
+      sock.destroy();
+    }
+    await server.close();
+  }
+
+  static Future<_Proxy> start() async {
+    final proxy = _Proxy(await ServerSocket.bind(InternetAddress.loopbackIPv4, 0));
+    proxy.server.listen((Socket sock) {
+      proxy._socks.add(sock);
+      Socket? tunnel;
+      var buf = '';
+      sock.listen((data) {
+        if (null != tunnel) {
+          tunnel!.add(data);
+          return;
+        }
+        buf += latin1.decode(data);
+        final end = buf.indexOf('\r\n\r\n');
+        if (end < 0) {
+          return;
+        }
+        final head = buf.substring(0, end).split('\r\n');
+        final fields = <String, String>{};
+        for (final line in head.skip(1)) {
+          final colon = line.indexOf(':');
+          fields[line.substring(0, colon).trim().toLowerCase()] =
+              line.substring(colon + 1).trim();
+        }
+        final length = int.tryParse(fields['content-length'] ?? '') ?? 0;
+        if (buf.length < end + 4 + length) {
+          return;
+        }
+        buf = buf.substring(end + 4 + length);
+        proxy.requests.add(head.first);
+        proxy.auths.add(fields['proxy-authorization']);
+        final target = head.first.split(' ');
+        if ('CONNECT' == target[0]) {
+          final at = target[1].lastIndexOf(':');
+          if ('127.0.0.1' != target[1].substring(0, at)) {
+            sock.add(latin1.encode('HTTP/1.1 403 Forbidden\r\n\r\n'));
+            sock.destroy();
+            return;
+          }
+          Socket.connect(InternetAddress.loopbackIPv4,
+                  int.parse(target[1].substring(at + 1)))
+              .then((joined) {
+            proxy._socks.add(joined);
+            tunnel = joined;
+            joined.listen(sock.add, onError: (_e) {}, onDone: sock.destroy);
+            sock.add(latin1.encode('HTTP/1.1 200 Connection established\r\n\r\n'));
+          });
+          return;
+        }
+        sock.add(latin1.encode('HTTP/1.1 200 OK\r\n'
+            'content-type: application/json\r\n'
+            'content-length: 15\r\n\r\n{"via":"proxy"}'));
+      }, onError: (_e) {}, onDone: () {
+        tunnel?.destroy();
+        sock.destroy();
+      });
+    });
+    return proxy;
+  }
+}
+
+ProjectNameSDK _proxied(String base, Map<String, dynamic> proxy) =>
+    ProjectNameSDK(<String, dynamic>{
+      'base': base,
+      'auth': null,
+      'feature': {
+        'proxy': {'active': true, ...proxy}
+      }
+    });
 
 // A local server whose paths answer: /json a JSON body, /page a page,
 // /missing a JSON 404 and /blank nothing.
@@ -2081,6 +2171,196 @@ void tests() {
         equal(1, own.length);
       } finally {
         await server.close(force: true);
+      }
+    });
+  });
+
+  describe('fetcher:a proxy', () {
+    test('a proxy URL is spelt as HttpClient reads it, or refused', (t) {
+      String? route(dynamic proxy) => proxyRoute({'proxy': proxy});
+      equal(null, route(null));
+      equal(null, route(''));
+      equal('PROXY 127.0.0.1:3128', route('http://127.0.0.1:3128'));
+      equal('PROXY proxy.local:8080', route('proxy.local:8080'));
+      equal('PROXY proxy.local:80', route('http://proxy.local/'));
+      equal('PROXY [::1]:8080', route('http://[::1]:8080'));
+      equal('PROXY usér:p@ss:w@proxy.local:8080',
+          route('http://us%C3%A9r:p%40ss:w@proxy.local:8080'));
+      for (final refused in [
+        'https://proxy.local:8443',
+        'socks5://proxy.local:1080',
+        'http://user@proxy.local:8080',
+        'http://user:@proxy.local:8080',
+        'http://user:p%3Bw@proxy.local:8080',
+        'http://user:%20pw@proxy.local:8080',
+      ]) {
+        try {
+          route(refused);
+          fail('$refused: no error');
+        } on HttpException catch (err) {
+          ok(err.message.startsWith('proxy: '), '$refused: $err');
+          ok(!err.message.contains('pw'), '$refused: $err');
+        }
+      }
+    });
+
+    test('a request the proxy feature routes goes through the proxy', (t) async {
+      if (!config.hasFeature('proxy')) {
+        print('skip - a proxy (this SDK has no proxy feature)');
+        return;
+      }
+      final local = await _Local.start();
+      final proxy = await _Proxy.start();
+      final client = _proxied(local.url,
+          {'url': 'http://us%C3%A9r:p%40ss:w@${proxy.address}'});
+      try {
+        final got = await client.direct({'path': '/one'});
+        deepEqual({'via': 'proxy'}, got['data'], '$got');
+        await _fetchAsEntity(client, '${local.url}/two');
+        final ctx = client.utility().makeContext(<String, dynamic>{}, client.rootctx);
+        final posted = await client.utility().fetcher(ctx, '${local.url}/three',
+            <String, dynamic>{'method': 'POST', 'body': '{"a":1}'});
+        equal(200, posted['status'], '$posted');
+
+        deepEqual([
+          'GET ${local.url}/one HTTP/1.1',
+          'GET ${local.url}/two HTTP/1.1',
+          'POST ${local.url}/three HTTP/1.1',
+        ], proxy.requests);
+        final basic = 'Basic ' + base64Encode(utf8.encode('usér:p@ss:w'));
+        deepEqual([basic, basic, basic], proxy.auths);
+        deepEqual([], local.paths, 'requests went direct');
+        equal(3, client.track['proxy']['routed']);
+      } finally {
+        client.close();
+        await proxy.stop();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('an https request goes through a CONNECT tunnel to its host', (t) async {
+      if (!config.hasFeature('proxy')) {
+        print('skip - a proxy (this SDK has no proxy feature)');
+        return;
+      }
+      final proxy = await _Proxy.start();
+      final target = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final first = Completer<int>();
+      target.listen((sock) {
+        sock.listen((data) {
+          if (!first.isCompleted) {
+            first.complete(data.first);
+          }
+          sock.destroy();
+        }, onError: (_e) {});
+      });
+      final client = _proxied(
+          'https://127.0.0.1:${target.port}', {'url': 'http://user:pw@${proxy.address}'});
+      try {
+        final res = await client.direct({'path': '/one'});
+        equal(false, res['ok'], 'the target speaks no TLS: $res');
+        equal(22, await first.future.timeout(Duration(seconds: 10)),
+            'no TLS handshake record reached the target');
+        deepEqual(['CONNECT 127.0.0.1:${target.port} HTTP/1.1'], proxy.requests);
+        deepEqual(['Basic ' + base64Encode(utf8.encode('user:pw'))], proxy.auths);
+      } finally {
+        client.close(force: true);
+        await proxy.stop();
+        await target.close();
+      }
+    });
+
+    test('a host noProxy names, and a proxy feature with no url, go direct',
+        (t) async {
+      if (!config.hasFeature('proxy')) {
+        print('skip - a proxy (this SDK has no proxy feature)');
+        return;
+      }
+      final local = await _Local.start();
+      final proxy = await _Proxy.start();
+      final clients = [
+        _proxied(local.url, {'url': 'http://${proxy.address}', 'noProxy': '127.0.0.1'}),
+        _proxied(local.url, {}),
+        _proxied(local.url, {'fromEnv': false}),
+      ];
+      try {
+        for (final client in clients) {
+          equal(true, (await client.direct({'path': '/one'}))['ok']);
+          equal(null, client.track['proxy'], 'a request was counted as routed');
+        }
+        deepEqual(['/one', '/one', '/one'], local.paths);
+        deepEqual([], proxy.requests);
+      } finally {
+        for (final client in clients) {
+          client.close();
+        }
+        await proxy.stop();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('a proxy dart:io cannot reach fails the request, which is not sent',
+        (t) async {
+      if (!config.hasFeature('proxy')) {
+        print('skip - a proxy (this SDK has no proxy feature)');
+        return;
+      }
+      final local = await _Local.start();
+      final client = _proxied(local.url, {'url': 'https://user:pw@127.0.0.1:9'});
+      try {
+        final res = await client.direct({'path': '/one'});
+        equal(false, res['ok']);
+        ok(res['err'].toString().contains('over http only'), '${res['err']}');
+        deepEqual([], local.paths);
+      } finally {
+        client.close();
+        await local.server.close(force: true);
+      }
+    });
+
+    test('fromEnv reads the proxy, and the hosts that bypass it, from the environment',
+        (t) async {
+      if (!config.hasFeature('proxy')) {
+        print('skip - a proxy (this SDK has no proxy feature)');
+        return;
+      }
+      final local = await _Local.start();
+      final proxy = await _Proxy.start();
+      final routed = 'http://localhost:${local.server.port}';
+      try {
+        // HTTP_PROXY, not HTTPS_PROXY, which the dart tool's own https
+        // requests in the child would also take.
+        final probe = await Process.run(
+            Platform.resolvedExecutable,
+            ['run', resolveTestPath('test/proxy_probe.dart'), routed, local.url],
+            environment: {
+              'HTTPS_PROXY': '',
+              'https_proxy': '',
+              'HTTP_PROXY': 'http://user:pw@${proxy.address}',
+              'NO_PROXY': '127.0.0.1',
+            }).timeout(Duration(seconds: 120));
+        equal(0, probe.exitCode, '${probe.stdout} ${probe.stderr}');
+        final reads = LineSplitter.split(probe.stdout.toString())
+            .where((line) => line.startsWith('{'))
+            .map(jsonDecode)
+            .toList();
+        equal(2, reads.length, '${probe.stdout}');
+        deepEqual({'via': 'proxy'}, reads[0]['data']);
+        equal(1, reads[0]['proxy']['routed']);
+        ok(reads[0]['proxy']['url'].toString().endsWith('@${proxy.address}'),
+            'the routed URL is not the environment\'s: ${reads[0]}');
+        deepEqual({'path': '/env'}, reads[1]['data']);
+        equal(null, reads[1]['proxy'], 'the NO_PROXY host was counted as routed');
+
+        final mine = proxy.requests.indexOf('GET $routed/env HTTP/1.1');
+        ok(0 <= mine, 'not through the proxy: ${proxy.requests}');
+        equal('Basic ' + base64Encode(utf8.encode('user:pw')), proxy.auths[mine]);
+        ok(!proxy.requests.any((line) => line.contains(local.url)),
+            'a NO_PROXY host went through the proxy: ${proxy.requests}');
+        deepEqual(['/env'], local.paths);
+      } finally {
+        await proxy.stop();
+        await local.server.close(force: true);
       }
     });
   });
