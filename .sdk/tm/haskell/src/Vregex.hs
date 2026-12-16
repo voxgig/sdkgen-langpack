@@ -1,5 +1,5 @@
 -- VENDORED: @voxgig/struct 0.2.0 (haskell/src/Vregex.hs)
--- Source: https://github.com/voxgig/struct @ abb39317b488636c1275037aea371d3381edf354  [tag: sdk-20261215-2315-0]
+-- Source: https://github.com/voxgig/struct @ 3e976d1eb66000e7c0e33f8854a37b0acc9d53bf  [tag: sdk-20261216-1154-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- Minimal backtracking regex engine for the Haskell port of voxgig/struct.
 -- Supports the RE2 subset the corpus exercises: literals, '.', anchors ^ $,

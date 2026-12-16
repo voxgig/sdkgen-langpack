@@ -1,5 +1,5 @@
 -- VENDORED: @voxgig/struct 0.2.0 (haskell/src/VoxgigStruct.hs)
--- Source: https://github.com/voxgig/struct @ abb39317b488636c1275037aea371d3381edf354  [tag: sdk-20261215-2315-0]
+-- Source: https://github.com/voxgig/struct @ 3e976d1eb66000e7c0e33f8854a37b0acc9d53bf  [tag: sdk-20261216-1154-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 

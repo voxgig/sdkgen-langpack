@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/plugin sdk-20261215-2315-0 (haskell/src/Defs.hs)
--- Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261215-2315-0]
+-- VENDORED: @voxgig/plugin sdk-20261216-1154-0 (haskell/src/Defs.hs)
+-- Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261216-1154-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- | The mutually recursive types: a definition's callbacks take an
 -- instance, an instance points at its host, and a host holds a catalog

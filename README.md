@@ -223,7 +223,7 @@ produces any more.
 ## Moving a project from 0.10 to 0.11
 
 0.11.0 takes voxgig/struct, omni, plugin and sekreto from the checkpoint
-`sdk-20261215-2315-0`. Two targets change for code a project wrote itself:
+`sdk-20261216-1154-0`. Two targets change for code a project wrote itself:
 
 - **`haskell` holds a string as `Data.Text`.** The `VStr` constructor takes a
   `Text`, and so does each key of a map, so code that builds or matches a

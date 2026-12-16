@@ -51,7 +51,7 @@
   "with the haskell header like the rest; Main_haskell writes each into an",
   "SDK that compiles it, with that header as C comments."
  ],
- "tag": "sdk-20261215-2315-0",
+ "tag": "sdk-20261216-1154-0",
  "ignorenote": [
   "What a routed directory is EXPECTED to hold that is not vendored.",
   "--audit reports every OTHER unrouted file, so this list is what keeps a",

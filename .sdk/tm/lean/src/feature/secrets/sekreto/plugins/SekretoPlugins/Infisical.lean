@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (lean/plugins/SekretoPlugins/Infisical.lean)
--- Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
+-- VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (lean/plugins/SekretoPlugins/Infisical.lean)
+-- Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /-
 Infisical, as a voxgig/plugin definition.
