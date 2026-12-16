@@ -127,6 +127,22 @@ environment included. `SdkRuntime.mkClientWith` builds a live client over a
 caller-supplied transport, which is how `.sdk/tm/lean/test/TFeature.lean`
 pins the wire without a server.
 
+Each operation runs in voxgig/struct's `scope`, so it releases the heap
+slots and the function, modify and injection ids it made, keeping only its
+result and what it wrote into the caller's options and the client's `track`
+records; a failed operation releases too. A handle kept past its operation
+raises rather than reading another node. So a caller builds a client outside
+any scope of its own, keeps nothing an operation made in Lean state (nor may
+a transport or a project's own feature keep a node it was handed), uses one
+struct context per thread, and runs long-lived work in scopes of its own,
+since a node that outlives one scope is never released later. The generated
+README says this in full, with what each recording feature keeps.
+`.sdk/tm/lean/test/TMemory.lean` measures it: with the features that keep no
+records on, the heap grows by exactly what the results and errors hold, and
+the function, modify and injection arrays not at all; the same calls in the
+caller's own scopes leave all four arrays where they were; and each recording
+feature grows by its stated count.
+
 **What the shared corpus covers, and what it does not.** The corpus pins the
 utility FUNCTIONS one at a time — `makeSpec`, `makeUrl`, `prepareMethod` and
 the rest, each against its own fixture. It says nothing about how `runOp`

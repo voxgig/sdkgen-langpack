@@ -23,6 +23,26 @@ match (← ${ns(loader)}.load sdk m (← emptyMap)) with
 `)
   }
 
+  if (null != loader) {
+    Content(`**Run a long-lived program.** Each operation releases what it made, but
+a result it returns stays on the heap after you drop it. Run each unit of work
+in a scope of your own that returns a scalar, and keep what you need as Lean
+data:
+
+\`\`\`lean
+for id in ids do
+  let _ ← scope (do
+    match (← ${ns(loader)}.load sdk (← newMap #[("id", .str id)]) (← emptyMap)) with
+    | .map _ => IO.println s!"{id} found"
+    | _ => IO.println s!"{id} not found"
+    pure .noval)
+\`\`\`
+
+Build \`sdk\` before the loop, outside every scope.
+
+`)
+  }
+
   // The build phase writes the per-entity test data under `.sdk/test/entity/`.
   if (fact(model.main[KIT], 'build') && 0 < active.length) {
     const sdkrel = null != ctx$.sdkrelpath ? ctx$.sdkrelpath : fact(target, 'sdkrel')
