@@ -70,8 +70,19 @@ const _validateGroups = {
   'range': false,
   'rest': false,
   'like': false,
+  'keys': false,
+  'match': false,
+  'contains': false,
+  'unique': false,
+  'if': false,
+  'defs': false,
   'unknown': false,
 };
+
+// The groups struct added after the corpus sdkgen 4.78.0 shipped with. A
+// project corpus older than them lacks them, so each runs as a case of its
+// own and is skipped by name there.
+const _newerGroups = ['keys', 'match', 'contains', 'unique', 'if', 'defs'];
 
 // omni.dart hands a zero-argument entry the struct port's own no-value
 // sentinel (test/omni.dart, decision 4). Only typify/stringify/pathify know
@@ -102,6 +113,14 @@ Future<void> _sec(String cat, String name, bool nulls,
   await _run().runsetflags(secspec, Flags(nulls: nulls, name: cat + '.' + name),
       (dynamic val) => subject(noarg ? val : _plain(val)));
 }
+
+Future<void> _validateGroup(String name, bool nulls) => _sec(
+    'validate',
+    name,
+    nulls,
+    (vin) => _vhas(vin, 'inj')
+        ? s.validate(_vget(vin, 'data'), _vget(vin, 'spec'), _vget(vin, 'inj'))
+        : s.validate(_vget(vin, 'data'), _vget(vin, 'spec')));
 
 // A section that is ONE case rather than a set (merge.basic, inject.basic,
 // transform.basic): wrapped into a one-entry set so the same engine, the
@@ -421,14 +440,8 @@ void tests() {
 
     test('validate', (t) async {
       for (final group in _validateGroups.entries) {
-        await _sec(
-            'validate',
-            group.key,
-            group.value,
-            (vin) => _vhas(vin, 'inj')
-                ? s.validate(_vget(vin, 'data'), _vget(vin, 'spec'),
-                    _vget(vin, 'inj'))
-                : s.validate(_vget(vin, 'data'), _vget(vin, 'spec')));
+        if (_newerGroups.contains(group.key)) continue;
+        await _validateGroup(group.key, group.value);
       }
 
       final validates = s.getprop(_spec, 'validate');
@@ -440,6 +453,17 @@ void tests() {
           'the corpus holds validate groups this runner does not run: ' +
               unrun.join(', '));
     });
+
+    for (final name in _newerGroups) {
+      test('validate-' + name, (t) async {
+        if (null == s.getprop(s.getprop(_spec, 'validate'), name)) {
+          t.skip('corpus predates struct.validate.' + name +
+              ' - refresh .sdk/test/struct from create-sdkgen');
+          return;
+        }
+        await _validateGroup(name, _validateGroups[name]!);
+      });
+    }
 
     test('select', (t) async {
       for (var gn in ['basic', 'operators', 'edge', 'alts']) {

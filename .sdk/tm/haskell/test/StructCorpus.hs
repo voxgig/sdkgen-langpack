@@ -263,7 +263,13 @@ validateGroups =
   [ ("basic", False), ("child", True), ("nof", False), ("exact", True)
   , ("invalid", False), ("special", True), ("directive", False), ("all", False)
   , ("len", False), ("range", False), ("rest", False), ("like", False)
-  , ("unknown", False) ]
+  , ("keys", False), ("match", False), ("contains", False), ("unique", False)
+  , ("if", False), ("defs", False), ("unknown", False) ]
+
+-- The groups struct added after the corpus sdkgen 4.78.0 shipped with. A
+-- project corpus older than them lacks them, so each is skipped by name.
+newerGroups :: [String]
+newerGroups = ["keys", "match", "contains", "unique", "if", "defs"]
 
 runAll :: Counters -> Value -> IO ()
 runAll c spec = do
@@ -369,12 +375,16 @@ runAll c spec = do
   rsF "transform.format" (getpropRaw transforms "format") (arg1 (\vin -> do dat <- vget vin "data"; sp <- vget vin "spec"; transform INone dat sp))
   rsT "transform.apply" (getpropRaw transforms "apply") (arg1 (\vin -> do dat <- vget vin "data"; sp <- vget vin "spec"; transform INone dat sp))
 
-  forM_ validateGroups $ \(gn, fl) ->
-    rs ("validate." ++ gn) (getpropRaw validates gn) (arg1 (\vin -> do
-      dat <- vget vin "data"; sp <- vget vin "spec"; injm <- vget vin "inj"
-      mt <- getprop injm (Str "meta")
-      let d = (defaultInjDef VNoval) { dMeta = mt }
-      validate (if isNullish injm then INone else IDef d) dat sp)) fl
+  forM_ validateGroups $ \(gn, fl) -> do
+    node <- getpropRaw validates gn
+    if gn `elem` newerGroups && not (ismap node)
+      then putStrLn ("SKIP validate." ++ gn ++ ": corpus predates struct.validate." ++ gn
+                     ++ " - refresh .sdk/test/struct from create-sdkgen")
+      else rs ("validate." ++ gn) (return node) (arg1 (\vin -> do
+        dat <- vget vin "data"; sp <- vget vin "spec"; injm <- vget vin "inj"
+        mt <- getprop injm (Str "meta")
+        let d = (defaultInjDef VNoval) { dMeta = mt }
+        validate (if isNullish injm then INone else IDef d) dat sp)) fl
   vkeys <- keysof validates
   held <- filterM (\k -> ismap <$> getpropRaw validates k) vkeys
   when (null held) $ record c "validate" "" False "the corpus holds no validate group"

@@ -240,6 +240,18 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
+## Moving a project from 0.12.0 to 0.12.1
+
+0.12.1 changes each target's struct corpus runner and nothing else. The runner
+also runs the `validate` groups `keys`, `match`, `contains`, `unique`, `if` and
+`defs`, which pin the commands `struct` gained at the checkpoint 0.11.0 took,
+each with `null: false` as `struct`'s own runners run them. A project corpus
+from before these groups does not hold them, so the runner skips each one by
+name until a re-scaffold refreshes `.sdk/test/struct` from create-sdkgen:
+`dart` and `haskell` print `corpus predates struct.validate.<group>`, and
+`lean` lists the group as absent from the corpus. A group the corpus holds and
+the runner does not name still fails it.
+
 ## Moving a project from 0.11 to 0.12
 
 0.12.0 reads each target's client options through the table sdkgen generates
