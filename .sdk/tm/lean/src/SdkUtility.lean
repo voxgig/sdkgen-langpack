@@ -8,6 +8,7 @@
 
 import VoxgigStruct
 import SdkJson
+import SdkOption
 
 open VoxgigStruct
 
@@ -152,8 +153,8 @@ def isBinaryResponse (point : Value) (ctype : String) : SIO Bool := do
 def CLEAN_MAXDEPTH : Nat := 32
 
 /-- The `clean` block of the option spec (main.kit.optspec.clean in the sdkgen
-    base model), held here because lean reads no generated Schema module.
-    Numbers are strings, like every optspec value. -/
+    base model), held here because lean's generated schema holds no option
+    spec. Numbers are strings, like every optspec value. -/
 def cleanOptSpec : SIO Value :=
   newMap #[("active", .bool true),
            ("keys", .str "key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature"),
@@ -528,28 +529,51 @@ def allowDefaults : SIO Value :=
   newMap #[("op", .str "create,update,patch,load,list,remove,command,direct,graphql"),
            ("method", .str "GET,PUT,POST,PATCH,DELETE,OPTIONS")]
 
+/-- The clean settings, by the key after `clean.` in each one's id. -/
+def CLEAN : Array String := #["active", "keys", "values", "mask", "hint", "min"]
+
+/-- A default sits at its option's path, unless the model switched the option off. -/
+def placeDefault (opts : Value) (id : String) (v : Value) : SIO Unit := do
+  let e := SdkOption.entry id
+  if e.slot < 0 || e.active then SdkOption.place opts e.keys v
+
 def defaultOptions : SIO Value := do
-  let hdr ← newMap #[("content-type", .str "application/json")]
-  let ent ← emptyMap
+  let out ← emptyMap
   -- `allow.op` and `allow.method` carry the ts optspec's own defaults,
   -- because makePoint and makeSpec enforce them; the other optspec slots are
   -- not defaulted here, so nothing below is a value a caller could mistake
   -- for an enforced one. lean validates no option against `main.kit.optspec`:
   -- every option it declares is taken as given.
-  newMap #[("base", .str "http://localhost:8000"), ("prefix", .str ""),
-           ("suffix", .str ""), ("headers", hdr), ("entity", ent),
-           ("allow", ← allowDefaults), ("clean", ← cleanOptSpec)]
+  placeDefault out "base" (.str "http://localhost:8000")
+  placeDefault out "path.prefix" (.str "")
+  placeDefault out "path.suffix" (.str "")
+  placeDefault out "headers" (← newMap #[("content-type", .str "application/json")])
+  placeDefault out "entity" (← emptyMap)
+  let allow ← allowDefaults
+  placeDefault out "allow.op" (← gp allow "op")
+  placeDefault out "allow.method" (← gp allow "method")
+  let clean ← cleanOptSpec
+  for key in CLEAN do placeDefault out ("clean." ++ key) (← gp clean key)
+  pure out
 
-/-- A nullish or missing `allow`, `allow.op` or `allow.method` takes the default,
-    as validate fills it in the other targets: the raw gate in `allowRefuses`
-    would refuse a null and let an undefined one allow everything. -/
+/-- Whether only maps lie on a path, down to a nullish end. -/
+def nullishAt (node : Value) (keys : Array String) : SIO Bool := do
+  let mut cur := node
+  for k in keys do
+    match cur with
+    | .map _ => cur ← getpropRaw cur k
+    | _ => return isNullish cur
+  pure (isNullish cur)
+
+/-- A nullish or missing `allow.op` or `allow.method` takes the default, as
+    validate fills it in the other targets: `SdkOption.allows` would refuse a
+    null and let an absent one allow everything. A value on the path that is
+    not a map is left, and refuses everything. -/
 def fillAllowDefaults (opts : Value) : SIO Unit := do
   let defaults ← allowDefaults
-  let allow ← lookupRaw opts (.str "allow")
-  if isNullish allow then sp opts "allow" defaults
-  else if isMapV allow then
-    for k in (← keysof defaults) do
-      if isNullish (← lookupRaw allow (.str k)) then sp allow k (← gp defaults k)
+  for (id, key) in #[("allow.op", "op"), ("allow.method", "method")] do
+    let keys := (SdkOption.entry id).keys
+    if (← nullishAt opts keys) then SdkOption.place opts keys (← gp defaults key)
 
 /-- Absent or null passes, as the generated option spec widens every slot. -/
 def optionalSpec (spec : Value) : SIO Value := do
@@ -582,34 +606,114 @@ def checkFeatureOptions (feature cfgfeature : Value) : SIO (Option String) := do
           return some (toString e)
   return none
 
-/-- Defaults <- config.options <- options, then a nullish or missing allow list
-    takes its default and every entity gets an alias map; with the clean
-    registry built for them, which a client holds beside its options. Neither
-    the caller's options nor the model's are changed. -/
-def makeOptionsCfg (config options : Value) : SIO (Value × Value) := do
-  let base ← defaultOptions
+/-- The model's options for a feature sit beneath the caller's, key by key,
+    for a feature the caller names or its model switches on. A key the caller
+    sets replaces the default whole, so a list is never merged. -/
+def featureDefaults (cfgfeature opts : Value) : SIO Unit := do
+  let feature ← getpropRaw opts "feature"
+  if !(isNullish feature) && !(isMapV feature) then return
+  let fmap ← if isMapV feature then pure feature else emptyMap
+  let mut placed := false
+  for name in (← keysof cfgfeature) do
+    let dflt ← gp (← gp cfgfeature name) "options"
+    let given ← getpropRaw fmap name
+    let on := (← gp dflt "active") == .bool true
+    if isMapV dflt && (isMapV given || (isNullish given && on)) then
+      let merged ← clone dflt
+      for (k, v) in (← mapEntriesOf given) do sp merged k v
+      sp fmap name merged
+      placed := true
+  if placed && !(isMapV feature) then sp opts "feature" fmap
+
+/-- A copy of a map without the value at a path; what is off the path is shared. -/
+partial def withoutPath (v : Value) (keys : List String) : SIO Value := do
+  match keys, v with
+  | k :: rest, .map id =>
+    let es ← mapEntries id
+    if !(es.any (·.1 == k)) then return v
+    if rest.isEmpty then return ← newMap (es.filter (·.1 != k))
+    let mut out : Array (String × Value) := #[]
+    for (n, x) in es do
+      out := out.push (n, ← if n == k then withoutPath x rest else pure x)
+    newMap out
+  | _, _ => pure v
+
+/-- Registration by key name skips the clean settings, wherever the model places them. -/
+def withoutCleanSettings (options : Value) : SIO Value := do
+  let mut out := options
+  for key in CLEAN do
+    out ← withoutPath out (SdkOption.entry ("clean." ++ key)).keys.toList
+  pure out
+
+/-- A credential is one by its record, wherever the model moves it. -/
+def addSecrets (cfg opts : Value) : SIO Unit := do
+  for e in SdkOption.entries do
+    if e.active && e.secret then
+      cleanAddSensitiveCfg cfg (← SdkOption.walkKeys opts e.keys) (under := true)
+
+/-- The SDK's name, as its construction errors begin. -/
+def sdkLabel (config : Value) : SIO String := do
+  let sdk ← gpS (← gp config "main") "name"
+  pure (if sdk == "" then "SDK" else sdk)
+
+/-- Defaults <- config.options <- options, each at its option's path; a
+    nullish or missing allow list takes its default and every entity gets an
+    alias map. With them, the clean registry, which a client holds beside its
+    options, and the order a feature list gives. Neither the caller's options
+    nor the model's are changed. -/
+def resolveOptions (config options : Value) : SIO (Value × Value × Array String) := do
   -- Copies: merge writes each merged child back into the map it walks.
   let copts ← clone (← asMap (← gp config "options"))
   let uopts ← clone (← asMap options)
   -- The secret registry is fed from the RAW input, before anything else
-  -- reads the options.
-  let cfgclean ← gp copts "clean"
-  let cfgcleanM ← match cfgclean with | .map _ => clone cfgclean | _ => emptyMap
-  let rawclean ← gp uopts "clean"
-  let rawcleanM ← match rawclean with | .map _ => clone rawclean | _ => emptyMap
-  let cleanmerged ← merge (← newList #[← emptyMap, ← cleanOptSpec, cfgcleanM, rawcleanM])
+  -- reads the options. An absent setting is left out of its layer, or merge
+  -- would erase the default beneath it.
+  let layer (b : Value) : SIO Value := do
+    let out ← emptyMap
+    for key in CLEAN do
+      let v ← SdkOption.readIn b ("clean." ++ key)
+      if !(isNoval v) then sp out key v
+    pure out
+  let cleanmerged ← merge (← newList #[← emptyMap, ← cleanOptSpec, ← layer copts, ← layer uopts])
   let cleancfg ← makeCleanConfig cleanmerged
-  cleanAddSensitiveOptions cleancfg uopts #["clean"]
-  for v in (← splitvalues (← gp cfgclean "values")) ++ (← splitvalues (← gp rawclean "values")) do
+  cleanAddSensitiveOptions cleancfg (← withoutCleanSettings uopts) #["clean"]
+  for v in (← splitvalues (← SdkOption.readIn copts "clean.values")) ++
+      (← splitvalues (← SdkOption.readIn uopts "clean.values")) do
     cleanAddCfg cleancfg (.str v)
+  -- A feature list names the map it is read as, and the order it gives.
+  let mut featureorder : Array String := #[]
+  if let .list lid := (← getpropRaw uopts "feature") then
+    let fmap ← emptyMap
+    for item in (← listItems lid) do
+      if let .str name := (← getpropRaw item "name") then
+        sp fmap name (← withoutKeys item #["name"])
+        featureorder := featureorder.push name
+    sp uopts "feature" fmap
+  addSecrets cleancfg uopts
+  -- Refused before anything reads it: an option set where it was, naming
+  -- where it is set now, or one the model retired.
+  if let some (e, was, moved) := (← SdkOption.refusedOption uopts) then
+    let msg := (← sdkLabel config) ++ ": the " ++ was ++
+      (if moved then " option has moved: set " ++ e.path ++ " instead"
+       else " option is retired" ++ (match e.retired with
+         | some why => if why == "" then "" else ": " ++ why
+         | none => ""))
+    throw (IO.userError (vs (← cleanWithCfg cleancfg (.str msg))))
   -- A key a feature does not declare, or a value its optspec refuses,
   -- refuses the client, naming it.
   if let some msg := (← checkFeatureOptions (← gp uopts "feature") (← gp config "feature")) then
     throw (IO.userError (vs (← cleanWithCfg cleancfg (.str msg))))
-  let parts ← newList #[base, copts, uopts]
-  let out ← merge parts
+  featureDefaults (← gp config "feature") uopts
+  let out ← merge (← newList #[← defaultOptions, copts, uopts])
+  addSecrets cleancfg out
   fillAllowDefaults out
-  let ent ← gpMap out "entity"
+  let entkeys := (SdkOption.entry "entity").keys
+  let ent ← match (← SdkOption.walkKeys out entkeys) with
+    | e@(.map _) => pure e
+    | _ => do
+      let m ← emptyMap
+      SdkOption.place out entkeys m
+      pure m
   for k in (← keysof ent) do
     let e ← gp ent k
     match e with
@@ -621,11 +725,31 @@ def makeOptionsCfg (config options : Value) : SIO (Value × Value) := do
         sp e "alias" a
     | _ => pure ()
   -- Again over the merged result: the config's own defaults can carry one.
-  cleanAddSensitiveOptions cleancfg out #["clean"]
+  cleanAddSensitiveOptions cleancfg (← withoutCleanSettings out) #["clean"]
+  pure (out, cleancfg, featureorder)
+
+def makeOptionsCfg (config options : Value) : SIO (Value × Value) := do
+  let (out, cleancfg, _) ← resolveOptions config options
   pure (out, cleancfg)
 
 def makeOptions (config options : Value) : SIO Value := do
   pure (← makeOptionsCfg config options).1
+
+/-- The order features are named in: an array's own, then the rest sorted,
+    the test feature first and a station after it. -/
+def featureOrder (config opts : Value) (given : Array String) : SIO (Array String) := do
+  let listed ← keysof (← SdkOption.readIn opts "feature")
+  let mut names := listed
+  for n in (← keysof (← gp config "feature")) do
+    if !listed.contains n && (← SdkOption.readIn opts ("feature." ++ n ++ ".active")) == .bool true then
+      names := names.push n
+  names := (names.filter (!given.contains ·)).qsort (· < ·)
+  if names.contains "test" then names := #["test"] ++ names.filter (· != "test")
+  if names.contains "station" then
+    let rest := names.filter (· != "station")
+    let at' := ((rest.findIdx? (· == "test")).map (· + 1)).getD 0
+    names := ((rest.extract 0 at').push "station") ++ rest.extract at' rest.size
+  pure (given ++ names)
 
 def makeContext (ctxmap : Value) : SIO Value := do
   let ctx ← if isMapV ctxmap then pure ctxmap else emptyMap
@@ -703,7 +827,7 @@ def done (ctx : Value) : SIO (Value × Option Value) := do
 /-- The client's params option for a parameter, under the model's name for
     it, else the API's. -/
 def paramDefault (ctx : Value) (name orig : String) : SIO Value := do
-  let params ← gp (← gp ctx "options") "params"
+  let params ← SdkOption.option ctx "params"
   let v ← gp params name
   if isNov v && orig != "" then gp params orig else pure v
 
@@ -918,12 +1042,20 @@ def cookieKeep (header : String) (names : Array String) : Array String :=
     (fun cookie => cookie != "" && !(names.contains (trimS ((cookie.splitOn "=").headD ""))))
 
 def prepareHeaders (ctx : Value) : SIO Value := do
-  let options ← gp ctx "options"
-  let base ← match (← gp options "headers") with
+  let own ← match (← SdkOption.option ctx "headers") with
     | .map i => clone (.map i)
     | _ => newMap #[("content-type", .str "application/json")]
+  -- A call's own headers replace the client's of the same name, whatever its
+  -- case; one given as null is removed from the call.
+  let call ← gp (← gp ctx "ctrl") "headers"
+  if isMapV call then
+    cleanAddSensitive ctx (← newMap #[("headers", call)])
+    for (name, val) in (← mapEntriesOf call) do
+      for k in (← keysof own) do
+        if k.toLower == name.toLower then dp own k
+      if !(isNullish val) then sp own name val
   let point ← gp ctx "point"
-  let out ← mediaHeaders point base
+  let out ← mediaHeaders point own
 
   -- A header argument replaces a default of the same name, whatever its case.
   for (_, wire, val) in (← callArgs ctx "header") do
@@ -955,28 +1087,31 @@ def prepareHeaders (ctx : Value) : SIO Value := do
     if 0 < kept.size then sp out "cookie" (.str ("; ".intercalate kept.toList))
   pure out
 
-/-- The credential prefix (`Bearer`): `options.auth.prefix`, where makeOptions
-    has merged the caller's `auth` over the model's, so the caller's prefix
-    wins; with no `auth` map in the options, the model's
-    `config.options.auth.prefix`; else none. Shared with the secrets feature,
-    whose transport wrapper rewrites the header from the same rule. -/
+/-- The credential prefix (`Bearer`): the client's `auth.prefix`, where
+    makeOptions has merged the caller's `auth` over the model's, so the
+    caller's prefix wins; with no `auth` map in the options, the model's;
+    else none. Shared with the secrets feature, whose transport wrapper
+    rewrites the header from the same rule. -/
 def authPrefix (ctx : Value) : SIO String := do
-  let options ← gp ctx "options"
-  match (← gp options "auth") with
-  | .map _ => gpS (← gp options "auth") "prefix"
-  | _ =>
-    let copts ← gp (← gp ctx "config") "options"
-    gpS (← gp copts "auth") "prefix"
+  match (← SdkOption.option ctx "auth") with
+  | .map _ => pure (vs (← SdkOption.option ctx "auth.prefix"))
+  | _ => pure (vs (← SdkOption.configOption ctx "auth.prefix"))
 
 /-- Where the credential travels: `auth.in` (a header, the query or a cookie),
     under `auth.name`; a header name travels lower-cased. -/
+def credentialPlace (given named : Value) : String × String :=
+  let into := (vs given).toLower
+  let place := if into == "query" || into == "cookie" then into else "header"
+  let name := if vs named == "" then "Authorization" else vs named
+  (place, if place == "header" then name.toLower else name)
+
+/-- The place, from an options map, each setting at its option's path. -/
 def authPlace (options : Value) : SIO (String × String) := do
-  let auth ← gp options "auth"
-  let given ← gpS auth "in"
-  let place := if given.toLower == "query" || given.toLower == "cookie" then given.toLower else "header"
-  let named ← gpS auth "name"
-  let name := if named == "" then "Authorization" else named
-  pure (place, if place == "header" then name.toLower else name)
+  pure (credentialPlace (← SdkOption.readIn options "auth.in") (← SdkOption.readIn options "auth.name"))
+
+/-- The place, as the client's options give it. -/
+def authPlaceOf (ctx : Value) : SIO (String × String) := do
+  pure (credentialPlace (← SdkOption.option ctx "auth.in") (← SdkOption.option ctx "auth.name"))
 
 /-- A cookie has no header of its own: the credential is one `name=value`
     piece of the cookie header, beside the caller's other cookies. -/
@@ -1004,40 +1139,32 @@ def placeCredential (specV : Value) (place name : String) (val : Option String) 
 /-- Whether the config of a context or client declares auth, without which
     no credential is placed. -/
 def authDeclared (holder : Value) : SIO Bool := do
-  let auth ← getpropRaw (← gp (← gp holder "config") "options") "auth"
+  let auth ← SdkOption.configOption holder "auth"
   pure (auth != .null && auth != .noval)
 
 /-- prepareAuth's decision: auth the config declares, not suppressed by
-    `auth: null`. Only getpropRaw tells that null from an absent key, which is
+    `auth: null`. Only a raw read tells that null from an absent key, which is
     the ordinary case, as lean's client runs its options through no optspec. -/
 def authOn (holder : Value) : SIO Bool := do
-  pure ((← authDeclared holder) && (← getpropRaw (← gp holder "options") "auth") != .null)
+  pure ((← authDeclared holder) && (← SdkOption.option holder "auth") != .null)
 
 def valueStrings (v : Value) : SIO (Array String) := do
   match v with
   | .list i => pure ((← listItems i).filterMap fun | .str n => some n | _ => none)
   | _ => pure #[]
 
-/-- The secrets feature supplies the credential at the transport, after the
-    construction check and the auth step. The feature's model default stands
-    where the caller does not say. -/
-def secretsActive (config opts : Value) : SIO Bool := do
-  let mine ← gp (← gp opts "feature") "secrets"
-  let given ← gp mine "active"
-  let dflt ← gp (← gp (← gp (← gp config "feature") "secrets") "options") "active"
-  pure (match mine, given with
-    | .map _, .bool b => b
-    | .map _, _ => dflt == .bool true
-    | .noval, _ => dflt == .bool true
-    | _, _ => false)
+/-- Where the API places its credential, and the header names a credential
+    goes under: the declared one, and the client's own `auth.name`. -/
+def credentialNames (ctx : Value) : SIO (String × Array String) := do
+  let (place, declared) ← authPlace (← getpropRaw (← gp ctx "config") "options")
+  let (_, name) ← authPlaceOf ctx
+  pure (place, if (← SdkOption.option ctx "auth") == .null then #[declared] else #[declared, name])
 
 /-- A header the caller set under the scheme's name in another case is not
     cleared, and goes out. A query or cookie scheme has no header to look for. -/
-def ownSpelled (config options specV : Value) : SIO Bool := do
-  let (place, declared) ← authPlace (← gp config "options")
+def ownSpelled (ctx specV : Value) : SIO Bool := do
+  let (place, named) ← credentialNames ctx
   if place != "header" then return false
-  let (_, name) ← authPlace options
-  let named := if (← getpropRaw options "auth") == .null then #[declared] else #[declared, name]
   let headers ← gp specV "headers"
   match headers with
   | .map _ => pure ((← keysof headers).any fun k => named.contains k.toLower)
@@ -1047,18 +1174,17 @@ def ownSpelled (config options specV : Value) : SIO Bool := do
     on the call's context for the error a 401 or 403 becomes. None where the
     secrets feature places the credential, later and perhaps on another
     thread. -/
-def credentialMark (ctx options specV : Value) (sent : Bool) : SIO Unit := do
-  let config ← gp ctx "config"
-  if (← secretsActive config options) then return
-  if !sent && (← ownSpelled config options specV) then return
-  let needs ← valueStrings (← gp config "needs")
+def credentialMark (ctx specV : Value) (sent : Bool) : SIO Unit := do
+  if (← SdkOption.secretsActive ctx) then return
+  if !sent && (← ownSpelled ctx specV) then return
+  let needs ← valueStrings (← gp (← gp ctx "config") "needs")
   let mark ← if sent then newMap #[("sent", .bool true)] else do
     let mut unset : Array Value := #[]
     for need in needs do
-      match (← gp options need) with
+      match (← SdkOption.optionAt ctx need) with
       | .str v => if v == "" then unset := unset.push (.str need)
       | _ => unset := unset.push (.str need)
-    newMap #[("sent", .bool false), ("off", .bool ((← getpropRaw options "auth") == .null)),
+    newMap #[("sent", .bool false), ("off", .bool ((← SdkOption.option ctx "auth") == .null)),
       ("needs", ← newList (needs.map Value.str)), ("unset", ← newList unset)]
   sp (← gp ctx "out") "credential" mark
 
@@ -1071,30 +1197,38 @@ def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
     -- A config that declares no auth is an SDK configured with
     -- authentication off: it places no credential and clears none.
     if !(← authDeclared ctx) then return (specV, none)
-    let options ← gp ctx "options"
-    let (place, name) ← authPlace options
+    let (place, name) ← authPlaceOf ctx
+    -- A call's own header of the credential's name is the caller's credential.
+    let (_, named) ← credentialNames ctx
+    let call ← gp (← gp ctx "ctrl") "headers"
+    if place == "header" && isMapV call then
+      let own := (← mapEntriesOf call).filter fun (k, v) => !(isNullish v) && named.contains k.toLower
+      if !own.isEmpty then
+        for (_, v) in own do cleanAdd ctx (.str (← stringify v))
+        credentialMark ctx specV true
+        return (specV, none)
     -- `auth: null` is the documented way to suppress auth outright: NO
     -- credential, whatever the apikey says. lean's makeOptions has no
-    -- optspec, so `auth` may be ABSENT in the ordinary case; getpropRaw is
-    -- the only reader that tells a STORED null from an absent key.
-    let authRaw ← getpropRaw options "auth"
-    let apikey ← gpS options "apikey"
+    -- optspec, so `auth` may be ABSENT in the ordinary case; only a raw read
+    -- tells a STORED null from an absent key.
+    let authRaw ← SdkOption.option ctx "auth"
+    let apikey := vs (← SdkOption.option ctx "apikey")
     if authRaw == .null || apikey == "" then do
       placeCredential specV place name none
-      credentialMark ctx options specV false
+      credentialMark ctx specV false
       pure (specV, none)
     else do
       let pfx ← authPrefix ctx
       let prefixed (c : String) := if pfx != "" then pfx ++ " " ++ c else c
-      if place == "header" && (← gp (← gp options "auth") "basic") == .bool true then do
+      if place == "header" && (← SdkOption.option ctx "auth.basic") == .bool true then do
         -- The password may be empty (RFC 7617). The joined, encoded pair is a
         -- wire form neither credential's own registration covers.
-        let b64 := base64Encode (apikey ++ ":" ++ (← gpS options "secret"))
+        let b64 := base64Encode (apikey ++ ":" ++ vs (← SdkOption.option ctx "password"))
         cleanAdd ctx (.str b64)
         placeCredential specV place name (some (prefixed b64))
       else
         placeCredential specV place name (some (if place == "header" then prefixed apikey else apikey))
-      credentialMark ctx options specV true
+      credentialMark ctx specV true
       pure (specV, none)
   | _ => do
     let e ← mkErr "auth_no_spec" "Expected context spec property to be defined."
@@ -1252,25 +1386,6 @@ def graphqlContentType : String := "application/json"
 
 private def hasSub (hay needle : String) : Bool :=
   1 < (hay.splitOn needle).length
-
-/-- Whether a comma-separated allow option names the item: whole names, any case. -/
-def allowListHas (names item : String) : Bool :=
-  item != "" && (names.splitOn ",").any (fun name => (trimS name).toUpper == item.toUpper)
-
-/-- Whether `options.allow.<key>` refuses the item. A string refuses what it does
-not name, an empty one included, as the ts reference's `allowed` does, and any
-other value refuses everything, a null or a non-map `allow` too; read raw, as gp
-reads a null as absent. Only an ABSENT `allow` or key allows, and only a
-hand-built context has one: makeOptions fills a nullish or missing list. -/
-def allowRefuses (options : Value) (key item : String) : SIO Bool := do
-  match (← lookupRaw options (.str "allow")) with
-  | .noval => pure false
-  | allow@(.map _) =>
-    match (← lookupRaw allow (.str key)) with
-    | .noval => pure false
-    | .str s => pure !(allowListHas s item)
-    | _ => pure true
-  | _ => pure true
 
 /-- Map a GraphQL error to the same error codes the HTTP path produces, so a
 caller handles auth or rate limiting identically on both transports. Servers
@@ -1502,10 +1617,9 @@ def resultBody (ctx : Value) : SIO Unit := do
 -- ---------------------------------------------------------------------------
 
 def makeSpec (ctx : Value) : SIO (Value × Option Value) := do
-  let options ← gp ctx "options"
-  let base ← gpS options "base"
-  let pfx ← gpS options "prefix"
-  let suffix ← gpS options "suffix"
+  let base := vs (← SdkOption.option ctx "base")
+  let pfx := vs (← SdkOption.option ctx "path.prefix")
+  let suffix := vs (← SdkOption.option ctx "path.suffix")
   let point ← gp ctx "point"
   let parts ← match (← gp point "parts") with
     | .list i => pure (Value.list i)
@@ -1517,10 +1631,13 @@ def makeSpec (ctx : Value) : SIO (Value × Option Value) := do
   sp ctx "spec" spec
   let method ← prepareMethod ctx
   sp spec "method" (.str method)
-  if (← allowRefuses options "method" method) then
-    let allowm ← gp (← gp options "allow") "method"
+  -- A string refuses what it does not name, and any other value refuses
+  -- everything; only an absent list, which a hand-built context alone has,
+  -- allows all, since makeOptions fills a nullish or missing one.
+  if !(← SdkOption.allows (← SdkOption.entryValue ctx SdkOption.derivedAllowmethod) method) then
+    let allowm ← SdkOption.option ctx "allow.method"
     let e ← mkErr "spec_method_allow"
-      s!"Method \"{method}\" not allowed by SDK option allow.method value: \"{vs allowm}\""
+      s!"Method \"{method}\" not allowed by SDK option {SdkOption.path "allow.method"} value: \"{vs allowm}\""
     return (.noval, some e)
   sp spec "path" (.str (← preparePath ctx))
   sp spec "params" (← prepareParams ctx)
@@ -1567,13 +1684,13 @@ partial def placeholders : List Char → List String
   | _ :: rest => placeholders rest
   | [] => []
 
-/-- A templated base takes each `{name}` from `options.server`, where the
-    config gives each variable's default. A name with no value is
+/-- A templated base takes each `{name}` from the client's server variables,
+    where the config gives each variable's default. A name with no value is
     `test-<name>` in test mode, and otherwise refuses the client: the URL
     cannot work. -/
 def resolveServer (config opts : Value) (testmode : Bool) : SIO Unit := do
-  let base ← gpS opts "base"
-  let server ← gp opts "server"
+  let base := vs (← SdkOption.readIn opts "base")
+  let server ← SdkOption.readIn opts "server.name"
   let mut url := base
   for ph in placeholders base.toList do
     let name := String.ofList (ph.toList.drop 1).dropLast
@@ -1582,27 +1699,34 @@ def resolveServer (config opts : Value) (testmode : Bool) : SIO Unit := do
       if val != "" then url := url.replace ph val
       else if testmode then url := url.replace ph ("test-" ++ name)
       else
-        let sdk ← gpS (← gp config "main") "name"
-        throw (IO.userError ((if sdk == "" then "SDK" else sdk) ++ ": the server variable '" ++
-          name ++ "' is required: the API base URL is '" ++ base ++ "' - pass server = { \"" ++
-          name ++ "\": \"...\" } in the SDK options"))
-  sp opts "base" (.str url)
+        throw (IO.userError ((← sdkLabel config) ++ ": the server variable '" ++
+          name ++ "' is required: the API base URL is '" ++ base ++ "' - pass " ++
+          SdkOption.path "server.name" ++ " = { \"" ++ name ++ "\": \"...\" } in the SDK options"))
+  SdkOption.place opts (SdkOption.entry "base").keys (.str url)
+
+/-- Refused, outside test mode, while an option the model requires is unset. -/
+def refuseRequired (config opts cleancfg : Value) (testmode : Bool) : SIO Unit := do
+  if testmode then return
+  for e in SdkOption.entries do
+    if e.required then
+      let v ← SdkOption.walkKeys opts e.keys
+      if isNullish v || v == .str "" then
+        let msg := (← sdkLabel config) ++ ": the " ++ e.path ++ " option is required"
+        throw (IO.userError (vs (← cleanWithCfg cleancfg (.str msg))))
 
 /-- Refused without the credential the scheme needs, unless auth is off, the
     client is in test mode, or the secrets feature supplies it later. -/
 def refuseKeyless (config opts cleancfg : Value) (testmode : Bool) : SIO Unit := do
-  let credential ← match (← gp config "credential") with
-    | .list i => pure ((← listItems i).filterMap fun | .str n => some n | _ => none)
-    | _ => pure #[]
+  let credential ← valueStrings (← gp config "credential")
   let mut missing : Array String := #[]
-  for name in credential do
-    if (← gpS opts name) == "" then missing := missing.push name
-  if missing.isEmpty || testmode || (← getpropRaw opts "auth") == .null then return
-  if (← secretsActive config opts) then return
-  let sdk ← gpS (← gp config "main") "name"
-  let msg := (if sdk == "" then "SDK" else sdk) ++ ": the API requires a credential: set the " ++
+  for at' in credential do
+    if vs (← SdkOption.walkKeys opts (at'.splitOn ".").toArray) == "" then missing := missing.push at'
+  if missing.isEmpty || testmode || (← SdkOption.readIn opts "auth") == .null then return
+  if (← SdkOption.secretsActive (← newMap #[("options", opts)])) then return
+  let msg := (← sdkLabel config) ++ ": the API requires a credential: set the " ++
     " and ".intercalate missing.toList ++ " option" ++ (if 1 < missing.size then "s" else "") ++
-    ", or, for a client that calls only endpoints needing no credential, pass (\"auth\", .null)"
+    ", or, for a client that calls only endpoints needing no credential, pass " ++
+    SdkOption.passed (SdkOption.path "auth") ".null"
   throw (IO.userError (vs (← cleanWithCfg cleancfg (.str msg))))
 
 def queryDelimiter : String → String
@@ -1862,13 +1986,13 @@ def makePoint (ctx : Value) : SIO Value := do
   let opname ← gpS op "name"
   -- Whole names over the comma list, in any case, as the ts and go references
   -- match.
-  let options ← gp ctx "options"
-  if !(← (← opKeys ctx).anyM (fun key => do pure !(← allowRefuses options "op" key))) then
-    let allowv ← gp (← gp options "allow") "op"
+  let allowed ← SdkOption.entryValue ctx SdkOption.derivedAllowop
+  if !(← (← opKeys ctx).anyM (fun key => SdkOption.allows allowed key)) then
+    let allowv ← SdkOption.option ctx "allow.op"
     let action ← opAction ctx
     let named := if action == "" then opname else opname ++ ":" ++ action
     return (← mkErr "point_op_allow"
-      s!"Operation \"{named}\" not allowed by SDK option allow.op value: \"{vs allowv}\"")
+      s!"Operation \"{named}\" not allowed by SDK option {SdkOption.path "allow.op"} value: \"{vs allowv}\"")
   let input0 ← gpS op "input"
   let input := if input0 == "" then "match" else input0
   -- The call's own arguments, then the entity's current state. `$action` is

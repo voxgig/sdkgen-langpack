@@ -1,0 +1,24 @@
+/- ProjectName SDK types: an option's entry in the generated option table. -/
+
+namespace SdkTypes
+
+/-- One client option: where a caller sets it, the earlier paths a caller is
+    refused at, and its flags. `dflt` is the JSON of the value an option that
+    is off reads as; `slot` is -1 for an id the table has no record of. -/
+structure OptionEntry where
+  id : String := ""
+  slot : Int := -1
+  path : String := ""
+  keys : Array String := #[]
+  home : Option String := none
+  was : Array String := #[]
+  active : Bool := false
+  required : Bool := false
+  secret : Bool := false
+  retired : Option String := none
+  dflt : Option String := none
+  feature : Option String := none
+  key : Option String := none
+  deriving Inhabited
+
+end SdkTypes

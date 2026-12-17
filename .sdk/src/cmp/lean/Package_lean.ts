@@ -16,8 +16,8 @@ import { leanSecrets, pkgName } from './utility_lean'
 // srcDir), matching the vendored struct project's layout. The runtime is
 // dependency-free (prelude + Std only); the HTTP transport shells to curl.
 const LIBS = [
-  'Vregex', 'VoxgigStruct', 'SdkJson', 'SdkUtility', 'SdkFeature', 'SdkFeatures', 'SdkRuntime', 'SdkConfig',
-  'SdkClient',
+  'Vregex', 'VoxgigStruct', 'SdkJson', 'SdkTypes', 'SdkSchema', 'SdkOption', 'SdkUtility', 'SdkFeature',
+  'SdkFeatures', 'SdkRuntime', 'SdkConfig', 'SdkClient',
 ]
 
 
@@ -97,6 +97,13 @@ moreLeancArgs = ["-O0"]
 # SDK's own utilities. Imported by the corpus suites and the smoke test.
 [[lean_lib]]
 name = "OmniResolver"
+srcDir = "test"
+moreLeancArgs = ["-O0"]
+
+# What every suite shares: options a test writes where the generator sets
+# them, placed where this SDK's model sets them.
+[[lean_lib]]
+name = "TestUtility"
 srcDir = "test"
 moreLeancArgs = ["-O0"]
 

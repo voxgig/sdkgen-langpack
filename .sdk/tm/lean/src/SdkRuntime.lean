@@ -484,35 +484,11 @@ def testFetcher : SdkFeature.Fetcher := fun ctx _url _fetchdef => do
                       ("body", payload), ("headers", ← emptyMap)]
   pure (resp, none)
 
-/-- Each feature's options: the model's `config.feature.<name>.options`
-    beneath the caller's, key by key, for a feature the caller names or its
-    model switches on. A key the caller sets replaces the default whole, so a
-    list is never merged. -/
-def resolveFeatureOpts (client : Value) : SIO Value := do
-  let config ← gp client "config"
-  let options ← gp client "options"
-  let cf ← SdkUtility.asMap (← gp config "feature")
-  let given ← SdkUtility.asMap (← gp options "feature")
-  let fo ← emptyMap
-  for name in (← keysof given) do
-    SdkUtility.sp fo name (← gp given name)
-  for name in (← keysof cf) do
-    let dflt ← gp (← gp cf name) "options"
-    let mine ← gp given name
-    let usable := SdkUtility.isMapV dflt &&
-      (SdkUtility.isMapV mine || (isNv mine && (← gp dflt "active") == .bool true))
-    if usable then
-      let merged ← clone dflt
-      for (k, v) in (← mapEntriesOf mine) do
-        SdkUtility.sp merged k v
-      SdkUtility.sp fo name merged
-  SdkUtility.sp client "featureopts" fo
-  pure fo
-
 -- ---------------------------------------------------------------------------
 -- Feature wiring
 --
--- The client carries: `featureopts` (name -> options), `features` (registry
+-- The client carries: `featureopts` (name -> options, in each feature's own
+-- model's shape), `features` (registry
 -- indices, in add order) and `fetcher` (the head of the transport chain). Each
 -- active feature's `init` wraps the current fetcher, so the LAST feature added
 -- is outermost; the base of the chain is the mock (test mode) or curl (live).
@@ -521,18 +497,25 @@ def resolveFeatureOpts (client : Value) : SIO Value := do
 /-- Construct and initialise every configured feature for this client, over
     the given BASE transport (the innermost fetcher every feature wraps). -/
 def initFeaturesWith (client : Value) (baseF : SdkFeature.Fetcher) : SIO Unit := do
-  let fo ← resolveFeatureOpts client
   SdkFeature.setFetcher client baseF
   SdkFeature.setBaseFetcher client baseF
   let ctx ← newMap #[("client", client)]
+  let fo ← emptyMap
   let mut ids : Array Value := #[]
   for name in SdkFeatures.featureNames do
-    let opts ← gp fo name
+    let opts ← SdkOption.featureOptions client name
+    if !(← keysof opts).isEmpty then SdkUtility.sp fo name opts
     if (← SdkFeature.optActive opts) then do
       let f ← SdkFeatures.makeFeature name
       let id ← SdkFeature.registerFeature f
       ids := ids.push (.num id.toFloat)
       f.init ctx opts
+  -- A name the catalog does not carry keeps its options, for a feature added
+  -- to the client after construction.
+  for name in (← keysof (← SdkOption.option client "feature")) do
+    if !SdkFeatures.featureNames.contains name then
+      SdkUtility.sp fo name (← SdkOption.featureOptions client name)
+  SdkUtility.sp client "featureopts" fo
   SdkUtility.sp client "features" (← newList ids)
 
 /-- Construct and initialise every configured feature for this client: the
@@ -604,7 +587,8 @@ def opContext (client : Value) (entityName opName : String)
   let reqmatch ← SdkUtility.asMap matchV
   let reqdata ← SdkUtility.asMap dataV
   SdkUtility.makeContext (← newMap #[
-    ("client", client), ("options", options), ("config", config),
+    ("client", client), ("options", options), ("optable", ← gp client "optable"),
+    ("config", config),
     ("opname", .str opName), ("op", op), ("ctrl", ctrl), ("out", ← emptyMap),
     ("reqmatch", reqmatch), ("reqdata", reqdata), ("match", reqmatch), ("data", reqdata)])
 
@@ -743,16 +727,23 @@ def sharedConfig (configJson : String) : SIO Value := do
 
 /-- The client value: options resolved through makeOptions (defaults, then
     the model's config.options, then the caller's), as every other target
-    does before its first operation. -/
+    does before its first operation, then read once into the table every
+    later read takes them from. The checks that need test mode sit here, as
+    a test client is also one `testSdk` builds. -/
 def mkClientBase (options config : Value) (mode : String) : SIO Value := do
-  let (opts, cleancfg) ← SdkUtility.makeOptionsCfg config options
-  let active (v : Value) : SIO Bool := do pure ((← gp v "active") == .bool true)
-  let testmode := mode == "test" || (← active (← gp opts "test")) ||
-    (← active (← gp (← gp opts "feature") "test"))
+  let (opts, cleancfg, listed) ← SdkUtility.resolveOptions config options
+  let on (id : String) : SIO Bool := do pure ((← SdkOption.readIn opts id) == .bool true)
+  let testmode := mode == "test" || (← on "test.active") || (← on "feature.test.active")
+  SdkUtility.refuseRequired config opts cleancfg testmode
   SdkUtility.resolveServer config opts testmode
   SdkUtility.refuseKeyless config opts cleancfg testmode
-  -- The registry sits beside the options: they are handed to callers.
-  newMap #[("options", opts), ("cleancfg", cleancfg), ("config", config), ("mode", .str mode)]
+  let table ← SdkOption.makeOptionTable opts (← SdkUtility.featureOrder config opts listed)
+    testmode .noval (← SdkOption.allowAt opts (SdkOption.entry "allow.method").keys)
+    (← SdkOption.allowAt opts (SdkOption.entry "allow.op").keys)
+  -- The registry and the table sit beside the options, which are a copy:
+  -- a caller holds the client, and a write to its options changes nothing.
+  newMap #[("options", ← clone opts), ("optable", table), ("cleancfg", cleancfg),
+           ("config", config), ("mode", .str mode)]
 
 /-- Build a client Value from options + config JSON strings. -/
 def mkClient (optionsJson configJson : String) : SIO Value := do

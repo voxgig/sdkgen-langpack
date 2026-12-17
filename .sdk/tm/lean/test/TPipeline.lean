@@ -5,8 +5,10 @@
 
 import VoxgigStruct
 import SdkJson
+import SdkOption
 import SdkUtility
 import SdkRuntime
+import TestUtility
 
 open VoxgigStruct
 
@@ -57,7 +59,7 @@ def unreadableErr (status : Float) (ctype : Option String) (body : String) :
 /-- A ctx whose options send the given default headers, with the given point,
     match and data. -/
 def argCtx (headers point reqmatch reqdata : Array (String × Value)) : SIO Value := do
-  let opts ← newMap #[("headers", ← newMap headers)]
+  let opts ← TestUtility.atPath (← newMap #[("headers", ← newMap headers)])
   newMap #[("options", opts), ("point", ← newMap point),
            ("reqmatch", ← newMap reqmatch), ("reqdata", ← newMap reqdata)]
 
@@ -83,24 +85,30 @@ def allowEdgeCases : SIO Unit := do
   let point ← newMap #[("method", .str "GET"), ("parts", ← newList #[.str "a"])]
   let opCode (options : Value) : SIO String := do
     let op ← newMap #[("name", .str "load"), ("points", ← newList #[point])]
-    gpS (← SdkUtility.makePoint (← newMap #[("op", op), ("options", options)])) "code"
+    gpS (← SdkUtility.makePoint (← newMap #[("op", op),
+      ("options", ← TestUtility.atPath options)])) "code"
   let specCode (options : Value) : SIO String := do
-    let ctx ← newMap #[("options", options), ("point", point), ("opname", .str "load")]
+    let ctx ← newMap #[("options", ← TestUtility.atPath options), ("point", point),
+      ("opname", .str "load")]
     match (← SdkUtility.makeSpec ctx) with
     | (_, some e) => gpS e "code"
     | (_, none) => pure ""
   let allowing (key : String) (v : Value) : SIO Value := do
     newMap #[("allow", ← newMap #[(key, v)])]
-  let scalar ← newMap #[("allow", .str "load,GET")]
+  -- Not a map where this SDK's model holds the allow option.
+  let scalar (id : String) : SIO Value := do
+    let m ← emptyMap
+    SdkOption.place m (TestUtility.keysOf (TestUtility.pathOf id)).pop (.str "load,GET")
+    pure m
   let bare ← emptyMap
   let other ← allowing "other" (.str "x")
   check ((← opCode (← allowing "op" (.str ""))) == "point_op_allow"
       && (← opCode (← allowing "op" .null)) == "point_op_allow"
-      && (← opCode scalar) == "point_op_allow")
+      && (← opCode (← scalar "allow.op")) == "point_op_allow")
     "makePoint: an empty, null or non-map allow.op refuses every operation"
   check ((← specCode (← allowing "method" (.str ""))) == "spec_method_allow"
       && (← specCode (← allowing "method" .null)) == "spec_method_allow"
-      && (← specCode scalar) == "spec_method_allow")
+      && (← specCode (← scalar "allow.method")) == "spec_method_allow")
     "makeSpec: an empty, null or non-map allow.method refuses every method"
   check ((← opCode bare) == "" && (← opCode other) == ""
       && (← specCode bare) == "" && (← specCode other) == "")
@@ -118,7 +126,7 @@ def allowKeyCases : SIO Unit := do
     let op ← newMap #[("entity", .str "widget"), ("name", .str "list"), ("input", .str "match"),
       ("points", ← newList #[plain, acting])]
     let reqmatch ← newMap (match action with | some a => #[("$action", Value.str a)] | none => #[])
-    let options ← newMap #[("allow", ← newMap #[("op", .str allowop)])]
+    let options ← TestUtility.atPath (← newMap #[("allow", ← newMap #[("op", .str allowop)])])
     let r ← SdkUtility.makePoint (← newMap #[("op", op), ("reqmatch", reqmatch), ("options", options)])
     let code ← gpS r "code"
     let orig ← gpS r "orig"
@@ -127,7 +135,8 @@ def allowKeyCases : SIO Unit := do
   check ((← attempt "widget.list:act" act).1 == "acting"
       && (← attempt "WIDGET.LIST:ACT" act).1 == "acting"
       && (← attempt "widget.list:other" act) == ("point_op_allow",
-        "Operation \"list:act\" not allowed by SDK option allow.op value: \"widget.list:other\""))
+        "Operation \"list:act\" not allowed by SDK option " ++ TestUtility.pathOf "allow.op" ++
+          " value: \"widget.list:other\""))
     "makePoint: allow.op names an entity's operation with its action"
   check ((← attempt "widget.list" act).1 == "acting" && (← attempt "widget.list" none).1 == "plain"
       && (← attempt "gadget.list" act).1 == "point_op_allow"
@@ -145,7 +154,8 @@ def allowKeyCases : SIO Unit := do
 def paramsQueryCases : SIO Unit := do
   let query (reqmatch params : Array (String × Value)) : SIO Value := do
     let ctx ← argCtx #[] #[("args", ← queryArgs)] reqmatch #[]
-    SdkUtility.sp (← gp ctx "options") "params" (← newMap params)
+    SdkOption.place (← gp ctx "options") (TestUtility.keysOf (TestUtility.pathOf "params"))
+      (← newMap params)
     SdkUtility.prepareQuery ctx
   let q1 ← query #[] #[("page_size", .str "5"), ("lang", .str "fr"), ("id", .str "i9"),
     ("x_trace", .str "t9"), ("other", .str "o")]
@@ -236,7 +246,7 @@ def runPoint (opname : String) (points : Array Value)
   SdkUtility.makePoint (← newMap #[("op", op),
     ("reqmatch", ← newMap reqmatch), ("reqdata", ← newMap reqdata),
     ("match", ← newMap mtch), ("data", ← newMap dat),
-    ("options", ← newMap #[("params", ← newMap params)])])
+    ("options", ← TestUtility.atPath (← newMap #[("params", ← newMap params)]))])
 
 /-- The label of the point makePoint picks, or the code it refuses with. -/
 def pickPoint (opname : String) (points : Array Value)
@@ -364,7 +374,7 @@ def main : IO UInt32 := do
       let point ← newMap #[("method", .str "GET"), ("parts", ← newList #[.str "a"])]
       let attempt (allowop : Value) : SIO Value := do
         let op ← newMap #[("name", .str "load"), ("points", ← newList #[point])]
-        let options ← newMap #[("allow", ← newMap #[("op", allowop)])]
+        let options ← TestUtility.atPath (← newMap #[("allow", ← newMap #[("op", allowop)])])
         SdkUtility.makePoint (← newMap #[("op", op), ("options", options)])
       let refused ← attempt (.str "reload,unload")
       let named ← attempt (.str "list,\n LOAD")
@@ -552,7 +562,8 @@ def main : IO UInt32 := do
         let spec ← newMap #[("headers", ← newMap headers), ("query", ← emptyMap)]
         let copts ← if declared then newMap #[("auth", ← newMap #[("prefix", .str "Bearer")])]
           else emptyMap
-        newMap #[("options", opts), ("spec", spec), ("config", ← newMap #[("options", copts)])]
+        newMap #[("options", ← TestUtility.atPath opts), ("spec", spec),
+          ("config", ← newMap #[("options", ← TestUtility.atPath copts)])]
       let c1 ← authCtx #[("prefix", .str "Basic"), ("basic", .bool true)] #[] true
       let _ ← SdkUtility.prepareAuth c1
       check ((← gpS (← gp (← gp c1 "spec") "headers") "authorization") == "Basic dXNlcjpwYXNz")
@@ -579,16 +590,18 @@ def main : IO UInt32 := do
 
     (do
       let config ← newMap #[("main", ← newMap #[("name", .str "Demo")]),
-        ("options", ← newMap #[("base", .str "https://{tenant}.example.com/{version}"),
-          ("server", ← newMap #[("tenant", .str ""), ("version", .str "v1")])])]
+        ("options", ← TestUtility.atPath (← newMap #[
+          ("base", .str "https://{tenant}.example.com/{version}"),
+          ("server", ← newMap #[("tenant", .str ""), ("version", .str "v1")])]))]
+      let baseOf (opts : Value) : SIO String := do pure (SdkUtility.vs (← SdkOption.readIn opts "base"))
       let test ← SdkUtility.makeOptions config (← emptyMap)
       SdkUtility.resolveServer config test true
-      check ((← gpS test "base") == "https://test-tenant.example.com/v1")
+      check ((← baseOf test) == "https://test-tenant.example.com/v1")
         "resolveServer: test mode fills a variable with no value"
       let given ← SdkUtility.makeOptions config
-        (← newMap #[("server", ← newMap #[("tenant", .str "acme")])])
+        (← TestUtility.atPath (← newMap #[("server", ← newMap #[("tenant", .str "acme")])]))
       SdkUtility.resolveServer config given false
-      check ((← gpS given "base") == "https://acme.example.com/v1")
+      check ((← baseOf given) == "https://acme.example.com/v1")
         "resolveServer: the caller's value and the default fill the URL"
       let live ← SdkUtility.makeOptions config (← emptyMap)
       let refused ← thrownBy (SdkUtility.resolveServer config live false)

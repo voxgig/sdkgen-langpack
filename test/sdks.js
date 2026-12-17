@@ -42,9 +42,8 @@ const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
 // sweep that found nothing to drive skips, and its suite passes all the same.
 const SWEPT = ['content', 'response']
 
-// sdkgen's MOVED_OPTIONS and MOVED_REQUIRED: every option a caller sets that a
-// project can move, moved, each with its earlier path as `was`, one retired,
-// and one required.
+// sdkgen's moved-options model: every option a caller sets moved to a path
+// of its own, each earlier path refused, and one option retired.
 const MOVED_OPTIONS = `
 main: kit: option: {
   apikey: { path: 'login.value', was: ['apikey'] }
@@ -81,8 +80,6 @@ main: kit: option: {
 }
 `
 
-const MOVED_REQUIRED = "main: kit: option: 'auth.scheme': required: true\n"
-
 // `public` declares no credential: PrepareAuth places nothing and the cases
 // that need one skip. Every other model declares one, so the suites place it:
 // `required` in an `api_key` header with no prefix, as petstore's scheme does,
@@ -91,7 +88,9 @@ const MOVED_REQUIRED = "main: kit: option: 'auth.scheme': required: true\n"
 // have passed, which a run requires, since a skipped test exits cleanly too.
 // `pair` is an HTTP Basic API that needs both apikey and secret, and `basic`
 // the same API with neither required. `moved` is `open` with every option a
-// caller sets moved, as sdkgen's moved-options lanes move them.
+// caller sets moved, as sdkgen's whole-suite moved-options lane moves them. Its
+// corpus lane alone also requires `auth.scheme`, which refuses a live client
+// built without one, and every client with `auth: null`, as these suites build.
 const MODELS = {
   open: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
@@ -153,7 +152,7 @@ const MODELS = {
     ],
   },
   moved: {
-    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + MOVED_OPTIONS + MOVED_REQUIRED,
+    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + MOVED_OPTIONS,
     keyless: [
       'keyless: sent 1 request, no credential',
       'keyless: with auth null, sent 1 request, no credential',
