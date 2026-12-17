@@ -10,7 +10,7 @@ voxgig-sdkgen package add @voxgig/sdkgen-langpack
 npm run generate
 ```
 
-That installs all three targets. The pack needs `@voxgig/sdkgen` 4.76.0 or
+That installs all three targets. The pack needs `@voxgig/sdkgen` 4.78.0 or
 later, so a project updates sdkgen before it updates the pack. To take just
 one:
 
@@ -104,8 +104,8 @@ entity object, no direct call and a fixed feature order. `haskell` and `lean`
 declare that the station library has no port for them, and `dart` what its
 port leaves out.
 
-This is why the pack needs sdkgen 4.76.0: an older generator kept these
-answers itself, and reads a `LANG` as a language it does not know.
+This is one reason the pack needs sdkgen 4.76.0 or later: an older generator
+kept these answers itself, and reads a `LANG` as a language it does not know.
 
 ## Lean is deliberately different
 
@@ -196,7 +196,7 @@ groups' files trimmed from the tree, the secrets suite registered, and a
 the `def: dart:`, `def: haskell:` and `def: lean:` maps; packs consume core
 feature models rather than copying them. The dart and lean entries ship from
 4.10.0 on and the haskell ones from 4.60.0; `engines.sdkgen` here requires
-`>=4.76.0`. Against an sdkgen without a target's entries the feature emits no
+`>=4.78.0`. Against an sdkgen without a target's entries the feature emits no
 plugin definitions for it, and that target's secrets test says so by name.
 
 **Haskell links OpenSSL for a group that needs it.** sekreto's haskell
@@ -239,6 +239,50 @@ vendor`, not a hand copy. `make vendor-audit` lists what upstream ships, in
 a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
+
+## Moving a project from 0.11 to 0.12
+
+0.12.0 reads each target's client options through the table sdkgen generates
+from the model's option records, as the bundled targets do, and needs sdkgen
+4.78.0 or later. In a model that moves no option, a caller and a project's own
+code can see these changes, in all three targets unless one is named:
+
+- **A client's options are a copy.** A write into the options a client or a
+  context holds, after construction, no longer changes a request: pass every
+  option to the constructor. The options of a dart or haskell client no longer
+  carry `__derived__`, and a dart subclass that overrides `options()` no
+  longer changes requests.
+- **A call's own `headers`.** `headers` in a call's control is merged over the
+  client's headers for that call alone. A name matches in any case, a null
+  value leaves the header out of that call, and a value under the scheme's
+  credential header is sent in place of the client's credential.
+- **A feature's `init` receives a new map** of its options, with the keys and
+  values it received before. `lean`'s `client.featureopts` holds each
+  feature's options as `SdkOption.featureOptions` gives them and leaves out a
+  feature with none, so a `retry: true` given as a feature is no longer there.
+- **A refusal comes only from the model.** A client of a project that moves an
+  option refuses the old key, naming the new one. One that retires an option
+  refuses it, and one that requires an option refuses a client without it.
+- **`lean` reads the array form of `feature`.** It ignored it before. Its
+  features now start, and a key a feature does not declare refuses the client,
+  as in the map form.
+- **A project's own code that calls the runtime.**
+  - `dart`: `PrepareAuthUtility.dart` no longer has `OPTION_apikey`,
+    `OPTION_secret` or `NOTFOUND`, and `showsText(ctx, options)` is
+    `showsText(ctx)`.
+  - `haskell`: `credentialMark` and `ownSpelled` no longer take the options,
+    and `addSensitiveOptions` no longer takes a list of names. The new
+    `SdkOption` module has a `secretsActive` of its own, so a module that
+    imports both it and `SdkRuntime` unqualified qualifies that name.
+  - `lean`: `SdkUtility.secretsActive` is `SdkOption.secretsActive ctx`,
+    `SdkUtility.allowListHas` and `allowRefuses` give way to
+    `SdkOption.allowSet`, `allowAt` and `allows`, and
+    `SdkRuntime.resolveFeatureOpts` is `SdkOption.featureOptions`.
+    `ownSpelled` and `credentialMark` take the context in place of the
+    options, and the lakefile has four more `lean_lib` entries.
+- **The documents.** Each README's option rows come from the option records,
+  so their wording is the bundled targets', and dart's REFERENCE lists the
+  client options in a section of their own.
 
 ## Moving a project from 0.10 to 0.11
 
