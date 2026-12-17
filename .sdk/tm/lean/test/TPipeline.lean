@@ -586,7 +586,25 @@ def main : IO UInt32 := do
       let c5 ← authCtx #[("prefix", .str "Bearer")] #[("authorization", .str "mine")] false
       let _ ← SdkUtility.prepareAuth c5
       check ((← gpS (← gp (← gp c5 "spec") "headers") "authorization") == "mine")
-        "prepareAuth: a config that declares no auth leaves the request's own header")
+        "prepareAuth: a config that declares no auth leaves the request's own header"
+      let sent (c : Value) : SIO (String × Bool) := do
+        let hs ← gp (← gp c "spec") "headers"
+        pure (← gpS hs "Authorization", isNov (← gp hs "authorization"))
+      let c6 ← authCtx #[("prefix", .str "Bearer")] #[("Authorization", .str "Basic mine")] true
+      SdkUtility.sp c6 "ctrl"
+        (← newMap #[("headers", ← newMap #[("Authorization", .str "Basic mine")])])
+      let _ ← SdkUtility.prepareAuth c6
+      let (h6, clear6) ← sent c6
+      check (h6 == "Basic mine" && clear6)
+        "prepareAuth: a call's own credential header goes in place of the client's"
+      let c7 ← authCtx #[("prefix", .str "Bearer")] #[("Authorization", .str "Basic arg")] true
+      SdkUtility.sp c7 "point"
+        (← newMap #[("args", ← newMap #[("header", ← defs #[("authorization", "Authorization")])])])
+      SdkUtility.sp c7 "reqmatch" (← newMap #[("authorization", .str "Basic arg")])
+      let _ ← SdkUtility.prepareAuth c7
+      let (h7, clear7) ← sent c7
+      check (h7 == "Basic arg" && clear7)
+        "prepareAuth: a header argument of the credential's name goes in place of the client's")
 
     (do
       let config ← newMap #[("main", ← newMap #[("name", .str "Demo")]),

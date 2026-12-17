@@ -255,7 +255,8 @@ code can see these changes, in all three targets unless one is named:
 - **A call's own `headers`.** `headers` in a call's control is merged over the
   client's headers for that call alone. A name matches in any case, a null
   value leaves the header out of that call, and a value under the scheme's
-  credential header is sent in place of the client's credential.
+  credential header, there or in a header argument the operation declares, is
+  sent in place of the client's credential.
 - **A feature's `init` receives a new map** of its options, with the keys and
   values it received before. `lean`'s `client.featureopts` holds each
   feature's options as `SdkOption.featureOptions` gives them and leaves out a

@@ -4,6 +4,7 @@ import 'voxgig_struct.dart' as vs;
 
 import 'OptionUtility.dart'
     show OPTION, configOption, option, optionAt, secretsActive;
+import 'ParamUtility.dart' show callArgs;
 import 'PrepareHeadersUtility.dart' show cookieKeep;
 
 dynamic prepareAuth(dynamic ctx) {
@@ -27,7 +28,8 @@ dynamic prepareAuth(dynamic ctx) {
 
   _cleanOwn(ctx);
 
-  // A call's own header of that name, in its control, goes in place of the client's.
+  // A call's own header of that name, as an argument its operation declares or
+  // in its control, goes in place of the client's.
   if (_callOwn(ctx)) {
     _credentialMark(ctx, true);
     return spec;
@@ -120,9 +122,13 @@ bool _ownSpelled(dynamic ctx) {
 bool _callOwn(dynamic ctx) {
   final named = _headerNames(ctx);
   final call = vs.getprop(ctx.ctrl, 'headers');
-  return call is Map &&
-      call.keys.any((key) =>
-          null != call[key] && named.contains(key.toString().toLowerCase()));
+  return callArgs(ctx, 'header').any((arg) =>
+          null != arg['val'] &&
+          named.contains(arg['wire'].toString().toLowerCase())) ||
+      (call is Map &&
+          call.keys.any((key) =>
+              null != call[key] &&
+              named.contains(key.toString().toLowerCase())));
 }
 
 // A call's own header of the scheme's name is the caller's credential too: a
