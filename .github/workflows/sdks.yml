@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [dart, haskell, lean]
-        model: [open, required, public]
+        model: [open, required, public, moved]
 
     runs-on: ubuntu-latest
     timeout-minutes: 40

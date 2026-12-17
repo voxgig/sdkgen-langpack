@@ -1,5 +1,5 @@
 // Generates this pack's SDKs as a scaffolded project carries them, then builds
-// one and runs its suite: `npm run sdks -- generate <out> [open|required|public|pair|basic]`,
+// one and runs its suite: `npm run sdks -- generate <out> [open|required|public|pair|basic|moved]`,
 // then `npm run sdks -- run <dart|haskell|lean> <out>`. CREATE_SDKGEN names the
 // @voxgig/create-sdkgen package root whose BuildSDK and corpus a project gets.
 
@@ -42,6 +42,47 @@ const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
 // sweep that found nothing to drive skips, and its suite passes all the same.
 const SWEPT = ['content', 'response']
 
+// sdkgen's MOVED_OPTIONS and MOVED_REQUIRED: every option a caller sets that a
+// project can move, moved, each with its earlier path as `was`, one retired,
+// and one required.
+const MOVED_OPTIONS = `
+main: kit: option: {
+  apikey: { path: 'login.value', was: ['apikey'] }
+  password: { path: 'login.pass', was: ['secret'] }
+  headers: { path: 'request.headers', was: ['headers'] }
+  params: { path: 'request.params', was: ['params'] }
+  base: { path: 'endpoint.base', was: ['base'] }
+  'server.name': { path: 'endpoint.server', was: ['server'] }
+  'path.prefix': { path: 'endpoint.prefix', was: ['prefix'] }
+  'path.suffix': { path: 'endpoint.suffix', was: ['suffix'] }
+  'allow.method': { path: 'permit.method', was: ['allow.method'] }
+  'allow.op': { path: 'permit.op', was: ['allow.op'] }
+  'system.fetch': { path: 'seam.fetch', was: ['system.fetch'] }
+  'system.nonce': { path: 'seam.nonce', was: ['system.nonce'] }
+  'system.now': { path: 'seam.now', was: ['system.now'] }
+  'tls.ca': { path: 'trust.ca', was: ['tls.ca'] }
+  'tls.fingerprint': { path: 'trust.fingerprint', was: ['tls.fingerprint'] }
+  'limit.buffer': { path: 'limit.buffer', was: ['maxBuffer'] }
+  auth: { path: 'security', was: ['auth'] }
+  'auth.basic': { path: 'security.basic', was: ['auth.basic'] }
+  'auth.in': { path: 'security.in', was: ['auth.in'] }
+  'auth.name': { path: 'security.name', was: ['auth.name'] }
+  'auth.prefix': { path: 'security.prefix', was: ['auth.prefix'] }
+  'auth.scheme': { path: 'security.scheme', was: ['auth.scheme'] }
+  'clean.active': { path: 'redact.active', was: ['clean.active'] }
+  'clean.hint': { path: 'redact.hint', was: ['clean.hint'] }
+  'clean.keys': { path: 'redact.keys', was: ['clean.keys'] }
+  'clean.mask': { path: 'redact.mask', was: ['clean.mask'] }
+  'clean.min': { path: 'redact.min', was: ['clean.min'] }
+  'clean.values': { path: 'redact.values', was: ['clean.values'] }
+  extend: { active: false, reason: 'not in this SDK' }
+  'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries'] }
+  'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
+}
+`
+
+const MOVED_REQUIRED = "main: kit: option: 'auth.scheme': required: true\n"
+
 // `public` declares no credential: PrepareAuth places nothing and the cases
 // that need one skip. Every other model declares one, so the suites place it:
 // `required` in an `api_key` header with no prefix, as petstore's scheme does,
@@ -49,7 +90,8 @@ const SWEPT = ['content', 'response']
 // `keyless` is what its SDK's construction and secrets tests print once they
 // have passed, which a run requires, since a skipped test exits cleanly too.
 // `pair` is an HTTP Basic API that needs both apikey and secret, and `basic`
-// the same API with neither required.
+// the same API with neither required. `moved` is `open` with every option a
+// caller sets moved, as sdkgen's moved-options lanes move them.
 const MODELS = {
   open: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
@@ -108,6 +150,19 @@ const MODELS = {
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 2, bare 2",
+    ],
+  },
+  moved: {
+    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + MOVED_OPTIONS + MOVED_REQUIRED,
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth null, sent 1 request, no credential',
+      'keyed: login.value set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 names login.value',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: sent 2, bare 2",
+      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
     ],
   },
 }
