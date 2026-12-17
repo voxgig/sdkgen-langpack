@@ -2323,7 +2323,7 @@ describe('credential placement in the templates', () => {
     ok(util.includes('def resolveServer (config opts : Value) (testmode : Bool) : SIO Unit := do') &&
       util.includes("else if testmode then url := url.replace ph (\"test-\" ++ name)"),
     'lean: no server-variable rule in SdkUtility')
-    ok(util.includes('if place == "header" && (← gp (← gp options "auth") "basic") == .bool true then do'),
+    ok(util.includes('if place == "header" && (← SdkOption.option ctx "auth.basic") == .bool true then do'),
       'lean: prepareAuth has no Basic branch gated on the header placement')
     const runtime = Fs.readFileSync(Path.join(TM, 'lean/src/SdkRuntime.lean'), 'utf8')
     ok(runtime.includes('SdkUtility.resolveServer config opts testmode'),

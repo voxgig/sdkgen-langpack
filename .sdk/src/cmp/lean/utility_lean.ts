@@ -6,9 +6,11 @@ import {
 } from '@voxgig/struct'
 
 import {
-  clientOptions,
   each,
   fact,
+  optionDocs,
+  optionPairs,
+  optionPath,
   targetFeatures,
 } from '@voxgig/sdkgen'
 
@@ -142,10 +144,10 @@ function leanSecrets(model: any, target: any): {
 }
 
 
-// What the lean runtime reads: no `extend` or `system`.
-const LEAN_OPTIONS = ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'params', 'feature']
-
-const LEAN_OPTION_KIND: Record<string, string> = { string: 'String', map: 'Value', list: 'Value' }
+// What the lean runtime reads, by option id: no `extend` or `system`, and the
+// server option only as the base URL's variables, as lean has no named servers.
+const LEAN_OPTIONS = ['server.name', 'apikey', 'password', 'base', 'path.prefix', 'path.suffix',
+  'headers', 'params', 'feature']
 
 const LEAN_OPTION_DESC: Record<string, string> = {
   params: 'Defaults for the path and query parameters an operation declares, keyed by ' +
@@ -153,28 +155,49 @@ const LEAN_OPTION_DESC: Record<string, string> = {
     'A parameter no operation declares is never sent.',
 }
 
+function leanServerDesc(svars: any[]): string {
+  const named = [...svars.filter((v: any) => v.required).map((v: any) => '`' + v.name + '`'),
+    ...svars.filter((v: any) => !v.required).map((v: any) => '`' + v.name + '` (default `' + v.dflt + '`)')]
+  return (svars.some((v: any) => v.required) ? '**Required.** ' : '') +
+    'Values for the server-URL variables: ' + named.join(', ') + '. The API base URL is a template over them.'
+}
+
 function leanOptionRows(model: any): string {
-  return clientOptions(model).filter((o: any) => LEAN_OPTIONS.includes(o.name))
-    .map((o: any) => '| `' + o.name + '` | `' + LEAN_OPTION_KIND[o.kind] + '` | ' +
-      (LEAN_OPTION_DESC[o.name] ?? o.desc) + ' |\n').join('')
+  const svars = fact(model.main[KIT], 'server')
+  const desc: Record<string, string> = { ...LEAN_OPTION_DESC, 'server.name': leanServerDesc(svars) }
+  return optionDocs(model)
+    .filter((o: any) => LEAN_OPTIONS.includes(o.id) && ('server.name' !== o.id || 0 < svars.length))
+    .map((o: any) => '| `' + o.name + '` | `' + ('string' === o.type ? 'String' : 'Value') + '` | ' +
+      (desc[o.id] ?? o.desc) + ' |\n').join('')
+}
+
+
+// Option pairs as a Lean options map, a block as a map of its own.
+function leanOptions(pairs: any[]): string {
+  const items = (list: any[]): string => '#[' + list.map(([key, value]: [string, any]) =>
+    '(' + leanString(key) + ', ' + (Array.isArray(value) ? '← newMap ' + items(value) : value) +
+    ')').join(', ') + ']'
+  return 0 === pairs.length ? '(← emptyMap)' : '(← newMap ' + items(pairs) + ')'
+}
+
+function leanEnv(name: string): string {
+  return `.str ((← IO.getEnv ${leanString(name)}).getD "")`
 }
 
 
 // The options an example constructs its client with: what the API needs
-// from the caller, read from the environment.
+// from the caller, read from the environment, each at its path.
 function leanClientOptions(model: any): string {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
-  const env = (name: string) => `.str ((← IO.getEnv ${leanString(name)}).getD "")`
-  const pairs: string[] = []
-  if (auth.apikey) pairs.push(`("apikey", ${env(fact(kit, 'env').apikey)})`)
-  if (auth.secret) pairs.push(`("secret", ${env(fact(kit, 'env').secret)})`)
+  const env = fact(kit, 'env')
   const svars = fact(kit, 'server').filter((v: any) => v.required)
-  if (0 < svars.length) {
-    pairs.push(`("server", ← newMap #[${svars.map((v: any) =>
-      `(${leanString(v.name)}, .str ${leanString('<' + v.name + '>')})`).join(', ')}])`)
-  }
-  return 0 === pairs.length ? '(← emptyMap)' : `(← newMap #[${pairs.join(', ')}])`
+  return leanOptions(optionPairs(model, [
+    ...(auth.apikey ? [['apikey', leanEnv(env.apikey)] as [string, any]] : []),
+    ...(auth.secret ? [['password', leanEnv(env.secret)] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [['server.name', svars.map((v: any) =>
+      [v.name, '.str ' + leanString('<' + v.name + '>')])] as [string, any]]),
+  ]))
 }
 
 
@@ -201,9 +224,10 @@ function pointParams(op: any): string[] {
 function leanCredentialOptions(model: any): string {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
-  const pairs = fact(kit, 'auth').credential.map((name: string) =>
-    `(${leanString(name)}, .str ((← IO.getEnv ${leanString(env[name])}).getD ""))`)
-  return 0 === pairs.length ? '(← emptyMap)' : `(← newMap #[${pairs.join(', ')}])`
+  const required: string[] = fact(kit, 'auth').credential
+  return leanOptions(optionPairs(model, ([['apikey', env.apikey], ['password', env.secret]] as
+    [string, string][]).filter(([id]) => required.includes(optionPath(model, id) as string))
+    .map(([id, name]) => [id, leanEnv(name)] as [string, any])))
 }
 
 

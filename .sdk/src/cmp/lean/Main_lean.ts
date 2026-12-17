@@ -15,6 +15,7 @@ import {
 
 import { Package } from './Package_lean'
 import { Config } from './Config_lean'
+import { Schema } from './Schema_lean'
 import { Gitignore } from './Gitignore_lean'
 import { leanSecrets } from './utility_lean'
 
@@ -103,11 +104,12 @@ const Main = cmp(async function Main(props: any) {
     }
   })
 
-  // Generated modules under src/: the embedded API config and the public
-  // client (constructors + one op namespace per entity).
+  // Generated modules under src/: the embedded API config, the option table
+  // and the public client (constructors + one op namespace per entity).
   Folder({ name: 'src' }, () => {
 
     Config({ target })
+    Schema({ target })
 
     File({ name: 'SdkClient.' + target.ext }, () => {
 

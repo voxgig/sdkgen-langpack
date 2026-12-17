@@ -23,6 +23,7 @@ import SdkUtility
 import SdkFeature
 import SdkFeatures
 import SdkClient
+import TestUtility
 
 open VoxgigStruct
 
@@ -296,7 +297,7 @@ def partA : SIO Unit := do
   let names := SdkFeatures.featureNames
   let feats := present names (← quietFeatures)
   let sv ← mkServer
-  let c ← SdkRuntime.mkClientWith (← liveOpts feats) memConfig (serve sv)
+  let c ← TestUtility.mkClientWith (← liveOpts feats) memConfig (serve sv)
   let _ ← runLoop withScope c 2
   let warm ← sizes
   let t ← runLoop withScope c ROUNDS 2
@@ -315,7 +316,7 @@ def partA : SIO Unit := do
     s!"memory: A grows the node heap by exactly what the results and the errors hold ({t.grown} vs {t.held})"
   -- Control: the same calls without the scope.
   let sv2 ← mkServer
-  let c2 ← SdkRuntime.mkClientWith (← liveOpts feats) memConfig (serve sv2)
+  let c2 ← TestUtility.mkClientWith (← liveOpts feats) memConfig (serve sv2)
   let _ ← runLoop withoutScope c2 2
   let warm2 ← sizes
   let t2 ← runLoop withoutScope c2 ROUNDS 2
@@ -327,7 +328,7 @@ def partA : SIO Unit := do
 def partB : SIO Unit := do
   let feats := present SdkFeatures.featureNames (← quietFeatures)
   let sv ← mkServer
-  let c ← SdkRuntime.mkClientWith (← liveOpts feats) memConfig (serve sv)
+  let c ← TestUtility.mkClientWith (← liveOpts feats) memConfig (serve sv)
   let once (r : Nat) : SIO Unit := do
     for call in round r do
       let _ ← scope (do
@@ -366,7 +367,7 @@ def partC : SIO Unit := do
   let names := SdkFeatures.featureNames
   let loop (feats : Array (String × Value)) : SIO (Tally × Sizes × Sizes) := do
     let sv ← mkServer
-    let c ← SdkRuntime.mkClientWith (← liveOpts feats) memConfig (serve sv)
+    let c ← TestUtility.mkClientWith (← liveOpts feats) memConfig (serve sv)
     let _ ← runLoop withScope c 2
     let warm ← sizes
     let t ← runLoop withScope c ROUNDS 2

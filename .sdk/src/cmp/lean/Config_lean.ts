@@ -5,6 +5,7 @@ import {
   each,
   targetFeatures,
   configDefinition,
+  optionTable,
 } from '@voxgig/sdkgen'
 
 import {
@@ -16,9 +17,8 @@ import {
 } from './utility_lean'
 
 
-// SdkConfig.lean: the embedded API model, serialised to a JSON string. The
-// config-driven runtime (SdkRuntime) parses it into a struct `Value` at client
-// construction — the whole SDK is data-driven, so there is no per-entity code.
+// SdkConfig.lean: the API model as JSON, parsed by SdkRuntime into a struct
+// `Value` when a client is made. The SDK is data-driven, with no per-entity code.
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -30,8 +30,23 @@ const Config = cmp(async function Config(props: any) {
   // registers a feature it has no source for. One rule, one place:
   // helpers/applicability.
   const feature = targetFeatures(model, target)
+  const table = optionTable(model, target.name)
   const featureConfig: any = {}
-  each(feature, (f: any) => { featureConfig[f.name] = f.config || {} })
+  each(feature, (f: any) => {
+    const raw = f.config || {}
+    const fdef: any = { ...raw }
+    const placed = configDef.feature?.[f.name]?.options
+    if (undefined !== placed) fdef.options = placed
+    // An option the API fills through the spec keeps the feature model's default.
+    for (const key of Object.values(f.spec || {}) as string[]) {
+      const entry: any = table.find((e: any) => f.name === e.feature && key === e.key && e.active)
+      if (null == entry) continue
+      const keys = String(entry.path).split('.')
+      const within = 'feature' === keys[0] && f.name === keys[1] && null != fdef.options
+      setAt(within ? fdef.options : configDef.options, within ? keys.slice(2) : keys, raw.options?.[key])
+    }
+    featureConfig[f.name] = fdef
+  })
 
   // The options, server defaults and credential placement included, are
   // configDefinition's, as every other target's config carries them.
@@ -57,6 +72,19 @@ end SdkConfig
 `)
   })
 })
+
+
+function setAt(node: any, keys: string[], val: any): void {
+  for (const key of keys.slice(0, -1)) {
+    if (null == node[key] || 'object' !== typeof node[key]) {
+      if (undefined === val) return
+      node[key] = {}
+    }
+    node = node[key]
+  }
+  if (undefined === val) delete node[keys[keys.length - 1]]
+  else node[keys[keys.length - 1]] = JSON.parse(JSON.stringify(val))
+}
 
 
 export {

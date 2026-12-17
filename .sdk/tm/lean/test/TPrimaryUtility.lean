@@ -25,8 +25,10 @@
 import VoxgigStruct
 import Vregex
 import SdkJson
+import SdkOption
 import SdkUtility
 import SdkConfig
+import TestUtility
 import Omni
 import OmniResolver
 
@@ -67,8 +69,8 @@ def unwrap (pair : Value × Option Value) : SIO Value := do
     it writes in the headers, else in the query. -/
 def credentialSlot (options config : Value) : SIO (Option (String × String)) := do
   let probe ← clone options
-  SdkUtility.sp probe "apikey" (.str "PROBE")
-  SdkUtility.sp (← SdkUtility.gpMap probe "auth") "prefix" (.str "")
+  SdkOption.place probe (TestUtility.keysOf (TestUtility.pathOf "apikey")) (.str "PROBE")
+  SdkOption.place probe (TestUtility.keysOf (TestUtility.pathOf "auth.prefix")) (.str "")
   let spec ← newMap #[("headers", ← emptyMap), ("query", ← emptyMap)]
   let ctx ← newMap #[("options", probe), ("config", config), ("spec", spec), ("out", ← emptyMap)]
   if (← SdkUtility.prepareAuth ctx).2.isSome then return none
@@ -117,9 +119,11 @@ def main (argv : List String) : IO UInt32 := do
       let e ← SdkUtility.makeError ctx (arg vals 1)
       throw (IO.userError (← SdkUtility.gpS e "message")))
 
+    -- Each case's options, and its config's, are written where the generator
+    -- sets them, and the resolved options are read back there.
     runsetArgs r "makeOptions" (getset r ["makeOptions", "basic"]) (fun vals => do
       let inv := arg vals 0
-      SdkUtility.makeOptions (← getp inv "config") (← getp inv "options"))
+      TestUtility.makeOptions (← getp inv "config") (← getp inv "options"))
 
     runsetArgs r "makeRequest" (getset r ["makeRequest", "basic"]) (fun vals => do
       unwrap (← SdkUtility.makeRequest (← ctxOf vals opts config)))
@@ -132,7 +136,7 @@ def main (argv : List String) : IO UInt32 := do
     -- does via client.options(), so a section's setup cannot reach it
     -- through ctx.options.
     let specOpts ← SdkUtility.makeOptions config
-      (← tostruct (getset r ["makeSpec", "DEF", "setup", "a"]))
+      (← TestUtility.atPath (← tostruct (getset r ["makeSpec", "DEF", "setup", "a"])))
     runsetArgs r "makeSpec" (getset r ["makeSpec", "basic"]) (fun vals => do
       unwrap (← SdkUtility.makeSpec (← ctxOf vals specOpts config)))
 
@@ -148,7 +152,7 @@ def main (argv : List String) : IO UInt32 := do
     -- Read from the config, never from a probe: a probe that finds no
     -- credential is the regression this section exists to catch.
     let authOpts ← SdkUtility.makeOptions config
-      (← tostruct (getset r ["prepareAuth", "DEF", "setup", "a"]))
+      (← TestUtility.atPath (← tostruct (getset r ["prepareAuth", "DEF", "setup", "a"])))
     if (← SdkUtility.authDeclared (← newMap #[("config", config)])) then
       match (← credentialSlot authOpts config) with
       | none => r.failures.modify (·.push "prepareAuth: placed no credential in headers or query")
@@ -252,6 +256,8 @@ def main (argv : List String) : IO UInt32 := do
       let ctx ← match arg vals 0 with
         | .map i => pure (Value.map i)
         | _ => emptyMap
+      if let o@(.map _) := (← getpropRaw ctx "options") then
+        SdkUtility.sp ctx "options" (← TestUtility.atPath o)
       let entname ← SdkUtility.gpS (← getp ctx "entity") "name"
       let opname ← SdkUtility.gpS ctx "opname"
       let points ← getp (← getp (← getp (← getp (← getp (← getp ctx "config") "entity")
