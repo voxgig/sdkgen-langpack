@@ -9,7 +9,7 @@
    option unset, the chain supplies the credential instead.
 
    THE SHAPE EVERY FAIL-CLOSED CASE TAKES, and why. Each drives a LIVE client
-   whose base transport is a counting stub (SdkRuntime.mkClientWith - lean's
+   whose base transport is a counting stub (TestUtility.mkClientWith - lean's
    spelling of the `utility: { fetcher }` seam, since a struct Value cannot
    carry a closure), so "sent" is a fact about the wire and not about a mock.
    The refusal is matched on sekreto's OWN message, so an unrelated failure
@@ -29,6 +29,7 @@ import SdkUtility
 import SdkFeature
 import SdkFeatures
 import SdkClient
+import TestUtility
 import SdkConfig
 import Sekreto
 import SecretsFeature
@@ -53,7 +54,7 @@ def gp := SdkUtility.gp
 def gpS := SdkUtility.gpS
 
 /-- `opts` plus each option the config's credential list names that it leaves
-    out, set to `value`. -/
+    out, set to `value`, where the generator sets it. -/
 def withCredential (value : String) (opts : Array (String × Value)) :
     SIO (Array (String × Value)) := do
   let mut all := opts
@@ -61,7 +62,8 @@ def withCredential (value : String) (opts : Array (String × Value)) :
   | .list i =>
     for n in (← listItems i) do
       if let .str s := n then
-        if !(all.any (·.1 == s)) then all := all.push (s, .str value)
+        let home := TestUtility.homeOf s
+        if !(all.any (·.1 == home)) then all := all.push (home, .str value)
   | _ => pure ()
   pure all
 def sp := SdkUtility.sp
@@ -73,7 +75,7 @@ def sp := SdkUtility.sp
 /-- The header the credential travels in: the default client's `auth.name`,
     lower-cased as prepareAuth sends it, else `authorization`. -/
 def credHeader : SIO String := do
-  let options ← SdkUtility.makeOptions (← SdkJson.jsonRead SdkConfig.configJson) (← emptyMap)
+  let options ← TestUtility.makeOptions (← SdkJson.jsonRead SdkConfig.configJson) (← emptyMap)
   let named ← gpS (← gp options "auth") "name"
   pure (if named == "" then "authorization" else named.toLower)
 
@@ -132,7 +134,7 @@ def onwire (w : Wire) : SIO String := do
 /-- The form prepareAuth writes, from the default client's `auth`: its prefix,
     and whether the token is the key half of a Basic pair. -/
 def credForm : SIO (String × Bool) := do
-  let options ← SdkUtility.makeOptions (← SdkJson.jsonRead SdkConfig.configJson) (← emptyMap)
+  let options ← TestUtility.makeOptions (← SdkJson.jsonRead SdkConfig.configJson) (← emptyMap)
   let auth ← gp options "auth"
   pure (← gpS auth "prefix", (← gp auth "basic") == .bool true)
 
@@ -160,7 +162,7 @@ def hasText (hay needle : String) : Bool :=
 
 /-- A LIVE client over `w`, with the given options. -/
 def liveClient (w : Wire) (opts : Value) : SIO Value :=
-  SdkRuntime.mkClientWith opts SdkConfig.configJson (wireFetcher w)
+  TestUtility.mkClientWith opts SdkConfig.configJson (wireFetcher w)
 
 /-- Options: the given top-level entries, plus `feature.secrets` from
     `secrets` (an active feature block, or `.noval` for none). -/
@@ -305,7 +307,7 @@ def endpointFetcher (ep : Endpoint) : SdkFeature.Fetcher := fun _ u f => do
 /-- A LIVE client whose base transport answers the token endpoint and hands
     every other request to `w`. -/
 def endpointClient (ep : Endpoint) (w : Wire) (opts : Value) : SIO Value :=
-  SdkRuntime.mkClientWith opts SdkConfig.configJson (fun c u f => do
+  TestUtility.mkClientWith opts SdkConfig.configJson (fun c u f => do
     if hasText u "/auth/token" then endpointFetcher ep c u f else wireFetcher w c u f)
 
 -- ---------------------------------------------------------------------------
@@ -374,7 +376,7 @@ def exchangeTransportCases (ent : String) : SIO Unit := do
 
   (do
     SdkUtility.getOnlyOverride.set (some "TRUE")
-    let c ← SdkRuntime.mkClientV (← optsWith #[("base", .str base)] (← xsecrets #[]))
+    let c ← TestUtility.mkClientV (← optsWith #[("base", .str base)] (← xsecrets #[]))
       SdkConfig.configJson
     let err ← attempt c ent
     SdkUtility.getOnlyOverride.set none
@@ -665,7 +667,7 @@ def grantCases (ent : String) : SIO Unit := do
 
   (do
     SdkUtility.getOnlyOverride.set (some "TRUE")
-    let c ← SdkRuntime.mkClientV (← grantOpts #[← clients]) SdkConfig.configJson
+    let c ← TestUtility.mkClientV (← grantOpts #[← clients]) SdkConfig.configJson
     let err ← attempt c ent
     SdkUtility.getOnlyOverride.set none
     let refused := match err with
@@ -712,7 +714,7 @@ def grantCases (ent : String) : SIO Unit := do
     places. -/
 def noAuth : SIO Bool := do
   let config ← SdkJson.jsonRead SdkConfig.configJson
-  let auth ← getpropRaw (← gp config "options") "auth"
+  let auth ← getpropRaw (← TestUtility.atHome (← gp config "options")) "auth"
   pure (auth == .noval || auth == .null)
 
 /-- Off by the config where it declares no auth, else by `auth: null`: either
@@ -1032,7 +1034,7 @@ def run (ent : String) : SIO Unit := do
       let vault ← newMap #[("kind", .str "hashicorp"), ("addr", .str "http://127.0.0.1:9"),
         ("auth", creds)]
       SdkUtility.getOnlyOverride.set (some "TRUE")
-      let c ← SdkRuntime.mkClientV
+      let c ← TestUtility.mkClientV
         (← optsWith #[("base", .str "http://127.0.0.1:9")] (← secretsOpts #[vault]))
         SdkConfig.configJson
       let ctrl ← newMap #[("throw", .bool false)]
@@ -1234,7 +1236,7 @@ def run (ent : String) : SIO Unit := do
     -- an op without the endpoint ever being called, and the deterministic
     -- token is what the feature recorded as bought.
     let seed ← emptyMap
-    let c ← Sdk.testSdk seed (← optsWith #[("base", .str "http://api.test")]
+    let c ← TestUtility.testSdk seed (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
     let err ← attempt c ent
     check (err.isNone && (← bought.get).size == 0 && (← purchases c) == 1.0)

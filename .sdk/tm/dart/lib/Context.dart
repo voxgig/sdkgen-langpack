@@ -37,6 +37,9 @@ class Context {
   // The clean registry, which holds every registered credential in plain form.
   dynamic cleancfg;
 
+  // Each option as make-options read it, by slot.
+  dynamic optable;
+
   dynamic opmap;
 
   dynamic response;
@@ -69,6 +72,7 @@ class Context {
     entopts = vs.getprop(ctxmap, 'entopts') ?? basectx?.entopts;
     options = vs.getprop(ctxmap, 'options') ?? basectx?.options;
     cleancfg = vs.getprop(ctxmap, 'cleancfg') ?? basectx?.cleancfg;
+    optable = vs.getprop(ctxmap, 'optable') ?? basectx?.optable;
 
     entity = vs.getprop(ctxmap, 'entity') ?? basectx?.entity;
     shared = vs.getprop(ctxmap, 'shared') ?? basectx?.shared;

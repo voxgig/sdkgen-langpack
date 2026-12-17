@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, clientOptions, fact, introOps, entityOps, entityPath, entityClassName, entityCollection } from '@voxgig/sdkgen'
+import { cmp, each, Content, optionDocs, fact, introOps, entityOps, entityPath, entityClassName, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,7 @@ import {
 } from '@voxgig/apidef'
 
 import { dartPackageName } from './Package_dart'
+import { unreadOptions } from './utility_dart'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -31,9 +32,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const opRows = ['load', 'list', 'create', 'update', 'patch', 'remove']
     .filter((o) => opUnion.has(o)).map((o) => opRowDefs[o] + '\n').join('')
 
-  const OPTION_KIND: Record<string, string> = { string: 'String', map: 'Map', list: 'List' }
-  const optionRows = clientOptions(model)
-    .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+  const optionRows = optionDocs(model, unreadOptions(model))
+    .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${model.const.Name}SDK
 

@@ -1118,7 +1118,7 @@ describe('sdkgen-langpack', () => {
   })
 
 
-  // The rows come from sdkgen's clientOptions, less what a runtime does not read.
+  // The rows come from sdkgen's optionDocs, less what a runtime does not read.
   test('each options table lists what the constructor takes', async () => {
     const LISTS = {
       off: { dart: [], haskell: [], lean: [] },
@@ -1616,9 +1616,10 @@ describe('sdkgen-langpack', () => {
     ok(['secret', 'in', 'name'].every((key) => hsSpec.includes('("' + key + '", (CVStr ""))')),
       'haskell: the generated option spec refuses the secret or the placement a config declares')
 
-    ok(String(files['dart/lib/utility/CleanUtility.dart']).includes("makeOptspec()['clean']"),
+    ok(String(files['dart/lib/utility/CleanUtility.dart']).includes('cleanSettings(makeOptspec())'),
       'dart: the clean defaults are not the generated spec\'s')
-    ok(String(files['haskell/src/SdkRuntime.hs']).includes('clean <- flip getp "clean" =<< optSpec'),
+    ok(String(files['haskell/src/SdkRuntime.hs']).includes('cleanOptSpec = cleanLayer =<< optSpec\n') &&
+      String(files['haskell/src/SdkRuntime.hs']).includes('speclayer <- cleanOptSpec\n'),
       'haskell: the clean defaults are not the generated spec\'s')
     const lean = String(files['lean/src/SdkUtility.lean'])
     const makeOptions = lean.slice(lean.indexOf('def makeOptions '), lean.indexOf('def makeContext '))
@@ -2306,7 +2307,7 @@ describe('credential placement in the templates', () => {
 
   test('dart: Basic is a header scheme, and the key goes where auth.in says', () => {
     const src = Fs.readFileSync(Path.join(TM, 'dart/lib/utility/PrepareAuthUtility.dart'), 'utf8')
-    ok(src.includes("if ('header' == where && true == vs.getpath(options, 'auth.basic'))"),
+    ok(src.includes("if ('header' == where && true == option(ctx, OPTION['auth.basic']))"),
       'dart: the Basic branch is not gated on the header placement')
     ok(src.includes("vs.setprop(spec.query, name, apikey.toString())") &&
       src.includes('_setCookie(spec.headers, name, apikey.toString())'),
@@ -2323,7 +2324,7 @@ describe('credential placement in the templates', () => {
     ok(util.includes('def resolveServer (config opts : Value) (testmode : Bool) : SIO Unit := do') &&
       util.includes("else if testmode then url := url.replace ph (\"test-\" ++ name)"),
     'lean: no server-variable rule in SdkUtility')
-    ok(util.includes('if place == "header" && (← gp (← gp options "auth") "basic") == .bool true then do'),
+    ok(util.includes('if place == "header" && (← SdkOption.option ctx "auth.basic") == .bool true then do'),
       'lean: prepareAuth has no Basic branch gated on the header placement')
     const runtime = Fs.readFileSync(Path.join(TM, 'lean/src/SdkRuntime.lean'), 'utf8')
     ok(runtime.includes('SdkUtility.resolveServer config opts testmode'),

@@ -13,6 +13,7 @@ import 'dart:convert' show jsonDecode;
 
 import 'harness.dart';
 import 'omni.dart';
+import 'utility.dart' show atHome, atPath, live, pathOf;
 
 import '../lib/ProjectNameSDK.dart';
 import '../lib/Point.dart';
@@ -125,15 +126,16 @@ void tests() {
     // credential is the regression this section exists to catch.
     test('auth-basic', (t) async {
       final cfg = config.toMap();
-      if (null == vs.getpath(cfg, 'options.auth')) {
+      if (null == atHome(config.options)['auth']) {
         t.skip("this SDK's config declares no auth, so it places no credential");
         return;
       }
       await _setup();
       final sdkopts = vs.getpath(_spec, 'prepareAuth.DEF.setup.a') ?? {};
-      final authClient = ProjectNameSDK.test({}, sdkopts);
+      final authClient = ProjectNameSDK.test({}, atPath(sdkopts));
 
-      final found = _credential(vs.getprop(authClient.options(), 'auth'));
+      final found =
+          _credential(vs.getprop(atHome(authClient.options()), 'auth'));
       ok(null != found, 'prepareAuth placed no credential in headers or query');
       final cred = found!;
 
@@ -233,18 +235,22 @@ void tests() {
     test('options-basic', (t) async {
       await _setup();
       await _sec('makeOptions.basic', (dynamic vin) {
-        final ctx = _utility.makeContext(
-            {'options': vin['options'], 'config': vin['config']});
+        final given = vin['config'];
+        final cfg = given is Map && given['options'] is Map
+            ? {...given, 'options': atPath(given['options'])}
+            : given;
+        final ctx = _utility
+            .makeContext({'options': live(vin['options']), 'config': cfg});
         ctx.client = _client;
         ctx.utility = _client.utility();
-        return _utility.makeOptions(ctx);
+        return atHome(_utility.makeOptions(ctx));
       });
     });
 
     test('spec-basic', (t) async {
       await _setup();
       final sdkopts = vs.getpath(_spec, 'makeSpec.DEF.setup.a') ?? {};
-      final specClient = ProjectNameSDK.test({}, sdkopts);
+      final specClient = ProjectNameSDK.test({}, atPath(sdkopts));
       await _sec('makeSpec.basic', (dynamic ctx) {
         ctx.client = specClient;
         ctx.options = specClient.options();
@@ -304,10 +310,10 @@ void tests() {
             'json': () => {'id': 'res01'},
             'body': 'present',
           };
-      final reqClient = ProjectNameSDK({
+      final reqClient = ProjectNameSDK(live({
         'auth': null,
         'system': {'fetch': mockFetch}
-      });
+      }));
       final reqUtility = reqClient.utility();
       await _sec('makeRequest.basic', (dynamic ctx) async {
         ctx.client = reqClient;
@@ -356,6 +362,7 @@ void tests() {
     test('makePoint-basic', (t) async {
       await _setup();
       await _sec('makePoint.basic', (dynamic ctx) {
+        ctx.options = atPath(ctx.options);
         final point = _utility.makePoint(ctx);
         if (iserr(point)) {
           return point;
@@ -473,7 +480,7 @@ void tests() {
     test('fetcher-live', (t) async {
       await _setup();
       final calls = <Map<String, dynamic>>[];
-      final liveClient = ProjectNameSDK({
+      final liveClient = ProjectNameSDK(live({
         'auth': null,
         'system': {
           'fetch': (dynamic url, dynamic init) async {
@@ -481,7 +488,7 @@ void tests() {
             return {'status': 200, 'statusText': 'OK'};
           }
         }
-      });
+      }));
       final liveUtility = liveClient.utility();
       final ctx =
           liveUtility.makeContext({'opname': 'load'}, liveClient.rootctx);
@@ -497,10 +504,10 @@ void tests() {
 
     test('fetcher-blocked-test-mode', (t) async {
       await _setup();
-      final blockedClient = ProjectNameSDK({
+      final blockedClient = ProjectNameSDK(live({
         'auth': null,
         'system': {'fetch': (dynamic url, dynamic init) async => {}}
-      });
+      }));
       blockedClient.mode = 'test';
 
       final blockedUtility = blockedClient.utility();
@@ -592,14 +599,14 @@ void tests() {
     test('clean-honours-the-config-clean-block', (t) async {
       await _setup();
       final dynamic config = {
-        'options': {
+        'options': atPath({
           'clean': {'keys': 'zzsens', 'values': 'CONFIG-SEEDED-1'}
-        }
+        })
       };
       final ctx = _utility.makeContext({
-        'options': {
+        'options': live({
           'clean': {'values': 'CALLER-SEEDED-2'}
-        },
+        }),
         'config': config,
       });
       ctx.client = _client;
@@ -609,22 +616,24 @@ void tests() {
           cu.clean(ctx, 'a CONFIG-SEEDED-1 b CALLER-SEEDED-2'));
       deepEqual(cu.clean(ctx, {'my_zzsens': 'x', 'other': 'y'}),
           {'my_zzsens': '[redacted]', 'other': 'y'});
-      equal('CONFIG-SEEDED-1', config['options']['clean']['values']);
+      equal('CONFIG-SEEDED-1',
+          vs.getpath(config['options'], pathOf('clean.values')));
     });
 
     test('options-stay-with-their-client', (t) async {
-      ProjectNameSDK({
+      ProjectNameSDK(live({
         'auth': null,
         'headers': {'X-Custom-Token': 'FIRST-CLIENT-TOKEN'}
-      });
-      final second = ProjectNameSDK({'auth': null});
-      equal(null, vs.getpath(second.options(), 'headers.X-Custom-Token'));
+      }));
+      final second = ProjectNameSDK(live({'auth': null}));
+      equal(null,
+          vs.getpath(second.options(), pathOf('headers') + '.X-Custom-Token'));
     });
 
     test('feature-names-do-not-make-settings-sensitive', (t) async {
       await _setup();
       final ctx = _utility.makeContext({
-        'options': {
+        'options': live({
           'feature': {
             'secrets': {
               'active': false,
@@ -633,7 +642,7 @@ void tests() {
               ]
             }
           }
-        },
+        }),
         'config': <String, dynamic>{},
       });
       ctx.client = _client;
@@ -667,7 +676,7 @@ void tests() {
         ],
       ]) {
         final ctx = _utility.makeContext({
-          'options': {
+          'options': live({
             'feature': feature,
             'test': seeded({}),
             'entity': {
@@ -675,7 +684,7 @@ void tests() {
                 'alias': {'zzkey': 'PLAINALIAS-m2n4b6v8'}
               }
             },
-          },
+          }),
           'config': <String, dynamic>{},
         });
         ctx.client = _client;
@@ -732,7 +741,7 @@ Map<String, String>? _credential(dynamic auth) {
   }
   final ctx = _utility.makeContext({
     'utility': _utility,
-    'client': _ProbeClient({'apikey': 'PROBE', 'auth': probe}),
+    'client': _ProbeClient(atPath({'apikey': 'PROBE', 'auth': probe})),
     'config': config.toMap(),
     'spec': {'headers': <String, dynamic>{}, 'query': <String, dynamic>{}},
   });

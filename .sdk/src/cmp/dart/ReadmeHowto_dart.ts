@@ -1,4 +1,4 @@
-import { cmp, Content, pickExampleEntity, exampleVarName, directRoute, cdTarget, fact, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, exampleVarName, directRoute, cdTarget, fact, entityListVar, optionPairs } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -6,7 +6,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { DART_FETCH_EXAMPLE, dartCredential, dartTestCall } from './utility_dart'
+import { DART_FETCH_EXAMPLE, credentialPairs, dartEntries, dartTestCall } from './utility_dart'
 
 import { LANG } from './Language_dart'
 
@@ -120,11 +120,8 @@ entity operation reads \`json\` only when \`body\` is set.
 \`\`\`dart
 ${DART_FETCH_EXAMPLE}
 
-final client = ${model.const.Name}SDK({${dartCredential(model, '  ')}
-  'base': 'http://localhost:8080',
-  'system': {
-    'fetch': mockFetch,
-  },
+final client = ${model.const.Name}SDK({${dartEntries(optionPairs(model, [...credentialPairs(model),
+    ['base', "'http://localhost:8080'"], ['system.fetch', 'mockFetch']]), '  ', true)}
 });
 \`\`\`
 

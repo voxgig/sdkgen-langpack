@@ -87,6 +87,7 @@ import 'dart:typed_data';
 
 import 'harness.dart';
 import 'feature/harness.dart' show hasFeature;
+import 'utility.dart' show extendedClient, homeOf, live;
 
 import '../lib/${Name}SDK.dart';
 import '../lib/${Name}Error.dart';
@@ -358,7 +359,7 @@ ${Name}SDK makeSdk(Scenario scenario, List<Sink> sinks,
   final clean = <String, dynamic>{'values': CANARY['value']};
   cleanopts?.forEach((k, v) => clean[k] = v);
 
-  return ${Name}SDK(<String, dynamic>{
+  return extendedClient(<String, dynamic>{
     'apikey': CANARY['apikey'],
     'secret': CANARY['secret'],
     'headers': {'X-Custom-Token': CANARY['header']},
@@ -397,15 +398,15 @@ Future<_Target?> usableOp() async {
   for (final c in CANDIDATES) {
     final filled = <String, dynamic>{for (final p in c.params) p: 'p1'};
     for (final match in [<String, dynamic>{}, filled]) {
-      final plain = ${Name}SDK(<String, dynamic>{
+      final plain = ${Name}SDK(live(<String, dynamic>{
         for (final name in config.credential)
-          '$name': CANARY['$name'] ?? CANARY['apikey'],
+          homeOf('$name'): CANARY[homeOf('$name')] ?? CANARY['apikey'],
         'apikey': CANARY['apikey'],
         'utility': {
           'fetcher': (dynamic ctx, dynamic url, dynamic fd) async =>
               response(200, {'id': 'i1'}),
         },
-      });
+      }));
       try {
         await c.run(plain, Map<String, dynamic>.of(match), <String, dynamic>{});
         return _Target(c, match);
@@ -616,10 +617,10 @@ void tests() {
       ]) {
         dynamic rejected;
         try {
-          ${Name}SDK(<String, dynamic>{
+          ${Name}SDK(live(<String, dynamic>{
             'apikey': {'value': CANARY['apikey']},
             ...cleanblock,
-          });
+          }));
         } catch (e) {
           rejected = e;
         }
@@ -752,6 +753,22 @@ void tests() {
                     utf8.encode(CANARY['apikey']! + ':' + CANARY['secret']!))),
             'the raw spec should carry the credential when clean is off');
       }
+    });
+
+    // A clean setting is never a secret, wherever the model places it.
+    test('a clean setting registers nothing where the model places it',
+        (t) async {
+      final utility = ${Name}SDK.test().utility();
+      final ctx = utility.makeContext(<String, dynamic>{
+        'utility': utility,
+        'config': <String, dynamic>{'options': <String, dynamic>{}},
+        'options': live(<String, dynamic>{
+          'clean': {'keys': 'key,pass'}
+        }),
+      });
+      ctx.options = utility.makeOptions(ctx);
+      equal('a key,pass b', utility.clean(ctx, 'a key,pass b'));
+      deepEqual({'pass': MASK}, utility.clean(ctx, <String, dynamic>{'pass': 'v'}));
     });
 
     test('no body of bytes leaves the SDK in any form', (t) async {

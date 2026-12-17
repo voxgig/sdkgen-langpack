@@ -2,16 +2,11 @@ import 'dart:convert';
 
 import 'voxgig_struct.dart' as vs;
 
-import 'MakeOptionsUtility.dart' show secretsActive;
+import 'OptionUtility.dart'
+    show OPTION, configOption, option, optionAt, secretsActive;
 import 'PrepareHeadersUtility.dart' show cookieKeep;
 
-const OPTION_apikey = 'apikey';
-const OPTION_secret = 'secret';
-
-const NOTFOUND = '__NOTFOUND__';
-
 dynamic prepareAuth(dynamic ctx) {
-  final client = ctx.client;
   final spec = ctx.spec;
 
   if (null == spec) {
@@ -21,38 +16,42 @@ dynamic prepareAuth(dynamic ctx) {
 
   // A config that declares no auth is an SDK configured with authentication
   // off: it places no credential and clears none.
-  if (null == vs.getpath(ctx.config, 'options.auth')) {
+  if (null == configOption(ctx, OPTION['auth'])) {
     return spec;
   }
-
-  final options = client.options();
 
   // The credential travels where `auth.in` says (a header, the query or a
   // cookie), under `auth.name`; a header name travels lower-cased.
-  final where = _authIn(options);
-  final name = _authName(options, where);
+  final where = _authIn(option(ctx, OPTION['auth.in']));
+  final name = _authName(option(ctx, OPTION['auth.name']), where);
 
-  _cleanOwn(ctx, options);
+  _cleanOwn(ctx);
 
-  // Public APIs that need no auth omit the options.auth block entirely.
-  if (null == vs.getprop(options, 'auth')) {
-    _clearCredential(spec, where, name);
-    _credentialMark(ctx, options, false);
+  // A call's own header of that name, in its control, goes in place of the client's.
+  if (_callOwn(ctx)) {
+    _credentialMark(ctx, true);
     return spec;
   }
 
-  final prefix = vs.getpath(options, 'auth.prefix');
+  // Public APIs that need no auth omit the options.auth block entirely.
+  if (null == option(ctx, OPTION['auth'])) {
+    _clearCredential(spec, where, name);
+    _credentialMark(ctx, false);
+    return spec;
+  }
 
-  final apikey = vs.getprop(options, OPTION_apikey, NOTFOUND);
-  final noApikey = NOTFOUND == apikey || null == apikey || '' == apikey;
+  final prefix = option(ctx, OPTION['auth.prefix']);
+
+  final apikey = option(ctx, OPTION['apikey']);
+  final noApikey = null == apikey || '' == apikey;
 
   // True HTTP Basic Auth joins the two credentials, base64-encoded; a single
   // token can never authenticate against an API that checks
   // `Authorization: Basic base64(user:pass)`. Basic is a header scheme, and
   // the password may be empty (RFC 7617).
-  if ('header' == where && true == vs.getpath(options, 'auth.basic')) {
-    final secret = vs.getprop(options, OPTION_secret, NOTFOUND);
-    final pass = (NOTFOUND == secret || null == secret) ? '' : secret.toString();
+  if ('header' == where && true == option(ctx, OPTION['auth.basic'])) {
+    final secret = option(ctx, OPTION['password']);
+    final pass = null == secret ? '' : secret.toString();
 
     if (noApikey) {
       _clearCredential(spec, where, name);
@@ -64,7 +63,7 @@ dynamic prepareAuth(dynamic ctx) {
       vs.setprop(spec.headers, name, _prefixed(prefix, b64));
     }
 
-    _credentialMark(ctx, options, !noApikey);
+    _credentialMark(ctx, !noApikey);
     return spec;
   }
 
@@ -78,7 +77,7 @@ dynamic prepareAuth(dynamic ctx) {
     vs.setprop(spec.headers, name, _prefixed(prefix, apikey));
   }
 
-  _credentialMark(ctx, options, !noApikey);
+  _credentialMark(ctx, !noApikey);
   return spec;
 }
 
@@ -86,10 +85,10 @@ dynamic prepareAuth(dynamic ctx) {
 // on the call's context for the error a 401 or 403 becomes. None where the
 // config declares no auth, or where the secrets feature places the
 // credential, later and perhaps on another thread.
-void _credentialMark(dynamic ctx, dynamic options, bool sent) {
-  if (null == vs.getpath(ctx.config, 'options.auth') ||
-      secretsActive(options) ||
-      (!sent && _ownSpelled(ctx, options))) {
+void _credentialMark(dynamic ctx, bool sent) {
+  if (null == configOption(ctx, OPTION['auth']) ||
+      secretsActive(ctx) ||
+      (!sent && _ownSpelled(ctx))) {
     return;
   }
   final listed = vs.getprop(ctx.config, 'needs');
@@ -100,10 +99,10 @@ void _credentialMark(dynamic ctx, dynamic options, bool sent) {
       ? {'sent': true}
       : {
           'sent': false,
-          'off': null == vs.getprop(options, 'auth'),
+          'off': null == option(ctx, OPTION['auth']),
           'needs': needs,
           'unset': needs.where((need) {
-            final val = vs.getprop(options, need);
+            final val = optionAt(ctx, need);
             return val is! String || '' == val;
           }).toList(),
         };
@@ -111,17 +110,25 @@ void _credentialMark(dynamic ctx, dynamic options, bool sent) {
 
 // A header the caller set under the scheme's name in another case is not
 // cleared, and goes out.
-bool _ownSpelled(dynamic ctx, dynamic options) {
-  final named = _headerNames(ctx, options);
+bool _ownSpelled(dynamic ctx) {
+  final named = _headerNames(ctx);
   final headers = ctx.spec.headers;
   return headers is Map &&
       headers.keys.any((key) => named.contains(key.toString().toLowerCase()));
 }
 
+bool _callOwn(dynamic ctx) {
+  final named = _headerNames(ctx);
+  final call = vs.getprop(ctx.ctrl, 'headers');
+  return call is Map &&
+      call.keys.any((key) =>
+          null != call[key] && named.contains(key.toString().toLowerCase()));
+}
+
 // A call's own header of the scheme's name is the caller's credential too: a
 // redirect to another origin drops what the registry knows.
-void _cleanOwn(dynamic ctx, dynamic options) {
-  final named = _headerNames(ctx, options);
+void _cleanOwn(dynamic ctx) {
+  final named = _headerNames(ctx);
   final headers = ctx.spec.headers;
   if (headers is Map) {
     headers.forEach((key, val) {
@@ -134,25 +141,23 @@ void _cleanOwn(dynamic ctx, dynamic options) {
 
 // The names a header scheme travels under, declared and as the options rename
 // it. A query or cookie scheme has none.
-Set<String> _headerNames(dynamic ctx, dynamic options) {
-  final declared = vs.getpath(ctx.config, 'options');
-  if ('header' != _authIn(declared)) {
+Set<String> _headerNames(dynamic ctx) {
+  if ('header' != _authIn(configOption(ctx, OPTION['auth.in']))) {
     return const {};
   }
   return {
-    _authName(declared, 'header'),
-    if (null != vs.getprop(options, 'auth')) _authName(options, 'header'),
+    _authName(configOption(ctx, OPTION['auth.name']), 'header'),
+    if (null != option(ctx, OPTION['auth']))
+      _authName(option(ctx, OPTION['auth.name']), 'header'),
   };
 }
 
-String _authIn(dynamic options) {
-  final where = vs.getpath(options, 'auth.in');
+String _authIn(dynamic where) {
   final lower = null == where ? '' : where.toString().toLowerCase();
   return 'query' == lower || 'cookie' == lower ? lower : 'header';
 }
 
-String _authName(dynamic options, String where) {
-  final name = vs.getpath(options, 'auth.name');
+String _authName(dynamic name, String where) {
   final given = null == name || '' == name ? 'Authorization' : name.toString();
   return 'header' == where ? given.toLowerCase() : given;
 }

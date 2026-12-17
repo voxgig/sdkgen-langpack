@@ -1,8 +1,7 @@
-import 'voxgig_struct.dart' as vs;
+import 'OptionUtility.dart' show featureOptions;
 
 void featureInit(dynamic ctx, dynamic f) {
-  final fopts =
-      vs.getprop(vs.getprop(ctx.options, 'feature'), f.name) ?? {};
+  final fopts = featureOptions(ctx, f.name.toString());
   if (true == fopts['active']) {
     f.init(ctx, fopts);
   }

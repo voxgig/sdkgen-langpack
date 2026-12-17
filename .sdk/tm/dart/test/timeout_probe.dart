@@ -3,16 +3,18 @@
 // with the client never closed, so the test can time how long the process
 // lives on.
 
+import 'utility.dart' show live;
+
 import '../lib/ProjectNameSDK.dart';
 
 Future<void> main(List<String> args) async {
-  final sdk = ProjectNameSDK(<String, dynamic>{
+  final sdk = ProjectNameSDK(live(<String, dynamic>{
     'base': args[0],
     'auth': null,
     'feature': {
       'timeout': {'active': true, 'ms': 200}
     },
-  });
+  }));
   final res = await sdk.direct(<String, dynamic>{'path': '/never'});
   print('done ${res['ok']} ${res['err']}');
 }

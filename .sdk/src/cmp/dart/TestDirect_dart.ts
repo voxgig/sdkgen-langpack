@@ -100,21 +100,21 @@ Map<String, dynamic> directSetup([dynamic mockres]) {
     '${PROJECTNAME}_TEST_LIVE': 'FALSE',${apikeyEnvEntry}${serverEnvEntry}
   });
 
-  final live = 'TRUE' == env['${PROJECTNAME}_TEST_LIVE'];
+  final liveMode = 'TRUE' == env['${PROJECTNAME}_TEST_LIVE'];
 
-  if (live) {
+  if (liveMode) {
     // Spread FIRST, so the generated fields below win: sdk-test-control.json's
     // test.client.options adds to the live client, it does not redirect it.
-    final client = ${nom(model.const, 'Name')}SDK(<String, dynamic>{
+    final client = ${nom(model.const, 'Name')}SDK(atPath(<String, dynamic>{
       ...liveClientOptions(),${apikeyLiveField}${serverLiveField}
-    });
+    }));
 
     dynamic idmap = env['${entidEnvVar}'];
     if (idmap is String && idmap.startsWith('{')) {
       idmap = jsonDecode(idmap);
     }
 
-    return {'client': client, 'calls': calls, 'live': live, 'idmap': idmap};
+    return {'client': client, 'calls': calls, 'live': liveMode, 'idmap': idmap};
   }
 
   final sent = mockres ?? {'id': 'direct01'};
@@ -131,16 +131,16 @@ Map<String, dynamic> directSetup([dynamic mockres]) {
     };
   }
 
-  final client = ${nom(model.const, 'Name')}SDK({
+  final client = ${nom(model.const, 'Name')}SDK(live({
     'auth': null,
     'base': 'http://localhost:8080',
     'system': {'fetch': mockFetch},
-  });
+  }));
 
   return {
     'client': client,
     'calls': calls,
-    'live': live,
+    'live': liveMode,
     'idmap': <String, dynamic>{},
     'body': body,
   };

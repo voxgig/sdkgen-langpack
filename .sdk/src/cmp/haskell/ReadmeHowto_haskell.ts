@@ -1,5 +1,5 @@
 
-import { cmp, Content, pickExampleEntity, directRoute, cdTarget, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, directRoute, cdTarget, entityListVar, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -15,6 +15,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
   const client = hsClient(model)
+  const fetchClient = hsCredential(model, [['base', 'Str "http://localhost:8080"'],
+    ['system.fetch', 'mockFetch']])
+  const fetchPath = optionPath(model, 'system.fetch') ?? 'system.fetch'
   const route = (method: string) => `  params <- jo [(${hsString(dx.param)}, Str "example")]
   args <- jo [("path", Str ${hsString(dx.path)}), ("method", Str ${hsString(method)}), ("params", params)]`
 
@@ -122,22 +125,20 @@ ${testModeExample}
 
 ### Use a custom fetch function
 
-Replace the HTTP transport with your own \`VFunc\` under \`system.fetch\`:
+Replace the HTTP transport with your own \`VFunc\` under \`${fetchPath}\`:
 
 \`\`\`haskell
 {-# LANGUAGE PatternSynonyms #-}
 import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..), pattern Str)
 import SdkHelpers (jo, jsonThunk)
-${hsCredential(model).imports}
+${fetchClient.imports}
 customClient :: IO Sdk.Client
 customClient = do
-${hsCredential(model).lines}  let mockFetch = VFunc (\\_ _ _ _ -> do
+  let mockFetch = VFunc (\\_ _ _ _ -> do
         body <- jo [("id", Str "mock01")]
         jo [("status", VNum 200), ("statusText", Str "OK"), ("json", jsonThunk body)])
-  sys <- jo [("fetch", mockFetch)]
-  opts <- jo [${hsCredential(model).opts}("base", Str "http://localhost:8080"), ("system", sys)]
-  Sdk.newSdk opts
+${fetchClient.lines}  Sdk.newSdk opts
 \`\`\`
 
 ### Run the test suite

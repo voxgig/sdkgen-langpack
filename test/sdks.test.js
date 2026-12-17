@@ -398,8 +398,10 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   })
 
   test('only the models that require the credential refuse a keyless client', () => {
-    deepStrictEqual(Object.keys(MODELS), ['open', 'required', 'public', 'pair', 'basic'])
+    deepStrictEqual(Object.keys(MODELS), ['open', 'required', 'public', 'pair', 'basic', 'moved'])
     ok(!MODELS.open.auth.includes('required'))
+    ok(MODELS.moved.auth.startsWith(MODELS.open.auth))
+    ok(!MODELS.moved.keyless.some((line) => line.includes('refused')))
     ok(!MODELS.basic.auth.includes('required'))
     strictEqual(MODELS.public.auth, '')
     match(MODELS.required.auth, /\brequired: true\b/)
@@ -426,7 +428,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('generate refuses a model it does not know, before writing anything', async () => {
     const out = Path.join(tmp, 'unknown-model')
     await rejects(generate(out, env(), 'closed'),
-      /unknown model: closed \(the models are open, required, public, pair, basic\)/)
+      /unknown model: closed \(the models are open, required, public, pair, basic, moved\)/)
     ok(!Fs.existsSync(out))
   })
 })

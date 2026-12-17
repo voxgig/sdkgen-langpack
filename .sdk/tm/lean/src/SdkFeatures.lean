@@ -781,7 +781,7 @@ def pagingRecord (o ctx result : Value) : SIO Value := do
         explicitMore := true
   -- A link to another origin is recorded, never followed, and ends the walk.
   let spec ← gp ctx "spec"
-  let base ← if SdkUtility.isMapV spec then gpS spec "base" else gpS (← gp ctx "options") "base"
+  let base ← if SdkUtility.isMapV spec then gpS spec "base" else pure (SdkUtility.vs (← SdkOption.option ctx "base"))
   if let .str nx := (← gp paging "next") then
     let resolved := resolveLink nx (← gpS spec "url")
     if linkForeign resolved base then

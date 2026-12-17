@@ -4,6 +4,7 @@
 // harness pipeline against a simulated network. Port of ts test/feature.test.ts.
 
 import 'harness.dart';
+import 'utility.dart' show live;
 import 'feature/harness.dart';
 
 import '../lib/ProjectNameSDK.dart';
@@ -819,7 +820,7 @@ void tests() {
 
         test('registers its userinfo, a password holding a colon whole',
             (t) async {
-          final sdk = ProjectNameSDK({
+          final sdk = ProjectNameSDK(live({
             'auth': null,
             'feature': {
               'proxy': {
@@ -827,13 +828,13 @@ void tests() {
                 'url': 'http://user:abc:def@proxy.local:8080'
               }
             }
-          });
+          }));
           equal('pw [redacted]', sdk.utility().clean(sdk.rootctx, 'pw abc:def'));
         });
 
         test('registers a percent-encoded password decoded as UTF-8',
             (t) async {
-          final sdk = ProjectNameSDK({
+          final sdk = ProjectNameSDK(live({
             'auth': null,
             'feature': {
               'proxy': {
@@ -841,7 +842,7 @@ void tests() {
                 'url': 'http://user:p%C3%A4ss@proxy.local:8080'
               }
             }
-          });
+          }));
           equal('pw [redacted]', sdk.utility().clean(sdk.rootctx, 'pw päss'));
         });
       });

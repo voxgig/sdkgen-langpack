@@ -30,7 +30,7 @@ tests c = do
     forM_ utils $ \(k, tag) ->
       setp utilOpts k (VFunc (\_ _ _ _ -> jo [("util", Str tag)]))
     opts <- jo [("apikey", Str "APIKEY01"), ("utility", utilOpts)]
-    sdk <- C.testSdk VNoval opts
+    sdk <- testSdkAt VNoval opts
     let u = clUtility sdk
     custom <- readIORef (uCustom u)
     foldM (\ok (k, tag) -> do

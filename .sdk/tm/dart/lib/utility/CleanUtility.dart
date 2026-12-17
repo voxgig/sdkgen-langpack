@@ -8,6 +8,7 @@ import '../Schema.dart';
 
 import 'ErrUtility.dart' show iserr;
 import 'MediaUtility.dart';
+import 'OptionUtility.dart' show optionPath;
 import 'ParamUtility.dart';
 import 'voxgig_struct.dart' as vs;
 
@@ -21,8 +22,17 @@ const CIRCULAR = '[circular]';
 // The key of what stands in for a body of bytes; its value is the kind.
 const BINARY = r'binary$';
 
-final Map<String, dynamic> CLEAN_OPTSPEC =
-    makeOptspec()['clean'] ?? <String, dynamic>{};
+// The clean settings, each by its key after `clean.` in its option's id.
+const CLEAN_SETTINGS = ['active', 'keys', 'values', 'mask', 'hint', 'min'];
+
+// The clean settings a map holds, by key, wherever the model places them.
+Map<String, dynamic> cleanSettings(dynamic map) => <String, dynamic>{
+      for (final key in CLEAN_SETTINGS)
+        if (null != vs.getpath(map, optionPath('clean.' + key)))
+          key: vs.getpath(map, optionPath('clean.' + key)),
+    };
+
+final Map<String, dynamic> CLEAN_OPTSPEC = cleanSettings(makeOptspec());
 
 class _Drop {
   const _Drop();

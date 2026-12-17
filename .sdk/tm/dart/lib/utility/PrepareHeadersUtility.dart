@@ -1,15 +1,28 @@
 import 'voxgig_struct.dart' as vs;
 
+import 'CleanUtility.dart' show cleanAddSensitive;
 import 'MediaUtility.dart';
+import 'OptionUtility.dart' show OPTION, option;
 import 'ParamUtility.dart';
 
 dynamic prepareHeaders(dynamic ctx) {
-  final client = ctx.client;
+  // A call's own headers replace the client's of the same name, whatever its case.
+  final own = vs.clone(option(ctx, OPTION['headers']) ?? <String, dynamic>{});
+  final call = vs.getprop(ctx.ctrl, 'headers');
+  if (call is Map && own is Map) {
+    cleanAddSensitive(ctx, {'headers': call});
+    for (final name in call.keys) {
+      final lower = name.toString().toLowerCase();
+      for (final key in List.from(own.keys)) {
+        if (lower == key.toString().toLowerCase()) own.remove(key);
+      }
+      if (null != call[name]) {
+        own[name.toString()] = call[name];
+      }
+    }
+  }
 
-  final options = client.options();
-
-  final out =
-      mediaHeaders(ctx.point, vs.clone(vs.getprop(options, 'headers', {})));
+  final out = mediaHeaders(ctx.point, own);
 
   // A header argument replaces a default of the same name, whatever its case.
   for (final arg in callArgs(ctx, 'header')) {

@@ -89,6 +89,7 @@ import SdkUtility
 import SdkFeature
 import SdkRuntime
 import SdkClient
+import TestUtility
 
 open VoxgigStruct
 
@@ -233,18 +234,11 @@ def makeCleanSdk (sc : Scenario) (cleanopts : Option (Array (String × Value)))
   -- none builds the client with no clean block at all, as most callers do.
   if let some more := cleanopts then
     SdkUtility.sp opts "clean" (← newMap (#[("values", Value.str canaryValue)] ++ more))
-  let client ← SdkRuntime.mkClientWith opts SdkConfig.configJson
-    (fun _ url fd => do pure ((← sc.respond url fd), none))
   let capture : SdkFeature.Feature := { name := "capture", hook := fun stage ctx => do
     if stage == "PreRequest" || stage == "PreResponse" || stage == "PreUnexpected" then
       pushValue ("ctx@" ++ stage) (← SdkUtility.contextJson ctx) }
-  for f in (#[capture] ++ extra) do
-    let id ← SdkFeature.registerFeature f
-    match (← SdkRuntime.gp client "features") with
-    | .list lid => setListItems lid ((← listItems lid).push (.num id.toFloat))
-    | _ => SdkUtility.sp client "features" (← newList #[.num id.toFloat])
-    SdkUtility.sp (← SdkUtility.gpMap client "featureopts") f.name (← newMap #[("active", .bool true)])
-  pure client
+  TestUtility.extendedClient opts SdkConfig.configJson
+    (fun _ url fd => do pure ((← sc.respond url fd), none)) (#[capture] ++ extra)
 
 /-- A feature that throws from inside the pipeline at the named stages,
     quoting the request it saw: an error makeError never handled. -/
@@ -274,7 +268,7 @@ def binaryCandidates : Array Candidate := #[${listed(binary)}
 abbrev Target := Candidate × Array (String × Value)
 
 /-- The options given, plus each option the config's credential list names
-    that they leave out, set to the value given. -/
+    that they leave out, set to the value given, where the generator sets it. -/
 def withCredential (value : String) (opts : Array (String × Value)) :
     SIO (Array (String × Value)) := do
   let mut all := opts
@@ -282,7 +276,8 @@ def withCredential (value : String) (opts : Array (String × Value)) :
   | .list i =>
     for n in (← listItems i) do
       if let .str s := n then
-        if !(all.any (·.1 == s)) then all := all.push (s, .str value)
+        let home := TestUtility.homeOf s
+        if !(all.any (·.1 == home)) then all := all.push (home, .str value)
   | _ => pure ()
   pure all
 
@@ -291,8 +286,8 @@ def withCredential (value : String) (opts : Array (String × Value)) :
 def usableOp : SIO (Option Target) := do
   for c in candidates do
     for m in #[(#[] : Array (String × Value)), c.params.map (fun p => (p, Value.str "p1"))] do
-      let client ← SdkRuntime.mkClientWith
-        (← newMap (← withCredential canaryApikey #[("apikey", .str canaryApikey)])) SdkConfig.configJson
+      let client ← TestUtility.mkClientWith
+        (← TestUtility.nested (← withCredential canaryApikey #[("apikey", .str canaryApikey)])) SdkConfig.configJson
         (fun _ _ _ => do pure ((← responseOf 200.0 (← newMap #[("id", .str "i1")]) #[]), none))
       let ok ← try (do let _ ← c.run client (← newMap m) (← emptyMap) (← emptyMap); pure true)
         catch _ => pure false
@@ -388,7 +383,7 @@ def cleanSweep : SIO Unit := do
       let mopts ← newMap #[("apikey", ← newMap #[("value", .str canaryApikey)])]
       if withClean then SdkUtility.sp mopts "clean" (← newMap #[("values", .str canaryValue)])
       try
-        let mclient ← SdkRuntime.mkClientWith mopts SdkConfig.configJson
+        let mclient ← TestUtility.mkClientWith mopts SdkConfig.configJson
           (fun _ url fd => do pure ((← scenarioNotfound.respond url fd), none))
         let _ ← drive mclient target (← emptyMap)
       catch e => pushSink "error:message" (toString e)
@@ -564,7 +559,19 @@ def responseSensitivity : SIO Unit := do
     check (swept.any (fun (_, t) => (contentLeaks canaryResponse t).size > 0))
       "clean: with clean off, the response shows (the sweep can see a response)"
 
+/-- A clean keys list is a setting, never a secret, wherever the model places
+    it: the list is not masked, and a name it lists is. -/
+def cleanKeys : SIO Unit := do
+  let (_, cfg) ← TestUtility.makeOptionsCfg (← SdkJson.jsonRead SdkConfig.configJson)
+    (← TestUtility.nested #[("clean.keys", .str "key,pass")])
+  let ctx ← newMap #[("cleancfg", cfg)]
+  check (SdkUtility.vs (← SdkUtility.clean ctx (.str "a key,pass b")) == "a key,pass b")
+    "clean: a clean keys list is not registered as a secret"
+  let masked ← SdkUtility.clean ctx (← newMap #[("pass", .str "PASSVALUE-q8w2e6r4")])
+  check ((← SdkRuntime.gp masked "pass") == .str mask) "clean: the clean keys list applies"
+
 def sweeps : Array (String × SIO Unit) := #[
+  ("clean keys", cleanKeys),
   ("clean sweep", cleanSweep), ("clean sensitivity", cleanSensitivity),
   ("clean content", contentSweep), ("clean content sensitivity", contentSensitivity),
   ("clean response", responseSweep), ("clean response sensitivity", responseSensitivity) ]

@@ -11,8 +11,9 @@ import 'Spec.dart';
 import 'utility/ErrUtility.dart';
 import 'utility/FetcherUtility.dart' show closeConnections;
 import 'utility/MediaUtility.dart' show headerValue, isBinaryResponse;
+import 'utility/OptionUtility.dart'
+    show DERIVED, OPTION, allows, featureOption, featurePath, option, optionPath;
 import 'utility/ParamUtility.dart' show directParams;
-import 'utility/PrepareMethodUtility.dart' show allowed;
 import 'utility/ResultBodyUtility.dart' show unreadableBody;
 // PREFIXED, and deliberately not re-exported. The runtime helper class is
 // named `Utility`, and so is the generated data class for an entity named
@@ -58,11 +59,12 @@ class ProjectNameSDK {
 
     final struct = _utility.struct;
 
-    if (true == struct.getpath(_options, 'feature.test.active')) {
+    if (true == featureOption(rootctx, 'test', 'active')) {
       mode = 'test';
     }
 
-    rootctx.options = _options;
+    // A copy: the client reads the map it keeps, which no caller can reach.
+    rootctx.options = struct.clone(_options);
 
     features = [];
 
@@ -74,15 +76,13 @@ class ProjectNameSDK {
     // `test` feature installs the base mock transport and the features whose
     // model declares `transport: 'wrap'` wrap whatever is current, so `test`
     // must be added before them to sit at the base of the chain.
-    final List extendList =
-        _options['extend'] is List ? _options['extend'] : [];
+    final extend = option(rootctx, OPTION['extend']);
+    final List extendList = extend is List ? extend : [];
 
-    final featureorder =
-        struct.getpath(_options, '__derived__.featureorder') ?? [];
+    final featureorder = option(rootctx, DERIVED['featureorder']) ?? [];
     final placed = <dynamic>{};
     for (final fname in featureorder) {
-      final fopts = _options['feature'][fname];
-      if (fopts is Map && true == fopts['active']) {
+      if (true == featureOption(rootctx, fname.toString(), 'active')) {
         // An active name with no generated class is legal when an
         // extend-supplied instance carries that name (station's adopt
         // path): the instance takes the slot the order gives its name.
@@ -102,7 +102,7 @@ class ProjectNameSDK {
 
     // An extend feature is active by its option, else by its own flag.
     for (final f in extendList) {
-      final fa = struct.getpath(_options, ['feature', f.name.toString(), 'active']);
+      final fa = featureOption(rootctx, f.name.toString(), 'active');
       if (!placed.contains(f) &&
           (true == fa || (null == fa && true == f.active))) {
         featureAdd(rootctx, f);
@@ -148,24 +148,22 @@ class ProjectNameSDK {
       'ctrl': fetchargs['ctrl'] ?? {},
     }, rootctx);
 
-    final options = _options;
-
     final given = fetchargs['method'];
     final method =
         (null == given || '' == given ? 'GET' : given.toString()).toUpperCase();
-    final allowmethod = _utility.struct.getpath(options, 'allow.method');
-    if (!allowed(allowmethod, method)) {
+    if (!allows(option(ctx, DERIVED['allowmethod']), method)) {
       return ctx.error(
           'spec_method_allow',
-          'Method "$method" not allowed by SDK option allow.method value: '
-              '"${allowmethod ?? ''}"');
+          'Method "$method" not allowed by SDK option ' +
+              optionPath('allow.method') +
+              ' value: "${option(ctx, OPTION['allow.method']) ?? ''}"');
     }
 
     // Build spec directly from SDK options + user-provided fetch args.
     final spec = Spec({
-      'base': options['base'],
-      'prefix': options['prefix'],
-      'suffix': options['suffix'],
+      'base': option(ctx, OPTION['base']),
+      'prefix': option(ctx, OPTION['path.prefix']),
+      'suffix': option(ctx, OPTION['path.suffix']),
       'path': fetchargs['path'] ?? '',
       'method': method,
       'params': directParams(ctx, fetchargs['path'], fetchargs['params']),
@@ -207,15 +205,15 @@ class ProjectNameSDK {
 
   // Is this raw-access op permitted by the SDK's allow.op option?
   bool _opAllowed(String op) {
-    return allowed(_utility.struct.getpath(_options, 'allow.op'), op);
+    return allows(option(rootctx, DERIVED['allowop']), op);
   }
 
   dynamic _opDenied(String op) {
-    final allow = _utility.struct.getpath(_options, 'allow.op');
+    final allow = option(rootctx, OPTION['allow.op']);
     return {
       'ok': false,
       'err': Exception('ProjectNameSDK: $op: operation not allowed by'
-          ' SDK option allow.op value: "${allow ?? ''}"'),
+          ' SDK option ' + optionPath('allow.op') + ' value: "${allow ?? ''}"'),
     };
   }
 
@@ -359,11 +357,16 @@ class ProjectNameSDK {
     final getdef = struct.getdef;
     final clone = struct.clone;
     final setprop = struct.setprop;
+    final isnode = struct.isnode;
 
     final sdkopts = getdef(clone(sdkoptsarg), {});
     final testopts = getdef(clone(testoptsarg), {});
     setprop(testopts, 'active', true);
-    setpath(sdkopts, 'feature.test', testopts);
+    setpath(sdkopts, optionPath('feature') + '.test',
+        isnode(testopts) ? <String, dynamic>{} : testopts);
+    for (final key in testopts is Map ? testopts.keys : const []) {
+      setpath(sdkopts, featurePath('test', key.toString()), testopts[key]);
+    }
 
     final testsdk = ProjectNameSDK(sdkopts);
     testsdk.mode = 'test';

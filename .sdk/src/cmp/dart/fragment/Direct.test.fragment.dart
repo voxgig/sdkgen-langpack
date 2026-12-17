@@ -10,12 +10,12 @@ import '../../../lib/ProjectNameSDK.dart';
 void tests() {
   describe('EntityNameDirect', () {
     test('direct-exists', (t) async {
-      final sdk = ProjectNameSDK({
+      final sdk = ProjectNameSDK(live({
         'auth': null,
         'system': {
           'fetch': (dynamic url, dynamic init) async => <String, dynamic>{}
         }
-      });
+      }));
       equal('live', sdk.mode);
     });
 

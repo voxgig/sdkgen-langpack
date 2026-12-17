@@ -80,7 +80,7 @@ class CacheFeature extends BaseFeature {
         _digest(vs.getprop(fetchdef, 'headers'));
     final now = _now();
     final hit = _store[key];
-    final shows = showsText(ctx, _client.options());
+    final shows = showsText(ctx);
 
     if (null != hit && hit['expiry'] > now && _answers(hit['snapshot'], shows)) {
       _track('hit');

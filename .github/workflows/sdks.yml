@@ -27,11 +27,12 @@ jobs:
 
     # `required`: the same API with its credential required, which a client
     # built without one is refused. `public`: the same API declaring none.
+    # `moved`: `open` with its options moved to paths of the model's own.
     strategy:
       fail-fast: false
       matrix:
         target: [dart, haskell, lean]
-        model: [open, required, public]
+        model: [open, required, public, moved]
 
     runs-on: ubuntu-latest
     timeout-minutes: 40

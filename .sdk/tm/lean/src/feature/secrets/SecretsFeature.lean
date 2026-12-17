@@ -229,23 +229,22 @@ def refusal (msg : String) : SIO Value := SdkUtility.mkErr "secrets_refused" msg
 
 /-- Rewrite THIS request's credential header from the resolved token, as
     prepareAuth builds it from the options apikey, so the two cannot drift:
-    under `auth.name`, lower-cased; as the Basic pair with `secret` where the
-    header carries Basic; behind `auth.prefix`; and nothing where auth is
+    under `auth.name`, lower-cased; as the Basic pair with the password where
+    the header carries Basic; behind `auth.prefix`; and nothing where auth is
     off. `ctx` is the operation context (options and config),
     `fetchdef` the outgoing request. -/
 def reauth (ctx fetchdef : Value) (token : String) : SIO Unit := do
   let headers ← gp fetchdef "headers"
   match headers with
   | .map _ =>
-    let options ← gp ctx "options"
     if !(← SdkUtility.authOn ctx) then
       SdkUtility.dp headers "authorization"
     else
-      let auth ← gp options "auth"
-      let named ← gpS auth "name"
-      let (place, _) ← SdkUtility.authPlace options
-      let value ← if place == "header" && (← gp auth "basic") == .bool true then do
-          let pair := SdkUtility.base64Encode (token ++ ":" ++ (← gpS options "secret"))
+      let named := SdkUtility.vs (← SdkOption.option ctx "auth.name")
+      let (place, _) ← SdkUtility.authPlaceOf ctx
+      let value ← if place == "header" && (← SdkOption.option ctx "auth.basic") == .bool true then do
+          let pair := SdkUtility.base64Encode (token ++ ":" ++
+            SdkUtility.vs (← SdkOption.option ctx "password"))
           SdkUtility.cleanAdd ctx (.str pair)
           pure pair
         else pure token
@@ -326,15 +325,15 @@ def secretsFeature : SIO Feature := do
         for (value, name, option) in held do
           if value == "" then
             return .error (← refusal ("secrets: no client credentials: the provider chain has no '" ++
-              name ++ "', and feature.secrets.exchange." ++ option ++ " is unset"))
+              name ++ "', and " ++ SdkOption.featurePath "secrets" "exchange" ++ "." ++ option ++
+              " is unset"))
       else if (← refreshR.get) == "" then
         return .error (← refusal ("secrets: no refresh token: the provider chain has no '" ++
-          (← nameR.get) ++ "', and feature.secrets.exchange.refresh is unset"))
-      let options ← gp client "options"
-      let config ← gp client "config"
-      let userBase ← gpS options "base"
+          (← nameR.get) ++ "', and " ++ SdkOption.featurePath "secrets" "exchange" ++
+          ".refresh is unset"))
+      let userBase := SdkUtility.vs (← SdkOption.option client "base")
       let base ← if userBase != "" then pure userBase
-                 else gpS (← gp config "options") "base"
+                 else do pure (SdkUtility.vs (← SdkOption.configOption client "base"))
       let url := if x.url != "" then x.url
         else trimEndSlashes base ++ "/" ++ trimStartSlashes x.path
       let send ← getBaseFetcher client
@@ -410,7 +409,7 @@ def secretsFeature : SIO Feature := do
   -- the API answers 401 and the transport wrapper buys another.
   let hold (client : Value) : SIO (Option Value) := do
     if (← credR.get) == "" then
-      let apikey ← gpS (← gp client "options") "apikey"
+      let apikey := SdkUtility.vs (← SdkOption.option client "apikey")
       if apikey != "" then
         credR.set apikey
       else
@@ -527,7 +526,6 @@ def secretsFeature : SIO Feature := do
        , init := fun ctx opts => do
            if !(← optActive opts) then return ()
            let client ← clientOf ctx
-           let options ← gp client "options"
 
            let name ← optStr opts "name" "apikey"
            nameR.set name
@@ -562,7 +560,7 @@ def secretsFeature : SIO Feature := do
            -- under the client credentials grant, the client's id and secret.
            let mut seats : List (String × String) := []
            match ← exchangeR.get with
-           | none => seats := [(name, ← gpS options "apikey")]
+           | none => seats := [(name, SdkUtility.vs (← SdkOption.option client "apikey"))]
            | some x =>
              if x.grant == GRANT_CLIENT then
                seats := [(CLIENT_ID, ← gpS xopts "clientid"),

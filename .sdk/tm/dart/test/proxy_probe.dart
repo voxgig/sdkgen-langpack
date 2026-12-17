@@ -4,17 +4,19 @@
 
 import 'dart:convert';
 
+import 'utility.dart' show live;
+
 import '../lib/ProjectNameSDK.dart';
 
 Future<void> main(List<String> args) async {
   for (final base in args) {
-    final sdk = ProjectNameSDK(<String, dynamic>{
+    final sdk = ProjectNameSDK(live(<String, dynamic>{
       'base': base,
       'auth': null,
       'feature': {
         'proxy': {'active': true, 'fromEnv': true}
       },
-    });
+    }));
     final res = await sdk.direct(<String, dynamic>{'path': '/env'});
     sdk.close();
     print(jsonEncode({'data': res['data'], 'proxy': sdk.track['proxy']}));
