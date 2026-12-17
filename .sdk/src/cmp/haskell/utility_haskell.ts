@@ -7,14 +7,19 @@ import {
 
 import {
   canonKey,
-  clientOptions,
   each,
   entityIdField,
   fact,
   opRequestShape,
+  optionDocs,
+  optionPairs,
+  optionPath,
   requiredItems,
+  serverVariableOption,
   targetFeatures,
 } from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
@@ -204,15 +209,63 @@ function hsTestCall(ent: any, op: string, indent: string): { argExpr: string, se
 }
 
 
-// The client options SdkRuntime reads, which has no `extend`.
-const HS_OPTIONS = ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'params', 'feature', 'system']
+// The client options a README lists: those SdkRuntime reads, which has no
+// `extend`, by record id. It reads `server.name` only as the values of a
+// templated base URL's variables, never as a server's name.
+const HS_OPTIONS = ['server.name', 'apikey', 'password', 'base', 'path.prefix', 'path.suffix',
+  'headers', 'params', 'feature', 'system.fetch']
 
-const HS_OPTION_KIND: Record<string, string> = { string: 'String', map: 'Value', list: 'Value' }
+function hsOptionDocs(model: any): any[] {
+  const svars = fact(model.main[KIT], 'server')
+  return optionDocs(model).filter((o: any) => HS_OPTIONS.includes(o.id) &&
+    ('server.name' !== o.id || 0 < svars.length))
+}
 
-// One table row per option, `| <key> | <type> | <description> |`.
+function hsServerDesc(model: any): string {
+  const svars = fact(model.main[KIT], 'server')
+  const named = [...svars.filter((v: any) => v.required).map((v: any) => '`' + v.name + '`'),
+    ...svars.filter((v: any) => !v.required).map((v: any) => '`' + v.name + '` (default `' + v.dflt + '`)')]
+  return (svars.some((v: any) => v.required) ? '**Required.** ' : '') +
+    'Values for the variables in the base URL, keyed by variable name: ' + named.join(', ') + '.'
+}
+
+// One table row per option, `| <name> | <type> | <description> |`, named by
+// the path a caller sets it at.
 function hsOptionRows(model: any, key: (name: string) => string): string {
-  return clientOptions(model).filter((o: any) => HS_OPTIONS.includes(o.name))
-    .map((o: any) => '| ' + key(o.name) + ' | `' + HS_OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+  return hsOptionDocs(model)
+    .map((o: any) => '| ' + key(o.name) + ' | `' + ('string' === o.type ? 'String' : 'Value') +
+      '` | ' + ('server.name' === o.id ? hsServerDesc(model) : o.desc) + ' |\n').join('')
+}
+
+
+// What a reader learns of a dotted name in the rows, as the shared options
+// table says it; '' where no row has one.
+function hsDottedNote(model: any): string {
+  const dotted = hsOptionDocs(model).find((o: any) => o.name.includes('.'))?.name
+  return null == dotted ? '' : '\nA dotted name is a key inside a map, so `' + dotted + '` is the `' +
+    dotted.slice(dotted.lastIndexOf('.') + 1) + '` key of `' + dotted.slice(0, dotted.lastIndexOf('.')) +
+    '`.\n'
+}
+
+
+// Do-block lines binding `name` to a map of the pairs, nested as the pairs
+// are: each inner map is bound first, to a variable named by its keys.
+function hsBind(pairs: OptionPairs, name: string): string[] {
+  const lines: string[] = []
+  const bind = (items: OptionPairs, keys: string[], as: string) => {
+    const entries = items.map(([key, value]) => {
+      if (!Array.isArray(value)) {
+        return '(' + hsString(key) + ', ' + value + ')'
+      }
+      const inner = hsVarName([...keys, key].map((k, i) =>
+        0 === i ? k : k.charAt(0).toUpperCase() + k.slice(1)).join(''))
+      bind(value, [...keys, key], inner)
+      return '(' + hsString(key) + ', ' + inner + ')'
+    })
+    lines.push(as + ' <- jo [' + entries.join(', ') + ']')
+  }
+  bind(pairs, [], name)
+  return lines
 }
 
 
@@ -221,24 +274,25 @@ function hsOptionRows(model: any, key: (name: string) => string): string {
 function hsClient(model: any): { imports: string, lines: string } {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
+  const env = fact(kit, 'env')
   const lines: string[] = []
-  const opts: string[] = []
+  const values: [string, any][] = []
   if (auth.apikey) {
-    lines.push('mkey <- lookupEnv ' + hsString(fact(kit, 'env').apikey))
-    opts.push('("apikey", maybe VNoval Str mkey)')
+    lines.push('mkey <- lookupEnv ' + hsString(env.apikey))
+    values.push(['apikey', 'maybe VNoval Str mkey'])
   }
   if (auth.secret) {
-    lines.push('msecret <- lookupEnv ' + hsString(fact(kit, 'env').secret))
-    opts.push('("secret", maybe VNoval Str msecret)')
+    lines.push('msecret <- lookupEnv ' + hsString(env.secret))
+    values.push(['password', 'maybe VNoval Str msecret'])
   }
   const svars = fact(kit, 'server').filter((v: any) => v.required)
   if (0 < svars.length) {
-    lines.push('server <- jo [' + svars.map((v: any) =>
-      '(' + hsString(v.name) + ', Str ' + hsString('<' + v.name + '>') + ')').join(', ') + ']')
-    opts.push('("server", server)')
+    values.push([serverVariableOption(model),
+      svars.map((v: any) => [v.name, 'Str ' + hsString('<' + v.name + '>')])])
   }
-  lines.push(...(0 === opts.length ? ['sdk <- Sdk.newSdk0'] :
-    ['opts <- jo [' + opts.join(', ') + ']', 'sdk <- Sdk.newSdk opts']))
+  const pairs = optionPairs(model, values)
+  lines.push(...(0 === pairs.length ? ['sdk <- Sdk.newSdk0'] :
+    [...hsBind(pairs, 'opts'), 'sdk <- Sdk.newSdk opts']))
   return {
     imports: auth.apikey ? 'import System.Environment (lookupEnv)\n' : '',
     lines: lines.map((line) => '  ' + line + '\n').join(''),
@@ -246,20 +300,24 @@ function hsClient(model: any): { imports: string, lines: string } {
 }
 
 
-// What a client outside test mode is built with where the project refuses one
-// without its credential: each option the credential needs, read from the
-// environment as the quick start reads it.
-function hsCredential(model: any): { imports: string, lines: string, opts: string } {
+// The do-block lines that bind `opts` to `values` and, where the project
+// refuses a client outside test mode without its credential, each option the
+// credential needs, read from the environment as the quick start reads it.
+function hsCredential(model: any, values: [string, any][]): { imports: string, lines: string } {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
-  const names: string[] = fact(kit, 'auth').credential
-  const vars = names.map((name) => 'm' + ('apikey' === name ? 'key' : name))
+  const required: string[] = fact(kit, 'auth').credential
+  const credential = [['apikey', env.apikey, 'mkey'], ['password', env.secret, 'msecret']]
+    .filter(([id]) => required.includes(optionPath(model, id) as string))
   return {
-    imports: 0 === names.length ? '' : 'import System.Environment (lookupEnv)\n',
-    lines: names.map((name, i) => '  ' + vars[i] + ' <- lookupEnv ' + hsString(env[name]) + '\n')
-      .join(''),
-    opts: names.map((name, i) => '(' + hsString(name) + ', maybe VNoval Str ' + vars[i] + '), ')
-      .join(''),
+    imports: 0 === credential.length ? '' : 'import System.Environment (lookupEnv)\n',
+    lines: [
+      ...credential.map(([, name, local]) => local + ' <- lookupEnv ' + hsString(name)),
+      ...hsBind(optionPairs(model, [
+        ...credential.map(([id, , local]) => [id, 'maybe VNoval Str ' + local] as [string, any]),
+        ...values,
+      ]), 'opts'),
+    ].map((line) => '  ' + line + '\n').join(''),
   }
 }
 
@@ -321,6 +379,7 @@ export {
   hasParamAncestors,
   hsClient,
   hsCredential,
+  hsDottedNote,
   hsOptionRows,
   hsSecrets,
   hsLit,

@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { hsCredential, hsOptionRows, hsVarName } from './utility_haskell'
+import { hsCredential, hsDottedNote, hsOptionRows, hsVarName } from './utility_haskell'
 
 
 // A type-correct Haskell `Value` literal for a field's canonical type.
@@ -74,6 +74,7 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
   const publishedEntities = each(entity).filter((e: any) => e.active !== false)
+  const client = hsCredential(model, [['base', 'Str "https://api.example.com"']])
 
 
   File({ name: 'REFERENCE.md' }, () => {
@@ -92,11 +93,10 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..), pattern Str)
 import SdkHelpers (jo)
-${hsCredential(model).imports}
+${client.imports}
 makeClient :: IO Sdk.Client
 makeClient = do
-${hsCredential(model).lines}  opts <- jo [${hsCredential(model).opts}("base", Str "https://api.example.com")]
-  Sdk.newSdk opts
+${client.lines}  Sdk.newSdk opts
 \`\`\`
 
 Construct a live SDK client.
@@ -112,7 +112,7 @@ Construct a live SDK client.
 
 | Key | Type | Description |
 | --- | --- | --- |
-${hsOptionRows(model, (name: string) => '`' + name + '`')}
+${hsOptionRows(model, (name: string) => '`' + name + '`')}${hsDottedNote(model)}
 
 ### Test constructors
 

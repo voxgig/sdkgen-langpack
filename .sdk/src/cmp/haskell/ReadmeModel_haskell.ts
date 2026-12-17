@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { hsCredential, hsOptionRows, hsVarName } from './utility_haskell'
+import { hsCredential, hsDottedNote, hsOptionRows, hsVarName } from './utility_haskell'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -29,6 +29,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   }
   const opRows = ['load', 'list', 'create', 'update', 'patch', 'remove']
     .filter((o) => opUnion.has(o)).map((o) => opRowDefs[o] + '\n').join('')
+  const client = hsCredential(model, [['base', 'Str "https://api.example.com"']])
 
   Content(`### Client constructors
 
@@ -37,11 +38,10 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
 import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..), pattern Str)
 import SdkHelpers (jo)
-${hsCredential(model).imports}
+${client.imports}
 makeClient :: IO Sdk.Client
 makeClient = do
-${hsCredential(model).lines}  opts <- jo [${hsCredential(model).opts}("base", Str "https://api.example.com")]
-  Sdk.newSdk opts
+${client.lines}  Sdk.newSdk opts
 \`\`\`
 
 \`newSdk :: Value -> IO Client\` constructs a client from an options map;
@@ -49,7 +49,7 @@ ${hsCredential(model).lines}  opts <- jo [${hsCredential(model).opts}("base", St
 
 | Option (map key) | Type | Description |
 | --- | --- | --- |
-${hsOptionRows(model, (name: string) => '`' + name + '`')}
+${hsOptionRows(model, (name: string) => '`' + name + '`')}${hsDottedNote(model)}
 ### Test client
 
 \`\`\`haskell
