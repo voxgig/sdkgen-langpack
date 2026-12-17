@@ -576,7 +576,7 @@ async function main([verb, ...args]) {
     const { level, message } = await compare(args[0], out(1), out(2), args[3])
     return console.log('::' + level + '::' + message)
   }
-  throw new Error('usage: sdks.js generate <out> [open|required|public|pair|basic] | run <target> <out> | ' +
+  throw new Error('usage: sdks.js generate <out> [open|required|public|pair|basic|moved] | run <target> <out> | ' +
     'install <target> <out> | compare <target> <head-out> <base-out> <base-name>')
 }
 

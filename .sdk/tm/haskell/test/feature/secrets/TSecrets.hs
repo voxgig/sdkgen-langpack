@@ -25,8 +25,8 @@ import System.Environment (setEnv, unsetEnv)
 import VoxgigStruct (Value (..), pattern Str, clone, emptyList, emptyMap, keysof, listItems)
 import SdkTypes
 import SdkHelpers
-import SdkRuntime (base64Encode, cleanUtil, lowerS)
-import qualified SdkClient as C
+import SdkRuntime (base64Encode, cleanUtil, clientOptionsMap, lowerS)
+import SdkOption (optionPath)
 import qualified SdkConfig as Cfg
 import qualified SdkFeatures as F
 import Testutil
@@ -56,7 +56,7 @@ mkWire st next =
 credHeader :: IO String
 credHeader = do
   cfg <- Cfg.makeConfig
-  name <- getpathS cfg "options.auth.name"
+  name <- getpathS cfg ("options." ++ optionPath "auth.name")
   pure (case name of Str s | not (null s) -> lowerS s; _ -> "authorization")
 
 reply :: Int -> Value -> [(String, Value)] -> IO Value
@@ -95,8 +95,8 @@ data CredForm = CredForm { cfPrefix :: String, cfBasic :: Bool }
 credForm :: IO CredForm
 credForm = do
   cfg <- Cfg.makeConfig
-  prefix <- getpathS cfg "options.auth.prefix"
-  basic <- getpathS cfg "options.auth.basic"
+  prefix <- getpathS cfg ("options." ++ optionPath "auth.prefix")
+  basic <- getpathS cfg ("options." ++ optionPath "auth.basic")
   pure CredForm { cfPrefix = (case prefix of Str s -> s; _ -> ""), cfBasic = (case basic of VBool b -> b; _ -> False) }
 
 credentialIs :: CredForm -> Maybe String -> String -> Bool
@@ -176,7 +176,7 @@ withFetch :: (String -> Value -> IO Value) -> Value -> IO Client
 withFetch f opts = do
   sys <- jo [("fetch", fetchOf f)]
   setp opts "system" sys
-  C.newSdk opts
+  newSdkAt opts
 
 liveClient :: Wire -> Value -> IO Client
 liveClient w = withFetch (wireFetch w)
@@ -254,7 +254,7 @@ cleaned cl s = do
     Nothing -> pure s
 
 optionsText :: Client -> IO String
-optionsText cl = readIORef (clOptions cl) >>= jsonifyCompact
+optionsText cl = clientOptionsMap cl >>= jsonifyCompact
 
 scratch :: String
 scratch = ".hsbuild/tsecrets"
@@ -290,7 +290,7 @@ getonly act = do
 noAuth :: IO Bool
 noAuth = do
   cfg <- Cfg.makeConfig
-  a <- getpathS cfg "options.auth"
+  a <- getpathS cfg ("options." ++ optionPath "auth")
   pure (case a of VNoval -> True; VNull -> True; _ -> False)
 
 tests :: Counters -> IO ()
@@ -473,7 +473,7 @@ chainCases c ent = do
       creds <- jo [("method", Str "approle"), ("roleid", Str "ROLE01"), ("secretid", Str "SECRET01")]
       vault <- jo [("kind", Str "hashicorp"), ("addr", Str "http://127.0.0.1:9"), ("auth", creds)]
       err <- getonly (do
-        cl <- C.newSdk =<< optsWith [("base", Str "http://127.0.0.1:9")] =<< secretsOpts [vault] []
+        cl <- newSdkAt =<< optsWith [("base", Str "http://127.0.0.1:9")] =<< secretsOpts [vault] []
         attempt cl ent)
       check c ("active: a GET-only run refuses a vault provider's login with the guard's own error ("
           ++ show err ++ ")")
@@ -617,7 +617,7 @@ exchangeCases c ent = do
   do
     resetEndpoint ep
     seed <- emptyMap
-    cl <- C.testSdk seed =<< refreshOpts base [] []
+    cl <- testSdkAt seed =<< refreshOpts base [] []
     err <- attempt cl ent
     b <- readIORef (epBought ep); p <- purchases cl
     check c ("exchange: test mode buys nothing and needs no token endpoint (" ++ show err ++ ")")
@@ -645,7 +645,7 @@ exchangeTransportCases c ent = do
       (isNothing err && ok)
 
   do
-    err <- getonly (do cl <- C.newSdk =<< refreshOpts base [] []; attempt cl ent)
+    err <- getonly (do cl <- newSdkAt =<< refreshOpts base [] []; attempt cl ent)
     check c ("exchange: a GET-only run refuses the purchase with the guard's own error (" ++ show err ++ ")")
       (maybe False (`hasText` "[GET-ONLY GUARD] blocked POST /auth/token") err)
 
@@ -891,7 +891,7 @@ grantCases c ent = do
 
   do
     cs <- clients
-    err <- getonly (do cl <- C.newSdk =<< grantOpts [cs] []; attempt cl ent)
+    err <- getonly (do cl <- newSdkAt =<< grantOpts [cs] []; attempt cl ent)
     let refused = maybe False (`hasText` "[GET-ONLY GUARD] blocked POST /api/auth/token") err
     when refused (modifyIORef' getonlyR (+ 1))
     check c ("grant: a GET-only run refuses the purchase before anything is sent (" ++ show err ++ ")") refused

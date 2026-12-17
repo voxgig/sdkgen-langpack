@@ -206,7 +206,7 @@ ${directFn} c = runTest c "${e.name}.direct" $ do
         jo [("status", VNum 200), ("statusText", Str "OK"), ("json", jsonThunk d), ("body", Str body)])
   sys <- jo [("fetch", mock)]
   opts <- jo [("base", Str "http://localhost:8080"), ("auth", VNull), ("system", sys)]
-  sdk <- C.newSdk opts
+  sdk <- newSdkAt opts
   args <- jo [("path", Str "/${e.name}/x"), ("method", Str "GET")]
   res <- F.direct sdk args
   ok <- getp res "ok"
@@ -259,7 +259,7 @@ ${streamFn} c = do
     if not hs then pure True else do
       seed <- mkSeed; opts <- jo [("entity", seed)]
       stg <- jo [("active", VBool True)]; strm <- jo [("streaming", stg)]; sopts <- jo [("feature", strm)]
-      sdk <- C.testSdk opts sopts
+      sdk <- testSdkAt opts sopts
       ent <- C.${fn} sdk VNoval
       em1 <- jo parentVals
       items <- eStream ent "list" em1 VNoval
@@ -269,7 +269,7 @@ ${streamFn} c = do
     if not hs then pure True else do
       seed <- mkSeed; opts <- jo [("entity", seed)]
       stg <- jo [("active", VBool True), ("chunkSize", VNum 2)]; strm <- jo [("streaming", stg)]; sopts <- jo [("feature", strm)]
-      sdk <- C.testSdk opts sopts
+      sdk <- testSdkAt opts sopts
       ent <- C.${fn} sdk VNoval
       em1 <- jo parentVals
       batches <- eStream ent "list" em1 VNoval

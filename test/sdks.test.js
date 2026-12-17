@@ -400,6 +400,8 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('only the models that require the credential refuse a keyless client', () => {
     deepStrictEqual(Object.keys(MODELS), ['open', 'required', 'public', 'pair', 'basic', 'moved'])
     ok(!MODELS.open.auth.includes('required'))
+    ok(MODELS.moved.auth.startsWith(MODELS.open.auth))
+    ok(!MODELS.moved.keyless.some((line) => line.includes('refused')))
     ok(!MODELS.basic.auth.includes('required'))
     strictEqual(MODELS.public.auth, '')
     match(MODELS.required.auth, /\brequired: true\b/)

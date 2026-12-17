@@ -33,8 +33,9 @@ import VoxgigStruct (Value (..), pattern Str, listItems, readMap)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (authDeclared, base64Encode, cleanAddUtil, fetcherUtil, getOnlyRefusal, utf8Bytes)
+import SdkOption (configOption, optionEntry)
 import SdkFeatures
-  ( defaultNowMs, featureBase, hasScheme, isAsyncException, optActive, optInt, optStr
+  ( clientOption, defaultNowMs, featureBase, hasScheme, isAsyncException, optActive, optInt, optStr
   , orNoval, originOf, resolveLink, toOptsMap, urlOrigin )
 import SdkJson (jsonRead)
 import Defs (Definition)
@@ -179,9 +180,14 @@ register cl s = unless (null s) $ do
 authOn :: Client -> IO Bool
 authOn cl = do
   declared <- maybe (pure False) authDeclared =<< readIORef (clRootctx cl)
-  options <- readIORef (clOptions cl)
-  a <- getp options "auth"
+  a <- clientOption cl (optionEntry "auth")
   pure (declared && case a of VNoval -> False; VNull -> False; _ -> True)
+
+-- A string option of the client; "" where it is not a string.
+clientString :: Client -> String -> IO String
+clientString cl oid = do
+  v <- clientOption cl (optionEntry oid)
+  pure (case v of Str s -> s; _ -> "")
 
 -- This request's credential, as prepareAuth builds it from `apikey`.
 reauth :: Client -> Value -> String -> IO ()
@@ -190,21 +196,20 @@ reauth cl fetchdef token = do
   case headers of
     VMap _ -> do
       on <- authOn cl
-      options <- readIORef (clOptions cl)
-      auth <- getp options "auth"
+      auth <- clientOption cl (optionEntry "auth")
       case auth of
         VMap _ | on -> do
-          nameV <- getp auth "name"
-          inV <- getp auth "in"
-          basicV <- getp auth "basic"
-          prefixV <- getp auth "prefix"
+          nameV <- clientOption cl (optionEntry "auth.name")
+          inV <- clientOption cl (optionEntry "auth.in")
+          basicV <- clientOption cl (optionEntry "auth.basic")
+          prefixV <- clientOption cl (optionEntry "auth.prefix")
           let named = case nameV of Str s | not (null s) -> lower s; _ -> "authorization"
               header = case inV of Str s -> lower s `notElem` ["query", "cookie"]; _ -> True
               pfx = case prefixV of Str s -> s; _ -> ""
           value <- if header && isTrueV basicV
             then do
-              secretV <- getp options "secret"
-              let pair = base64Encode (token ++ ":" ++ (case secretV of Str s -> s; _ -> ""))
+              secret <- clientString cl "password"
+              let pair = base64Encode (token ++ ":" ++ secret)
               register cl pair
               pure pair
             else pure token
@@ -278,11 +283,11 @@ secretsFeature = do
                   Nothing -> purchase cl x grant
 
       purchase cl x grant = do
-        options <- readIORef (clOptions cl)
-        userBase <- getStrD options "base" ""
+        userBase <- clientString cl "base"
         base <- if not (null userBase) then pure userBase else do
-          co <- getp (clConfig cl) "options"
-          case co of VMap _ -> getStrD co "base" ""; _ -> pure ""
+          mroot <- readIORef (clRootctx cl)
+          co <- maybe (pure VNoval) (`configOption` optionEntry "base") mroot
+          pure (case co of Str s -> s; _ -> "")
         let url = if not (null (xUrl x)) then xUrl x
                   else trimEndSlashes base ++ "/" ++ trimStartSlashes (xPath x)
         headers <- if grant
@@ -355,8 +360,7 @@ secretsFeature = do
       hold cl = do
         cred <- readIORef credR
         r <- if not (null cred) then pure Nothing else do
-          options <- readIORef (clOptions cl)
-          apikey <- getStrD options "apikey" ""
+          apikey <- clientString cl "apikey"
           if not (null apikey)
             then do writeIORef credR apikey; pure Nothing
             else either Just (const Nothing) <$> buy cl
@@ -465,7 +469,6 @@ secretsFeature = do
         writeIORef active a
         when a $ do
           cl <- cc ctx
-          options <- readIORef (clOptions cl)
           om <- toOptsMap opts
           name <- optStr om "name" "apikey"
           writeIORef nameR name
@@ -503,7 +506,7 @@ secretsFeature = do
           -- client's pair under the client credentials grant.
           mx <- readIORef exchangeR
           seats <- case mx of
-            Nothing -> do k <- getStrD options "apikey" ""; pure [(name, k)]
+            Nothing -> do k <- clientString cl "apikey"; pure [(name, k)]
             Just x | grantClient == xGrant x -> do
               cid <- getStrD xopts "clientid" ""
               csec <- getStrD xopts "clientsecret" ""

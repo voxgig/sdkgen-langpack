@@ -27,6 +27,7 @@ jobs:
 
     # `required`: the same API with its credential required, which a client
     # built without one is refused. `public`: the same API declaring none.
+    # `moved`: the same API with its options at other paths.
     strategy:
       fail-fast: false
       matrix:

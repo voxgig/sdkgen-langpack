@@ -22,6 +22,7 @@
 module SdkTypes where
 
 import Control.Exception (Exception)
+import Data.Array (Array)
 import Data.IORef (IORef)
 import qualified Data.Map.Strict as Map
 
@@ -89,10 +90,13 @@ data Operation = Operation
   , opAlias  :: Value
   }
 
+-- | 'clOptions' holds a copy of the options made at construction; the map
+-- the client reads, and 'SdkRuntime.clientOptionsMap' copies, is 'clHeld'.
 data Client = Client
   { clMode        :: IORef String
   , clFeatures    :: IORef [Feature]
   , clOptions     :: IORef Value
+  , clHeld        :: IORef Value
   , clUtility     :: Utility
   , clRootctx     :: IORef (Maybe Context)
   , clTrack       :: IORef Value
@@ -156,7 +160,11 @@ data Context = Context
   -- | The clean registry, which holds every registered credential in plain
   -- form: beside the options, never in them.
   , cCleancfg :: IORef Value
+  -- | Each option read once by make_options, by its slot in 'SdkOption'.
+  , cOptable  :: IORef (Maybe OptionTable)
   }
+
+type OptionTable = Array Int Value
 
 -- | Construction spec for a context (the dynamic donors pass an untyped
 -- ctxmap; here a typed optional-field builder, mirroring the rust CtxSpec).

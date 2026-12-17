@@ -346,3 +346,28 @@ buildCV (CVNum n) = pure (VNum n)
 buildCV (CVBool b) = pure (VBool b)
 buildCV (CVList xs) = mapM buildCV xs >>= mkList
 buildCV (CVMap kvs) = mapM (\(k, v) -> (,) k <$> buildCV v) kvs >>= mkMap
+
+-- | A client option's row in the generated table: the path a caller sets it
+-- at, the earlier paths a caller is refused at, and its flags. A feature's
+-- option names the feature and the key its source reads.
+data OptionEntry = OptionEntry
+  { oeId       :: String
+  , oeSlot     :: Int
+  , oePath     :: String
+  , oeKeys     :: [String]
+  , oeHome     :: Maybe String
+  , oeWas      :: [String]
+  , oeActive   :: Bool
+  , oeRequired :: Bool
+  , oeSecret   :: Bool
+  , oeRetired  :: Maybe String
+  , oeDefault  :: Maybe CV
+  , oeFeature  :: Maybe String
+  , oeKey      :: Maybe String
+  }
+
+blankOption :: OptionEntry
+blankOption = OptionEntry
+  { oeId = "", oeSlot = -1, oePath = "", oeKeys = [], oeHome = Nothing, oeWas = []
+  , oeActive = False, oeRequired = False, oeSecret = False, oeRetired = Nothing
+  , oeDefault = Nothing, oeFeature = Nothing, oeKey = Nothing }

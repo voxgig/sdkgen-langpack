@@ -260,15 +260,13 @@ makeSdk sc sinks cleanopts extras = do
   opts <- jo =<< withCredential canaryApikey ([ ("apikey", Str canaryApikey), ("secret", Str canarySecret)
               , ("headers", headers), ("feature", feature), ("system", sys) ]
               ++ [("clean", cl) | Just cl <- [clean]])
-  sdk <- C.newSdk opts
   -- Captures the serialised context from inside the pipeline: what a hook
   -- author would hand to a logger.
   capFeature <- hookFeature "capture" (\\name ctx ->
     when (name \`elem\` ["PreRequest", "PreResponse", "PreUnexpected"]) $ do
       cv <- contextToValue ctx
       pushValue sinks ("ctx@" ++ name) cv)
-  modifyIORef (clFeatures sdk) (++ (capFeature : extras))
-  pure sdk
+  extendedClient opts (capFeature : extras)
 
 -- A feature that throws from inside the pipeline at the named stages,
 -- quoting the request it saw: an error makeError never handled.
@@ -323,7 +321,7 @@ usableOp = go [(c, m) | c <- drop 1 candidates, m <- [[], [(p, Str "p1") | p <- 
       let fetch = vfunc1 (\\_ -> response 200 d [])
       sys <- jo [("fetch", fetch)]
       opts <- jo =<< withCredential canaryApikey [("apikey", Str canaryApikey), ("system", sys)]
-      sdk <- C.newSdk opts
+      sdk <- newSdkAt opts
       ctrl <- emptyMap
       mv <- jo m
       r <- try (cdRun c sdk mv ctrl) :: IO (Either SomeException Value)
@@ -337,7 +335,7 @@ usableOp = go [(c, m) | c <- drop 1 candidates, m <- [[], [(p, Str "p1") | p <- 
 binaryOp :: IO (Maybe (Target, Maybe String))
 binaryOp = do
   opts <- jo =<< withCredential canaryApikey [("apikey", Str canaryApikey)]
-  sdk <- C.newSdk opts
+  sdk <- newSdkAt opts
   let pointsOf cand = do
         let (entname, opname) = break (== '.') (cdName cand)
         ent <- flip getp entname =<< getp (clConfig sdk) "entity"
@@ -432,7 +430,7 @@ tests c = do
           mistyped <- jo [("value", Str canaryApikey)]
           mclean <- jo [("values", Str canaryValue)]
           mopts <- jo (("apikey", mistyped) : [("clean", mclean) | withClean])
-          rejected <- try (C.newSdk mopts) :: IO (Either SomeException Client)
+          rejected <- try (newSdkAt mopts) :: IO (Either SomeException Client)
           case rejected of
             Left e -> do _ <- pushException sinks "rejected" e; pure ()
             Right _ -> check c "clean.mistyped_credential_rejected" False
