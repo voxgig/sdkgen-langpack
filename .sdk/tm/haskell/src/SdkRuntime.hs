@@ -1319,32 +1319,55 @@ prepareAuthUtil ctx = do
     VMap _ | not declared -> pure (specV, Nothing)
     VMap _ -> do
       (place, name) <- optionPlace ctx
-      authv <- option ctx (optionEntry "auth")
-      apikey <- option ctx (optionEntry "apikey")
-      apV <- option ctx (optionEntry "auth.prefix")
-      basicV <- option ctx (optionEntry "auth.basic")
-      let apikeyStr = case apikey of Str s -> s; _ -> ""
-          authPrefix = case apV of Str s -> s; _ -> ""
-          prefixed c = if authPrefix /= "" then authPrefix ++ " " ++ c else c
-          noAuth = case authv of VNoval -> True; VNull -> True; _ -> False
-      if noAuth || apikeyStr == ""
-        then clearCredential specV place name
-        -- True HTTP Basic joins the two credentials, base64-encoded; it is a
-        -- header scheme, and the password may be empty (RFC 7617).
-        else if "header" == place && isTrueV basicV
-          then do
-            secret <- option ctx (optionEntry "password")
-            let pass = case secret of Str s -> s; _ -> ""
-                b64 = base64Encode (apikeyStr ++ ":" ++ pass)
-            -- The joined, encoded pair is a wire form neither credential's
-            -- own registration covers.
-            cleanAddUtil ctx (Str b64)
-            placeCredential specV place name (prefixed b64)
-          else placeCredential specV place name
-                 (if "header" == place then prefixed apikeyStr else apikeyStr)
-      credentialMark ctx specV (not (noAuth || apikeyStr == ""))
+      own <- callCredential ctx
+      if null own then clientCredential ctx specV place name else do
+        -- A redirect to another origin drops what the registry knows.
+        forM_ own $ \v -> stringify v >>= cleanAddUtil ctx . Str
+        credentialMark ctx specV True
       pure (specV, Nothing)
     _ -> do e <- mkErr "auth_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)
+
+-- A call passing the credential header as an argument its operation declares,
+-- or in its own headers, sends that value, under the declared or the run-time
+-- name.
+callCredential :: Context -> IO [Value]
+callCredential ctx = do
+  named <- headerNames ctx
+  args <- callArgs ctx "header"
+  ctrl <- readIORef (cCtrl ctx)
+  call <- case ctrl of VMap _ -> getp ctrl "headers"; _ -> pure VNoval
+  given <- case call of
+    VMap _ -> keysof call >>= mapM (\k -> (,) k <$> getpropRaw call k)
+    _ -> pure []
+  pure [v | (k, v) <- [(wire, val) | (_, wire, val) <- args] ++ given
+          , not (isNullish v), lowerS k `elem` named]
+
+clientCredential :: Context -> Value -> String -> String -> IO ()
+clientCredential ctx specV place name = do
+  authv <- option ctx (optionEntry "auth")
+  apikey <- option ctx (optionEntry "apikey")
+  apV <- option ctx (optionEntry "auth.prefix")
+  basicV <- option ctx (optionEntry "auth.basic")
+  let apikeyStr = case apikey of Str s -> s; _ -> ""
+      authPrefix = case apV of Str s -> s; _ -> ""
+      prefixed c = if authPrefix /= "" then authPrefix ++ " " ++ c else c
+      noAuth = case authv of VNoval -> True; VNull -> True; _ -> False
+  if noAuth || apikeyStr == ""
+    then clearCredential specV place name
+    -- True HTTP Basic joins the two credentials, base64-encoded; it is a
+    -- header scheme, and the password may be empty (RFC 7617).
+    else if "header" == place && isTrueV basicV
+      then do
+        secret <- option ctx (optionEntry "password")
+        let pass = case secret of Str s -> s; _ -> ""
+            b64 = base64Encode (apikeyStr ++ ":" ++ pass)
+        -- The joined, encoded pair is a wire form neither credential's
+        -- own registration covers.
+        cleanAddUtil ctx (Str b64)
+        placeCredential specV place name (prefixed b64)
+      else placeCredential specV place name
+             (if "header" == place then prefixed apikeyStr else apikeyStr)
+  credentialMark ctx specV (not (noAuth || apikeyStr == ""))
 
 -- The credential travels where auth.in says (a header, the query or a
 -- cookie), under auth.name; a header name travels lower-cased.
@@ -1392,15 +1415,21 @@ credentialMark ctx specV sent = do
 -- cleared, and goes out. A query or cookie scheme has no header to look for.
 ownSpelled :: Context -> Value -> IO Bool
 ownSpelled ctx specV = do
+  named <- headerNames ctx
+  h <- getp specV "headers"
+  ks <- case h of VMap _ -> keysof h; _ -> pure []
+  pure (any (\k -> lowerS k `elem` named) ks)
+
+-- The names a header scheme travels under, declared and as the options rename
+-- it. A query or cookie scheme has none.
+headerNames :: Context -> IO [String]
+headerNames ctx = do
   cfg <- readIORef (cConfig ctx)
   (place, declared) <- schemePlace =<< getp cfg "options"
-  if "header" /= place then pure False else do
+  if "header" /= place then pure [] else do
     authv <- option ctx (optionEntry "auth")
     (_, name) <- optionPlace ctx
-    let named = declared : [name | not (isNullish authv)]
-    h <- getp specV "headers"
-    ks <- case h of VMap _ -> keysof h; _ -> pure []
-    pure (any (\k -> lowerS k `elem` named) ks)
+    pure (declared : [name | not (isNullish authv)])
 
 valueStrings :: Value -> IO [String]
 valueStrings v = case v of

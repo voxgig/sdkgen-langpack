@@ -959,6 +959,40 @@ tests c = do
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; kv <- getp h "x-api-key"; av <- getp h "authorization"
     pure (isNoval av && vstring kv == "K")
 
+  runTest c "prepare_auth.call_header_goes_in_place_of_the_client_credential" $ do
+    cl <- client
+    hs <- jo [("Authorization", Str "Basic mine")]
+    ctx <- mkCtxCtrl cl "load" =<< jo [("headers", hs)]; declareAuth ctx
+    ap <- jo [("prefix", Str "Bearer")]; ownOptions ctx =<< jo [("apikey", Str "K"), ("auth", ap)]
+    own <- jo [("Authorization", Str "Basic mine")]; sp <- newSpec =<< jo [("headers", own)]; writeIORef (cSpec ctx) sp
+    _ <- prepareAuthUtil ctx
+    spv <- readIORef (cSpec ctx); h <- getp spv "headers"
+    mine <- getp h "Authorization"; placed <- getp h "authorization"
+    out <- readIORef (cOut ctx); sent <- getp out "credential" >>= \m -> getp m "sent"
+    pure (vstring mine == "Basic mine" && isNoval placed && isTrueV sent)
+
+  runTest c "prepare_auth.call_header_kept_without_an_apikey" $ do
+    cl <- client
+    hs <- jo [("authorization", Str "mine")]
+    ctx <- mkCtxCtrl cl "load" =<< jo [("headers", hs)]; declareAuth ctx
+    ap <- jo [("prefix", Str "Bearer")]; ownOptions ctx =<< jo [("apikey", Str ""), ("auth", ap)]
+    own <- jo [("authorization", Str "mine")]; sp <- newSpec =<< jo [("headers", own)]; writeIORef (cSpec ctx) sp
+    _ <- prepareAuthUtil ctx
+    spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
+    pure (vstring av == "mine")
+
+  runTest c "prepare_auth.header_argument_goes_in_place_of_the_client_credential" $ do
+    cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
+    ap <- jo [("prefix", Str "Bearer")]; ownOptions ctx =<< jo [("apikey", Str "K"), ("auth", ap)]
+    ad <- jo [("name", Str "authorization"), ("orig", Str "Authorization")]
+    hl <- mkList [ad]; args <- jo [("header", hl)]
+    writeIORef (cPoint ctx) =<< jo [("args", args)]
+    writeIORef (cReqmatch ctx) =<< jo [("authorization", Str "Basic arg")]
+    own <- jo [("authorization", Str "Basic arg")]; sp <- newSpec =<< jo [("headers", own)]; writeIORef (cSpec ctx) sp
+    _ <- prepareAuthUtil ctx
+    spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
+    pure (vstring av == "Basic arg")
+
   runTest c "result_headers.no_headers_empty_map" $ do
     cl <- client; ctx <- mkCtx cl "load"
     r <- newResponse =<< jo [("status", VNum 200)]; writeIORef (cResponse ctx) r

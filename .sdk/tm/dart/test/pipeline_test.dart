@@ -35,7 +35,8 @@ import '../lib/utility/CleanUtility.dart' show CLEAN_OPTSPEC, makeCleanConfig;
 import '../lib/utility/ErrUtility.dart';
 import '../lib/utility/FetcherUtility.dart'
     show defaultUserAgent, httpFetch, proxyRoute;
-import '../lib/utility/OptionUtility.dart' show DERIVED, OPTION, option;
+import '../lib/utility/OptionUtility.dart'
+    show DERIVED, OPTION, OptionEntry, option;
 import '../lib/utility/ParamUtility.dart' show directParams;
 import '../lib/utility/Utility.dart';
 import '../lib/utility/voxgig_struct.dart' as vs;
@@ -1676,6 +1677,42 @@ void tests() {
       }, cfgfeature);
     });
 
+    test('an option the model moves deeper into its feature is typed at its leaf',
+        (t) {
+      // The tables the option table derives are built before the entry joins it.
+      options(null, cfgfeature);
+      const id = 'feature.zzon.sink';
+      final held = OPTION[id];
+      OPTION[id] = const OptionEntry(
+          slot: -1, path: 'feature.zzon.hook.sink', feature: 'zzon', key: 'sink');
+      try {
+        options({
+          'zzon': {
+            'hook': {'sink': (dynamic _x) {}}
+          }
+        }, cfgfeature);
+        options({
+          'zzon': {'hook': {}}
+        }, cfgfeature);
+        try {
+          options({
+            'zzon': {
+              'hook': {'sink': 'not a function'}
+            }
+          }, cfgfeature);
+          fail('a moved option of the wrong type was accepted');
+        } catch (err) {
+          ok(err.toString().contains('sink'), err.toString());
+        }
+      } finally {
+        if (null == held) {
+          OPTION.remove(id);
+        } else {
+          OPTION[id] = held;
+        }
+      }
+    });
+
     test('the clean registry sits beside the options, not in them', (t) {
       final made = options(null, cfgfeature);
       equal(false, (made['opts'] as Map).containsKey('__derived__'));
@@ -2097,6 +2134,37 @@ void tests() {
       stdutil.prepareAuth(query);
       equal(false, stdutil.cleanSecret(query, 'x-other', 'OWN-IDENT-0008'),
           'a query scheme has no header of its own');
+    });
+
+    test('a header argument of the scheme\'s name goes in place of the client\'s credential',
+        (t) {
+      dynamic argCtx(dynamic val) {
+        final ctx = authCtx({
+          'apikey': 'K',
+          'auth': {'prefix': 'Bearer'}
+        }, {
+          if (null != val) 'Authorization': val,
+        });
+        ctx.point = {
+          'args': {
+            'header': [
+              {'name': 'authorization', 'orig': 'Authorization', 'kind': 'header'}
+            ]
+          }
+        };
+        ctx.reqmatch = {'authorization': val};
+        return ctx;
+      }
+
+      final own = argCtx('Basic arg');
+      stdutil.prepareAuth(own);
+      equal('Basic arg', own.spec.headers['Authorization']);
+      equal(null, own.spec.headers['authorization']);
+      equal(true, own.out['credential']['sent']);
+
+      final absent = argCtx(null);
+      stdutil.prepareAuth(absent);
+      equal('Bearer K', absent.spec.headers['authorization']);
     });
   });
 

@@ -1198,11 +1198,13 @@ def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
     -- authentication off: it places no credential and clears none.
     if !(← authDeclared ctx) then return (specV, none)
     let (place, name) ← authPlaceOf ctx
-    -- A call's own header of the credential's name is the caller's credential.
+    -- A call's own header of the credential's name, as an argument its
+    -- operation declares or in its control, is the caller's credential.
     let (_, named) ← credentialNames ctx
-    let call ← gp (← gp ctx "ctrl") "headers"
-    if place == "header" && isMapV call then
-      let own := (← mapEntriesOf call).filter fun (k, v) => !(isNullish v) && named.contains k.toLower
+    if place == "header" then
+      let args := (← callArgs ctx "header").map fun (_, wire, val) => (wire, val)
+      let call ← mapEntriesOf (← gp (← gp ctx "ctrl") "headers")
+      let own := (args ++ call).filter fun (k, v) => !(isNullish v) && named.contains k.toLower
       if !own.isEmpty then
         for (_, v) in own do cleanAdd ctx (.str (← stringify v))
         credentialMark ctx specV true

@@ -383,15 +383,15 @@ void _checkFeatureOptions(dynamic opts, dynamic cfgfeature) {
       continue;
     }
     final prefix = optionPath('feature') + '.' + name.toString() + '.';
-    final at = <String, String?>{};
+    final at = <String, List<String>?>{};
     for (final entry in OPTION.values) {
       if (name == entry.feature && entry.active) {
         at[entry.key!] = entry.path!.startsWith(prefix)
-            ? entry.path!.substring(prefix.length).split('.')[0]
+            ? entry.path!.substring(prefix.length).split('.')
             : null;
       }
     }
-    String? keyOf(String key) => at.containsKey(key) ? at[key] : key;
+    List<String>? keysOf(String key) => at.containsKey(key) ? at[key] : [key];
 
     final declared = <String>{'active'};
     for (final part in ['options', 'optspec']) {
@@ -400,7 +400,7 @@ void _checkFeatureOptions(dynamic opts, dynamic cfgfeature) {
         declared.addAll(decl.keys.map((k) => k.toString()));
       }
     }
-    declared.addAll(at.values.whereType<String>());
+    declared.addAll(at.values.whereType<List<String>>().map((keys) => keys[0]));
     final stray = fopts.keys
         .map((k) => k.toString())
         .where((k) => !declared.contains(k))
@@ -416,12 +416,20 @@ void _checkFeatureOptions(dynamic opts, dynamic cfgfeature) {
     final optspec = fdef['optspec'];
     if (optspec is Map && optspec.isNotEmpty) {
       final typed = <String, dynamic>{_OPEN: true};
+      final nested = <String, Map<String, dynamic>>{};
       optspec.forEach((k, v) {
-        final key = keyOf(k.toString());
-        if (null != key) {
-          typed[key] = _optional(v);
+        final keys = keysOf(k.toString());
+        if (null == keys) {
+          return;
+        }
+        if (1 == keys.length) {
+          typed[keys[0]] = _optional(v);
+        } else {
+          _placeAt(nested.putIfAbsent(keys[0], () => {_OPEN: true}),
+              keys.sublist(1), _optional(v));
         }
       });
+      nested.forEach((key, spec) => typed[key] = _optional(spec));
       vs.validate({
         'feature': {name.toString(): fopts}
       }, {
@@ -433,6 +441,17 @@ void _checkFeatureOptions(dynamic opts, dynamic cfgfeature) {
 }
 
 const _OPEN = '`\$OPEN`';
+
+// A moved option is typed at its leaf. The maps above it stay open, since the
+// feature's options there that have no type are not checked here.
+void _placeAt(Map<String, dynamic> node, List<String> keys, dynamic spec) {
+  var at = node;
+  for (final key in keys.sublist(0, keys.length - 1)) {
+    at = at.putIfAbsent(key, () => <String, dynamic>{_OPEN: true})
+        as Map<String, dynamic>;
+  }
+  at[keys.last] = spec;
+}
 
 // Absent or null passes, as the generated option spec widens every slot.
 List<dynamic> _optional(dynamic spec) => [
