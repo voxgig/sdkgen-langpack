@@ -10,7 +10,7 @@ import 'dart:io';
 import 'harness.dart' show T;
 
 import '../lib/ProjectNameSDK.dart';
-import '../lib/utility/OptionUtility.dart' show OPTION, OptionEntry;
+import '../lib/utility/OptionUtility.dart' show OPTION;
 import '../lib/utility/voxgig_struct.dart' as vs;
 
 // Resolve a path relative to the package root (CWD) or the test dir.
@@ -202,8 +202,8 @@ Future<void> liveDelay(String liveEnvVar) async {
 }
 
 // Each option the model sets elsewhere than the generator: from where, to where.
-final List<OptionEntry> _MOVED =
-    OPTION.values.where((entry) => null != entry.home).toList();
+// Untyped, since an entity's data class may take the entry class's name.
+final _MOVED = OPTION.values.where((entry) => null != entry.home).toList();
 
 int _deepest(List<String> a, List<String> b) =>
     b[0].split('.').length - a[0].split('.').length;
