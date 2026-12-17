@@ -2,10 +2,12 @@
 // client against the server the test names, then main returns with the
 // client never closed, so the test can time how long the process lives on.
 
+import 'utility.dart' show live;
+
 import '../lib/ProjectNameSDK.dart';
 
 Future<void> main(List<String> args) async {
-  final sdk = ProjectNameSDK(<String, dynamic>{'base': args[0], 'auth': null});
+  final sdk = ProjectNameSDK(live(<String, dynamic>{'base': args[0], 'auth': null}));
   for (final path in ['/one', '/two']) {
     final res = await sdk.direct(<String, dynamic>{'path': path});
     if (true != res['ok']) {

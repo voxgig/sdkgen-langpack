@@ -6,6 +6,7 @@ import 'dart:typed_data' show BytesBuilder, Uint8List;
 import 'voxgig_struct.dart' as vs;
 
 import 'CleanUtility.dart' show cleanSecret;
+import 'OptionUtility.dart' show OPTION, featureOption, option;
 
 // Several CDNs refuse a library's own agent, so a request without one
 // carries the browser-shaped agent the other targets send.
@@ -23,9 +24,7 @@ Future<dynamic> fetcher(dynamic ctx, dynamic fullurl, dynamic fetchdef) async {
             '")');
   }
 
-  final options = ctx.client.options();
-
-  if (true == vs.getpath(options, 'feature.test.active')) {
+  if (true == featureOption(ctx, 'test', 'active')) {
     return ctx.error(
         'fetch_test_block',
         'Request blocked as test feature is active' +
@@ -34,7 +33,7 @@ Future<dynamic> fetcher(dynamic ctx, dynamic fullurl, dynamic fetchdef) async {
             '")');
   }
 
-  final fetch = vs.getpath(options, 'system.fetch') ?? httpFetch;
+  final fetch = option(ctx, OPTION['system.fetch']) ?? httpFetch;
 
   // The SDK's own transport; a supplied one is the caller's, and a mock sends
   // nothing.
@@ -43,7 +42,7 @@ Future<dynamic> fetcher(dynamic ctx, dynamic fullurl, dynamic fetchdef) async {
     if (null != refused) {
       return refused;
     }
-    final keepText = showsText(ctx, options);
+    final keepText = showsText(ctx);
     Future<dynamic> send(dynamic url, dynamic def) =>
         _clientFetch(ctx.client, url, def, keepText);
     return _follows(fetchdef)
@@ -59,10 +58,10 @@ Future<dynamic> fetcher(dynamic ctx, dynamic fullurl, dynamic fetchdef) async {
 // Only an entity operation reads the parsed body alone. direct() returns the
 // text, the log feature records the response, and an extend feature's hooks
 // can read it.
-bool showsText(dynamic ctx, dynamic options) {
-  final extend = vs.getprop(options, 'extend');
+bool showsText(dynamic ctx) {
+  final extend = option(ctx, OPTION['extend']);
   return null == ctx.entity ||
-      true == vs.getpath(options, 'feature.log.active') ||
+      true == featureOption(ctx, 'log', 'active') ||
       (extend is List && extend.isNotEmpty);
 }
 

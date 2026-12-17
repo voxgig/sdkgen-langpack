@@ -20,7 +20,8 @@ import 'dart:io'
         Socket;
 
 import 'harness.dart';
-import 'utility.dart' show resolveTestPath;
+import 'utility.dart'
+    show atHome, atPath, extendedClient, homeOf, live, pathOf, resolveTestPath;
 
 import '../lib/ProjectNameSDK.dart';
 import '../lib/ProjectNameError.dart';
@@ -34,6 +35,7 @@ import '../lib/utility/CleanUtility.dart' show CLEAN_OPTSPEC, makeCleanConfig;
 import '../lib/utility/ErrUtility.dart';
 import '../lib/utility/FetcherUtility.dart'
     show defaultUserAgent, httpFetch, proxyRoute;
+import '../lib/utility/OptionUtility.dart' show DERIVED, OPTION, option;
 import '../lib/utility/ParamUtility.dart' show directParams;
 import '../lib/utility/Utility.dart';
 import '../lib/utility/voxgig_struct.dart' as vs;
@@ -64,7 +66,7 @@ dynamic base([Map<String, dynamic>? over]) {
         ctx.op = v is Operation || null == v ? v : Operation(v);
         break;
       case 'options':
-        ctx.options = v;
+        ctx.options = atPath(v);
         break;
       case 'spec':
         ctx.spec = v is Map ? Spec(v) : v;
@@ -91,7 +93,9 @@ dynamic base([Map<String, dynamic>? over]) {
         ctx.client = v;
         break;
       case 'config':
-        ctx.config = v;
+        ctx.config = v is Map && v['options'] is Map
+            ? {...v, 'options': atPath(v['options'])}
+            : v;
         break;
     }
   });
@@ -188,7 +192,7 @@ const _declaredAuth = {
 // Client fake exposing only options() (prepareAuth tests).
 class _OptClient {
   final dynamic opts;
-  _OptClient(this.opts);
+  _OptClient(dynamic opts) : opts = atPath(opts);
   dynamic options() => opts;
 }
 
@@ -436,13 +440,13 @@ class _Proxy {
 }
 
 ProjectNameSDK _proxied(String base, Map<String, dynamic> proxy) =>
-    ProjectNameSDK(<String, dynamic>{
+    ProjectNameSDK(live(<String, dynamic>{
       'base': base,
       'auth': null,
       'feature': {
         'proxy': {'active': true, ...proxy}
       }
-    });
+    }));
 
 // A local server whose paths answer: /json a JSON body, /page a page,
 // /missing a JSON 404 and /blank nothing.
@@ -512,7 +516,7 @@ Map<String, dynamic> _directShown(dynamic res) => {
 
 // A keyless live client, as every model allows one with auth off.
 ProjectNameSDK _live(String url, [Map<String, dynamic>? over]) =>
-    ProjectNameSDK(<String, dynamic>{'base': url, 'auth': null, ...?over});
+    ProjectNameSDK(live(<String, dynamic>{'base': url, 'auth': null, ...?over}));
 
 Map<String, dynamic> _cached() => {
       'feature': {
@@ -644,8 +648,9 @@ void tests() {
       });
       ctx.reqmatch = audiocall;
       equal(
-          'Operation "load:audio" not allowed by SDK option allow.op value: '
-          '"episode.load:video"',
+          'Operation "load:audio" not allowed by SDK option ' +
+              pathOf('allow.op') +
+              ' value: "episode.load:video"',
           errmsg(stdutil.makePoint(ctx)));
     });
 
@@ -772,7 +777,7 @@ void tests() {
         };
 
     dynamic withParams(dynamic c, Map<String, dynamic> params) =>
-        c.options = <String, dynamic>{'allow': allow, 'params': params};
+        c.options = atPath(<String, dynamic>{'allow': allow, 'params': params});
 
     // The error makePoint answers for `points`, after `fill`.
     dynamic pointErr(List<Map<String, dynamic>> points,
@@ -952,9 +957,9 @@ void tests() {
 
   describe('pipeline:prepare + direct', () {
     test('prepare sends a method allow.method names, in upper case', (t) async {
-      final sdk = ProjectNameSDK.test({}, {
+      final sdk = ProjectNameSDK.test({}, atPath({
         'allow': {'method': 'PUT,\n get'}
-      });
+      }));
       final fetchdef = await sdk.prepare({'path': '/a', 'method': 'get'});
       equal('GET', fetchdef['method']);
       equal('spec_method_allow',
@@ -965,25 +970,41 @@ void tests() {
 
     test('prepare refuses every method under an empty allow.method',
         (t) async {
-      final sdk = ProjectNameSDK.test({}, {
+      final sdk = ProjectNameSDK.test({}, atPath({
         'allow': {'method': ''}
-      });
+      }));
       equal('spec_method_allow',
           errcode(await sdk.prepare({'path': '/a', 'method': 'get'})));
     });
 
+    // The maps holding allow.method and allow.op, where the model puts them.
+    Map<String, dynamic> allowAs(dynamic val) {
+      final opts = <String, dynamic>{};
+      for (final id in ['allow.method', 'allow.op']) {
+        final keys = pathOf(id).split('.')..removeLast();
+        if (keys.isNotEmpty) {
+          vs.setpath(opts, keys, val);
+        }
+      }
+      return opts;
+    }
+
     test('a null allow, allow.op or allow.method takes the default',
         (t) async {
-      for (final allow in <dynamic>[
-        {'method': null},
-        {'op': null},
-        null
+      for (final opts in <dynamic>[
+        atPath({
+          'allow': {'method': null}
+        }),
+        atPath({
+          'allow': {'op': null}
+        }),
+        allowAs(null)
       ]) {
-        final sdk = ProjectNameSDK.test({}, {'allow': allow});
+        final sdk = ProjectNameSDK.test({}, opts);
         equal('GET,PUT,POST,PATCH,DELETE,OPTIONS',
-            vs.getpath(sdk.options(), 'allow.method'));
+            vs.getpath(sdk.options(), pathOf('allow.method')));
         equal('create,update,patch,load,list,remove,command,direct,graphql',
-            vs.getpath(sdk.options(), 'allow.op'));
+            vs.getpath(sdk.options(), pathOf('allow.op')));
         equal('POST',
             (await sdk.prepare({'path': '/a', 'method': 'post'}))['method']);
         equal('spec_method_allow',
@@ -992,31 +1013,33 @@ void tests() {
     });
 
     test('a list the allow option omits takes the default', (t) async {
-      final sdk = ProjectNameSDK.test({}, {'allow': {}});
+      final sdk = ProjectNameSDK.test({}, allowAs(<String, dynamic>{}));
       equal('GET,PUT,POST,PATCH,DELETE,OPTIONS',
-          vs.getpath(sdk.options(), 'allow.method'));
+          vs.getpath(sdk.options(), pathOf('allow.method')));
       equal('create,update,patch,load,list,remove,command,direct,graphql',
-          vs.getpath(sdk.options(), 'allow.op'));
+          vs.getpath(sdk.options(), pathOf('allow.op')));
       equal('spec_method_allow',
           errcode(await sdk.prepare({'path': '/a', 'method': 'HEAD'})));
 
       // The caller's allow replaces a config allow that is null or not a map.
+      final at = pathOf('allow.op').split('.');
       dynamic over(dynamic cfgallow, dynamic allow) =>
           stdutil.makeOptions(stdutil.makeContext({
             'utility': stdutil,
-            'options': {'allow': allow},
+            'options': live({'allow': allow}),
             'config': {
-              'options': {'allow': cfgallow}
+              'options': at.reversed.skip(1).fold(cfgallow,
+                  (inner, key) => <String, dynamic>{key: inner})
             },
           }));
       for (final cfgallow in <dynamic>['x', null]) {
         final opts = over(cfgallow, {'op': 'load'});
         equal('GET,PUT,POST,PATCH,DELETE,OPTIONS',
-            vs.getpath(opts, 'allow.method'));
-        equal('load', vs.getpath(opts, 'allow.op'));
+            vs.getpath(opts, pathOf('allow.method')));
+        equal('load', vs.getpath(opts, pathOf('allow.op')));
       }
       equal('create,update,patch,load,list,remove,command,direct,graphql',
-          vs.getpath(over('x', {'method': 'GET'}), 'allow.op'));
+          vs.getpath(over('x', {'method': 'GET'}), pathOf('allow.op')));
     });
 
     test('one options map builds two clients, each over its own model', (t) {
@@ -1031,42 +1054,41 @@ void tests() {
           };
       // The constructor reads the generated config, so a client over the
       // model narrowed to GET is the makeOptions it runs, given that model.
+      final cfgopts = vs.clone(config.options);
+      vs.setpath(cfgopts, pathOf('allow.method'), 'GET');
       dynamic getOnly(dynamic options) =>
           stdutil.makeOptions(stdutil.makeContext({
             'utility': stdutil,
             'options': options,
-            'config': {
-              ...config.toMap(),
-              'options': {
-                ...config.options,
-                'allow': {'method': 'GET'}
-              },
-            },
+            'config': {...config.toMap(), 'options': cfgopts},
           }));
       final model = vs.clone(config.options);
-      final shared = literal();
+      final shared = live(literal());
       ProjectNameSDK(shared);
-      deepEqual(literal(), shared, 'the first client changed the options map');
+      deepEqual(live(literal()), shared,
+          'the first client changed the options map');
       deepEqual(model, config.options, 'the first client changed the model');
       final second = getOnly(shared);
-      deepEqual(getOnly(literal()), second, 'the second client');
-      equal('GET', vs.getpath(second, 'allow.method'));
+      deepEqual(getOnly(live(literal())), second, 'the second client');
+      equal('GET', vs.getpath(second, pathOf('allow.method')));
     });
 
     test('direct is refused by a list that names only indirect', (t) async {
-      final sdk = ProjectNameSDK.test({}, {
+      final sdk = ProjectNameSDK.test({}, atPath({
         'allow': {'op': 'indirect,reload'}
-      });
+      }));
       final res = await sdk.direct({'path': '/a'});
       equal(false, res['ok']);
-      ok(res['err'].toString().contains('not allowed by SDK option allow.op'));
+      ok(res['err']
+          .toString()
+          .contains('not allowed by SDK option ' + pathOf('allow.op')));
     });
 
     test('direct answers a method allow.method refuses with a result map',
         (t) async {
-      final sdk = ProjectNameSDK.test({}, {
+      final sdk = ProjectNameSDK.test({}, atPath({
         'allow': {'method': 'GET'}
-      });
+      }));
       final res = await sdk.direct({'path': '/a', 'method': 'POST'});
       equal(false, res['ok']);
       equal('spec_method_allow', errcode(res['err']));
@@ -1074,10 +1096,10 @@ void tests() {
 
     test('the params option fills a direct path placeholder the call does not',
         (t) async {
-      final sdk = ProjectNameSDK.test({}, {
+      final sdk = ProjectNameSDK.test({}, atPath({
         'base': 'http://api.test',
         'params': {'zz_id': 'z1'}
-      });
+      }));
       final filled = await sdk.prepare({'path': '/zz/{zz_id}/item'});
       ok(filled['url'].toString().contains('/zz/z1/item'), '${filled['url']}');
       final given = await sdk.prepare({
@@ -1114,7 +1136,7 @@ void tests() {
         },
       });
       dynamic fill(Map<String, dynamic> params, [dynamic given]) {
-        ctx.options = <String, dynamic>{'params': params};
+        ctx.options = atPath(<String, dynamic>{'params': params});
         return directParams(ctx, '/pet/{petId}', given);
       }
 
@@ -1126,8 +1148,9 @@ void tests() {
     });
 
     test('direct reports a body the transport marks as not JSON', (t) async {
-      final sdk = ProjectNameSDK({
-        for (final name in config.credential) '$name': 'NONJSON-SECRET-7f2c',
+      final sdk = ProjectNameSDK(live({
+        for (final name in config.credential)
+          homeOf('$name'): 'NONJSON-SECRET-7f2c',
         'base': 'http://nonjson.test',
         'apikey': 'NONJSON-SECRET-7f2c',
         'headers': {'user-agent': 'Probe/1.0'},
@@ -1141,7 +1164,7 @@ void tests() {
                 'unreadable': true,
               }
         }
-      });
+      }));
       final res = await sdk.direct({'path': '/a'});
       equal(false, res['ok']);
       equal('response_content_type', errcode(res['err']));
@@ -1543,10 +1566,11 @@ void tests() {
     dynamic resolve(dynamic feature) {
       final ctx = stdutil.makeContext({
         'utility': stdutil,
-        'options': {'feature': feature},
+        'options': live({'feature': feature}),
         'config': {'options': {}},
       });
-      return stdutil.makeOptions(ctx);
+      final o = stdutil.makeOptions(ctx);
+      return {'o': atHome(o), 'order': option(ctx, DERIVED['featureorder']).join(',')};
     }
 
     test('map form is ordered test-first (test is the base transport)', (t) {
@@ -1554,18 +1578,17 @@ void tests() {
         'metrics': {'active': true},
         'test': {'active': true}
       });
-      equal('test,metrics',
-          (o['__derived__']['featureorder'] as List).join(','));
+      equal('test,metrics', o['order']);
     });
 
     test('array form preserves the explicit developer-specified order', (t) {
-      final o = resolve([
+      final resolved = resolve([
         {'name': 'metrics', 'active': true},
         {'name': 'test', 'active': true}
       ]);
-      equal('metrics,test',
-          (o['__derived__']['featureorder'] as List).join(','));
+      equal('metrics,test', resolved['order']);
       // the List is normalized to a map for merge/init, opts preserved
+      final o = resolved['o'];
       equal(true, o['feature']['metrics']['active']);
       equal(true, o['feature']['test']['active']);
     });
@@ -1575,8 +1598,7 @@ void tests() {
         'retry': {'active': true},
         'cache': {'active': true}
       });
-      equal('cache,retry',
-          (o['__derived__']['featureorder'] as List).join(','));
+      equal('cache,retry', o['order']);
     });
   });
 
@@ -1584,7 +1606,7 @@ void tests() {
     dynamic options(dynamic feature, Map<String, dynamic> cfgfeature) {
       final ctx = stdutil.makeContext({
         'utility': stdutil,
-        'options': {'feature': feature},
+        'options': live({'feature': feature}),
         'config': {'options': {}, 'feature': cfgfeature},
       });
       final opts = stdutil.makeOptions(ctx);
@@ -1616,17 +1638,21 @@ void tests() {
       equal(null, o['feature']['zzoff']);
     });
 
+    String order(dynamic made) =>
+        option(made['ctx'], DERIVED['featureorder']).join(',');
+
     test('a feature its model switches on is on with no caller option', (t) {
-      final o = options(null, cfgfeature)['opts'];
-      deepEqual({'active': true, 'x': 1, 'list': [1, 2]}, o['feature']['zzon']);
-      equal('zzon', (o['__derived__']['featureorder'] as List).join(','));
+      final made = options(null, cfgfeature);
+      deepEqual({'active': true, 'x': 1, 'list': [1, 2]},
+          made['opts']['feature']['zzon']);
+      equal('zzon', order(made));
     });
 
     test('a feature on by default follows the ones an array names', (t) {
-      final o = options([
+      final made = options([
         {'name': 'zzoff', 'active': true}
-      ], cfgfeature)['opts'];
-      equal('zzoff,zzon', (o['__derived__']['featureorder'] as List).join(','));
+      ], cfgfeature);
+      equal('zzoff,zzon', order(made));
     });
 
     test('a key a feature does not declare refuses construction, naming it', (t) {
@@ -1652,14 +1678,16 @@ void tests() {
 
     test('the clean registry sits beside the options, not in them', (t) {
       final made = options(null, cfgfeature);
-      equal(null, made['opts']['__derived__']['clean']);
+      equal(false, (made['opts'] as Map).containsKey('__derived__'));
+      equal(null, made['opts']['cleancfg']);
       ok(made['ctx'].cleancfg is Map);
 
       const canary = 'CANARYKEY-q1w2e3r4';
-      final client = ProjectNameSDK({
-        for (final name in config.credential) '$name': 'CREDENTIAL-$name',
+      final client = ProjectNameSDK(live({
+        for (final name in config.credential)
+          homeOf('$name'): 'CREDENTIAL-$name',
         'apikey': canary,
-      });
+      }));
       final seen = <String>[];
       void walk(dynamic v) {
         if (v is Map) {
@@ -1676,7 +1704,7 @@ void tests() {
 
       final held = client.options();
       walk(held);
-      equal(canary, held['apikey']);
+      equal(canary, atHome(held)['apikey']);
       equal(1, seen.where((s) => s.contains(canary)).length);
       for (final form in [
         base64Encode(utf8.encode(canary)),
@@ -1692,6 +1720,10 @@ void tests() {
   describe('pipeline:extend', () {
     test('an extend instance takes its slot, and is installed only while active',
         (t) {
+      if (null != OPTION['extend']?.retired) {
+        t.skip('this SDK retires the extend option');
+        return;
+      }
       final carried = _feat('zzcarried');
       final off = _feat('zzoff');
       off.active = false;
@@ -1887,7 +1919,7 @@ void tests() {
         print('skip - a GET-only run refuses a vault provider\'s login '
             '(no vault plugin group)');
       }
-      if (config.hasFeature('secrets') && null == config.options['auth']) {
+      if (config.hasFeature('secrets') && null == atHome(config.options)['auth']) {
         print('skip - a GET-only run refuses a token purchase '
             '(this SDK\'s config declares no auth, so it buys none)');
       }
@@ -2251,7 +2283,7 @@ void tests() {
       dynamic query(Map<String, dynamic> params, Map<String, dynamic> reqmatch,
           [Map<String, dynamic>? reqdata]) {
         final ctx = hctx(queryPoint, reqmatch, reqdata ?? {});
-        ctx.options = <String, dynamic>{'params': params};
+        ctx.options = atPath(<String, dynamic>{'params': params});
         return stdutil.prepareQuery(ctx);
       }
 
@@ -2697,13 +2729,13 @@ void tests() {
       final silent = await _Silent.start();
       final moves = await _Moves.start();
       moves.moves['/start'] = [302, '${silent.url}/stall'];
-      final client = ProjectNameSDK(<String, dynamic>{
+      final client = ProjectNameSDK(live(<String, dynamic>{
         'base': moves.url,
         'auth': null,
         'feature': {
           'timeout': {'active': true, 'ms': 300},
         },
-      });
+      }));
       try {
         final got = await client.direct({'path': '/start'});
         equal('timeout', errcode(got['err']), 'not a timeout: $got');
@@ -3097,13 +3129,13 @@ void tests() {
           await stalled.future;
         }
       });
-      final client = ProjectNameSDK(<String, dynamic>{
+      final client = ProjectNameSDK(live(<String, dynamic>{
         'base': local.url,
         'auth': null,
         'feature': {
           'timeout': {'active': true, 'ms': 200},
         },
-      });
+      }));
       try {
         final late = await client.direct({'path': '/stall'});
         equal(false, late['ok']);
@@ -3151,14 +3183,14 @@ void tests() {
         return;
       }
       final silent = await _Silent.start();
-      final client = ProjectNameSDK(<String, dynamic>{
+      final client = ProjectNameSDK(live(<String, dynamic>{
         'base': silent.url,
         'auth': null,
         'feature': {
           'timeout': {'active': true, 'ms': 200},
           if (config.hasFeature('retry')) 'retry': {'active': true},
         },
-      });
+      }));
       try {
         final watch = Stopwatch()..start();
         final got = await client.direct({'path': '/get'});
@@ -3188,13 +3220,13 @@ void tests() {
       final silent = await _Silent.start('HTTP/1.1 200 OK\r\n'
           'content-type: application/json\r\n'
           'content-length: 100\r\n\r\n{"id": "t01", ');
-      final client = ProjectNameSDK(<String, dynamic>{
+      final client = ProjectNameSDK(live(<String, dynamic>{
         'base': silent.url,
         'auth': null,
         'feature': {
           'timeout': {'active': true, 'ms': 200},
         },
-      });
+      }));
       try {
         final read = await client.direct({'path': '/text'});
         equal('timeout', errcode(read['err']), 'not a timeout: $read');
@@ -3254,14 +3286,14 @@ void tests() {
     test('a caller\'s own signal ends its request, under the timeout as well',
         (t) async {
       final silent = await _Silent.start();
-      final client = ProjectNameSDK(<String, dynamic>{
+      final client = ProjectNameSDK(live(<String, dynamic>{
         'base': silent.url,
         'auth': null,
         'feature': {
           if (config.hasFeature('timeout'))
             'timeout': {'active': true, 'ms': 30000},
         },
-      });
+      }));
       try {
         final before = FetchSignal()..abort();
         final refused = await httpFetch('${silent.url}/before',
@@ -3355,22 +3387,26 @@ void tests() {
         equal(404, missing['status']);
         equal(text, missing['body']);
 
-        clients.add(ProjectNameSDK(<String, dynamic>{
-          'base': url,
-          'auth': null,
-          'extend': [_feat('zzreader')],
-        }));
-        equal(text, (await _fetchAsEntity(clients.last, '$url/json'))['body'],
-            'with an extend feature');
+        if (null == OPTION['extend']?.retired) {
+          clients.add(extendedClient(<String, dynamic>{
+            'base': url,
+            'auth': null,
+            'extend': [_feat('zzreader')],
+          }));
+          equal(text, (await _fetchAsEntity(clients.last, '$url/json'))['body'],
+              'with an extend feature');
+        } else {
+          print('skip - an extend feature keeps the text (this SDK retires the extend option)');
+        }
 
         if (config.hasFeature('log')) {
-          clients.add(ProjectNameSDK(<String, dynamic>{
+          clients.add(ProjectNameSDK(live(<String, dynamic>{
             'base': url,
             'auth': null,
             'feature': {
               'log': {'active': true, 'logger': (dynamic _record) {}},
             },
-          }));
+          })));
           equal(text, (await _fetchAsEntity(clients.last, '$url/json'))['body'],
               'with the log feature');
         } else {

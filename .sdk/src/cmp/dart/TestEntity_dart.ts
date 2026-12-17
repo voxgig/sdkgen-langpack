@@ -110,7 +110,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
           Content(`test('PreDone and PreUnexpected fire once on every exit', (t) async {
       for (final refuse in [true, false]) {
         final probe = HookProbe(refuse);
-        final testsdk = ${model.Name}SDK.test(null, {
+        final testsdk = extendedClient({
+          'feature': {
+            'test': {'active': true}
+          },
           'extend': [probe]
         });
         dynamic failed;
@@ -210,7 +213,7 @@ ${patchParents.map((n) => `        ${dartString(n)}: created[${dartString(n)}],
         };
       }
 
-      final testsdk = ${model.Name}SDK.test(seed, sdkopts);
+      final testsdk = ${model.Name}SDK.test(seed, atPath(sdkopts));
       final ent = testsdk.${nom(entity, 'Name')}();
 
       final seen = [];
@@ -246,7 +249,7 @@ Map<String, dynamic> basicSetup([dynamic extra]) {
 
   options['entity'] = entityData['existing'];
 
-  var client = ${model.Name}SDK.test(options, extra);
+  var client = ${model.Name}SDK.test(options, atPath(extra));
   final struct = client.utility().struct;
   final merge = struct.merge;
   final transform = struct.transform;
@@ -283,7 +286,7 @@ Map<String, dynamic> basicSetup([dynamic extra]) {
   final live = 'TRUE' == env['${PROJENVNAME}_TEST_LIVE'];
 
   if (live) {
-    client = ${model.Name}SDK(merge([
+    client = ${model.Name}SDK(atPath(merge([
       // FIRST, so the generated fields below win: sdk-test-control.json's
       // test.client.options adds to the live client, it does not redirect it.
       liveClientOptions(),
@@ -294,7 +297,7 @@ Map<String, dynamic> basicSetup([dynamic extra]) {
       // all - so a bare 'extra' silently discarded the apikey and server
       // values above and handed the SDK null.
       extra ?? <String, dynamic>{}
-    ]));
+    ])));
   }
 
   final setup = <String, dynamic>{

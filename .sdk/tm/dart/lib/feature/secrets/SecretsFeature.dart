@@ -7,6 +7,8 @@ import 'dart:math' show max;
 import '../../ProjectNameError.dart';
 import '../../utility/ErrUtility.dart';
 import '../../utility/FetcherUtility.dart' show fetcher, getOnlyRefusal;
+import '../../utility/OptionUtility.dart'
+    show OPTION, OptionEntry, configOption, option;
 
 import '../base/BaseFeature.dart';
 
@@ -88,9 +90,7 @@ import 'sekreto/src/support.dart';
 class SecretsFeature extends BaseFeature {
   dynamic _client;
 
-  // The LIVE options map (root ctx options), read for `auth`, `apikey`,
-  // `base` and `system.fetch`. NEVER written: see the note above.
-  dynamic _liveopts;
+  // The client's root context, whose options this feature reads and never writes.
   dynamic _initctx;
 
   // Whether the config declares auth: where it does not, prepareAuth places
@@ -139,10 +139,8 @@ class SecretsFeature extends BaseFeature {
   @override
   dynamic init(dynamic ctx, dynamic opts) {
     _client = ctx.client;
-    _liveopts = ctx.options;
     _initctx = ctx;
-    final cfgopts = ctx.config is Map ? ctx.config['options'] : null;
-    _declared = cfgopts is Map && null != cfgopts['auth'];
+    _declared = null != configOption(ctx, OPTION['auth']);
     options = opts is Map ? Map<String, dynamic>.from(opts) : {};
     active = true == options['active'];
 
@@ -190,7 +188,7 @@ class SecretsFeature extends BaseFeature {
     // gate refuses with sekreto's own message, as for a broken store.
     try {
       if (null == _exchange) {
-        give(_secretname, _optstr('apikey'));
+        give(_secretname, _optstr(OPTION['apikey']));
       } else if (GRANT_CLIENT == _exchange!.grant) {
         give(CLIENT_ID, (xopts as Map)['clientid']);
         give(CLIENT_SECRET, xopts['clientsecret']);
@@ -364,7 +362,7 @@ class SecretsFeature extends BaseFeature {
   // the API answers 401 and the transport wrapper buys another.
   Future<bool> _hold() async {
     if (_cred.isEmpty) {
-      final apikey = _optstr('apikey');
+      final apikey = _optstr(OPTION['apikey']);
       _cred = apikey.isNotEmpty ? apikey : await _buy();
     }
     return true;
@@ -561,7 +559,7 @@ class SecretsFeature extends BaseFeature {
     // server URL declares, unless `exchange.url` names the endpoint whole.
     var url = x.url;
     if (url.isEmpty) {
-      var base = _optstr('base');
+      var base = _optstr(OPTION['base']);
       while (base.endsWith('/')) {
         base = base.substring(0, base.length - 1);
       }
@@ -677,7 +675,7 @@ class SecretsFeature extends BaseFeature {
 
   // The raw `auth` option: a Map when auth is configured, null when the
   // caller suppressed it with `auth: null`.
-  dynamic _rawauth() => _liveopts is Map ? _liveopts['auth'] : null;
+  dynamic _rawauth() => option(_initctx, OPTION['auth']);
 
   void _reauth(dynamic fetchdef, String token) {
     if (fetchdef is! Map) {
@@ -699,31 +697,33 @@ class SecretsFeature extends BaseFeature {
     }
 
     // The header prepareAuth wrote: auth.name, lower-cased.
-    final rawname = auth['name'];
+    final rawname = option(_initctx, OPTION['auth.name']);
     final name = rawname is String && rawname.isNotEmpty
         ? rawname.toLowerCase()
         : 'authorization';
 
     // prepareAuth's Basic: a header scheme, whatever else `auth.in` names.
-    final place = '${auth['in'] ?? ''}'.toLowerCase();
-    final basic =
-        true == auth['basic'] && 'query' != place && 'cookie' != place;
+    final place = '${option(_initctx, OPTION['auth.in']) ?? ''}'.toLowerCase();
+    final basic = true == option(_initctx, OPTION['auth.basic']) &&
+        'query' != place &&
+        'cookie' != place;
 
     final value = basic ? _pair(token) : token;
-    final prefix = auth['prefix'];
+    final prefix = option(_initctx, OPTION['auth.prefix']);
     headers[name] =
         (prefix is String && prefix.isNotEmpty) ? '$prefix $value' : value;
   }
 
   // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
   String _pair(String token) {
-    final pair = base64Encode(utf8.encode(token + ':' + _optstr('secret')));
+    final pair =
+        base64Encode(utf8.encode(token + ':' + _optstr(OPTION['password'])));
     _register(pair);
     return pair;
   }
 
-  String _optstr(String key) {
-    final value = _liveopts is Map ? _liveopts[key] : null;
+  String _optstr(OptionEntry? entry) {
+    final value = option(_initctx, entry);
     return value is String ? value : '';
   }
 

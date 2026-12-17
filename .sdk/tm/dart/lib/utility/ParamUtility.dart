@@ -1,5 +1,7 @@
 import 'voxgig_struct.dart' as vs;
 
+import 'OptionUtility.dart' show OPTION, option;
+
 /* Find value of a match parameter, possibly using an alias.
  *
  * The match parameter may have an alias key. For example, the parameter
@@ -77,7 +79,7 @@ dynamic paramValue(dynamic ctx, dynamic point, dynamic key) {
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 dynamic paramDefault(dynamic ctx, dynamic name, [dynamic orig]) {
-  final params = vs.getprop(ctx.options, 'params');
+  final params = option(ctx, OPTION['params']);
 
   dynamic val = vs.getprop(params, name);
 

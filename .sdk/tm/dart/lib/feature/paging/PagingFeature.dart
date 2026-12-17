@@ -1,5 +1,6 @@
 // ignore_for_file: non_constant_identifier_names
 
+import '../../utility/OptionUtility.dart' show OPTION, option;
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
@@ -219,7 +220,7 @@ class PagingFeature extends BaseFeature {
 
     // A link to another origin is recorded, never followed, and ends the walk.
     final base = null == ctx.spec
-        ? vs.getprop(ctx.options, 'base')
+        ? option(ctx, OPTION['base'])
         : ctx.spec.base;
     if (null != paging['next']) {
       paging['next'] = _resolve(

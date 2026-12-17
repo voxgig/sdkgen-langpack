@@ -9,7 +9,9 @@ import 'dart:io';
 
 import 'harness.dart' show T;
 
-import '../lib/feature/base/BaseFeature.dart';
+import '../lib/ProjectNameSDK.dart';
+import '../lib/utility/OptionUtility.dart' show OPTION, OptionEntry;
+import '../lib/utility/voxgig_struct.dart' as vs;
 
 // Resolve a path relative to the package root (CWD) or the test dir.
 String resolveTestPath(String rel) {
@@ -197,6 +199,151 @@ Future<void> liveDelay(String liveEnvVar) async {
   if ('TRUE' == Platform.environment[liveEnvVar]) {
     await Future.delayed(Duration(milliseconds: liveDelayMs()));
   }
+}
+
+// Each option the model sets elsewhere than the generator: from where, to where.
+final List<OptionEntry> _MOVED =
+    OPTION.values.where((entry) => null != entry.home).toList();
+
+int _deepest(List<String> a, List<String> b) =>
+    b[0].split('.').length - a[0].split('.').length;
+
+final List<List<String>> _TO_PATH = [
+  for (final entry in _MOVED) [entry.home!, entry.path!]
+]..sort(_deepest);
+
+final List<List<String>> _TO_HOME = [
+  for (final entry in _MOVED) [entry.path!, entry.home!]
+]..sort(_deepest);
+
+// Options a test writes at the generator's paths, at this SDK's model paths.
+dynamic atPath(dynamic opts) => _moved(opts, _TO_PATH);
+
+// Options this SDK hands back, where the generator sets them.
+dynamic atHome(dynamic opts) => _moved(opts, _TO_HOME);
+
+// Where this SDK's model sets what the generator sets at a path, and back.
+String pathOf(String home) => _renamed(home, _TO_PATH);
+
+String homeOf(String path) => _renamed(path, _TO_HOME);
+
+String _renamed(String path, List<List<String>> moves) {
+  List<String>? move;
+  for (final one in moves) {
+    if ((path == one[0] || path.startsWith(one[0] + '.')) &&
+        (null == move || move[0].length < one[0].length)) {
+      move = one;
+    }
+  }
+  return null == move ? path : move[1] + path.substring(move[0].length);
+}
+
+// A live client's options at their paths. Where the model requires an option
+// they leave unset, the client is in test mode, which exempts it, as the
+// shared corpus runner builds its clients.
+dynamic live(dynamic opts) {
+  final placed = atPath(opts ?? <String, dynamic>{});
+  final unset = OPTION.values.any((entry) =>
+      entry.required && [null, ''].contains(vs.getpath(placed, entry.path)));
+  if (unset && placed is Map) {
+    _put(placed, OPTION['test.active']!.path!.split('.'), true);
+  }
+  return placed;
+}
+
+// Deepest first, each value leaves the maps it emptied and merges into a map
+// already at its new path. A feature list is moved as the map it names.
+dynamic _moved(dynamic opts, List<List<String>> moves) {
+  if (moves.isEmpty || opts is! Map) {
+    return opts;
+  }
+  final out = _copy(opts) as Map<String, dynamic>;
+  final list = out['feature'] is List ? out['feature'] as List : null;
+  bool named(dynamic item) => item is Map && item['name'] is String;
+  if (null != list) {
+    out['feature'] = <String, dynamic>{
+      for (final item in list.where(named))
+        item['name'] as String: _copy(Map.of(item as Map)..remove('name')),
+    };
+  }
+  for (final move in moves) {
+    final val = _take(out, move[0].split('.'));
+    if (!identical(_ABSENT, val)) {
+      _put(out, move[1].split('.'), val);
+    }
+  }
+  if (null != list) {
+    final fmap = out['feature'] is Map ? out['feature'] as Map : {};
+    out['feature'] = [
+      ...list.map((item) => named(item)
+          ? <String, dynamic>{'name': item['name'], ...?fmap[item['name']]}
+          : item),
+      ...fmap.keys
+          .where((name) => !list.any((item) => named(item) && name == item['name']))
+          .map((name) => <String, dynamic>{'name': name, ...fmap[name]}),
+    ];
+  }
+  return out;
+}
+
+const Object _ABSENT = Object();
+
+dynamic _copy(dynamic val) => val is Map
+    ? <String, dynamic>{
+        for (final key in val.keys) key.toString(): _copy(val[key])
+      }
+    : val;
+
+dynamic _take(Map node, List<String> keys) {
+  final chain = <Map>[node];
+  for (final key in keys.sublist(0, keys.length - 1)) {
+    final next = chain.last[key];
+    if (next is! Map) {
+      return _ABSENT;
+    }
+    chain.add(next);
+  }
+  if (!chain.last.containsKey(keys.last)) {
+    return _ABSENT;
+  }
+  final val = chain.last.remove(keys.last);
+  for (var i = chain.length - 1; 0 < i && chain[i].isEmpty; i--) {
+    chain[i - 1].remove(keys[i - 1]);
+  }
+  return val;
+}
+
+void _put(Map node, List<String> keys, dynamic val) {
+  for (final key in keys.sublist(0, keys.length - 1)) {
+    if (node[key] is! Map) {
+      node[key] = <String, dynamic>{};
+    }
+    node = node[key];
+  }
+  final last = keys.last;
+  node[last] = node[last] is Map && val is Map
+      ? <String, dynamic>{...val, ...node[last]}
+      : val;
+}
+
+// A client with features of a test's own, given as `extend`. Where this SDK
+// retires that option, each active one joins the client after construction,
+// at the end of its features, as the constructor would have added it.
+ProjectNameSDK extendedClient(dynamic opts) {
+  final placed = live(opts);
+  if (null == OPTION['extend']?.retired ||
+      placed is! Map ||
+      placed['extend'] is! List) {
+    return ProjectNameSDK(placed);
+  }
+  final List extend = placed.remove('extend');
+  final client = ProjectNameSDK(placed);
+  for (final f in extend) {
+    if (true == f?.active) {
+      client.utility().featureAdd(client.rootctx, f);
+    }
+  }
+  return client;
 }
 
 // Counts the pipeline hooks an operation fires, and with `refuse` refuses the

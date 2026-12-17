@@ -10,6 +10,8 @@
 
 import 'dart:async';
 
+import '../utility.dart' show atPath;
+
 import '../../lib/ProjectNameSDK.dart';
 import '../../lib/ProjectNameError.dart';
 import '../../lib/Config.dart';
@@ -17,7 +19,8 @@ import '../../lib/Operation.dart';
 import '../../lib/Response.dart';
 import '../../lib/Result.dart';
 import '../../lib/Spec.dart';
-import '../../lib/utility/CleanUtility.dart' show CLEAN_OPTSPEC, makeCleanConfig;
+import '../../lib/utility/CleanUtility.dart'
+    show CLEAN_OPTSPEC, cleanSettings, makeCleanConfig;
 import '../../lib/utility/ErrUtility.dart';
 import '../../lib/utility/Utility.dart';
 import '../../lib/utility/voxgig_struct.dart' as vs;
@@ -123,7 +126,7 @@ Harness makeClient({
   final client = HarnessClient();
   client.mode = mode ?? 'test';
   client.util = utility;
-  client.opts = {
+  final opts = <String, dynamic>{
     'base': b,
     'headers': headers ?? {},
     'feature': {},
@@ -135,16 +138,16 @@ Harness makeClient({
   };
 
   if (null != options) {
-    options.forEach((k, v) => client.opts[k] = v);
+    options.forEach((k, v) => opts[k] = v);
   }
+  client.opts = atPath(opts);
 
   // One clean registry per client, as makeOptions gives a real one, so a
   // value registered with cleanAdd is masked by every clean after it.
-  final rawclean = client.opts['clean'];
   final cleancfg = makeCleanConfig(vs.merge([
     {},
     vs.clone(CLEAN_OPTSPEC),
-    rawclean is Map ? vs.clone(rawclean) : {},
+    vs.clone(cleanSettings(client.opts)),
   ]));
 
   var idseq = 0;
