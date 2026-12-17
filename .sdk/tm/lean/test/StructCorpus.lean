@@ -106,7 +106,8 @@ def validateGroups : List (String × Bool) :=
   [("basic", false), ("child", true), ("nof", false), ("exact", true),
    ("invalid", false), ("special", true), ("directive", false), ("all", false),
    ("len", false), ("range", false), ("rest", false), ("like", false),
-   ("unknown", false)]
+   ("keys", false), ("match", false), ("contains", false), ("unique", false),
+   ("if", false), ("defs", false), ("unknown", false)]
 
 def runAll (r : Run) : SIO Unit := do
 
