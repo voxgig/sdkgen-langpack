@@ -22,7 +22,9 @@ import VoxgigStruct
 import SdkTypes
 import SdkHelpers
 import SdkRuntime
+import SdkOption (optionEntry, walkKeys)
 import qualified SdkConfig as Cfg
+import Testutil (atPath)
 
 -- ----- virtual clock -----
 
@@ -123,11 +125,13 @@ makeClientH features mServer headers = do
   modeR <- newIORef "test"; featsR <- newIORef []; rootR <- newIORef Nothing; trackR <- newIORef =<< emptyMap
   hh <- clone hheaders
   fm0 <- emptyMap
-  optsMap <- jo [("base", Str "http://api.test"), ("headers", hh), ("feature", fm0)]
+  optsMap <- atPath =<< jo [("base", Str "http://api.test"), ("headers", hh), ("feature", fm0)]
   optsR <- newIORef optsMap
   cfg <- Cfg.makeConfig
-  let client = Client { clMode = modeR, clFeatures = featsR, clOptions = optsR, clUtility = utility
-                      , clRootctx = rootR, clTrack = trackR, clConfig = cfg, clMakeFeature = Cfg.makeFeature }
+  -- Built by hand, with no table: its contexts read the options it holds.
+  let client = Client { clMode = modeR, clFeatures = featsR, clOptions = optsR, clHeld = optsR
+                      , clUtility = utility, clRootctx = rootR, clTrack = trackR, clConfig = cfg
+                      , clMakeFeature = Cfg.makeFeature }
   rootctx <- makeContextImpl (defaultCtxSpec { csClient = Just client, csUtility = Just utility }) Nothing
   rootOp <- newOperation =<< jo [("name", Str "root"), ("entity", Str "_")]
   writeIORef (cOp rootctx) rootOp
@@ -152,7 +156,7 @@ makeClientH features mServer headers = do
         fopts <- jo [("active", VBool True)]
         case opts of VMap _ -> do { ks <- keysof opts; mapM_ (\k -> do { v <- getp opts k; setp fopts k v }) ks }; _ -> pure ()
         optsV <- readIORef (clOptions client)
-        featm <- getp optsV "feature"
+        featm <- walkKeys optsV (oeKeys (optionEntry "feature"))
         case featm of VMap _ -> setp featm name fopts; _ -> pure ()
         fInit ftr rootctx fopts
         modifyIORef (clFeatures client) (++ [ftr])

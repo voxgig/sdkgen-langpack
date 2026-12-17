@@ -31,9 +31,10 @@ import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), emptyList, emptyMap, mkList
   , getprop, setprop, delprop, getelem, keysof, listItems
   , clone, merge, transform, select, size, isempty, ismap, isNoval, isNullish
-  , vint, setpath, walk )
+  , vint, walk )
 import SdkTypes
 import SdkHelpers
+import SdkOption hiding (secretsActive)
 import SdkRuntime
 
 -- ------------------------------------------------------------------
@@ -951,7 +952,7 @@ pagingFeature = do
                 -- A link to another origin is recorded, never followed, and
                 -- ends the walk.
                 specV <- readIORef (cSpec ctx)
-                base <- case specV of VMap _ -> getStrD specV "base" ""; _ -> do o <- readIORef (cOptions ctx); getStrD o "base" ""
+                base <- case specV of VMap _ -> getStrD specV "base" ""; _ -> optionString ctx "base"
                 url <- case specV of VMap _ -> getStrD specV "url" ""; _ -> pure ""
                 nx0 <- getp paging "next"
                 case nx0 of
@@ -1755,31 +1756,31 @@ testFeature = do
 makeClientBase :: Value -> (String -> IO Feature) -> Value -> IO Client
 makeClientBase config makeFeature options = do
   utility <- newUtility
-  modeR <- newIORef "live"; featsR <- newIORef []; optsR <- newIORef VNoval; rootR <- newIORef Nothing; trackR <- newIORef =<< emptyMap
-  let client = Client { clMode = modeR, clFeatures = featsR, clOptions = optsR, clUtility = utility, clRootctx = rootR, clTrack = trackR, clConfig = config, clMakeFeature = makeFeature }
+  modeR <- newIORef "live"; featsR <- newIORef []; optsR <- newIORef VNoval; heldR <- newIORef VNoval
+  rootR <- newIORef Nothing; trackR <- newIORef =<< emptyMap
+  let client = Client { clMode = modeR, clFeatures = featsR, clOptions = optsR, clHeld = heldR, clUtility = utility, clRootctx = rootR, clTrack = trackR, clConfig = config, clMakeFeature = makeFeature }
   rootopts <- case options of VNoval -> emptyMap; _ -> pure options
   sh <- emptyMap
   rootctx <- makeContextImpl (defaultCtxSpec { csClient = Just client, csUtility = Just utility, csConfig = Just config, csOptions = Just rootopts, csShared = Just sh }) Nothing
   writeIORef rootR (Just rootctx)
   opts <- makeOptionsUtil rootctx
-  writeIORef optsR opts
-  ta <- getpathS opts "feature.test.active"
+  -- The client keeps the map it reads private: what a caller can reach holds a copy.
+  writeIORef heldR opts
+  writeIORef optsR =<< clone opts
+  writeIORef (cOptions rootctx) =<< clone opts
+  ta <- featureOption rootctx "test" "active"
   when (isTrueV ta) (writeIORef modeR "test")
-  writeIORef (cOptions rootctx) opts
   -- Add features in the resolved order (makeOptions records an explicit array
   -- order, else defaults to test-first). Ordering matters: the `test` feature
   -- installs the base mock transport and the features whose model declares
   -- `transport: 'wrap'` wrap whatever is current, so `test` must be added
   -- before them to sit at the base of the wrapper chain.
-  featureOpts <- do fmV <- toMap <$> getp opts "feature"; case fmV of VMap _ -> pure fmV; _ -> emptyMap
-  orderV <- getpathS opts "__derived__.featureorder"
+  orderV <- option rootctx derivedFeatureorder
   order <- case orderV of VList ref -> readIORef ref; _ -> pure []
   forM_ order $ \fnameV -> case fnameV of
     Str fname -> do
-      foptsV <- toMap <$> getp featureOpts fname
-      case foptsV of
-        VMap _ -> do a <- getp foptsV "active"; when (isTrueV a) $ do ftr <- makeFeature fname; featureAddUtil rootctx ftr
-        _ -> pure ()
+      a <- featureOption rootctx fname "active"
+      when (isTrueV a) $ do ftr <- makeFeature fname; featureAddUtil rootctx ftr
     _ -> pure ()
   feats <- readIORef featsR
   forM_ feats (featureInitUtil rootctx)
@@ -1794,19 +1795,20 @@ prepare client fetchargs = do
   ctrl <- case ctrlV of VMap _ -> pure ctrlV; _ -> emptyMap
   root <- readIORef (clRootctx client)
   ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "prepare", csCtrl = Just ctrl }) root
-  options <- readIORef (clOptions client)
   path <- getStrD fa "path" ""
   given <- getStrD fa "method" "GET"
   let method = upper (if null given then "GET" else given)
-  amv <- getpathS options "allow.method"
-  unless (allowListHas amv method) $ do
-    e <- mkErr "spec_method_allow" ("Method \"" ++ method ++ "\" not allowed by SDK option allow.method value: \""
-      ++ (case amv of Str s -> s; _ -> "") ++ "\"")
+  allowmethod <- option ctx derivedAllowmethod
+  allowed <- allows allowmethod method
+  unless allowed $ do
+    amv <- optionString ctx "allow.method"
+    e <- mkErr "spec_method_allow" ("Method \"" ++ method ++ "\" not allowed by SDK option "
+      ++ optionPath "allow.method" ++ " value: \"" ++ amv ++ "\"")
     throwIO (SdkException e)
   params <- directParams ctx path =<< getp fa "params"
   queryV <- toMap <$> getp fa "query"; query <- case queryV of VMap _ -> pure queryV; _ -> emptyMap
   headers <- prepareHeadersUtil ctx
-  base <- getStrD options "base" ""; prefix <- getStrD options "prefix" ""; suffix <- getStrD options "suffix" ""
+  base <- optionString ctx "base"; prefix <- optionString ctx "path.prefix"; suffix <- optionString ctx "path.suffix"
   body <- getp fa "body"
   specm <- jo [("base", Str base), ("prefix", Str prefix), ("suffix", Str suffix), ("path", Str path), ("method", Str method), ("params", params), ("query", query), ("headers", headers), ("body", body), ("step", Str "start")]
   sp <- newSpec specm
@@ -1818,21 +1820,23 @@ prepare client fetchargs = do
   (fd, merr2) <- makeFetchDefUtil ctx
   case merr2 of Just e -> throwIO (SdkException e); Nothing -> pure fd
 
+-- An option of the client, from the table its root context carries.
+clientOption :: Client -> OptionEntry -> IO Value
+clientOption client e = maybe (pure VNoval) (`option` e) =<< readIORef (clRootctx client)
+
 -- Is this raw-access op permitted by the SDK's allow.op option?
 opAllowed :: Client -> String -> IO Bool
 opAllowed client op = do
-  opts <- readIORef (clOptions client)
-  allow <- getpathS opts "allow.op"
-  pure (allowListHas allow op)
+  set <- clientOption client derivedAllowop
+  allows set op
 
 opDenied :: Client -> String -> IO Value
 opDenied client op = do
-  opts <- readIORef (clOptions client)
-  allow <- getpathS opts "allow.op"
+  allow <- clientOption client (optionEntry "allow.op")
   let a = case allow of Str s -> s; _ -> ""
   jo [ ("ok", VBool False)
      , ("err", Str ("ProjectNameSDK: " ++ op ++ ": operation not allowed by"
-                     ++ " SDK option allow.op value: \"" ++ a ++ "\"")) ]
+                     ++ " SDK option " ++ optionPath "allow.op" ++ " value: \"" ++ a ++ "\"")) ]
 
 -- Raw endpoint access is operator-controllable, like every entity op.
 -- Blocking it means denying BOTH the 'direct' and 'graphql' tokens, since
@@ -1964,8 +1968,10 @@ sdkTest config makeFeature testopts sdkopts = do
   to0 <- case testopts of VNoval -> emptyMap; _ -> pure testopts
   toC <- clone to0; testopts' <- case toC of VMap _ -> pure toC; _ -> emptyMap
   setp testopts' "active" (VBool True)
-  p <- ja [Str "feature", Str "test"]
-  _ <- setpath sdkopts' p testopts'
+  fresh <- emptyMap
+  placeAt sdkopts' (oeKeys (optionEntry "feature") ++ ["test"]) fresh
+  ks <- keysof testopts'
+  forM_ ks $ \k -> placeAt sdkopts' (splitPath (featurePath "test" k)) =<< getp testopts' k
   sdk <- makeClientBase config makeFeature sdkopts'
   writeIORef (clMode sdk) "test"
   pure sdk

@@ -107,6 +107,7 @@ ${field('hs-source-dirs', dirs)}    exposed-modules:  VoxgigStruct
                       SdkSchema
                       SdkTypes
                       SdkHelpers
+                      SdkOption
                       SdkRuntime
                       SdkFeatures
                       SdkConfig

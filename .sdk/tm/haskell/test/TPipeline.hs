@@ -19,6 +19,7 @@ import SdkRuntime
 import qualified SdkFeatures as F
 import qualified SdkClient as C
 import SdkConfig (makeConfig, makeFeature)
+import SdkOption (derivedFeatureorder, featureOption, featurePath, option, optionPath, placeAt, splitPath)
 import Testutil
 
 client :: IO Client
@@ -34,7 +35,7 @@ mkCtx cl opname = do
 declareAuth :: Context -> IO ()
 declareAuth ctx = do
   a <- jo [("prefix", Str "Bearer")]
-  o <- jo [("auth", a)]
+  o <- atPath =<< jo [("auth", a)]
   writeIORef (cConfig ctx) =<< jo [("options", o)]
 
 mkCtxCtrl :: Client -> String -> Value -> IO Context
@@ -78,7 +79,7 @@ postSentHeadRefused cl = do
 -- The allow.method and allow.op lists the client resolved.
 allowLists :: Client -> IO (String, String)
 allowLists cl = do
-  opts <- readIORef (clOptions cl)
+  opts <- atHome =<< clientOptionsMap cl
   am <- getpathS opts "allow.method"
   ao <- getpathS opts "allow.op"
   pure (vstring am, vstring ao)
@@ -86,6 +87,18 @@ allowLists cl = do
 defaultAllowLists :: (String, String)
 defaultAllowLists =
   ("GET,PUT,POST,PATCH,DELETE,OPTIONS", "create,update,patch,load,list,remove,command,direct,graphql")
+
+-- The map that holds allow.method and allow.op, where the model puts it.
+allowParent :: [String]
+allowParent = init (splitPath (optionPath "allow.method"))
+
+-- Options holding `v` where the allow map goes: a map, or what stands in its place.
+allowAs :: Value -> IO Value
+allowAs v = do o <- emptyMap; placeAt o allowParent v; pure o
+
+-- The key of an allow option inside that map.
+allowKey :: String -> String
+allowKey oid = last (splitPath (optionPath oid))
 
 takesDefaultAllow :: Value -> IO Bool
 takesDefaultAllow sdkopts = do
@@ -97,48 +110,47 @@ takesDefaultAllow sdkopts = do
 tests :: Counters -> IO ()
 tests c = do
   -- feature order (PR review #2): makeOptions resolves the feature add-order
-  -- into __derived__.featureorder. A map defaults test-first (so the test mock
+  -- into the derived featureorder. A map defaults test-first (so the test mock
   -- is the base transport), an explicit array preserves the developer order,
   -- and a map without test is deterministic (names sorted).
-  let orderNames opts = do
-        fo <- getpathS opts "__derived__.featureorder"
+  let orderNames ctx = do
+        fo <- option ctx derivedFeatureorder
         case fo of
           VList ref -> do { xs <- readIORef ref; pure [s | Str s <- xs] }
           _ -> pure []
       resolveOrder feature = do
         cl <- client
         ctx <- mkCtx cl "load"
-        o <- jo [("feature", feature)]; writeIORef (cOptions ctx) o
+        o <- withRequired =<< atPath =<< jo [("feature", feature)]; writeIORef (cOptions ctx) o
         cfgo <- emptyMap; cf <- jo [("options", cfgo)]; writeIORef (cConfig ctx) cf
-        makeOptionsUtil ctx
+        _ <- makeOptionsUtil ctx
+        pure ctx
 
   runTest c "feature_order.map_test_first" $ do
     m <- jo [("active", VBool True)]; t <- jo [("active", VBool True)]
     feat <- jo [("metrics", m), ("test", t)]
-    o <- resolveOrder feat
-    order <- orderNames o
+    order <- orderNames =<< resolveOrder feat
     pure (order == ["test", "metrics"])
 
   runTest c "feature_order.array_preserves_order" $ do
     e1 <- jo [("name", Str "metrics"), ("active", VBool True)]
     e2 <- jo [("name", Str "test"), ("active", VBool True)]
     feat <- ja [e1, e2]
-    o <- resolveOrder feat
-    order <- orderNames o
-    ma <- getpathS o "feature.metrics.active"
-    ta <- getpathS o "feature.test.active"
+    ctx <- resolveOrder feat
+    order <- orderNames ctx
+    ma <- featureOption ctx "metrics" "active"
+    ta <- featureOption ctx "test" "active"
     pure (order == ["metrics", "test"] && isTrueV ma && isTrueV ta)
 
   runTest c "feature_order.map_no_test_deterministic" $ do
     r <- jo [("active", VBool True)]; ca <- jo [("active", VBool True)]
     feat <- jo [("retry", r), ("cache", ca)]
-    o <- resolveOrder feat
-    order <- orderNames o
+    order <- orderNames =<< resolveOrder feat
     pure (order == ["cache", "retry"])
 
   runTest c "make_point.rejects_disallowed_op" $ do
     cl <- client; ctx <- mkCtx cl "nope"
-    ao <- jo [("op", Str "load")]; o <- jo [("allow", ao)]; writeIORef (cOptions ctx) o
+    ao <- jo [("op", Str "load")]; ownOptions ctx =<< jo [("allow", ao)]
     (_, merr) <- makePointUtil ctx
     case merr of Just e -> errCodeIs e "point_op_allow"; Nothing -> pure False
 
@@ -150,7 +162,7 @@ tests c = do
           pts <- ja [point]
           op <- newOperation =<< jo [("name", Str "load"), ("points", pts)]
           writeIORef (cOp ctx) op
-          ao <- jo [("op", Str allowop)]; o <- jo [("allow", ao)]; writeIORef (cOptions ctx) o
+          ao <- jo [("op", Str allowop)]; ownOptions ctx =<< jo [("allow", ao)]
           snd <$> makePointUtil ctx
     refused <- attempt "reload,unload"
     named <- attempt "list,\n LOAD"
@@ -222,8 +234,9 @@ tests c = do
           Nothing -> pure ("ok", "")
       put ref kvs ctx = writeIORef (ref ctx) =<< jo kvs
       withParams kvs ctx = do
-        options <- readIORef (cOptions ctx)
+        options <- atHome =<< readIORef (cOptions ctx)
         setp options "params" =<< jo kvs
+        ownOptions ctx options
 
   -- A path parameter satisfies a point wherever param finds its value.
   runTest c "make_point.create_reaches_the_route_its_match_fills" $ do
@@ -327,7 +340,7 @@ tests c = do
         writeIORef (cOp ctx) op
         writeIORef (cMatch ctx) =<< emptyMap
         writeIORef (cReqmatch ctx) =<< jo call
-        ao <- jo [("op", Str allowop)]; o <- jo [("allow", ao)]; writeIORef (cOptions ctx) o
+        ao <- jo [("op", Str allowop)]; ownOptions ctx =<< jo [("allow", ao)]
         (out, merr) <- makePointUtil ctx
         case merr of
           Just e -> do code <- errCode e; msg <- getStrD e "message" ""; pure (code, msg)
@@ -346,7 +359,8 @@ tests c = do
   runTest c "make_point.allow_refusal_names_the_action" $ do
     r <- allowAt "episode.load:video" audioCall
     pure (r == ("point_op_allow",
-      "Operation \"load:audio\" not allowed by SDK option allow.op value: \"episode.load:video\""))
+      "Operation \"load:audio\" not allowed by SDK option " ++ optionPath "allow.op"
+        ++ " value: \"episode.load:video\""))
 
   -- The client's params option gives a query parameter the call does not,
   -- under the model's name for it or the API's; the call's own value wins.
@@ -436,7 +450,7 @@ tests c = do
       _ -> setp cfg "entity" =<< jo [("zzpet", zz)]
     let url defaults path given = do
           dv <- jo defaults
-          sdkopts <- jo [("base", Str "http://api.test"), ("params", dv)]
+          sdkopts <- atPath =<< jo [("base", Str "http://api.test"), ("params", dv)]
           cl <- F.sdkTest cfg makeFeature VNoval sdkopts
           gv <- jo given
           fa <- jo [("path", Str path), ("method", Str "GET"), ("params", gv)]
@@ -462,14 +476,14 @@ tests c = do
     parts <- ja [Str "a"]
     point <- jo [("method", Str "pu"), ("parts", parts)]
     writeIORef (cPoint ctx) point
-    am <- jo [("method", Str "GET,PUT")]; o <- jo [("allow", am), ("base", Str "http://x")]
-    writeIORef (cOptions ctx) o
+    am <- jo [("method", Str "GET,PUT")]
+    ownOptions ctx =<< jo [("allow", am), ("base", Str "http://x")]
     (_, merr) <- makeSpecUtil ctx
     case merr of Just e -> errCodeIs e "spec_method_allow"; Nothing -> pure False
 
   runTest c "prepare.allow_names_whole_methods" $ do
     am <- jo [("method", Str "PUT,\n get")]; sdkopts <- jo [("allow", am)]
-    cl <- C.testSdk VNoval sdkopts
+    cl <- testSdkAt VNoval sdkopts
     let prep m = do
           fa <- jo [("path", Str "/a"), ("method", Str m)]
           try (F.prepare cl fa) :: IO (Either SdkException Value)
@@ -486,7 +500,7 @@ tests c = do
 
   runTest c "prepare.empty_allow_method_refuses" $ do
     am <- jo [("method", Str "")]; sdkopts <- jo [("allow", am)]
-    cl <- C.testSdk VNoval sdkopts
+    cl <- testSdkAt VNoval sdkopts
     fa <- jo [("path", Str "/a"), ("method", Str "get")]
     r <- try (F.prepare cl fa) :: IO (Either SdkException Value)
     case r of
@@ -494,13 +508,13 @@ tests c = do
       Right _ -> pure False
 
   runTest c "prepare.null_allow_takes_default" $ do
-    nm <- jo [("method", VNull)]; no <- jo [("op", VNull)]
-    shapes <- sequence [jo [("allow", nm)], jo [("allow", no)], jo [("allow", VNull)]]
+    nm <- jo [(allowKey "allow.method", VNull)]; no <- jo [(allowKey "allow.op", VNull)]
+    shapes <- mapM allowAs [nm, no, VNull]
     and <$> mapM takesDefaultAllow shapes
 
   runTest c "prepare.undefined_allow_takes_default" $ do
-    nm <- jo [("method", VNoval)]; no <- jo [("op", VNoval)]
-    shapes <- sequence [jo [("allow", nm)], jo [("allow", no)], jo [("allow", VNoval)]]
+    nm <- jo [(allowKey "allow.method", VNoval)]; no <- jo [(allowKey "allow.op", VNoval)]
+    shapes <- mapM allowAs [nm, no, VNoval]
     and <$> mapM takesDefaultAllow shapes
 
   -- The caller's allow map replaces a config allow that is null or not a map.
@@ -508,8 +522,8 @@ tests c = do
     let over cfgallow allow = do
           cfg <- makeConfig
           cfgopts <- getp cfg "options"
-          setp cfgopts "allow" cfgallow
-          sdkopts <- jo [("allow", allow)]
+          placeAt cfgopts allowParent cfgallow
+          sdkopts <- atPath =<< jo [("allow", allow)]
           F.sdkTest cfg makeFeature VNoval sdkopts
         opOnly cfgallow = do
           cl <- over cfgallow =<< jo [("op", Str "load")]
@@ -529,15 +543,16 @@ tests c = do
     let literal = do
           ao <- jo [("op", Str "create,load,list")]; hs <- jo [("x-caller", Str "c1")]
           w <- jo [("note", Str "c1")]; ent <- jo [("widget", w)]
-          jo [ ("base", Str "http://api.test"), ("auth", VNull), ("allow", ao), ("headers", hs)
-             , ("entity", ent) ]
+          withRequired =<< atPath =<< jo
+            [ ("base", Str "http://api.test"), ("auth", VNull), ("allow", ao), ("headers", hs)
+            , ("entity", ent) ]
         getOnly = do
           cfg <- makeConfig
           cfgopts <- getp cfg "options"
-          setp cfgopts "allow" =<< jo [("method", Str "GET")]
+          placeAt cfgopts (splitPath (optionPath "allow.method")) (Str "GET")
           pure cfg
         snapshot = jsonEncode True Nothing
-        resolved cl = snapshot =<< readIORef (clOptions cl)
+        resolved cl = snapshot =<< clientOptionsMap cl
     shared <- literal
     before <- snapshot shared
     _ <- C.newSdk shared
@@ -555,12 +570,12 @@ tests c = do
 
   runTest c "direct.allow_names_whole_ops" $ do
     ao <- jo [("op", Str "indirect,reload")]; sdkopts <- jo [("allow", ao)]
-    cl <- C.testSdk VNoval sdkopts
+    cl <- testSdkAt VNoval sdkopts
     fa <- jo [("path", Str "/a")]
     res <- F.direct cl fa
     okv <- getp res "ok"
     errv <- getp res "err"
-    pure (not (isTrueV okv) && "not allowed by SDK option allow.op" `isInfixOf` vstring errv)
+    pure (not (isTrueV okv) && ("not allowed by SDK option " ++ optionPath "allow.op") `isInfixOf` vstring errv)
 
   runTest c "direct.reports_unreadable_body" $ do
     let page = "<html>key NONJSON-SECRET-7f2c " ++ replicate 300 'x' ++ "</html>"
@@ -573,7 +588,7 @@ tests c = do
     opts <- jo =<< withCredential "NONJSON-SECRET-7f2c"
       [ ("base", Str "http://nonjson.test"), ("apikey", Str "NONJSON-SECRET-7f2c")
       , ("headers", hs), ("system", sys) ]
-    cl <- C.newSdk opts
+    cl <- newSdkAt opts
     fa <- jo [("path", Str "/a")]
     res <- F.direct cl fa
     okv <- getp res "ok"
@@ -865,7 +880,7 @@ tests c = do
 
   runTest c "prepare_auth.apikey_prefix_space_joined" $ do
     cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
-    ap <- jo [("prefix", Str "Bearer")]; o <- jo [("apikey", Str "K"), ("auth", ap)]; writeIORef (clOptions cl) o
+    ap <- jo [("prefix", Str "Bearer")]; ownOptions ctx =<< jo [("apikey", Str "K"), ("auth", ap)]
     hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
@@ -874,7 +889,7 @@ tests c = do
   runTest c "prepare_auth.undeclared_auth_places_no_credential" $ do
     cl <- client; ctx <- mkCtx cl "load"
     writeIORef (cConfig ctx) =<< jo [("options", VNoval)]
-    ap <- jo [("prefix", Str "Bearer")]; o <- jo [("apikey", Str "K"), ("auth", ap)]; writeIORef (clOptions cl) o
+    ap <- jo [("prefix", Str "Bearer")]; ownOptions ctx =<< jo [("apikey", Str "K"), ("auth", ap)]
     hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
@@ -883,7 +898,7 @@ tests c = do
   runTest c "prepare_auth.undeclared_auth_leaves_the_requests_own_header" $ do
     cl <- client; ctx <- mkCtx cl "load"
     writeIORef (cConfig ctx) =<< jo [("options", VNoval)]
-    ap <- jo [("prefix", Str "Bearer")]; o <- jo [("apikey", Str "K"), ("auth", ap)]; writeIORef (clOptions cl) o
+    ap <- jo [("prefix", Str "Bearer")]; ownOptions ctx =<< jo [("apikey", Str "K"), ("auth", ap)]
     own <- jo [("authorization", Str "mine")]; sp <- newSpec =<< jo [("headers", own)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
@@ -891,7 +906,7 @@ tests c = do
 
   runTest c "prepare_auth.empty_apikey_drops_header" $ do
     cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
-    ap <- jo [("prefix", Str "Bearer")]; o <- jo [("apikey", Str ""), ("auth", ap)]; writeIORef (clOptions cl) o
+    ap <- jo [("prefix", Str "Bearer")]; ownOptions ctx =<< jo [("apikey", Str ""), ("auth", ap)]
     stale <- jo [("authorization", Str "stale")]; sp <- newSpec =<< jo [("headers", stale)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
@@ -900,7 +915,7 @@ tests c = do
   runTest c "prepare_auth.query_placement_named_key_no_header" $ do
     cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", Str ""), ("in", Str "query"), ("name", Str "api_key")]
-    o <- jo [("apikey", Str "K"), ("auth", ap)]; writeIORef (clOptions cl) o
+    ownOptions ctx =<< jo [("apikey", Str "K"), ("auth", ap)]
     hm <- emptyMap; qm <- emptyMap; sp <- newSpec =<< jo [("headers", hm), ("query", qm)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; q <- getp spv "query"
@@ -910,7 +925,7 @@ tests c = do
   runTest c "prepare_auth.basic_header_joins_key_and_secret" $ do
     cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", Str "Basic"), ("basic", VBool True)]
-    o <- jo [("apikey", Str "user"), ("secret", Str "pass"), ("auth", ap)]; writeIORef (clOptions cl) o
+    ownOptions ctx =<< jo [("apikey", Str "user"), ("secret", Str "pass"), ("auth", ap)]
     hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
@@ -919,7 +934,7 @@ tests c = do
   runTest c "prepare_auth.basic_in_query_sets_no_authorization_header" $ do
     cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", Str "Basic"), ("basic", VBool True), ("in", Str "query"), ("name", Str "api_key")]
-    o <- jo [("apikey", Str "user"), ("secret", Str "pass"), ("auth", ap)]; writeIORef (clOptions cl) o
+    ownOptions ctx =<< jo [("apikey", Str "user"), ("secret", Str "pass"), ("auth", ap)]
     hm <- emptyMap; qm <- emptyMap; sp <- newSpec =<< jo [("headers", hm), ("query", qm)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; q <- getp spv "query"
@@ -929,7 +944,7 @@ tests c = do
   runTest c "prepare_auth.cookie_placement_keeps_other_cookies" $ do
     cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", Str ""), ("in", Str "cookie"), ("name", Str "session")]
-    o <- jo [("apikey", Str "K"), ("auth", ap)]; writeIORef (clOptions cl) o
+    ownOptions ctx =<< jo [("apikey", Str "K"), ("auth", ap)]
     hm <- jo [("cookie", Str "a=1; session=old")]; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; cv <- getp h "cookie"; av <- getp h "authorization"
@@ -938,7 +953,7 @@ tests c = do
   runTest c "prepare_auth.named_header_lower_cased" $ do
     cl <- client; ctx <- mkCtx cl "load"; declareAuth ctx
     ap <- jo [("prefix", Str ""), ("name", Str "X-Api-Key")]
-    o <- jo [("apikey", Str "K"), ("auth", ap)]; writeIORef (clOptions cl) o
+    ownOptions ctx =<< jo [("apikey", Str "K"), ("auth", ap)]
     hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
     _ <- prepareAuthUtil ctx
     spv <- readIORef (cSpec ctx); h <- getp spv "headers"; kv <- getp h "x-api-key"; av <- getp h "authorization"
@@ -970,14 +985,17 @@ tests c = do
     cfgfeat <- jo [("zzon", zon), ("zzoff", zoff), ("zzopen", zopen)]
     eo <- emptyMap
     writeIORef (cConfig ctx) =<< jo [("options", eo), ("feature", cfgfeat)]
-    let opts fm = do raw <- jo [("feature", fm)]; writeIORef (cOptions ctx) raw; try (makeOptionsUtil ctx) :: IO (Either SomeException Value)
+    let opts fm = do raw <- withRequired =<< atPath =<< jo [("feature", fm)]; writeIORef (cOptions ctx) raw; try (makeOptionsUtil ctx) :: IO (Either SomeException Value)
     given <- jo [("x", VNum 2)]
     r1 <- opts =<< jo [("zzon", given)]
     ok1 <- case r1 of
-      Right o -> do x <- getpathS o "feature.zzon.x"; a <- getpathS o "feature.zzon.active"; off <- getpathS o "feature.zzoff"; pure (vstring x == "2" && isTrueV a && isNoval off)
+      Right o -> do
+        x <- getpathS o (featurePath "zzon" "x"); a <- getpathS o (featurePath "zzon" "active")
+        off <- getpathS o (optionPath "feature" ++ ".zzoff")
+        pure (vstring x == "2" && isTrueV a && isNoval off)
       Left _ -> pure False
     r2 <- opts =<< (jo . (: []) . (,) "zzon" =<< jo [("retires", VNum 5)])
-    ok2 <- case r2 of Left e -> pure ("feature.zzon" `isInfixOf` show e && "retires" `isInfixOf` show e); Right _ -> pure False
+    ok2 <- case r2 of Left e -> pure ((optionPath "feature" ++ ".zzon") `isInfixOf` show e && "retires" `isInfixOf` show e); Right _ -> pure False
     r3 <- opts =<< (jo . (: []) . (,) "zzopen" =<< jo [("anything", VNum 1)])
     r4 <- opts =<< (jo . (: []) . (,) "zzunknown" =<< jo [("own", VNum 1)])
     pure (ok1 && ok2 && either (const False) (const True) r3 && either (const False) (const True) r4)
@@ -1001,7 +1019,7 @@ tests c = do
             mk n = if n == "hookprobe" then pure probe else makeFeature n
         popts <- jo [("active", VBool True)]; topts <- jo [("active", VBool True)]
         fm <- jo [("hookprobe", popts), ("test", topts)]
-        sdk <- F.makeClientBase cfg mk =<< jo [("feature", fm)]
+        sdk <- F.makeClientBase cfg mk =<< atPath =<< jo [("feature", fm)]
         ent <- F.makeEntity sdk name VNoval
         args <- emptyMap; ctrl <- emptyMap
         r <- try (eLoad ent args ctrl) :: IO (Either SomeException Entity)
@@ -1012,7 +1030,7 @@ tests c = do
   runTest c "fetcher.getonly_guard_refuses_before_no_transport" $ do
     cl <- client; ctx <- mkCtx cl "load"
     writeIORef (clMode cl) "live"
-    eo <- emptyMap; writeIORef (clOptions cl) eo
+    ownOptions ctx =<< emptyMap
     fd <- jo [("method", Str "POST")]
     setEnv "VOXGIG_GETONLY_GUARD" "TRUE"
     (_, refused) <- fetcherUtil ctx "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01" fd

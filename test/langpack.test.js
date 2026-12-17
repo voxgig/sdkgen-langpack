@@ -1618,7 +1618,8 @@ describe('sdkgen-langpack', () => {
 
     ok(String(files['dart/lib/utility/CleanUtility.dart']).includes("makeOptspec()['clean']"),
       'dart: the clean defaults are not the generated spec\'s')
-    ok(String(files['haskell/src/SdkRuntime.hs']).includes('clean <- flip getp "clean" =<< optSpec'),
+    ok(String(files['haskell/src/SdkRuntime.hs']).includes('cleanOptSpec = cleanLayer =<< optSpec\n') &&
+      String(files['haskell/src/SdkRuntime.hs']).includes('speclayer <- cleanOptSpec\n'),
       'haskell: the clean defaults are not the generated spec\'s')
     const lean = String(files['lean/src/SdkUtility.lean'])
     const makeOptions = lean.slice(lean.indexOf('def makeOptions '), lean.indexOf('def makeContext '))

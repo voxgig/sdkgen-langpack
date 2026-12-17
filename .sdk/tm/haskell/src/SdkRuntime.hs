@@ -12,11 +12,11 @@
 module SdkRuntime where
 
 import Control.Exception (throwIO, try)
-import Control.Monad (filterM, forM, forM_, unless, when)
+import Control.Monad (filterM, foldM, forM, forM_, unless, when)
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import Data.Char (chr, isAlphaNum, isHexDigit, isSpace, digitToInt, ord, toLower, toUpper)
 import Data.IORef
-import Data.List (dropWhileEnd, intercalate, isInfixOf, isPrefixOf, isSuffixOf, nub, sortBy)
+import Data.List (dropWhileEnd, intercalate, isInfixOf, isPrefixOf, isSuffixOf, nub, sort, sortBy)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
 import Data.Ord (Down (..), comparing)
@@ -28,13 +28,15 @@ import Text.Read (readMaybe)
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), StructError (..), emptyList, emptyMap, mkList, mkMap, readMap
-  , getprop, getpropAlt, getpropRaw, setprop, delprop, getpath, getelem, keysof, listItems
+  , getprop, getpropRaw, setprop, delprop, getpath, getelem, keysof, listItems
   , items, clone, merge, validate, transform, select, size, isempty
   , isnode, ismap, islist, isfunc, isNoval, isNullish, vint
   , escurl, escre, stringify, walk, join, jsonEncode )
 import SdkTypes
 import SdkHelpers
 import SdkSchema (optSpec)
+import SdkOption hiding (secretsActive)
+import qualified SdkOption
 
 -- ------------------------------------------------------------------
 -- random ids (no external dep; LCG)
@@ -83,9 +85,10 @@ valEqScalar a b = case (a, b) of
 -- context builder
 -- ------------------------------------------------------------------
 
+-- A copy of the map the client reads: a write into it changes no request.
 clientOptionsMap :: Client -> IO Value
 clientOptionsMap cl = do
-  o <- readIORef (clOptions cl)
+  o <- readIORef (clHeld cl)
   c <- clone o
   case c of VMap _ -> pure c; _ -> emptyMap
 
@@ -134,6 +137,7 @@ makeContextImpl cs basectx = do
       ex <- getp cr "explain"; case ex of VMap _ -> setp c "explain" ex; _ -> pure ()
       ac <- getp cr "actor"; case ac of VNoval -> pure (); _ -> setp c "actor" ac
       pg <- getp cr "paging"; case pg of VMap _ -> setp c "paging" pg; _ -> pure ()
+      hd <- getp cr "headers"; case hd of VMap _ -> setp c "headers" hd; _ -> pure ()
       pure c
     _ -> maybe newControl (readIORef . cCtrl) basectx
 
@@ -176,6 +180,7 @@ makeContextImpl cs basectx = do
   scratch <- emptyMap
   out <- emptyMap
   cleancfg <- maybe (pure VNoval) (readIORef . cCleancfg) basectx
+  optable <- maybe (pure Nothing) (readIORef . cOptable) basectx
 
   cOutR <- newIORef out
   cCtrlR <- newIORef ctrl
@@ -198,6 +203,7 @@ makeContextImpl cs basectx = do
   cSharedR <- newIORef shared
   cScratchR <- newIORef scratch
   cCleancfgR <- newIORef cleancfg
+  cOptableR <- newIORef optable
 
   let ctx = Context
         { cId = cid, cOut = cOutR, cCtrl = cCtrlR, cMeta = cMetaR
@@ -206,7 +212,7 @@ makeContextImpl cs basectx = do
         , cOpmap = opmapRef, cResponse = cResponseR, cResult = cResultR
         , cSpec = cSpecR, cData = cDataR, cReqdata = cReqdataR, cMatch = cMatchR
         , cReqmatch = cReqmatchR, cEntity = cEntityR, cShared = cSharedR
-        , cScratch = cScratchR, cCleancfg = cCleancfgR }
+        , cScratch = cScratchR, cCleancfg = cCleancfgR, cOptable = cOptableR }
 
   let opname = maybe "" id (csOpname cs)
   op <- resolveOp ctx opname
@@ -240,9 +246,18 @@ cleanCircular :: String
 cleanCircular = "[circular]"
 
 cleanOptSpec :: IO Value
-cleanOptSpec = do
-  clean <- flip getp "clean" =<< optSpec
-  case clean of VMap _ -> pure clean; _ -> emptyMap
+cleanOptSpec = cleanLayer =<< optSpec
+
+-- The clean settings, by the key after `clean.` in each option's id.
+cleanSettings :: [String]
+cleanSettings = ["active", "keys", "values", "mask", "hint", "min"]
+
+-- A map's clean settings, each read at its option's path. An absent setting
+-- is left out, or merge would erase the defaults.
+cleanLayer :: Value -> IO Value
+cleanLayer m = do
+  vals <- mapM (\key -> (,) key <$> (clone =<< readAt m ("clean." ++ key))) cleanSettings
+  mkMap [(k, v) | (k, v) <- vals, not (isNoval v)]
 
 normkey :: String -> String
 normkey = filter (\c -> c /= '-' && c /= '_') . lower
@@ -531,7 +546,11 @@ cleanNames r = reverse . foldl add []
 -- credential mistyped as a map or a number is still a credential, and the
 -- validation error that rejects it quotes it.
 cleanAddSensitiveCfg :: Value -> Value -> IO ()
-cleanAddSensitiveCfg cfg v0 = do
+cleanAddSensitiveCfg = cleanAddSensitiveFrom False
+
+-- Under a sensitive name from the start: every scalar of the value is registered.
+cleanAddSensitiveFrom :: Bool -> Value -> Value -> IO ()
+cleanAddSensitiveFrom under0 cfg v0 = do
   keys <- cfgStrings cfg "keys"
   let go under depth seen v
         | depth >= cleanMaxDepth = pure ()
@@ -545,7 +564,7 @@ cleanAddSensitiveCfg cfg v0 = do
               es <- readMap ref
               mapM_ (\(k, x) -> go (under || sensitiveKey keys (Str k)) (depth + 1) (SeenM ref : seen) x) es
             _ -> pure ()
-  go False (0 :: Int) [] v0
+  go under0 (0 :: Int) [] v0
 
 cleanAddSensitiveUtil :: Context -> Value -> IO ()
 cleanAddSensitiveUtil ctx v = do cfg <- cleanConfigOf ctx; cleanAddSensitiveCfg cfg v
@@ -556,24 +575,40 @@ withoutKeys ks v = case v of
   VMap ref -> do es <- readMap ref; mkMap [(k, x) | (k, x) <- es, k `notElem` ks]
   _ -> pure v
 
--- The keys directly under `feature` name features, not fields: `secrets` is
--- a feature, and its settings are not secrets for sitting under its name.
--- Entity blocks hold per-entity settings and seeded records, never a credential.
-addSensitiveOptions :: Value -> [String] -> Value -> IO ()
-addSensitiveOptions cfg skip opts = do
-  let opt k = case opts of VMap _ -> getp opts k; _ -> pure VNoval
+-- A copy of a map without the value at a path; only the maps on the way are copied.
+withoutPath :: Value -> [String] -> IO Value
+withoutPath v@(VMap ref) (key : rest) = do
+  es <- readMap ref
+  case lookup key es of
+    Nothing -> pure v
+    Just _ | null rest -> mkMap [(k, x) | (k, x) <- es, k /= key]
+    Just inner -> do
+      inner' <- withoutPath inner rest
+      mkMap [(k, if k == key then inner' else x) | (k, x) <- es]
+withoutPath v _ = pure v
+
+-- The keys directly under the feature map name features, not fields: `secrets`
+-- is a feature, and its settings are not secrets for sitting under its name.
+-- Entity blocks hold per-entity settings and seeded records, never a
+-- credential, and the clean settings are skipped wherever the model places them.
+addSensitiveOptions :: Value -> Value -> IO ()
+addSensitiveOptions cfg opts = do
+  let fkeys = oeKeys (optionEntry "feature")
+      skip = fkeys : ["clean"] : map (oeKeys . optionEntry)
+        ("entity" : "test.entity" : map ("clean." ++) cleanSettings)
       settings v = cleanAddSensitiveCfg cfg =<< withoutKeys ["entity"] v
-  rest <- withoutKeys ("feature" : "entity" : skip) opts
-  test <- opt "test"
-  case (rest, test) of
-    (VMap _, VMap _) -> setp rest "test" =<< withoutKeys ["entity"] test
-    _ -> pure ()
+  rest <- foldM withoutPath opts skip
   cleanAddSensitiveCfg cfg rest
-  feature <- opt "feature"
+  feature <- walkKeys opts fkeys
   case feature of
     VMap ref -> readIORef ref >>= mapM_ (settings . snd)
     VList ref -> readIORef ref >>= mapM_ settings
     _ -> cleanAddSensitiveCfg cfg feature
+
+-- A credential is one by its record, wherever the model moves it.
+addSecrets :: Value -> Value -> IO ()
+addSecrets cfg opts = forM_ [e | e <- optionEntries, oeActive e, oeSecret e] $ \e ->
+  cleanAddSensitiveFrom True cfg =<< walkKeys opts (oeKeys e)
 
 cleanWithCfg :: Value -> Value -> IO Value
 cleanWithCfg cfg v = do
@@ -720,12 +755,7 @@ featureAddUtil ctx f = do
 
 featureInitUtil :: Context -> Feature -> IO ()
 featureInitUtil ctx f = do
-  let fname = fName f
-  opts <- readIORef (cOptions ctx)
-  fo <- getp opts "feature"
-  fopts <- case fo of
-    VMap _ -> do foo <- getp fo fname; case foo of VMap _ -> pure foo; _ -> emptyMap
-    _ -> emptyMap
+  fopts <- featureOptions ctx (fName f)
   active <- getp fopts "active"
   when (isTrueV active) (fInit f ctx fopts)
 
@@ -756,14 +786,27 @@ prepareMethodUtil ctx = do
 
 prepareHeadersUtil :: Context -> IO Value
 prepareHeadersUtil ctx = do
-  cl <- cc ctx
-  options <- clientOptionsMap cl
-  h <- getp options "headers"
-  base <- case h of
+  h <- option ctx (optionEntry "headers")
+  own <- case h of
     VNoval -> emptyMap
     _ -> do c <- clone h; case c of VMap _ -> pure c; _ -> emptyMap
+
+  -- A call's own headers replace the client's of the same name, whatever its case.
+  ctrl <- readIORef (cCtrl ctx)
+  call <- case ctrl of VMap _ -> getp ctrl "headers"; _ -> pure VNoval
+  case call of
+    VMap _ -> do
+      cleanAddSensitiveUtil ctx =<< jo [("headers", call)]
+      names <- keysof call
+      forM_ names $ \name -> do
+        ks <- keysof own
+        forM_ ks $ \k -> when (lowerS k == lowerS name) (delp own k)
+        v <- getpropRaw call name
+        unless (isNullish v) (setp own name v)
+    _ -> pure ()
+
   point <- readIORef (cPoint ctx)
-  out <- mediaHeaders point base
+  out <- mediaHeaders point own
 
   -- A header argument replaces a default of the same name, whatever its case.
   hargs <- callArgs ctx "header"
@@ -930,8 +973,7 @@ paramValue ctx point key = do
 -- else the API's.
 paramDefault :: Context -> String -> String -> IO Value
 paramDefault ctx name orig = do
-  options <- readIORef (cOptions ctx)
-  params <- case options of VMap _ -> getp options "params"; _ -> pure VNoval
+  params <- option ctx (optionEntry "params")
   case params of
     VMap _ -> do
       v <- getp params name
@@ -1264,8 +1306,7 @@ graphqlErrorsUtil ctx = do
 -- Whether the config declares auth, without which no credential is placed.
 authDeclared :: Context -> IO Bool
 authDeclared ctx = do
-  cfg <- readIORef (cConfig ctx)
-  a <- getpathS cfg "options.auth"
+  a <- configOption ctx (optionEntry "auth")
   pure (case a of VNoval -> False; VNull -> False; _ -> True)
 
 prepareAuthUtil :: Context -> UResult
@@ -1277,14 +1318,12 @@ prepareAuthUtil ctx = do
     -- authentication off: it places no credential and clears none.
     VMap _ | not declared -> pure (specV, Nothing)
     VMap _ -> do
-      cl <- cc ctx
-      options <- clientOptionsMap cl
-      (place, name) <- schemePlace options
-      authv <- getp options "auth"
-      apikey <- getpropAlt (Str "__NOTFOUND__") options (Str "apikey")
-      apV <- getpathS options "auth.prefix"
-      basicV <- getpathS options "auth.basic"
-      let apikeyStr = case apikey of Str s | s /= "__NOTFOUND__" -> s; _ -> ""
+      (place, name) <- optionPlace ctx
+      authv <- option ctx (optionEntry "auth")
+      apikey <- option ctx (optionEntry "apikey")
+      apV <- option ctx (optionEntry "auth.prefix")
+      basicV <- option ctx (optionEntry "auth.basic")
+      let apikeyStr = case apikey of Str s -> s; _ -> ""
           authPrefix = case apV of Str s -> s; _ -> ""
           prefixed c = if authPrefix /= "" then authPrefix ++ " " ++ c else c
           noAuth = case authv of VNoval -> True; VNull -> True; _ -> False
@@ -1294,8 +1333,8 @@ prepareAuthUtil ctx = do
         -- header scheme, and the password may be empty (RFC 7617).
         else if "header" == place && isTrueV basicV
           then do
-            secret <- getpropAlt (Str "__NOTFOUND__") options (Str "secret")
-            let pass = case secret of Str s | s /= "__NOTFOUND__" -> s; _ -> ""
+            secret <- option ctx (optionEntry "password")
+            let pass = case secret of Str s -> s; _ -> ""
                 b64 = base64Encode (apikeyStr ++ ":" ++ pass)
             -- The joined, encoded pair is a wire form neither credential's
             -- own registration covers.
@@ -1303,38 +1342,44 @@ prepareAuthUtil ctx = do
             placeCredential specV place name (prefixed b64)
           else placeCredential specV place name
                  (if "header" == place then prefixed apikeyStr else apikeyStr)
-      credentialMark ctx options specV (not (noAuth || apikeyStr == ""))
+      credentialMark ctx specV (not (noAuth || apikeyStr == ""))
       pure (specV, Nothing)
     _ -> do e <- mkErr "auth_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)
 
 -- The credential travels where auth.in says (a header, the query or a
 -- cookie), under auth.name; a header name travels lower-cased.
-schemePlace :: Value -> IO (String, String)
-schemePlace options = do
-  inV <- getpathS options "auth.in"
-  nameV <- getpathS options "auth.name"
+placement :: Value -> Value -> (String, String)
+placement inV nameV =
   let place = case inV of
         Str s | lowerS s `elem` ["query", "cookie"] -> lowerS s
         _ -> "header"
       given = case nameV of Str s | not (null s) -> s; _ -> "Authorization"
-  pure (place, if "header" == place then lowerS given else given)
+  in (place, if "header" == place then lowerS given else given)
+
+-- Where an options map places the credential, each setting read at its path.
+schemePlace :: Value -> IO (String, String)
+schemePlace options = placement <$> readAt options "auth.in" <*> readAt options "auth.name"
+
+-- Where this client places the credential.
+optionPlace :: Context -> IO (String, String)
+optionPlace ctx = placement <$> option ctx (optionEntry "auth.in") <*> option ctx (optionEntry "auth.name")
 
 -- Whether a credential went onto this request under the scheme's name, kept
 -- on the call's context for the error a 401 or 403 becomes. None where the
 -- config declares no auth, or where the secrets feature places the
 -- credential, later and perhaps on another thread.
-credentialMark :: Context -> Value -> Value -> Bool -> IO ()
-credentialMark ctx options specV sent = do
+credentialMark :: Context -> Value -> Bool -> IO ()
+credentialMark ctx specV sent = do
   cfg <- readIORef (cConfig ctx)
-  declared <- not . isNullish <$> getpathS cfg "options.auth"
-  secrets <- secretsActive options
-  own <- if sent then pure False else ownSpelled ctx options specV
+  declared <- authDeclared ctx
+  secrets <- SdkOption.secretsActive ctx
+  own <- if sent then pure False else ownSpelled ctx specV
   unless (not declared || secrets || own) $ do
     needs <- valueStrings =<< getp cfg "needs"
     mark <- if sent then jo [("sent", VBool True)] else do
-      authv <- getp options "auth"
+      authv <- option ctx (optionEntry "auth")
       unset <- filterM (\need -> do
-          v <- getp options need
+          v <- optionAt ctx need
           pure (case v of Str s -> null s; _ -> True)) needs
       needsL <- ja (map Str needs)
       unsetL <- ja (map Str unset)
@@ -1345,13 +1390,13 @@ credentialMark ctx options specV sent = do
 
 -- A header the caller set under the scheme's name in another case is not
 -- cleared, and goes out. A query or cookie scheme has no header to look for.
-ownSpelled :: Context -> Value -> Value -> IO Bool
-ownSpelled ctx options specV = do
+ownSpelled :: Context -> Value -> IO Bool
+ownSpelled ctx specV = do
   cfg <- readIORef (cConfig ctx)
   (place, declared) <- schemePlace =<< getp cfg "options"
   if "header" /= place then pure False else do
-    authv <- getp options "auth"
-    (_, name) <- schemePlace options
+    authv <- option ctx (optionEntry "auth")
+    (_, name) <- optionPlace ctx
     let named = declared : [name | not (isNullish authv)]
     h <- getp specV "headers"
     ks <- case h of VMap _ -> keysof h; _ -> pure []
@@ -1652,16 +1697,18 @@ makePointUtil ctx = do
     VMap _ -> do writeIORef (cPoint ctx) pre; pure (pre, Nothing)
     _ -> do
       op <- readIORef (cOp ctx)
-      options <- readIORef (cOptions ctx)
-      av <- getpathS options "allow.op"
+      allowop <- option ctx derivedAllowop
+      av <- option ctx (optionEntry "allow.op")
       let allowOp = case av of Str s -> s; _ -> ""
       keys <- opKeys ctx
       action <- opAction ctx
-      if not (any (allowListHas av) keys)
+      allowed <- or <$> mapM (allows allowop) keys
+      if not allowed
         then do
           e <- mkErr "point_op_allow"
                  ("Operation \"" ++ opName op ++ maybe "" (':' :) action
-                    ++ "\" not allowed by SDK option allow.op value: \"" ++ allowOp ++ "\"")
+                    ++ "\" not allowed by SDK option " ++ optionPath "allow.op" ++ " value: \""
+                    ++ allowOp ++ "\"")
           pure (VNoval, Just e)
         else do
           pts <- listItems (opPoints op)
@@ -1831,10 +1878,9 @@ makeSpecUtil ctx = do
   else case pre of
     VMap _ -> do writeIORef (cSpec ctx) pre; pure (pre, Nothing)
     _ -> do
-      options <- readIORef (cOptions ctx)
-      base <- getStrD options "base" ""
-      prefix <- getStrD options "prefix" ""
-      suffix <- getStrD options "suffix" ""
+      base <- optionString ctx "base"
+      prefix <- optionString ctx "path.prefix"
+      suffix <- optionString ctx "path.suffix"
       point <- readIORef (cPoint ctx)
       p <- getp point "parts"
       parts <- case p of VList _ -> pure p; _ -> emptyList
@@ -1843,10 +1889,11 @@ makeSpecUtil ctx = do
       writeIORef (cSpec ctx) sp
       method <- prepareMethodUtil ctx
       setp sp "method" (Str method)
-      amv <- getpathS options "allow.method"
-      let allowMethod = case amv of Str s -> s; _ -> ""
-      if not (allowListHas amv method)
-        then do e <- mkErr "spec_method_allow" ("Method \"" ++ method ++ "\" not allowed by SDK option allow.method value: \"" ++ allowMethod ++ "\""); pure (VNoval, Just e)
+      allowmethod <- option ctx derivedAllowmethod
+      allowMethod <- optionString ctx "allow.method"
+      allowedM <- allows allowmethod method
+      if not allowedM
+        then do e <- mkErr "spec_method_allow" ("Method \"" ++ method ++ "\" not allowed by SDK option " ++ optionPath "allow.method" ++ " value: \"" ++ allowMethod ++ "\""); pure (VNoval, Just e)
         else do
           params <- prepareParamsUtil ctx; setp sp "params" params
           query <- prepareQueryUtil ctx; setp sp "query" query
@@ -2163,12 +2210,11 @@ fetcherUtil ctx fullurl fetchdef = do
   if mode /= "live"
     then do e <- mkErr "fetch_mode_block" ("Request blocked by mode: \"" ++ mode ++ "\" (URL was: \"" ++ fullurl ++ "\")"); pure (VNoval, Just e)
     else do
-      options <- clientOptionsMap cl
-      testActive <- getpathS options "feature.test.active"
+      testActive <- featureOption ctx "test" "active"
       if isTrueV testActive
         then do e <- mkErr "fetch_test_block" ("Request blocked as test feature is active (URL was: \"" ++ fullurl ++ "\")"); pure (VNoval, Just e)
         else do
-          sysFetch <- getpathS options "system.fetch"
+          sysFetch <- option ctx (optionEntry "system.fetch")
           -- No transport of its own: the refusal comes before
           -- fetch_no_transport; a supplied fetch is the caller's.
           refused <- if isNullish sysFetch then getOnlyRefusal fullurl fetchdef else pure Nothing
@@ -2181,9 +2227,14 @@ fetcherUtil ctx fullurl fetchdef = do
               case errStr of
                 Just msg -> do e <- mkErr "fetch_system" msg; pure (VNoval, Just e)
                 Nothing -> pure (out, Nothing)
-            (_, VNoval) -> do e <- mkErr "fetch_no_transport" "No live HTTP transport in this build; provide options.system.fetch."; pure (VNoval, Just e)
-            (_, VNull) -> do e <- mkErr "fetch_no_transport" "No live HTTP transport in this build; provide options.system.fetch."; pure (VNoval, Just e)
-            _ -> do e <- mkErr "fetch_invalid" "system.fetch is not a valid function"; pure (VNoval, Just e)
+            (_, VNoval) -> noTransport
+            (_, VNull) -> noTransport
+            _ -> do e <- mkErr "fetch_invalid" (optionPath "system.fetch" ++ " is not a valid function"); pure (VNoval, Just e)
+  where
+    noTransport = do
+      e <- mkErr "fetch_no_transport"
+        ("No live HTTP transport in this build; provide options." ++ optionPath "system.fetch" ++ ".")
+      pure (VNoval, Just e)
 
 -- A GET-only live run refuses any other method before it is sent. The error
 -- names the path alone: the query can carry a credential.
@@ -2210,50 +2261,51 @@ getOnlyRefusal fullurl fetchdef = do
 -- The secrets feature supplies the credential at the transport, after the
 -- construction check and the auth step.
 secretsActive :: Value -> IO Bool
-secretsActive opts = isTrueV <$> getpathS opts "feature.secrets.active"
+secretsActive opts = isTrueV <$> featureOptionIn opts "secrets" "active"
+
+-- An option as a caller passes it at a path: ("a", {"b": value}) for a.b.
+passedPair :: String -> String -> String
+passedPair path value = case splitPath path of
+  (key : rest) -> "(" ++ show key ++ ", " ++ foldr nest value rest ++ ")"
+  [] -> value
+  where nest key inner = "{" ++ show key ++ ": " ++ inner ++ "}"
 
 makeOptionsUtil :: Context -> IO Value
 makeOptionsUtil ctx = do
   optionsV <- readIORef (cOptions ctx)
-  options <- case optionsV of VNoval -> emptyMap; v -> pure v
-  customUtils <- getp options "utility"
-  case customUtils of
-    VMap _ -> do
-      mu <- readIORef (cUtility ctx)
-      case mu of
-        Just u -> do ks <- keysof customUtils; forM_ ks $ \k -> do v <- getp customUtils k; c <- readIORef (uCustom u); setp c k v
-        Nothing -> pure ()
-    _ -> pure ()
-  optsC <- clone options
+  given <- case optionsV of VMap _ -> pure optionsV; _ -> emptyMap
+  optsC <- clone given
   opts0 <- case optsC of VMap _ -> pure optsC; _ -> emptyMap
   -- `auth: null` sends no credential; the optspec default would erase it.
-  authRaw <- getpropRaw opts0 "auth"
+  authRaw <- readAt given "auth"
   let authSuppressed = case authRaw of VNull -> True; _ -> False
   configV <- readIORef (cConfig ctx)
   config <- case configV of VMap _ -> pure configV; _ -> emptyMap
   cfgoptsV <- toMap <$> getp config "options"
   -- A copy, like optsC: merge writes each merged child back into the map it walks.
   cfgopts <- case cfgoptsV of VMap _ -> clone cfgoptsV; _ -> emptyMap
+  mnV <- getpathS config "main.name"
+  let sdkname = case mnV of Str s | not (null s) -> s; _ -> "SDK"
   -- The secret registry exists BEFORE validation, fed from the raw input, so
   -- the constructor's own rejection of a mistyped credential is clean too.
-  cfgclean <- getp cfgopts "clean"
-  cfgcleanM <- case cfgclean of VMap _ -> clone cfgclean; _ -> emptyMap
-  rawclean <- getp opts0 "clean"
-  rawcleanM <- case rawclean of VMap _ -> clone rawclean; _ -> emptyMap
-  specclean <- cleanOptSpec
+  speclayer <- cleanOptSpec
+  cfglayer <- cleanLayer cfgopts
+  givenlayer <- cleanLayer opts0
   emc <- emptyMap
-  cleanmerged <- merge =<< ja [emc, specclean, cfgcleanM, rawcleanM]
-  cleancfg <- makeCleanConfig cleanmerged
-  addSensitiveOptions cleancfg ["clean"] opts0
-  cvals <- concat <$> mapM (\cl -> case cl of VMap _ -> splitvalues =<< getp cl "values"; _ -> pure [])
-                          [cfgclean, rawclean]
+  cleancfg <- makeCleanConfig =<< merge =<< ja [emc, speclayer, cfglayer, givenlayer]
+  addSensitiveOptions cleancfg opts0
+  cvals <- concat <$> mapM (\m -> splitvalues =<< readAt m "clean.values") [cfgopts, opts0]
   forM_ (map Str cvals) (cleanAddCfg cleancfg)
-  -- Feature add-order. options.feature may be given as an ordered LIST of
+  let refuse code msg = do
+        r <- cleanRule cleancfg
+        e <- mkErr code (cleanStr r msg)
+        throwIO (SdkException e)
+      fkeys = oeKeys (optionEntry "feature")
+  -- Feature add-order. The feature option may be given as an ordered LIST of
   -- {name, active, ...opts} entries (list position = add order) or a
   -- {name => {opts}} map. Normalize a list to a map (so merge/validate/init
-  -- are unchanged) and remember the explicit order; a map defaults to
-  -- test-first so the `test` mock transport is the base of the wrapper chain.
-  featureRaw <- getp opts0 "feature"
+  -- are unchanged) and remember the explicit order.
+  featureRaw <- walkKeys opts0 fkeys
   explicitOrder <- case featureRaw of
     VList ref -> do
       entries <- readIORef ref
@@ -2269,19 +2321,37 @@ makeOptionsUtil ctx = do
               pure [name]
             _ -> pure []
         _ -> pure []) entries
-      setp opts0 "feature" fmap'
-      pure (Just order)
-    _ -> pure Nothing
+      placeAt opts0 fkeys fmap'
+      pure order
+    _ -> pure []
+  addSecrets cleancfg opts0
+  -- Refused before validation: a moved or retired option, naming where it is set now.
+  refused <- refusedOption opts0
+  case refused of
+    Just (e, at, True) ->
+      refuse "option_moved" (sdkname ++ ": the " ++ at ++ " option has moved: set " ++ oePath e ++ " instead")
+    Just (e, at, False) ->
+      refuse "option_retired" (sdkname ++ ": the " ++ at ++ " option is retired" ++
+        (case oeRetired e of Just why | not (null why) -> ": " ++ why; _ -> ""))
+    Nothing -> pure ()
   cfgfeature <- getp config "feature"
-  givenFeature <- getp opts0 "feature"
+  givenFeature <- (\v -> case v of VNull -> VNoval; _ -> v) <$> walkKeys opts0 fkeys
   featureDefaults cfgfeature givenFeature >>= \fd -> case fd of
-    VMap _ -> setp opts0 "feature" fd
+    VMap _ -> placeAt opts0 fkeys fd
+    _ -> pure ()
+  customUtils <- readAt opts0 "utility"
+  case customUtils of
+    VMap _ -> do
+      mu <- readIORef (cUtility ctx)
+      case mu of
+        Just u -> do ks <- keysof customUtils; forM_ ks $ \k -> do v <- getp customUtils k; c <- readIORef (uCustom u); setp c k v
+        Nothing -> pure ()
     _ -> pure ()
   optspec <- optSpec
-  sysFetch <- getpathS opts0 "system.fetch"
+  sysFetch <- readAt opts0 "system.fetch"
   em <- emptyMap
-  mlist <- ja [em, cfgopts, opts0]
-  merged <- merge mlist
+  merged <- merge =<< ja [em, cfgopts, opts0]
+  addSecrets cleancfg merged
   stray <- strayKeys merged cfgfeature
   case stray of
     Just m -> do r <- cleanRule cleancfg; throwIO (StructError (cleanStr r m))
@@ -2292,23 +2362,31 @@ makeOptionsUtil ctx = do
     -- The rejection quotes the offending value.
     Left (StructError m) -> do r <- cleanRule cleancfg; throwIO (StructError (cleanStr r m))
   opts <- case validated of VMap _ -> pure validated; _ -> emptyMap
-  when authSuppressed (setp opts "auth" VNull)
-  taV <- getpathS opts "test.active"
-  faV <- getpathS opts "feature.test.active"
+  unless (isNoval sysFetch) (placeAt opts (oeKeys (optionEntry "system.fetch")) sysFetch)
+  -- Restore the suppression the optspec default would otherwise erase.
+  when authSuppressed (placeAt opts (oeKeys (optionEntry "auth")) VNull)
+  taV <- readAt opts "test.active"
+  faV <- featureOptionIn opts "test" "active"
   let testmode = isTrueV taV || isTrueV faV
-  mnV <- getpathS config "main.name"
-  let sdkname = case mnV of Str s | not (null s) -> s; _ -> "SDK"
+  unless testmode $ do
+    unset <- filterM (\e -> do
+        v <- walkKeys opts (oeKeys e)
+        pure (case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False))
+      (filter oeRequired optionEntries)
+    case unset of
+      (e : _) -> refuse "option_required" (sdkname ++ ": the " ++ oePath e ++ " option is required")
+      [] -> pure ()
   -- Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-  -- Every placeholder must resolve to a non-empty value: from options.server
-  -- (user), else the Config default. A placeholder that resolves to "" is a
-  -- construction ERROR in live mode - the URL cannot work - but in test mode
-  -- substitutes the deterministic value "test-<name>" so offline tests need no
-  -- configuration. The SDK constructor has no error return, so a missing
-  -- required variable THROWS: construction-time misconfiguration.
-  baseV <- getp opts "base"
+  -- Every placeholder must resolve to a non-empty value: from the server
+  -- option (user), else the Config default. A placeholder that resolves to ""
+  -- is a construction ERROR in live mode - the URL cannot work - but in test
+  -- mode substitutes the deterministic value "test-<name>" so offline tests
+  -- need no configuration. The SDK constructor has no error return, so a
+  -- missing required variable THROWS: construction-time misconfiguration.
+  baseV <- readAt opts "base"
   case baseV of
     Str base | '{' `elem` base -> do
-      server <- getp opts "server"
+      server <- readAt opts "server.name"
 
       -- Scanned by hand: a placeholder is `{` followed by [A-Za-z0-9_]+ and
       -- `}`; anything else is literal text, so a stray brace is left alone.
@@ -2327,8 +2405,8 @@ makeOptionsUtil ctx = do
                          e <- jo [ ("code", Str "server_var_required")
                                  , ("msg", Str (sdkname ++ ": the server variable '" ++
                                      name ++ "' is required: the API base URL is '" ++
-                                     base ++ "' - pass server = { \"" ++ name ++
-                                     "\": \"...\" } in the SDK options"))
+                                     base ++ "' - pass " ++ optionPath "server.name" ++
+                                     " = { \"" ++ name ++ "\": \"...\" } in the SDK options"))
                                  , ("sdk", Str "ProjectName") ]
                          throwIO (SdkException e)
                    more' <- resolve more
@@ -2336,46 +2414,46 @@ makeOptionsUtil ctx = do
                  _ -> do r <- resolve rest; pure ('{' : r)
           resolve (c : rest) = do r <- resolve rest; pure (c : r)
       resolved <- resolve base
-      setp opts "base" (Str resolved)
+      placeAt opts (oeKeys (optionEntry "base")) (Str resolved)
     _ -> pure ()
 
   -- Refused without the credential the scheme needs, unless auth is off,
   -- the client is in test mode, or the secrets feature supplies it later.
   credV <- getp config "credential"
   credential <- case credV of VList ref -> readIORef ref; _ -> pure []
-  missing <- filterM (\name -> do
-      v <- getp opts name
+  missing <- filterM (\path -> do
+      v <- walkKeys opts (splitPath path)
       pure (case v of Str s -> null s; _ -> True))
-    [name | Str name <- credential]
+    [path | Str path <- credential]
   secrets <- secretsActive opts
-  when (not (null missing) && not authSuppressed && not testmode && not secrets) $ do
-    r <- cleanRule cleancfg
-    e <- mkErr "auth_required" (cleanStr r (sdkname ++
+  when (not (null missing) && not authSuppressed && not testmode && not secrets) $
+    refuse "auth_required" (sdkname ++
       ": the API requires a credential: set the " ++ intercalate " and " missing ++
       " option" ++ (if 1 < length missing then "s" else "") ++
-      ", or, for a client that calls only endpoints needing no credential, pass (\"auth\", VNull)"))
-    throwIO (SdkException e)
+      ", or, for a client that calls only endpoints needing no credential, pass " ++
+      passedPair (optionPath "auth") "VNull")
 
-  when (not (isNoval sysFetch)) $ do
-    sys <- getp opts "system"
-    case sys of
-      VMap _ -> setp sys "fetch" sysFetch
-      _ -> do s <- jo [("fetch", sysFetch)]; setp opts "system" s
   -- Resolve the feature add-order: an explicit list order (above) wins, and
   -- the names it leaves out follow it test-first, then sorted (keysof
-  -- returns sorted keys), so the result is deterministic.
-  fmapV <- getp opts "feature"
-  names <- case fmapV of VMap _ -> keysof fmapV; _ -> pure []
-  let explicit = maybe [] id explicitOrder
-      rest = filter (`notElem` explicit) names
-      featureOrder = explicit ++ (if "test" `elem` rest then "test" : filter (/= "test") rest else rest)
-  orderList <- ja (map Str featureOrder)
-  derived <- jo [("featureorder", orderList)]
-  setp opts "__derived__" derived
+  -- returns sorted keys), so the result is deterministic and `test` is the
+  -- base transport of a map. A feature this SDK generates is placed too
+  -- where its switch sits outside the map.
+  fmapV <- walkKeys opts fkeys
+  listed <- case fmapV of VMap _ -> keysof fmapV; _ -> pure []
+  generated <- case cfgfeature of VMap _ -> keysof cfgfeature; _ -> pure []
+  switched <- filterM (\n -> isTrueV <$> featureOptionIn opts n "active")
+    (filter (`notElem` listed) generated)
+  let rest = sort (filter (`notElem` explicitOrder) (listed ++ switched))
+      featureOrder = explicitOrder ++ (if "test" `elem` rest then "test" : filter (/= "test") rest else rest)
   -- Beside the options, not in them: the options are handed to callers.
   writeIORef (cCleancfg ctx) cleancfg
   -- Again over the merged result: the config's own defaults can carry one.
-  addSensitiveOptions cleancfg ["clean", "__derived__"] opts
+  addSensitiveOptions cleancfg opts
+  -- Last, once the options are final: each is read here, once, by its path.
+  allowmethod <- allowSet =<< readAt opts "allow.method"
+  allowop <- allowSet =<< readAt opts "allow.op"
+  table <- makeOptionTable opts featureOrder testmode VNoval allowmethod allowop
+  writeIORef (cOptable ctx) (Just table)
   pure opts
 
 -- The model's options for a feature sit beneath the caller's, key by key: a
@@ -2415,7 +2493,7 @@ featureDefaults cfgfeature feature = case feature of
 -- open.
 strayKeys :: Value -> Value -> IO (Maybe String)
 strayKeys opts cfgfeature = do
-  feature <- getp opts "feature"
+  feature <- walkKeys opts (oeKeys (optionEntry "feature"))
   names <- case (feature, cfgfeature) of (VMap _, VMap _) -> keysof feature; _ -> pure []
   found <- mapM (check feature) names
   pure (case [m | Just m <- found] of (m : _) -> Just m; [] -> Nothing)
@@ -2431,7 +2509,7 @@ strayKeys opts cfgfeature = do
           given <- keysof fopts
           let stray = filter (`notElem` ("active" : declared)) given
           if not (null stray)
-            then pure (Just ("Unexpected keys at field feature." ++ name ++ ": " ++ intercalate ", " stray))
+            then pure (Just ("Unexpected keys at field " ++ optionPath "feature" ++ "." ++ name ++ ": " ++ intercalate ", " stray))
             else typedValues name fdef fopts
         _ -> pure Nothing
     -- Absent or null passes, as the generated option spec widens every slot.
@@ -2444,12 +2522,14 @@ strayKeys opts cfgfeature = do
         forM_ typed $ \k -> getp optspec k >>= clone >>= optional >>= setp tspec k
         inner <- optional tspec
         fspec <- mkMap [("`$OPEN`", VBool True), (name, inner)]
-        spec <- mkMap [("`$OPEN`", VBool True), ("feature", fspec)]
+        spec <- nested (\k v -> mkMap [("`$OPEN`", VBool True), (k, v)]) fspec
         held <- clone fopts
         fdata <- mkMap [(name, held)]
-        dat <- mkMap [("feature", fdata)]
+        dat <- nested (\k v -> mkMap [(k, v)]) fdata
         r <- try (validate INone dat spec) :: IO (Either StructError Value)
         pure (case r of Left (StructError m) -> Just m; Right _ -> Nothing)
+    -- At the feature map's path, so a rejection names where the caller set it.
+    nested wrap v = foldM (flip wrap) v (reverse (oeKeys (optionEntry "feature")))
 
 -- ------------------------------------------------------------------
 -- struct api exposure (utility.struct)

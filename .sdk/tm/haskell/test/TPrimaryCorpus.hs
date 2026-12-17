@@ -33,7 +33,7 @@ import Data.Maybe (catMaybes, listToMaybe)
 import qualified Omni as O
 import OmniResolver
 
-import VoxgigStruct (Value (..), pattern Str, emptyMap, ismap, isNoval, keysof, mkList)
+import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, ismap, isNoval, keysof, mkList)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime
@@ -52,7 +52,7 @@ clientFor r name = do
     -- (base/prefix/suffix), so it is the SECOND argument. Passing it as the
     -- first made it test options, which makeSpec never reads: every base,
     -- prefix and suffix came out empty.
-    then do sv <- tostruct setup; C.testSdk VNoval sv
+    then do sv <- tostruct setup; testSdkAt VNoval sv
     else C.testSdk0
 
 
@@ -99,7 +99,9 @@ ctxFrom cl ctxmap = do
   put (cData ctx) "data"
   put (cMatch ctx) "match"
   put (cConfig ctx) "config"
-  put (cOptions ctx) "options"
+  -- A case's own options steer the context, as a hand-built one in ts.
+  given <- getp ctxmap "options"
+  when (not (isNoval given)) (ownOptions ctx given)
 
   -- A context starts with no step output; a case may set some, such as the
   -- auth step's mark.
@@ -183,16 +185,15 @@ arg vs i = if i < length vs then vs !! i else VNoval
 -- key: the first header it writes, else the first query parameter.
 credential :: Client -> IO (Maybe (String, String))
 credential cl = do
-  opts <- clientOptionsMap cl
+  opts <- atHome =<< clientOptionsMap cl
   setp opts "apikey" (Str "PROBE")
   authv <- getp opts "auth"
   auth <- if ismap authv then pure authv else emptyMap
   setp auth "prefix" (Str "")
   setp opts "auth" auth
-  optsRef <- newIORef opts
   root <- readIORef (clRootctx cl)
-  ctx <- makeContextImpl (defaultCtxSpec { csClient = Just cl { clOptions = optsRef }
-                                         , csUtility = Just (clUtility cl) }) root
+  ctx <- makeContextImpl (defaultCtxSpec { csClient = Just cl, csUtility = Just (clUtility cl) }) root
+  ownOptions ctx opts
   hm <- emptyMap
   qm <- emptyMap
   writeIORef (cSpec ctx) =<< jo [("headers", hm), ("query", qm)]
@@ -294,9 +295,16 @@ tests c alltests = do
     let inv = arg args 0
     em <- emptyMap
     ctx <- ctxFrom cl em
-    cfg <- getp inv "config"; writeIORef (cConfig ctx) cfg
-    opt <- getp inv "options"; writeIORef (cOptions ctx) opt
-    makeOptionsUtil ctx
+    -- The case's options and config are written where the generator sets
+    -- them, and read back from there.
+    cfg <- getp inv "config"
+    cfgopts <- getp cfg "options"
+    placed <- if ismap cfgopts
+      then do c' <- clone cfg; setp c' "options" =<< atPath cfgopts; pure c'
+      else pure cfg
+    writeIORef (cConfig ctx) placed
+    opt <- getp inv "options"; writeIORef (cOptions ctx) =<< withRequired =<< atPath opt
+    atHome =<< makeOptionsUtil ctx
 
   runsetVals "makeError" $ \args -> do
     let a0 = arg args 0
