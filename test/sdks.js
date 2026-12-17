@@ -43,7 +43,7 @@ const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
 const SWEPT = ['content', 'response']
 
 // sdkgen's moved-options model: every option a caller sets moved to a path
-// of its own, each earlier path refused, one option retired and one required.
+// of its own, each earlier path refused, and one option retired.
 const MOVED_OPTIONS = `
 main: kit: option: {
   apikey: { path: 'login.value', was: ['apikey'] }
@@ -79,8 +79,6 @@ main: kit: option: {
   'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
 }
 `
-
-const MOVED_REQUIRED = "main: kit: option: 'auth.scheme': required: true\n"
 
 // `public` declares no credential: PrepareAuth places nothing and the cases
 // that need one skip. Every other model declares one, so the suites place it:
@@ -150,9 +148,11 @@ const MODELS = {
       "keyless: 401 with the caller's own header: sent 2, bare 2",
     ],
   },
-  // `open`, where the options moved.
+  // `open`, where the options moved. sdkgen requires `auth.scheme` in its
+  // moved corpus lane alone: a required scheme refuses a live client built
+  // without one, and every client with `auth: null`, as the suites build.
   moved: {
-    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + MOVED_OPTIONS + MOVED_REQUIRED,
+    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + MOVED_OPTIONS,
     keyless: [
       'keyless: sent 1 request, no credential',
       'keyless: with auth null, sent 1 request, no credential',
