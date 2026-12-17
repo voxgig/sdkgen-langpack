@@ -1,13 +1,13 @@
 
-import { cmp, each, Content, bodyNote, codecTier, canonToType, canonKey, canonScalarKey, File, entityIdField, opRequestShape, safeVarName, exampleVarName, clientOptions, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { cmp, each, Content, bodyNote, codecTier, canonToType, canonKey, canonScalarKey, File, entityIdField, opRequestShape, safeVarName, exampleVarName, optionDocs, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefOptions } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { dartOpArg } from './utility_dart'
+import { dartOpArg, unreadOptions } from './utility_dart'
 
 import { dartPackageName } from './Package_dart'
 
@@ -88,9 +88,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const OPTION_KIND: Record<string, string> = { string: 'String', map: 'Map', list: 'List' }
-    const optionRows = clientOptions(model)
-      .map((o: any) => '| `options[\'' + o.name + '\']` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const listed = 0 === optionDocs(model, unreadOptions(model)).length ? '' :
+      ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`dart
 import 'package:${pkg}/${model.const.Name}SDK.dart';
@@ -104,8 +103,7 @@ Create a new SDK client instance.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`options\` | \`Map\` | SDK configuration options. |
-${optionRows}
+| \`options\` | \`Map\` | SDK configuration options${listed}. |
 `)
 
 
@@ -364,6 +362,8 @@ Return the entity options.
 `)
     })
 
+
+    ReadmeRefOptions({ target, omit: unreadOptions(model) })
 
     // Features section
     const activeFeatures = featureDocs(model, target)

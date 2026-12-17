@@ -13,7 +13,10 @@ import {
   fact,
   matchExampleItems,
   opRequestShape,
+  optionPairs,
+  optionPath,
   requiredItems,
+  serverVariableOption,
 } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
@@ -200,36 +203,55 @@ function dartTestCall(ent: any, op: string, indent: string): { arg: string, seed
   return { arg: 0 < call.length ? '{' + pairs(call) + '}' : '', seed }
 }
 
-// The client an example constructs: what the API needs from its caller.
-// The fields of a client outside test mode where the project refuses one
-// without its credential: each option the credential needs, read from the
-// environment as the quick start reads it.
-function dartCredential(model: any, pad: string): string {
-  const kit = model.main[KIT]
-  const env = fact(kit, 'env')
-  return fact(kit, 'auth').credential.map((name: string) =>
-    '\n' + pad + dartString(name) + ': Platform.environment[' + dartString(env[name]) + '],').join('')
+// Option pairs as the entries of a Dart map literal, one a line at `pad`: a
+// nested map inline, or with `block` a line per entry.
+function dartEntries(pairs: any[], pad: string, block = false): string {
+  const inline = (items: any[]): string => items.map(([key, val]: any) =>
+    dartString(key) + ': ' + ('string' === typeof val ? val : '{' + inline(val) + '}')).join(', ')
+  return pairs.map(([key, val]: any) => '\n' + pad + dartString(key) + ': ' +
+    ('string' === typeof val ? val : block
+      ? '{' + dartEntries(val, pad + '  ', true) + '\n' + pad + '}'
+      : '{' + inline(val) + '}') + ',').join('')
 }
 
 
+// The credential options of a project that requires them, from the environment.
+function credentialPairs(model: any): [string, any][] {
+  const kit = model.main[KIT]
+  const env = fact(kit, 'env')
+  const credential = fact(kit, 'auth').credential
+  return ([['apikey', env.apikey], ['password', env.secret]] as [string, string][])
+    .filter(([id]) => credential.includes(optionPath(model, id)))
+    .map(([id, name]) => [id, 'Platform.environment[' + dartString(name) + ']'])
+}
+
+
+// The client a quick start constructs: what the API needs from its caller.
 function dartClient(model: any, pad: string): { imports: string, ctor: string } {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
-  const fields: string[] = []
-  if (auth.apikey) fields.push(`'apikey': Platform.environment['${env.apikey}'],`)
-  if (auth.secret) fields.push(`'secret': Platform.environment['${env.secret}'],`)
   const svars = fact(kit, 'server').filter((v: any) => v.required)
-  if (0 < svars.length) {
-    fields.push(`'server': {${svars.map((v: any) => dartString(v.name) + ': ' +
-      dartString('<' + v.name + '>')).join(', ')}},`)
-  }
+  const pairs = optionPairs(model, [
+    ...(auth.apikey ? [['apikey', `Platform.environment['${env.apikey}']`]] : []),
+    ...(auth.secret ? [['password', `Platform.environment['${env.secret}']`]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, dartString('<' + v.name + '>')])]]),
+  ] as [string, any][])
   const Name = model.const.Name
   return {
     imports: auth.apikey ? `import 'dart:io';\n` : '',
-    ctor: 0 === fields.length ? `${Name}SDK()` :
-      `${Name}SDK({\n${fields.map((f) => pad + '  ' + f).join('\n')}\n${pad}})`,
+    ctor: 0 === pairs.length ? `${Name}SDK()` :
+      `${Name}SDK({${dartEntries(pairs, pad + '  ')}\n${pad}})`,
   }
+}
+
+
+// Options this runtime does not read, left out of its tables: TLS trust, the
+// buffer limit, signing seams, and a server option with no URL variables.
+function unreadOptions(model: any): string[] {
+  return ['limit.buffer', 'system.nonce', 'system.now', 'tls',
+    ...(0 === fact(model.main[KIT], 'server').length ? ['server'] : [])]
 }
 
 
@@ -248,8 +270,9 @@ const DART_FETCH_EXAMPLE = `Future<dynamic> mockFetch(dynamic url, dynamic init)
 
 export {
   DART_FETCH_EXAMPLE,
+  credentialPairs,
   dartClient,
-  dartCredential,
+  dartEntries,
   dartStringLiteral,
   clean,
   dartLit,
@@ -259,4 +282,5 @@ export {
   dartValue,
   hasParamAncestors,
   projectPath,
+  unreadOptions,
 }
