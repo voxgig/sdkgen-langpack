@@ -1801,7 +1801,7 @@ prepare client fetchargs = do
   allowmethod <- option ctx derivedAllowmethod
   allowed <- allows allowmethod method
   unless allowed $ do
-    amv <- optionString ctx "allow.method"
+    amv <- allowText =<< option ctx (optionEntry "allow.method")
     e <- mkErr "spec_method_allow" ("Method \"" ++ method ++ "\" not allowed by SDK option "
       ++ optionPath "allow.method" ++ " value: \"" ++ amv ++ "\"")
     throwIO (SdkException e)
@@ -1832,8 +1832,7 @@ opAllowed client op = do
 
 opDenied :: Client -> String -> IO Value
 opDenied client op = do
-  allow <- clientOption client (optionEntry "allow.op")
-  let a = case allow of Str s -> s; _ -> ""
+  a <- allowText =<< clientOption client (optionEntry "allow.op")
   jo [ ("ok", VBool False)
      , ("err", Str ("ProjectNameSDK: " ++ op ++ ": operation not allowed by"
                      ++ " SDK option " ++ optionPath "allow.op" ++ " value: \"" ++ a ++ "\"")) ]

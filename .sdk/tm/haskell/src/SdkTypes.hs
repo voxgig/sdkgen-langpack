@@ -91,7 +91,7 @@ data Operation = Operation
   }
 
 -- | 'clOptions' holds a copy of the options made at construction; the map
--- the client reads, and 'SdkRuntime.clientOptionsMap' copies, is 'clHeld'.
+-- the client reads, and 'SdkRuntime.options' copies, is 'clHeld'.
 data Client = Client
   { clMode        :: IORef String
   , clFeatures    :: IORef [Feature]

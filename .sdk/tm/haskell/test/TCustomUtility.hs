@@ -29,7 +29,8 @@ tests c = do
     utilOpts <- emptyMap
     forM_ utils $ \(k, tag) ->
       setp utilOpts k (VFunc (\_ _ _ _ -> jo [("util", Str tag)]))
-    opts <- jo [("apikey", Str "APIKEY01"), ("utility", utilOpts)]
+    keys <- credentialPairs Nothing (Str "APIKEY01") VNoval
+    opts <- jo (keys ++ [("utility", utilOpts)])
     sdk <- testSdkAt VNoval opts
     let u = clUtility sdk
     custom <- readIORef (uCustom u)

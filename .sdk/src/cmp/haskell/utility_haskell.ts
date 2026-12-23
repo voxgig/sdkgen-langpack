@@ -7,6 +7,7 @@ import {
 
 import {
   canonKey,
+  credentialIds,
   each,
   entityIdField,
   fact,
@@ -209,24 +210,12 @@ function hsTestCall(ent: any, op: string, indent: string): { argExpr: string, se
 }
 
 
-// The client options a README lists: those SdkRuntime reads, which has no
-// `extend`, by record id. It reads `server.name` only as the values of a
-// templated base URL's variables, never as a server's name.
-const HS_OPTIONS = ['server.name', 'apikey', 'password', 'base', 'path.prefix', 'path.suffix',
-  'headers', 'params', 'feature', 'system.fetch']
-
+// The client options a README lists: every one but those the SDK does not
+// read. It has no live transport, no signing feature, no feature instances
+// of a caller's and no utility a caller replaces.
 function hsOptionDocs(model: any): any[] {
-  const svars = fact(model.main[KIT], 'server')
-  return optionDocs(model).filter((o: any) => HS_OPTIONS.includes(o.id) &&
-    ('server.name' !== o.id || 0 < svars.length))
-}
-
-function hsServerDesc(model: any): string {
-  const svars = fact(model.main[KIT], 'server')
-  const named = [...svars.filter((v: any) => v.required).map((v: any) => '`' + v.name + '`'),
-    ...svars.filter((v: any) => !v.required).map((v: any) => '`' + v.name + '` (default `' + v.dflt + '`)')]
-  return (svars.some((v: any) => v.required) ? '**Required.** ' : '') +
-    'Values for the variables in the base URL, keyed by variable name: ' + named.join(', ') + '.'
+  return optionDocs(model, ['extend', 'limit.buffer', 'system.nonce', 'system.now', 'tls', 'utility',
+    ...(0 === fact(model.main[KIT], 'server').length ? ['server'] : [])])
 }
 
 // One table row per option, `| <name> | <type> | <description> |`, named by
@@ -234,7 +223,7 @@ function hsServerDesc(model: any): string {
 function hsOptionRows(model: any, key: (name: string) => string): string {
   return hsOptionDocs(model)
     .map((o: any) => '| ' + key(o.name) + ' | `' + ('string' === o.type ? 'String' : 'Value') +
-      '` | ' + ('server.name' === o.id ? hsServerDesc(model) : o.desc) + ' |\n').join('')
+      '` | ' + o.desc + ' |\n').join('')
 }
 
 
@@ -275,15 +264,16 @@ function hsClient(model: any): { imports: string, lines: string } {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
+  const [credId, secretId] = credentialIds(model)
   const lines: string[] = []
   const values: [string, any][] = []
-  if (auth.apikey) {
+  if (auth.apikey && null != credId) {
     lines.push('mkey <- lookupEnv ' + hsString(env.apikey))
-    values.push(['apikey', 'maybe VNoval Str mkey'])
+    values.push([credId, 'maybe VNoval Str mkey'])
   }
-  if (auth.secret) {
+  if (auth.secret && null != secretId) {
     lines.push('msecret <- lookupEnv ' + hsString(env.secret))
-    values.push(['password', 'maybe VNoval Str msecret'])
+    values.push([secretId, 'maybe VNoval Str msecret'])
   }
   const svars = fact(kit, 'server').filter((v: any) => v.required)
   if (0 < svars.length) {
@@ -291,11 +281,10 @@ function hsClient(model: any): { imports: string, lines: string } {
       svars.map((v: any) => [v.name, 'Str ' + hsString('<' + v.name + '>')])])
   }
   const pairs = optionPairs(model, values)
-  lines.push(...(0 === pairs.length ? ['sdk <- Sdk.newSdk0'] :
-    [...hsBind(pairs, 'opts'), 'sdk <- Sdk.newSdk opts']))
   return {
-    imports: auth.apikey ? 'import System.Environment (lookupEnv)\n' : '',
-    lines: lines.map((line) => '  ' + line + '\n').join(''),
+    imports: 0 < lines.length ? 'import System.Environment (lookupEnv)\n' : '',
+    lines: [...lines, ...(0 === pairs.length ? ['sdk <- Sdk.newSdk0'] :
+      [...hsBind(pairs, 'opts'), 'sdk <- Sdk.newSdk opts'])].map((line) => '  ' + line + '\n').join(''),
   }
 }
 
@@ -307,8 +296,9 @@ function hsCredential(model: any, values: [string, any][]): { imports: string, l
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
   const required: string[] = fact(kit, 'auth').credential
-  const credential = [['apikey', env.apikey, 'mkey'], ['password', env.secret, 'msecret']]
-    .filter(([id]) => required.includes(optionPath(model, id) as string))
+  const [credId, secretId] = credentialIds(model)
+  const credential = [[credId, env.apikey, 'mkey'], [secretId, env.secret, 'msecret']]
+    .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
   return {
     imports: 0 === credential.length ? '' : 'import System.Environment (lookupEnv)\n',
     lines: [

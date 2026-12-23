@@ -205,7 +205,8 @@ ${directFn} c = runTest c "${e.name}.direct" $ do
         d <- jo [("id", Str "direct01")]
         jo [("status", VNum 200), ("statusText", Str "OK"), ("json", jsonThunk d), ("body", Str body)])
   sys <- jo [("fetch", mock)]
-  opts <- jo [("base", Str "http://localhost:8080"), ("auth", VNull), ("system", sys)]
+  off <- jo [("active", VBool False)]
+  opts <- jo [("base", Str "http://localhost:8080"), ("auth", off), ("system", sys)]
   sdk <- newSdkAt opts
   args <- jo [("path", Str "/${e.name}/x"), ("method", Str "GET")]
   res <- F.direct sdk args
@@ -268,7 +269,8 @@ ${streamFn} c = do
     hs <- hasStreaming
     if not hs then pure True else do
       seed <- mkSeed; opts <- jo [("entity", seed)]
-      stg <- jo [("active", VBool True), ("chunkSize", VNum 2)]; strm <- jo [("streaming", stg)]; sopts <- jo [("feature", strm)]
+      chunk <- jo [("size", VNum 2)]
+      stg <- jo [("active", VBool True), ("chunk", chunk)]; strm <- jo [("streaming", stg)]; sopts <- jo [("feature", strm)]
       sdk <- testSdkAt opts sopts
       ent <- C.${fn} sdk VNoval
       em1 <- jo parentVals

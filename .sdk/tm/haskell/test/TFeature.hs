@@ -30,7 +30,8 @@ proxyClean url text = do
   if not present then pure Nothing else do
     popts <- jo [("active", VBool True), ("url", Str url)]
     fm <- jo [("proxy", popts)]
-    sdk <- newSdkAt =<< jo [("auth", VNull), ("feature", fm)]
+    off <- jo [("active", VBool False)]
+    sdk <- newSdkAt =<< jo [("auth", off), ("feature", fm)]
     mroot <- readIORef (clRootctx sdk)
     case mroot of
       Nothing -> pure (Just "")
@@ -1205,7 +1206,8 @@ tests c = do
     sys <- jo [("fetch", fetchFn)]
     co <- jo [("active", VBool True), ("unit", VNum 1)]
     fm <- jo [("cost", co)]
-    sdk <- newSdkAt =<< jo [("base", Str "http://cost.test"), ("auth", VNull), ("feature", fm), ("system", sys)]
+    off <- jo [("active", VBool False)]
+    sdk <- newSdkAt =<< jo [("base", Str "http://cost.test"), ("auth", off), ("feature", fm), ("system", sys)]
     fa1 <- jo [("path", Str "/a")]; res1 <- direct sdk fa1
     fa2 <- jo [("path", Str "/b")]; res2 <- direct sdk fa2
     cost <- trackGet sdk "cost"; total <- getp cost "total"

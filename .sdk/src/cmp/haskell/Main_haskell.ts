@@ -114,6 +114,7 @@ module SdkClient
   , newSdk0
   , testSdk
   , testSdk0
+  , options
 ${exports}  ) where
 
 import Data.IORef (readIORef)
@@ -121,13 +122,14 @@ import Data.IORef (readIORef)
 import VoxgigStruct (Value (..))
 import SdkTypes
 import SdkConfig (makeConfig, makeFeature)
+import SdkRuntime (options)
 import qualified SdkFeatures as F
 
 -- | Construct a live SDK client from an options map (Noval for defaults).
 newSdk :: Value -> IO Client
-newSdk options = do
+newSdk opts = do
   cfg <- makeConfig
-  F.makeClientBase cfg makeFeature options
+  F.makeClientBase cfg makeFeature opts
 
 -- | No-argument convenience constructor.
 newSdk0 :: IO Client

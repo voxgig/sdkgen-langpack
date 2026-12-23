@@ -125,6 +125,24 @@ mask = "[redacted]"
 basicPair :: String
 basicPair = base64Encode (canaryApikey ++ ":" ++ canarySecret)
 
+-- The scheme a client takes where nothing chooses one.
+plainScheme :: IO Value
+plainScheme = schemeOf =<< emptyMap
+
+-- The values a sweep's client registers. Where the client takes no
+-- credential, nothing else registers the credential canary the scenarios quote.
+cleanValues :: IO Value
+cleanValues = do
+  keys <- slotIds =<< plainScheme
+  ja (map Str (canaryValue : [canaryApikey | null keys]))
+
+-- A signing scheme places no credential in the request: its signature is
+-- written on the transport's own copy, which no diagnostic reads.
+signs :: IO Bool
+signs = do
+  kind <- flip getp "kind" =<< plainScheme
+  pure ("hmac" == vstring kind)
+
 -- Every form a canary can travel in.
 forms :: IO [String]
 forms = do
@@ -244,21 +262,22 @@ makeSdk sc sinks cleanopts extras = do
         present <- hasFeature fname
         when present $ do fo <- jo (("active", VBool True) : extra); setp feature fname fo
   addFeature "log" [("logger", capture "log")]
-  addFeature "debug" [("onEntry", capture "debug")]
+  addFeature "debug" [("sink", capture "debug")]
   addFeature "audit" [("sink", capture "audit")]
   addFeature "telemetry" [("exporter", capture "telemetry")]
   addFeature "cost" [("sink", capture "cost")]
   addFeature "metrics" []
   addFeature "clienttrack" []
-  clean <- mapM (\\more -> jo (("values", Str canaryValue) : more)) cleanopts
+  values <- cleanValues
+  clean <- mapM (\\more -> jo (("values", values) : more)) cleanopts
   headers <- jo [("X-Custom-Token", Str canaryHeader)]
   let fetch = vfunc1 (\\args -> do
         its <- listItems args
         scRespond sc (case its of (u : _) -> vstring u; [] -> "")
                      (case its of (_ : fd : _) -> fd; _ -> VNoval))
   sys <- jo [("fetch", fetch)]
-  opts <- jo =<< withCredential canaryApikey ([ ("apikey", Str canaryApikey), ("secret", Str canarySecret)
-              , ("headers", headers), ("feature", feature), ("system", sys) ]
+  keys <- credentialPairs Nothing (Str canaryApikey) (Str canarySecret)
+  opts <- jo =<< withCredential canaryApikey (keys ++ [ ("headers", headers), ("feature", feature), ("system", sys) ]
               ++ [("clean", cl) | Just cl <- [clean]])
   -- Captures the serialised context from inside the pipeline: what a hook
   -- author would hand to a logger.
@@ -320,7 +339,8 @@ usableOp = go [(c, m) | c <- drop 1 candidates, m <- [[], [(p, Str "p1") | p <- 
       d <- jo [("id", Str "i1")]
       let fetch = vfunc1 (\\_ -> response 200 d [])
       sys <- jo [("fetch", fetch)]
-      opts <- jo =<< withCredential canaryApikey [("apikey", Str canaryApikey), ("system", sys)]
+      keys <- credentialPairs Nothing (Str canaryApikey) (Str canarySecret)
+      opts <- jo =<< withCredential canaryApikey (keys ++ [("system", sys)])
       sdk <- newSdkAt opts
       ctrl <- emptyMap
       mv <- jo m
@@ -334,7 +354,8 @@ usableOp = go [(c, m) | c <- drop 1 candidates, m <- [[], [(p, Str "p1") | p <- 
 -- that selects it; with it, the media type the point declares.
 binaryOp :: IO (Maybe (Target, Maybe String))
 binaryOp = do
-  opts <- jo =<< withCredential canaryApikey [("apikey", Str canaryApikey)]
+  keys <- credentialPairs Nothing (Str canaryApikey) (Str canarySecret)
+  opts <- jo =<< withCredential canaryApikey keys
   sdk <- newSdkAt opts
   let pointsOf cand = do
         let (entname, opname) = break (== '.') (cdName cand)
@@ -426,10 +447,13 @@ tests c = do
 
         -- A credential mistyped as a map is rejected by validation, whose
         -- message quotes the value it rejected; with and without a clean block.
-        forM_ [True, False] $ \\withClean -> do
+        bound <- slotIds =<< plainScheme
+        forM_ [withClean | withClean <- [True, False], not (null bound)] $ \\withClean -> do
           mistyped <- jo [("value", Str canaryApikey)]
-          mclean <- jo [("values", Str canaryValue)]
-          mopts <- jo (("apikey", mistyped) : [("clean", mclean) | withClean])
+          keys <- credentialPairs Nothing mistyped VNoval
+          cvals <- ja [Str canaryValue]
+          mclean <- jo [("values", cvals)]
+          mopts <- jo (keys ++ [("clean", mclean) | withClean])
           rejected <- try (newSdkAt mopts) :: IO (Either SomeException Client)
           case rejected of
             Left e -> do _ <- pushException sinks "rejected" e; pure ()
@@ -529,7 +553,8 @@ tests c = do
           "query" -> (== mask) <$> headerOf nfQuery authName
           "cookie" -> (mask \`isInfixOf\`) <$> headerOf nfHeaders "cookie"
           _ -> (mask \`isSuffixOf\`) <$> headerOf nfHeaders authName
-        check c "clean.credential_slot_masked" (authSuppressed || slotMasked)
+        signed <- signs
+        check c "clean.credential_slot_masked" (authSuppressed || signed || slotMasked)
         custom <- headerOf nfHeaders "x-custom-token"
         check c "clean.custom_header_masked" (custom == mask)
         explained <- maybe emptyMap pure (lookup "ok/explain" exps)
@@ -568,8 +593,9 @@ tests c = do
           Just e -> do
             sp <- getp e "spec"
             text <- jsonifyCompact sp
+            signed <- signs
             check c "clean.off_raw_spec_carries_credential"
-              (authSuppressed || canaryApikey \`isInfixOf\` text || basicPair \`isInfixOf\` text)
+              (authSuppressed || signed || canaryApikey \`isInfixOf\` text || basicPair \`isInfixOf\` text)
 
   runAction c "clean.content" $ do
     mbinary <- binaryOp
