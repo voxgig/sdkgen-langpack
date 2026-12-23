@@ -183,7 +183,7 @@ def bodyFitsConfig (body : String) : Bool :=
     the headers the pipeline prepared. `globoff` sends a bracket or a brace
     in the URL as written, where curl would expand it into several requests. -/
 def curlConfig (method url : String) (secs : Float) (headers : Array (String × String))
-    (body : CurlBody) (proxy : String) : String :=
+    (body : CurlBody) (proxy : String) (noproxy : String := "") : String :=
   let bodyLines : Array String := match body with
     | .none => #[]
     | .inline b => #["data-raw = " ++ curlQuote b]
@@ -194,6 +194,7 @@ def curlConfig (method url : String) (secs : Float) (headers : Array (String × 
   let lines := #["globoff", "url = " ++ curlQuote url, "request = " ++ curlQuote method,
       "max-time = " ++ curlQuote (numToString secs)]
     ++ (if proxy == "" then #[] else #["proxy = " ++ curlQuote proxy])
+    ++ (if noproxy == "" then #[] else #["noproxy = " ++ curlQuote noproxy])
     ++ curlHeaderLines headers
     ++ bodyLines
   String.join (lines.toList.map (· ++ "\n"))
@@ -216,9 +217,10 @@ def curlRun (config : String) : IO CurlResponse := do
 /-- A body the config cannot carry travels in a temporary file, removed
     however the request ends. -/
 def curlFetch (method url : String) (headers : Array (String × String))
-    (body : Option String) (timeoutSec : Float) (proxy : String) : IO CurlResponse := do
+    (body : Option String) (timeoutSec : Float) (proxy : String) (noproxy : String := "") :
+    IO CurlResponse := do
   let secs := if timeoutSec > 0.0 then timeoutSec else 20.0
-  let send (b : CurlBody) := curlRun (curlConfig method url secs headers b proxy)
+  let send (b : CurlBody) := curlRun (curlConfig method url secs headers b proxy noproxy)
   match body with
   | none => send .none
   | some b =>
@@ -274,9 +276,9 @@ def readBody (headers : Value) (body : String) : SIO Value := do
     SdkJson.jsonRead body
   else pure (.str body)
 
-/-- The base transport: curl for a live client. `timeout` and `proxy` are
-    the fetchdef fields the timeout and proxy features set. A failed curl is
-    a transport error, not a thrown exception, so retry sees it. -/
+/-- The base transport: curl for a live client. `timeout`, `proxy` and
+    `noproxy` are the fetchdef fields the timeout and proxy features set. A
+    failed curl is a transport error, not a thrown exception, so retry sees it. -/
 def liveFetcher : SdkFeature.Fetcher := fun ctx url fetchdef => do
   let method := asStr (← gp fetchdef "method")
   if let some refusal := (← SdkUtility.getOnlyRefusal url method) then
@@ -285,8 +287,10 @@ def liveFetcher : SdkFeature.Fetcher := fun ctx url fetchdef => do
   let headers ← sentHeaders fetchdef
   let timeout := match (← gp fetchdef "timeout") with | .num n => n | _ => 0.0
   let proxy ← gpS fetchdef "proxy"
+  let noproxy ← gpS fetchdef "noproxy"
   try
     let r ← curlFetch (if method == "" then "GET" else method) url headers bodyStr timeout proxy
+      noproxy
     let hmap ← emptyMap
     for (k, v) in r.headers do
       SdkUtility.sp hmap k (.str v)

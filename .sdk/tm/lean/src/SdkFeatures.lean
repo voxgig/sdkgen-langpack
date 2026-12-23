@@ -1066,19 +1066,53 @@ def streamingFeature : SIO Feature := do
 -- proxy
 -- ---------------------------------------------------------------------------
 
+/-- The first of these environment variables set to more than nothing. -/
+def firstEnv (names : Array String) : IO String := do
+  for name in names do
+    if let some v := (← IO.getEnv name) then
+      if v != "" then return v
+  return ""
+
+/-- The hosts a `noProxy` value names: a list, or text split at its commas. -/
+def hostsOf (v : Value) : SIO (Array String) := do
+  let named ← match v with
+    | .str s => pure (s.splitOn ",").toArray
+    | .list i => pure ((← listItems i).map vs)
+    | _ => pure #[]
+  pure ((named.map SdkUtility.trimS).filter (· != ""))
+
+/-- Is the URL's host one of these, or a subdomain of one? `*` is every host. -/
+def namesHost (hosts : Array String) (url : String) : Bool :=
+  let host := match url.splitOn "://" with
+    | _ :: rest@(_ :: _) =>
+      String.ofList (("://".intercalate rest).toList.takeWhile (fun c => c != '/' && c != ':'))
+    | _ => url
+  hosts.any fun h =>
+    h == "*" || host == h || host.endsWith (if h.startsWith "." then h else "." ++ h)
+
+/-- With `fromEnv`, a `url` or `noProxy` left empty, as the model's defaults
+    are, is read from the environment. curl reads that itself, its `NO_PROXY`
+    included, so each request also tells curl what was decided: no host is
+    exempt from the proxy (`,`), or every host is (`*`). -/
 def proxyFeature : SIO Feature := do
-  let optsR ← IO.mkRef (← emptyMap)
   pure { name := "proxy"
        , init := fun ctx opts => do
            let om ← toOptsMap opts
-           optsR.set om
            if (← optActive opts) then do
              let client ← clientOf ctx
+             let fromEnv := (← gp om "fromEnv") == .bool true
+             let given ← gpS om "url"
+             let purl ← if given == "" && fromEnv then
+                 firstEnv #["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+               else pure given
+             let named ← hostsOf (← gp om "noProxy")
+             let direct ← if named.isEmpty && fromEnv then
+                 hostsOf (.str (← firstEnv #["NO_PROXY", "no_proxy"]))
+               else pure named
              -- A proxy URL may carry credentials as userinfo, and neither
              -- part is under a sensitive key name, so both are registered in
              -- the client's own registry.
-             let purl0 ← gpS om "url"
-             let authority := match (purl0.splitOn "://") with
+             let authority := match (purl.splitOn "://") with
                | [_, rest] => (rest.splitOn "/").headD ""
                | _ => ""
              if (authority.splitOn "@").length > 1 then
@@ -1094,11 +1128,13 @@ def proxyFeature : SIO Feature := do
                      SdkUtility.cleanAddClient client (.str decoded)
              let inner ← getFetcher client
              setFetcher client fun c u f => do
-               let o ← optsR.get
-               let purl ← gpS o "url"
                if purl == "" then inner c u f
+               else if namesHost direct u then do
+                 sp f "noproxy" (.str "*")
+                 inner c u f
                else do
                  sp f "proxy" (.str purl)
+                 sp f "noproxy" (.str ",")
                  let proxies ← newMap #[("http", .str purl), ("https", .str purl)]
                  sp f "proxies" proxies
                  let b ← trackCtx c "proxy"

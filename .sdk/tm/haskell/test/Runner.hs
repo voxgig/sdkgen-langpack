@@ -1,7 +1,7 @@
 -- ProjectName SDK test runner. Drives the SDK template test suites (pipeline,
--- feature, netsim, custom-utility, primary-utility), the generated per-entity
--- tests, and the vendored struct corpus (the `struct` subtree of the shared
--- ../.sdk/test/test.json). Exits non-zero on any failure.
+-- call, feature, netsim, custom-utility, primary-utility), the generated
+-- per-entity tests, and the vendored struct corpus (the `struct` subtree of the
+-- shared ../.sdk/test/test.json). Exits non-zero on any failure.
 
 module Main where
 
@@ -13,6 +13,7 @@ import System.Mem (getAllocationCounter)
 import Testutil
 import StructCorpus (runStructCorpus)
 import qualified TPipeline
+import qualified TCall
 import qualified TFeature
 import qualified TNetsim
 import qualified TCustomUtility
@@ -34,6 +35,7 @@ main = do
 
   start <- getAllocationCounter
   TPipeline.tests c
+  TCall.tests c
   TFeature.tests c
   TNetsim.tests c
   TCustomUtility.tests c

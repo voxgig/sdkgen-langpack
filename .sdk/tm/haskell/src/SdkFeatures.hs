@@ -1386,11 +1386,13 @@ proxyFeature = do
       breakOn pat s = go s
         where go [] = Nothing
               go xs@(_ : rest) = if take (length pat) xs == pat then Just (drop (length pat) xs) else go rest
+      -- An empty `url`, the model's default, is no proxy.
+      unset v = case v of Str "" -> True; _ -> isNullish v
       bypass url = do np <- readIORef noproxy; if null np then pure False else do { let { host = urlHost url }; pure (any (\p -> p == "*" || host == p || endsWith host ("." ++ stripLeadDot p)) np) }
       route ctx url fd = do
         pv <- readIORef purl
         byp <- bypass url
-        if isNullish pv || byp then pure fd
+        if unset pv || byp then pure fd
         else do
           fdC <- clone fd; out <- case fdC of VMap _ -> pure fdC; _ -> emptyMap
           setp out "proxy" pv
@@ -1411,7 +1413,7 @@ proxyFeature = do
           fromEnv <- getp om "fromEnv"
           when (isTrueV fromEnv) $ do
             pcur <- readIORef purl
-            when (isNullish pcur) $ do
+            when (unset pcur) $ do
               mv <- firstEnv ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
               case mv of Just v -> writeIORef purl (Str v); Nothing -> pure ()
             npc <- readIORef npListRef

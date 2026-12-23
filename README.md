@@ -255,6 +255,18 @@ code and a test run can see these changes, each in the targets it names:
 - **`haskell`: a client takes less time to create.** Its options were checked
   against every option a client can set, and are now checked against the ones
   this client sets. What is accepted and what is refused stay as they were.
+- **`haskell` and `lean`: the `proxy` feature follows its options.** With
+  `env` on, a `url` or a `bypass` left empty is read from `HTTPS_PROXY`,
+  `HTTP_PROXY` and `NO_PROXY`, or from their lower-case spellings. `lean` read
+  neither `env` nor `bypass`, and `haskell` took an empty `url`, the default,
+  for a proxy: it never asked the environment for one, and marked each request
+  handed to a `system.fetch` with an empty `proxy`. A client that sets `env`
+  and reached its server directly now goes through the environment's proxy. In
+  `lean`, which sends a request with curl, a host that the environment's
+  `NO_PROXY` names no longer bypasses the `url` a client sets.
+- **`lean`: the README says which options do nothing.** No feature of a `lean`
+  SDK calls a function that an option holds, such as the `agent` of `proxy`, a
+  clock or a sink. The options table lists them, and the text now says so.
 - **`dart`, `haskell` and `lean`: the root README calls the entity sdkgen
   names.** With sdkgen 5.1.0 its quick starts call the first entity with a
   `list`, else the first with a `load`, else the first with any other operation.

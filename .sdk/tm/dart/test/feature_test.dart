@@ -1031,8 +1031,6 @@ void tests() {
           await h.op({'op': 'load'});
           equal(null, rec.calls[0]['fetchdef']['proxy']);
         });
-        // NOTE: the donor's fromEnv case is omitted — Dart cannot mutate
-        // Platform.environment at runtime; fromEnv is covered by inspection.
       });
     }
 

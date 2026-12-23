@@ -3339,13 +3339,26 @@ void tests() {
       }
       final local = await _Local.start();
       final proxy = await _Proxy.start();
+      final own = await _Proxy.start();
       final routed = 'http://localhost:${local.server.port}';
       try {
         // HTTP_PROXY, not HTTPS_PROXY, which the dart tool's own https
         // requests in the child would also take.
         final probe = await Process.run(
             Platform.resolvedExecutable,
-            ['run', resolveTestPath('test/proxy_probe.dart'), routed, local.url],
+            [
+              'run',
+              resolveTestPath('test/proxy_probe.dart'),
+              jsonEncode({'base': routed}),
+              jsonEncode({'base': local.url}),
+              jsonEncode({
+                'base': local.url,
+                'proxy': {
+                  'url': 'http://${own.address}',
+                  'bypass': ['localhost']
+                }
+              }),
+            ],
             environment: {
               'HTTPS_PROXY': '',
               'https_proxy': '',
@@ -3357,7 +3370,7 @@ void tests() {
             .where((line) => line.startsWith('{'))
             .map(jsonDecode)
             .toList();
-        equal(2, reads.length, '${probe.stdout}');
+        equal(3, reads.length, '${probe.stdout}');
         deepEqual({'via': 'proxy'}, reads[0]['data']);
         equal(1, reads[0]['proxy']['routed']);
         ok(reads[0]['proxy']['url'].toString().endsWith('@${proxy.address}'),
@@ -3371,7 +3384,12 @@ void tests() {
         ok(!proxy.requests.any((line) => line.contains(local.url)),
             'a NO_PROXY host went through the proxy: ${proxy.requests}');
         deepEqual(['/env'], local.paths);
+
+        // An option that is set wins over the environment.
+        deepEqual({'via': 'proxy'}, reads[2]['data']);
+        deepEqual(['GET ${local.url}/env HTTP/1.1'], own.requests);
       } finally {
+        await own.stop();
         await proxy.stop();
         await local.server.close(force: true);
       }
