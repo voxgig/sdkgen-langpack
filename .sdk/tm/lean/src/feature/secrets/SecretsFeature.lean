@@ -227,31 +227,54 @@ def NOTAPROVIDER : String := "sekreto: not a provider or a provider spec: "
 /-- The error a refusal carries, with sekreto's own message. -/
 def refusal (msg : String) : SIO Value := SdkUtility.mkErr "secrets_refused" msg
 
-/-- Rewrite THIS request's credential header from the resolved token, as
-    prepareAuth builds it from the options apikey, so the two cannot drift:
-    under `auth.name`, lower-cased; as the Basic pair with the password where
-    the header carries Basic; behind `auth.prefix`; and nothing where auth is
-    off. `ctx` is the operation context (options and config),
-    `fetchdef` the outgoing request. -/
-def reauth (ctx fetchdef : Value) (token : String) : SIO Unit := do
+/-- `url` with its query's `name` parameter set to `value` where the first
+    one stood, else at the end, and every other one removed. -/
+def requery (url name : String) (value : Option String) : SIO String := do
+  let key ← SdkUtility.escurlS name
+  let (base, query) := match url.splitOn "?" with
+    | b :: rest => (b, "?".intercalate rest)
+    | [] => (url, "")
+  let entry ← match value with
+    | some v => pure (some (key ++ "=" ++ (← SdkUtility.escurlS v)))
+    | none => pure none
+  let mut kept : Array String := #[]
+  let mut placed := false
+  for pair in (if query == "" then [] else query.splitOn "&") do
+    if (pair.splitOn "=").headD "" != key then kept := kept.push pair
+    else if !placed then
+      placed := true
+      if let some e := entry then kept := kept.push e
+  if !placed then
+    if let some e := entry then kept := kept.push e
+  return if kept.isEmpty then base else base ++ "?" ++ "&".intercalate kept.toList
+
+/-- Places the resolved token where prepareAuth places the options apikey, so
+    the two cannot drift, and returns the URL the request goes to: in the
+    query, in the cookie, or in the header under `auth.name`, lower-cased, as
+    the Basic pair with the password where the header carries Basic, behind
+    `auth.prefix`; and nothing where auth is off. `ctx` is the operation
+    context (options and config), `fetchdef` the outgoing request. -/
+def reauth (ctx : Value) (url : String) (fetchdef : Value) (token : String) : SIO String := do
+  let on ← SdkUtility.authOn ctx
+  let (place, name) ← SdkUtility.authPlaceOf ctx
+  if place == "query" then return ← requery url name (if on then some token else none)
   let headers ← gp fetchdef "headers"
-  match headers with
-  | .map _ =>
-    if !(← SdkUtility.authOn ctx) then
-      SdkUtility.dp headers "authorization"
-    else
-      let named := SdkUtility.vs (← SdkOption.option ctx "auth.name")
-      let (place, _) ← SdkUtility.authPlaceOf ctx
-      let value ← if place == "header" && (← SdkOption.option ctx "auth.basic") == .bool true then do
-          let pair := SdkUtility.base64Encode (token ++ ":" ++
-            SdkUtility.vs (← SdkOption.option ctx "password"))
-          SdkUtility.cleanAdd ctx (.str pair)
-          pure pair
-        else pure token
-      let pfx ← SdkUtility.authPrefix ctx
-      sp headers (if named == "" then "authorization" else named.toLower)
-        (.str (if pfx != "" then pfx ++ " " ++ value else value))
-  | _ => pure ()
+  if !(SdkUtility.isMapV headers) then return url
+  if place == "cookie" then
+    SdkUtility.setCookie headers name (if on then some token else none)
+    return url
+  if !on then
+    SdkUtility.dp headers "authorization"
+    return url
+  let value ← if (← SdkOption.option ctx "auth.basic") == .bool true then do
+      let pair := SdkUtility.base64Encode (token ++ ":" ++
+        SdkUtility.vs (← SdkOption.option ctx "password"))
+      SdkUtility.cleanAdd ctx (.str pair)
+      pure pair
+    else pure token
+  let pfx ← SdkUtility.authPrefix ctx
+  sp headers name (.str (if pfx != "" then pfx ++ " " ++ value else value))
+  return url
 
 /-- Is this response's status one the exchange treats as "token spent"? -/
 def spent (x : Exchange) (res : Value) : SIO Bool := do
@@ -472,7 +495,7 @@ def secretsFeature : SIO Feature := do
       return none
 
   -- Buy a token and try the request again when the API says the current
-  -- one is spent. The retry rewrites the authorization header IN PLACE.
+  -- one is spent. The retry rewrites the credential IN PLACE.
   let withrefresh (x : Exchange) (ctx : Value) (u : String) (f : Value)
       (inner : Fetcher) : SIO (Value × Option Value) := do
     -- An unauthenticated request's refusal is not an expired token, and a
@@ -480,7 +503,8 @@ def secretsFeature : SIO Feature := do
     if !(← SdkUtility.authOn ctx) then return ← inner ctx u f
     let client ← clientOf ctx
     let mut attempt := 0
-    let mut out ← inner ctx u f
+    let mut url := u
+    let mut out ← inner ctx url f
     -- The credential each attempt went out with, captured before it left:
     -- it is what tells a stale refusal apart from a fresh one.
     let mut used ← credR.get
@@ -500,9 +524,9 @@ def secretsFeature : SIO Feature := do
           -- than this one - the caller asked for data, and the refusal is
           -- the more useful of the two.
           return out
-      reauth ctx f token
+      url ← reauth ctx url f token
       used := token
-      out ← inner ctx u f
+      out ← inner ctx url f
       attempt := attempt + 1
     pure out
 
@@ -517,7 +541,7 @@ def secretsFeature : SIO Feature := do
       | some e => pure (.noval, some e)
       | none =>
         let cred ← credR.get
-        if cred != "" then reauth ctx f cred
+        let u ← if cred != "" then reauth ctx u f cred else pure u
         match ← exchangeR.get with
         | none => inner ctx u f
         | some x => withrefresh x ctx u f inner
@@ -609,16 +633,12 @@ def secretsFeature : SIO Feature := do
            -- request with the constructor's own message. Construction
            -- contacts nothing; the first network call is the first lookup.
            if (← initerrR.get).isNone then
-             let sctx ← read
-             let refuse : Sekreto.Refuse := fun method url =>
-               let guarded : SIO (Option IO.Error) := do
-                 match ← SdkUtility.getOnlyRefusal url method with
-                 | some e =>
-                   let gmsg ← gpS e "message"
-                   guardR.set (some (← gpS e "code", gmsg))
-                   pure (some (IO.userError gmsg))
-                 | none => pure none
-               guarded.run sctx
+             let refuse : Sekreto.Refuse := fun method url => do
+               match ← SdkUtility.getOnlyRefused url method with
+               | some (code, msg) =>
+                 guardR.set (some (code, msg))
+                 pure (some (IO.userError msg))
+               | none => pure none
              let built ← try (do
                  pure (Except.ok (← Sekreto.sekreto {
                    providers := specs, plugins := featurePlugins,

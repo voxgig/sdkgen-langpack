@@ -45,7 +45,7 @@ smoke: ffi
 	lake exe corpus omnismoke
 
 # "Lint": a clean build means the code type-checks.
-lint:
+lint: ffi
 	lake build
 
 clean:

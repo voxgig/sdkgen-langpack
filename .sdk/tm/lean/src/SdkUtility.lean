@@ -101,9 +101,11 @@ def isErrV (v : Value) : SIO Bool := do
     environment, so `some` stands in for it. -/
 initialize getOnlyOverride : IO.Ref (Option String) ← IO.mkRef none
 
-/-- A GET-only live run refuses any other method before it is sent. The
-    error names the path alone: the query can carry a credential. -/
-def getOnlyRefusal (url method : String) : SIO (Option Value) := do
+/-- A GET-only live run refuses any other method before it is sent: the
+    refusal's code and message, in plain IO, since a callback the secrets
+    resolver keeps must not hold the struct context. The message names the
+    path alone: the query can carry a credential. -/
+def getOnlyRefused (url method : String) : IO (Option (String × String)) := do
   let override ← getOnlyOverride.get
   let env ← IO.getEnv "VOXGIG_GETONLY_GUARD"
   let guard := match override with
@@ -116,8 +118,13 @@ def getOnlyRefusal (url method : String) : SIO (Option Value) := do
         (fun c => c != '/' && c != '?' && c != '#'))
     | _ => url
   let path := String.ofList (rest.toList.takeWhile (fun c => c != '?' && c != '#'))
-  return some (← mkErr "fetch_getonly_block"
-    ("[GET-ONLY GUARD] blocked " ++ m ++ " " ++ (if path == "" then "/" else path)))
+  return some ("fetch_getonly_block",
+    "[GET-ONLY GUARD] blocked " ++ m ++ " " ++ (if path == "" then "/" else path))
+
+def getOnlyRefusal (url method : String) : SIO (Option Value) := do
+  match ← getOnlyRefused url method with
+  | some (code, msg) => return some (← mkErr code msg)
+  | none => return none
 
 -- ---------------------------------------------------------------------------
 -- media
@@ -152,13 +159,8 @@ def isBinaryResponse (point : Value) (ctype : String) : SIO Bool := do
 
 def CLEAN_MAXDEPTH : Nat := 32
 
-/-- The `clean` block of the option spec (main.kit.optspec.clean in the sdkgen
-    base model), held here because lean's generated schema holds no option
-    spec. Numbers are strings, like every optspec value. -/
-def cleanOptSpec : SIO Value :=
-  newMap #[("active", .bool true),
-           ("keys", .str "key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature"),
-           ("values", .str ""), ("mask", .str "[redacted]"), ("hint", .str "0"), ("min", .str "4")]
+/-- The defaults of the `clean` options, from the generated schema. -/
+def cleanOptSpec : SIO Value := SdkJson.jsonRead SdkSchema.cleanSpec
 
 def normkey (k : String) : String :=
   String.ofList (k.toLower.toList.filter (fun c => c != '-' && c != '_'))
@@ -1321,14 +1323,16 @@ def transformResponse (ctx : Value) : SIO Value := do
   | _ => pure .noval
 
 /-- The text a transport sends for a body: a raw point's string as given,
-    anything else as JSON, a JSON point's string scalar included. The
-    reference decides from the value alone and sends any string as given. -/
+    anything else as JSON with no white space outside its strings, a JSON
+    point's string scalar included. The reference decides from the value
+    alone and sends any string as given. -/
 def bodyText (point body : Value) : SIO (Option String) := do
+  let compact : SIO String := do jsonify body (← newMap #[("indent", .num 0.0)])
   match body with
   | .noval | .null => return none
   | .str s => if (← gpS (← gp point "body") "kind") == "raw" then return some s
-              else return some (← jsonify body)
-  | _ => return some (← jsonify body)
+              else return some (← compact)
+  | _ => return some (← compact)
 
 /-- A list, load or remove routed to a method with a body sends the match
     fields that body declares, never a path parameter, and never a header,

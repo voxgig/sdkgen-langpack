@@ -393,10 +393,11 @@ class TestFeature extends BaseFeature {
     }
 
     // Path AND query: a path-only read misses a query-addressed record.
+    // select marks what it walks, and the point is the shared config's.
     final reqd = <dynamic>[];
     for (final kind in ['params', 'query']) {
       final names = vs.transform(
-        vs.select(vs.getpath(point, ['args', kind]), {'reqd': true}),
+        vs.select(vs.clone(vs.getpath(point, ['args', kind])), {'reqd': true}),
         ['`\$EACH`', '', '`\$KEY.name`'],
       );
       if (names is List) {

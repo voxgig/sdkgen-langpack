@@ -240,6 +240,47 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
+## Moving a project from 0.12 to 0.13
+
+0.13.0 needs sdkgen 4.78.0 or later, as 0.12 did. A caller, a project's own
+code and a test run can see these changes, each in the targets it names:
+
+- **`lean`: a JSON request body carries no white space outside its strings.**
+  It was indented by two spaces, and sdkgen's own targets send it without them
+  since voxgig/sdkgen#822. The value is the same and its bytes are fewer: a
+  server or a recorded fixture that compares the bytes sees the change.
+- **`lean`: the `secrets` feature places its credential where the scheme
+  does.** Under a query or cookie scheme, a key the chain resolves and a token
+  the exchange buys go in the URL's query or in the cookie, as the `apikey`
+  option does. Such an API was sent them where it reads no credential.
+- **`lean`: a project's own `clean` defaults apply.** A default its model gives
+  one of the `clean` options, such as `clean.mask`, reaches the SDK, which held
+  a copy of sdkgen's own.
+- **`lean`: a character JSON writes as two `\u` escapes is read whole.** An
+  emoji the server escaped, as Python's `json.dumps` does by default, reached
+  the caller as two NUL characters. Half of a pair on its own reads as U+FFFD.
+- **`dart`: a request type names every route's parameters.** The classes
+  such as `PlanetListMatch` in `<Name>Types.dart` follow the rule of the
+  bundled targets' types: the members they had, in their order, then each
+  parameter only another route of the operation declares. A class can gain
+  members, and a member whose routes declare different types is `dynamic`.
+- **`haskell`: one config per process.** `SdkConfig.makeConfig` builds the
+  config on its first call and returns that same value after, and every
+  client reads it. A project's own code that changes what `makeConfig`
+  returns changes it for every client, so it changes a `clone` instead.
+- **`haskell`: `SdkJson.jsonRead` takes a `Data.Text`.** It took a `String`. It
+  reads a surrogate pair as the one character it encodes, and raises on
+  malformed JSON, some of which it read past.
+- **`haskell`: `make` caps its memory.** The test runner may use 512 MB of
+  heap, where it could use 2 GB, and the compiler 3 GB, where it had no limit.
+  `GHCRTS=-M<size>` raises the first and `GHC_HEAP=<size>` the second.
+- **`dart`, `haskell` and `lean`: a primary corpus section says what it ran.**
+  Each section the suites run prints `primary.<section>: ran N of M case(s)`.
+  One whose cases did not each run once fails, as it already did in `dart`:
+  `haskell` counted it as a pass, and `lean` counted every case it declares. A
+  section that declares no cases now fails in `haskell` too, and `lean` still
+  names it as skipped.
+
 ## Moving a project from 0.12.0 to 0.12.1
 
 0.12.1 changes each target's struct corpus runner and nothing else. The runner
@@ -355,20 +396,22 @@ It fails too when the SDK's keyless construction test does not print the
 lines its model names, and when its clean sweep does not print
 `clean: content swept N surface(s), 0 leak(s)` and the same line for
 `response` with N above zero, for the same reason: a sweep with no operation
-to drive skips, and its suite passes. It reports the toolchain it ran under.
+to drive skips, and its suite passes. And it fails when a primary corpus
+section prints `primary.<section>: ran N of M case(s)` with N other than M, or
+with none to run, and when `makePoint` prints no such line, since `lean` skips
+by name a section its corpus lacks. It reports the toolchain it ran under.
 
 `generate` turns every feature and every secrets plugin group on, and
 declares a Bearer credential, so each suite compiles the vendored sekreto and
 plugin sources its groups ship and places a credential. Its second argument
-names the model: `open`, the default; `required`, the same API with
+names the model: `open`, the default; `moved`, the same API with every option
+a caller sets moved to a path of its own; `required`, `open` with
 `required: true` on its auth, whose clients built without the credential are
 refused; `public`, the same API declaring no credential at all, where the
 cases that need one skip; `pair`, an HTTP Basic API that requires both
 `apikey` and `secret`; or `basic`, the same API requiring neither, whose
 construction test reads a `401` with only `secret` set. The workflow runs
-`open`, `required` and `public`. Under `pair` every suite passes but the
-tests that expect the credential as one raw token, where HTTP Basic sends the
-encoded pair (#65), which `basic` shares.
+`open`, `moved`, `required` and `public`.
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`

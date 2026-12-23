@@ -198,6 +198,9 @@ const SUITES = {
 // `PASS n  FAIL m` per executable.
 const TALLY = /\bpass:?[ \t]+(\d+)[ \t]+fail:?[ \t]+(\d+)/gi
 
+// What a suite prints for each primary corpus section it runs.
+const CORPUS_LINE = /^primary\.(\w+): ran (\d+) of (\d+) case\(s\)$/
+
 const LEAN_PIN = /^leanprover\/lean4:v(\d+\.\d+\.\d+(?:-rc\d+)?)$/
 
 // The suffix a lean release archive carries for this machine.
@@ -379,6 +382,17 @@ async function run(target, out, env = process.env, held = true) {
   if (0 < unswept.length) {
     throw new Error(target + ': the clean sweep did not print ' +
       unswept.map((name) => JSON.stringify('clean: ' + name + ' swept N surface(s), 0 leak(s)')).join(', '))
+  }
+
+  const sections = held ? lines.map((line) => CORPUS_LINE.exec(line)).filter(Boolean) : []
+  const short = sections.filter((m) => '0' === m[3] || m[2] !== m[3])
+  if (0 < short.length) {
+    throw new Error(target + ': a primary corpus section ran other than the cases it declares: ' +
+      short.map((m) => JSON.stringify(m[0])).join(', '))
+  }
+  // lean names a section its corpus lacks as skipped, and passes without it.
+  if (held && !sections.some((m) => 'makePoint' === m[1])) {
+    throw new Error(target + ': the suite printed no "primary.makePoint: ran N of M case(s)" line')
   }
 
   console.log('\n' + target + ': ' + tallies.map((t) => t.line).join('; ') +

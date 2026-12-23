@@ -28,9 +28,9 @@ const FEATURE_NAMES = [
 ]
 
 
-// SdkConfig.hs: makeConfig builds the embedded API model as a struct Value;
-// makeFeature(name) is the N-feature-safe factory the client uses to
-// instantiate features named in the options.
+// SdkConfig.hs: makeConfig gives the embedded API model as a struct Value,
+// built once a process; makeFeature(name) is the N-feature-safe factory the
+// client uses to instantiate features named in the options.
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -51,25 +51,49 @@ const Config = cmp(async function Config(props: any) {
 -- Emitted only above a size threshold, or when \`main.kit.config.repr\` pins
 -- it: for a small model the CV literal is smaller and far easier to read when
 -- debugging.
-configData :: String
-configData = ${hsString(configJson)}
+configData :: T.Text
+configData = T.pack ${hsString(configJson)}
 
-makeConfig :: IO Value
-makeConfig = jsonRead configData`
-    : `makeConfig :: IO Value
-makeConfig = buildCV ${formatHsValue(configDef)}`
+buildConfig :: IO Value
+buildConfig = jsonRead configData`
+    : `buildConfig :: IO Value
+buildConfig = buildCV ${formatHsValue(configDef)}`
 
   File({ name: 'SdkConfig.' + target.ext }, () => {
 
-    Content(`-- Generated API configuration (make_config) and the feature factory.
+    Content(`{-# OPTIONS_GHC -O0 #-}
+-- Generated API configuration (make_config) and the feature factory.
+--
+-- Compiled unoptimised: a constant read once gains nothing from the
+-- optimiser, whose memory grows with the config.
 
 module SdkConfig (makeConfig, makeFeature) where
 
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import System.IO.Unsafe (unsafePerformIO)
+
 import VoxgigStruct (Value)
-import ${asData ? 'SdkJson (jsonRead)' : 'SdkHelpers (CV (..), buildCV)'}
+${asData ? 'import qualified Data.Text as T\n' : ''}import ${asData ? 'SdkJson (jsonRead)' : 'SdkHelpers (CV (..), buildCV)'}
 import SdkTypes (Feature)
 import qualified SdkFeatures as F
 ${secrets ? 'import qualified SecretsFeature\n' : ''}
+-- The config every client in this process reads: built on first use and
+-- shared after. Nothing writes into it; a client changes copies of its own.
+makeConfig :: IO Value
+makeConfig = do
+  held <- readIORef sharedConfig
+  case held of
+    Just config -> pure config
+    Nothing -> do
+      config <- buildConfig
+      atomicModifyIORef' sharedConfig $ \\now -> case now of
+        Just first -> (now, first)
+        Nothing -> (Just config, config)
+
+{-# NOINLINE sharedConfig #-}
+sharedConfig :: IORef (Maybe Value)
+sharedConfig = unsafePerformIO (newIORef Nothing)
+
 ${configBody}
 
 makeFeature :: String -> IO Feature

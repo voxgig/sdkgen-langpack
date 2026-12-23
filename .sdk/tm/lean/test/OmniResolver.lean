@@ -201,6 +201,8 @@ structure Run where
   groups : IO.Ref Nat
   failures : IO.Ref (Array String)
   skipped : IO.Ref (Array String)
+  /-- Where set, each driven group prints `<shown>.<label>: ran N of M case(s)`. -/
+  shown : Option String := none
 
 /-- Every provider hook is optional and this SDK needs none of them: subjects
 are passed explicitly per group (so `subject` is unused), no suite builds a
@@ -290,6 +292,28 @@ def entrycount (node : Omni.Val) : Int :=
 def oneline (text : String) : String :=
   String.intercalate " | " (text.splitOn "\n")
 
+unsafe def countedImpl (calls : IO.Ref Nat) (call : Omni.SubjectArgs) : Omni.SubjectArgs :=
+  fun cells =>
+    match unsafeIO (calls.modify (· + 1)) with
+    | .ok () => call cells
+    | .error err => .error err.toString
+
+/-- `call`, counting in `calls` each time the engine makes it. -/
+@[implemented_by countedImpl]
+opaque counted (calls : IO.Ref Nat) (call : Omni.SubjectArgs) : Omni.SubjectArgs
+
+/-- Records a driven group: its failure, or its cases as passed when the
+    engine called the subject once for each case the corpus declares. -/
+def settle (r : Run) (label : String) (declared ran : Nat) (failure : Option String) :
+    IO Unit := do
+  if let some shown := r.shown then
+    IO.println s!"{shown}.{label}: ran {ran} of {declared} case(s)"
+  match failure with
+  | some message => r.failures.modify (·.push (oneline message))
+  | none =>
+    if ran == declared then r.pass.modify (· + ran)
+    else r.failures.modify (·.push s!"{label}: ran {ran} of {declared} case(s)")
+
 def drive (r : Run) (nullflag : Bool) (label : String) (node : Omni.Val)
     (call : Omni.SubjectArgs) : IO Unit := do
   let count := entrycount node
@@ -302,10 +326,11 @@ def drive (r : Run) (nullflag : Bool) (label : String) (node : Omni.Val)
     r.skipped.modify (·.push s!"{label} ({why})")
   else do
     r.groups.modify (· + 1)
+    let calls ← IO.mkRef 0
     match r.pack.runsetflagsargs (retargetctx (node.getD Lean.Json.null))
-        { null := nullflag, name := some label } call with
-    | .ok () => r.pass.modify (· + count.toNat)
-    | .error message => r.failures.modify (·.push (oneline message))
+        { null := nullflag, name := some label } (counted calls call) with
+    | .ok () => settle r label count.toNat (← calls.get) none
+    | .error message => settle r label count.toNat (← calls.get) (some message)
 
 /-- The subject wrapper: convert in, call, convert the (possibly mutated)
 arguments and the result back out (decisions 1, 2 and 3). -/

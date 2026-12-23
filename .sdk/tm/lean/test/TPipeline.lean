@@ -367,265 +367,280 @@ def patchInputCase : SIO Unit := do
       && SdkUtility.opInputOf "load" == "match")
     "opInputOf: a patch, like an update, takes the request data as its input"
 
+def allowListCases : SIO Unit := do
+  (do
+    let point ← newMap #[("method", .str "GET"), ("parts", ← newList #[.str "a"])]
+    let attempt (allowop : Value) : SIO Value := do
+      let op ← newMap #[("name", .str "load"), ("points", ← newList #[point])]
+      let options ← TestUtility.atPath (← newMap #[("allow", ← newMap #[("op", allowop)])])
+      SdkUtility.makePoint (← newMap #[("op", op), ("options", options)])
+    let refused ← attempt (.str "reload,unload")
+    let named ← attempt (.str "list,\n LOAD")
+    check ((← gpS refused "code") == "point_op_allow" && (← gpS named "method") == "GET")
+      "makePoint: an allow list names whole operations, in any case"
+    let numbered ← attempt (.num 5.0)
+    let listed ← attempt (← newList #[.str "load"])
+    check ((← gpS numbered "code") == "point_op_allow" && (← gpS listed "code") == "point_op_allow")
+      "makePoint: an allow.op that is not a string allows nothing")
+
+def headerQueryCases : SIO Unit := do
+  (do
+    let hdefs ← defs #[("idempotency_key", "Idempotency-Key"), ("page_size", "Page-Size")]
+    let args ← newMap #[("header", hdefs)]
+    let ctx ← argCtx #[("Idempotency-Key", .str "default"), ("user-agent", .str "sdk")]
+      #[("args", args)] #[("idempotency_key", .str "k1")] #[("page_size", .str "3")]
+    let h ← SdkUtility.prepareHeaders ctx
+    check ((← gpS h "idempotency-key") == "k1" && isNov (← gp h "Idempotency-Key")
+        && (← gpS h "page-size") == "3" && (← gpS h "user-agent") == "sdk")
+      "prepareHeaders: a header argument replaces a default of the same name, in any case")
+
+  (do
+    let theme ← newList #[.str "dark", .str "x y"]
+    let prefs ← newMap #[("lang", .str "en gb"), ("size", .str "2")]
+    let ctx ← argCtx #[] #[("args", ← cookieArgs)] #[("session_id", .str "a b;c,d")]
+      #[("theme", theme), ("prefs", prefs)]
+    let h ← SdkUtility.prepareHeaders ctx
+    check ((← gpS h "cookie") == "SESSIONID=a%20b%3Bc%2Cd; theme=dark; theme=x%20y; lang=en%20gb; size=2")
+      "prepareHeaders: a cookie argument is form serialized and percent-encoded, one cookie per pair")
+
+  (do
+    let ctx ← argCtx #[("Cookie", .str "SESSIONID=old; session=a=b&theme=old ;lang=en"), ("user-agent", .str "sdk")]
+      #[("args", ← cookieArgs)] #[("session_id", .str "s1")] #[("theme", .str "dark")]
+    let h ← SdkUtility.prepareHeaders ctx
+    check ((← gpS h "cookie") == "session=a=b&theme=old; lang=en; SESSIONID=s1; theme=dark"
+        && isNov (← gp h "Cookie") && (← gpS h "user-agent") == "sdk")
+      "prepareHeaders: a same-named cookie is replaced, every other kept whole")
+
+  (do
+    let prefs ← newMap #[("x y", .str "new")]
+    let ctx ← argCtx #[("Cookie", .str "x%20y=old; theme=dark")] #[("args", ← cookieArgs)]
+      #[("session_id", .str "s1")] #[("prefs", prefs)]
+    let h ← SdkUtility.prepareHeaders ctx
+    check ((← gpS h "cookie") == "theme=dark; SESSIONID=s1; x%20y=new")
+      "prepareHeaders: a map cookie argument replaces a default under its encoded key")
+
+  (do
+    let ctx ← argCtx #[("Cookie", .str "lang=en")] #[("args", ← cookieArgs)]
+      #[("session_id", .null)] #[]
+    let h ← SdkUtility.prepareHeaders ctx
+    check ((← gpS h "Cookie") == "lang=en" && isNov (← gp h "cookie"))
+      "prepareHeaders: an absent or null cookie argument leaves the headers alone")
+
+  (do
+    let media ← newMap #[("kind", .str "json"), ("media", .str "application/vnd.api+json")]
+    let ctx ← argCtx #[("content-type", .str "application/json")]
+      #[("response", media), ("body", media)] #[] #[]
+    let h ← SdkUtility.prepareHeaders ctx
+    check ((← gpS h "accept") == "application/vnd.api+json"
+        && (← gpS h "content-type") == "application/vnd.api+json")
+      "prepareHeaders: the declared media is asked for and replaces the JSON default"
+    let ctx2 ← argCtx #[("Accept", .str "text/plain"), ("content-type", .str "text/plain")]
+      #[("response", media), ("body", media)] #[] #[]
+    let h2 ← SdkUtility.prepareHeaders ctx2
+    check ((← gpS h2 "Accept") == "text/plain" && isNov (← gp h2 "accept")
+        && (← gpS h2 "content-type") == "text/plain")
+      "prepareHeaders: a caller's accept and content-type win")
+
+  (do
+    let ctx ← argCtx #[] #[("params", ← newList #[.str "id"]), ("args", ← queryArgs)]
+      #[("id", .str "i1"), ("x_trace", .str "t1"), ("session_id", .str "s1"), ("q", .str "x"),
+        ("$action", .str "a"), ("page_size", .str "3"), ("lang", .str "en"), ("trace", .str "t1")] #[]
+    let q ← SdkUtility.prepareQuery ctx
+    check ((← keysof q) == #["lang", "pageSize", "q", "trace"] && (← gpS q "pageSize") == "3"
+        && (← gpS q "lang") == "en" && (← gpS q "trace") == "t1" && (← gpS q "q") == "x")
+      "prepareQuery: path, header and cookie arguments stay out, a query argument goes under its orig")
+
+  (do
+    let ctx ← argCtx #[] #[("args", ← queryArgs)] #[] #[("page_size", .str "3"), ("lang", .str "en")]
+    let q ← SdkUtility.prepareQuery ctx
+    check ((← keysof q) == #["lang", "pageSize"] && (← gpS q "pageSize") == "3")
+      "prepareQuery: a query argument is taken from the data")
+
+  (do
+    let tr ← newMap #[("req", .str "`reqdata`")]
+    let ctx ← argCtx #[] #[("args", ← queryArgs), ("transform", tr)] #[]
+      #[("x_trace", .str "t1"), ("session_id", .str "s1"), ("page_size", .str "2"),
+        ("title", .str "T"), ("$action", .str "a")]
+    let b ← SdkUtility.transformRequest ctx
+    check ((← keysof b) == #["title"] && (← gpS b "title") == "T")
+      "transformRequest: a routed argument is left out of the body")
+
+def bodyCases : SIO Unit := do
+  (do
+    let body ← newMap #[("kind", .str "raw"), ("media", .str "text/plain")]
+    let ctx ← argCtx #[] #[("body", body)] #[] #[("$body", .str "hello")]
+    SdkUtility.sp ctx "opname" (.str "create")
+    let b ← SdkUtility.prepareBody ctx
+    check (b == .str "hello") "prepareBody: a raw request body is sent as given")
+
+  (do
+    let raw ← newMap #[("body", ← newMap #[("kind", .str "raw"), ("media", .str "text/plain")])]
+    let json ← newMap #[("body", ← newMap #[("kind", .str "json"), ("media", .str "application/json")])]
+    check ((← SdkUtility.bodyText raw (.str "hello")) == some "hello")
+      "bodyText: a raw point's string body is sent as given"
+    check ((← SdkUtility.bodyText json (.str "hello")) == some "\"hello\"")
+      "bodyText: a JSON point's string body is sent as JSON"
+    let node ← newMap #[("a", .str "x  y"), ("n", ← newMap #[("b", ← newList #[.num 1.0, .bool true])])]
+    check ((← SdkUtility.bodyText json node) == some "{\"a\":\"x  y\",\"n\":{\"b\":[1,true]}}")
+      "bodyText: a nested map is JSON with no white space outside its strings"
+    let list ← newList #[.str "x  y", ← newMap #[("c", .null)]]
+    check ((← SdkUtility.bodyText json list) == some "[\"x  y\",{\"c\":null}]")
+      "bodyText: a list is JSON with no white space outside its strings"
+    check ((← SdkUtility.bodyText json (.str "x  y")) == some "\"x  y\""
+        && (← SdkUtility.bodyText json .noval) == none)
+      "bodyText: a string keeps its two spaces, and no body is none")
+
+  (do
+    check (SdkJson.jsonValid "[{\"id\":\"x01\",\"n\":-1.5e3,\"ok\":true,\"no\":null}]"
+        && SdkJson.jsonValid " {} " && !(SdkJson.jsonValid "{\"id\": \"x01\", \"title\": ")
+        && !(SdkJson.jsonValid "not json at all") && !(SdkJson.jsonValid "[1, 2] x")
+        && !(SdkJson.jsonValid "{\"a\" 1}") && !(SdkJson.jsonValid "nul"))
+      "jsonValid: one whole JSON value, nothing truncated, misspelt or trailing")
+
+  (do
+    let bare ← newMap #[("method", .str "GET")]
+    let sent ← SdkRuntime.sentHeaders bare
+    let own ← newMap #[("headers", ← newMap #[("User-Agent", .str "Probe/1.0")])]
+    let mine ← SdkRuntime.sentHeaders own
+    check (SdkRuntime.defaultUserAgent == "Mozilla/5.0 (compatible; ProjectNameSDK/1.0)"
+        && sent == #[("user-agent", SdkRuntime.defaultUserAgent)]
+        && (← gpS (← gp bare "headers") "user-agent") == SdkRuntime.defaultUserAgent
+        && mine == #[("User-Agent", "Probe/1.0")]
+        && isNov (← gp (← gp own "headers") "user-agent"))
+      "sentHeaders: the default agent, recorded, unless the request names one")
+
+  (do
+    check (SdkRuntime.bodyUnreadable "<p>challenge</p>" && SdkRuntime.bodyUnreadable "{\"a\": "
+        && !(SdkRuntime.bodyUnreadable " \n ") && !(SdkRuntime.bodyUnreadable "")
+        && !(SdkRuntime.bodyUnreadable "[{\"id\": 1}]"))
+      "bodyUnreadable: a body that is neither blank nor one JSON value")
+
+  (do
+    let (c1, m1) ← unreadableErr 200.0 (some "application/json") "{\"a\": "
+    check (c1 == "response_json_invalid" && has m1 ("body is not valid JSON (HTTP 200, " ++
+        "content-type application/json, user-agent Probe/1.0, body: {\"a\":)"))
+      "resultBody: a body labelled as JSON that does not parse"
+    let (c2, m2) ← unreadableErr 200.0 none "not json"
+    check (c2 == "response_json_invalid" && has m2 "content-type none")
+      "resultBody: an unlabelled body that is not JSON"
+    let (c3, m3) ← unreadableErr 200.0 (some "text/html") ("<p>\n  challenge </p>" ++ "".pushn 'x' 300)
+    check (c3 == "response_content_type" && has m3 "expected JSON, got text/html"
+        && has m3 "body: <p> challenge </p>xxx" && m3.endsWith "...)")
+      "resultBody: a body labelled as something else, its preview bounded"
+    let (c4, m4) ← unreadableErr 503.0 (some "text/html") "<p>down</p>"
+    check (c4 == "request_status" && has m4 ("request: 503: ERR (HTTP 503, content-type " ++
+        "text/html, user-agent Probe/1.0, body: <p>down</p>)"))
+      "resultBody: an HTTP failure keeps its error, the body described")
+
+def makeUrlCases : SIO Unit := do
+  (do
+    let urlFor (base path : String) : SIO (Value × Option Value) := do
+      let spec ← newMap #[("base", .str base), ("path", .str path), ("params", ← emptyMap)]
+      SdkUtility.makeUrl (← newMap #[("spec", spec)])
+    let (_, e1) ← urlFor "http://h" "planet/{planet_id}/moon/{id}"
+    let (code, msg) ← match e1 with
+      | some e => pure (← gpS e "code", ← gpS e "message")
+      | none => pure ("", "")
+    check (code == "url_param_missing" && msg == "URL path has no value for {planet_id}, {id}.")
+      "makeUrl: an unfilled route is refused"
+    let mut kept := true
+    for base in ["https://api.example.test/bot{token}", "http://{{base_url}}", "http://{test-base_url}/"] do
+      if (← urlFor base "planet").2.isSome then kept := false
+    let (_, e2) ← urlFor "http://{{base_url}}" "planet/{id}"
+    let m2 ← match e2 with | some e => gpS e "message" | none => pure ""
+    check (kept && m2 == "URL path has no value for {id}.")
+      "makeUrl: a placeholder in the base is a server variable")
+
+def prepareAuthCases : SIO Unit := do
+  (do
+    -- `declared` stands for a config generated for an API with a scheme:
+    -- prepareAuth places a credential only under one.
+    let authCtx (auth headers : Array (String × Value)) (declared : Bool) : SIO Value := do
+      let opts ← newMap #[("apikey", .str "user"), ("secret", .str "pass"), ("auth", ← newMap auth)]
+      let spec ← newMap #[("headers", ← newMap headers), ("query", ← emptyMap)]
+      let copts ← if declared then newMap #[("auth", ← newMap #[("prefix", .str "Bearer")])]
+        else emptyMap
+      newMap #[("options", ← TestUtility.atPath opts), ("spec", spec),
+        ("config", ← newMap #[("options", ← TestUtility.atPath copts)])]
+    let c1 ← authCtx #[("prefix", .str "Basic"), ("basic", .bool true)] #[] true
+    let _ ← SdkUtility.prepareAuth c1
+    check ((← gpS (← gp (← gp c1 "spec") "headers") "authorization") == "Basic dXNlcjpwYXNz")
+      "prepareAuth: Basic joins the key and the secret in the header"
+    let c2 ← authCtx #[("prefix", .str "Basic"), ("basic", .bool true), ("in", .str "query"),
+      ("name", .str "api_key")] #[] true
+    let _ ← SdkUtility.prepareAuth c2
+    let s2 ← gp c2 "spec"
+    check (isNov (← gp (← gp s2 "headers") "authorization") && (← gpS (← gp s2 "query") "api_key") == "user")
+      "prepareAuth: Basic under query placement sets no authorization header"
+    let c3 ← authCtx #[("prefix", .str ""), ("in", .str "cookie"), ("name", .str "session")]
+      #[("cookie", .str "a=1; session=old")] true
+    let _ ← SdkUtility.prepareAuth c3
+    check ((← gpS (← gp (← gp c3 "spec") "headers") "cookie") == "a=1; session=user")
+      "prepareAuth: a key in a cookie replaces its own piece of the cookie header"
+    let c4 ← authCtx #[("prefix", .str "Bearer")] #[] false
+    let _ ← SdkUtility.prepareAuth c4
+    check (isNov (← gp (← gp (← gp c4 "spec") "headers") "authorization"))
+      "prepareAuth: a config that declares no auth places no credential"
+    let c5 ← authCtx #[("prefix", .str "Bearer")] #[("authorization", .str "mine")] false
+    let _ ← SdkUtility.prepareAuth c5
+    check ((← gpS (← gp (← gp c5 "spec") "headers") "authorization") == "mine")
+      "prepareAuth: a config that declares no auth leaves the request's own header"
+    let sent (c : Value) : SIO (String × Bool) := do
+      let hs ← gp (← gp c "spec") "headers"
+      pure (← gpS hs "Authorization", isNov (← gp hs "authorization"))
+    let c6 ← authCtx #[("prefix", .str "Bearer")] #[("Authorization", .str "Basic mine")] true
+    SdkUtility.sp c6 "ctrl"
+      (← newMap #[("headers", ← newMap #[("Authorization", .str "Basic mine")])])
+    let _ ← SdkUtility.prepareAuth c6
+    let (h6, clear6) ← sent c6
+    check (h6 == "Basic mine" && clear6)
+      "prepareAuth: a call's own credential header goes in place of the client's"
+    let c7 ← authCtx #[("prefix", .str "Bearer")] #[("Authorization", .str "Basic arg")] true
+    SdkUtility.sp c7 "point"
+      (← newMap #[("args", ← newMap #[("header", ← defs #[("authorization", "Authorization")])])])
+    SdkUtility.sp c7 "reqmatch" (← newMap #[("authorization", .str "Basic arg")])
+    let _ ← SdkUtility.prepareAuth c7
+    let (h7, clear7) ← sent c7
+    check (h7 == "Basic arg" && clear7)
+      "prepareAuth: a header argument of the credential's name goes in place of the client's")
+
+def resolveServerCases : SIO Unit := do
+  (do
+    let config ← newMap #[("main", ← newMap #[("name", .str "Demo")]),
+      ("options", ← TestUtility.atPath (← newMap #[
+        ("base", .str "https://{tenant}.example.com/{version}"),
+        ("server", ← newMap #[("tenant", .str ""), ("version", .str "v1")])]))]
+    let baseOf (opts : Value) : SIO String := do pure (SdkUtility.vs (← SdkOption.readIn opts "base"))
+    let test ← SdkUtility.makeOptions config (← emptyMap)
+    SdkUtility.resolveServer config test true
+    check ((← baseOf test) == "https://test-tenant.example.com/v1")
+      "resolveServer: test mode fills a variable with no value"
+    let given ← SdkUtility.makeOptions config
+      (← TestUtility.atPath (← newMap #[("server", ← newMap #[("tenant", .str "acme")])]))
+    SdkUtility.resolveServer config given false
+    check ((← baseOf given) == "https://acme.example.com/v1")
+      "resolveServer: the caller's value and the default fill the URL"
+    let live ← SdkUtility.makeOptions config (← emptyMap)
+    let refused ← thrownBy (SdkUtility.resolveServer config live false)
+    check (has refused "the server variable 'tenant' is required")
+      "resolveServer: a live client refuses a variable with no value")
+
 def main : IO UInt32 := do
   let sctx ← mkCtx
   let go : SIO Unit := do
-    (do
-      let point ← newMap #[("method", .str "GET"), ("parts", ← newList #[.str "a"])]
-      let attempt (allowop : Value) : SIO Value := do
-        let op ← newMap #[("name", .str "load"), ("points", ← newList #[point])]
-        let options ← TestUtility.atPath (← newMap #[("allow", ← newMap #[("op", allowop)])])
-        SdkUtility.makePoint (← newMap #[("op", op), ("options", options)])
-      let refused ← attempt (.str "reload,unload")
-      let named ← attempt (.str "list,\n LOAD")
-      check ((← gpS refused "code") == "point_op_allow" && (← gpS named "method") == "GET")
-        "makePoint: an allow list names whole operations, in any case"
-      let numbered ← attempt (.num 5.0)
-      let listed ← attempt (← newList #[.str "load"])
-      check ((← gpS numbered "code") == "point_op_allow" && (← gpS listed "code") == "point_op_allow")
-        "makePoint: an allow.op that is not a string allows nothing")
-
+    allowListCases
     allowEdgeCases
     allowKeyCases
     actionPointCases
     selectionCases
     paramsQueryCases
     matchBodyCases
-
-    (do
-      let hdefs ← defs #[("idempotency_key", "Idempotency-Key"), ("page_size", "Page-Size")]
-      let args ← newMap #[("header", hdefs)]
-      let ctx ← argCtx #[("Idempotency-Key", .str "default"), ("user-agent", .str "sdk")]
-        #[("args", args)] #[("idempotency_key", .str "k1")] #[("page_size", .str "3")]
-      let h ← SdkUtility.prepareHeaders ctx
-      check ((← gpS h "idempotency-key") == "k1" && isNov (← gp h "Idempotency-Key")
-          && (← gpS h "page-size") == "3" && (← gpS h "user-agent") == "sdk")
-        "prepareHeaders: a header argument replaces a default of the same name, in any case")
-
-    (do
-      let theme ← newList #[.str "dark", .str "x y"]
-      let prefs ← newMap #[("lang", .str "en gb"), ("size", .str "2")]
-      let ctx ← argCtx #[] #[("args", ← cookieArgs)] #[("session_id", .str "a b;c,d")]
-        #[("theme", theme), ("prefs", prefs)]
-      let h ← SdkUtility.prepareHeaders ctx
-      check ((← gpS h "cookie") == "SESSIONID=a%20b%3Bc%2Cd; theme=dark; theme=x%20y; lang=en%20gb; size=2")
-        "prepareHeaders: a cookie argument is form serialized and percent-encoded, one cookie per pair")
-
-    (do
-      let ctx ← argCtx #[("Cookie", .str "SESSIONID=old; session=a=b&theme=old ;lang=en"), ("user-agent", .str "sdk")]
-        #[("args", ← cookieArgs)] #[("session_id", .str "s1")] #[("theme", .str "dark")]
-      let h ← SdkUtility.prepareHeaders ctx
-      check ((← gpS h "cookie") == "session=a=b&theme=old; lang=en; SESSIONID=s1; theme=dark"
-          && isNov (← gp h "Cookie") && (← gpS h "user-agent") == "sdk")
-        "prepareHeaders: a same-named cookie is replaced, every other kept whole")
-
-    (do
-      let prefs ← newMap #[("x y", .str "new")]
-      let ctx ← argCtx #[("Cookie", .str "x%20y=old; theme=dark")] #[("args", ← cookieArgs)]
-        #[("session_id", .str "s1")] #[("prefs", prefs)]
-      let h ← SdkUtility.prepareHeaders ctx
-      check ((← gpS h "cookie") == "theme=dark; SESSIONID=s1; x%20y=new")
-        "prepareHeaders: a map cookie argument replaces a default under its encoded key")
-
-    (do
-      let ctx ← argCtx #[("Cookie", .str "lang=en")] #[("args", ← cookieArgs)]
-        #[("session_id", .null)] #[]
-      let h ← SdkUtility.prepareHeaders ctx
-      check ((← gpS h "Cookie") == "lang=en" && isNov (← gp h "cookie"))
-        "prepareHeaders: an absent or null cookie argument leaves the headers alone")
-
-    (do
-      let media ← newMap #[("kind", .str "json"), ("media", .str "application/vnd.api+json")]
-      let ctx ← argCtx #[("content-type", .str "application/json")]
-        #[("response", media), ("body", media)] #[] #[]
-      let h ← SdkUtility.prepareHeaders ctx
-      check ((← gpS h "accept") == "application/vnd.api+json"
-          && (← gpS h "content-type") == "application/vnd.api+json")
-        "prepareHeaders: the declared media is asked for and replaces the JSON default"
-      let ctx2 ← argCtx #[("Accept", .str "text/plain"), ("content-type", .str "text/plain")]
-        #[("response", media), ("body", media)] #[] #[]
-      let h2 ← SdkUtility.prepareHeaders ctx2
-      check ((← gpS h2 "Accept") == "text/plain" && isNov (← gp h2 "accept")
-          && (← gpS h2 "content-type") == "text/plain")
-        "prepareHeaders: a caller's accept and content-type win")
-
-    (do
-      let ctx ← argCtx #[] #[("params", ← newList #[.str "id"]), ("args", ← queryArgs)]
-        #[("id", .str "i1"), ("x_trace", .str "t1"), ("session_id", .str "s1"), ("q", .str "x"),
-          ("$action", .str "a"), ("page_size", .str "3"), ("lang", .str "en"), ("trace", .str "t1")] #[]
-      let q ← SdkUtility.prepareQuery ctx
-      check ((← keysof q) == #["lang", "pageSize", "q", "trace"] && (← gpS q "pageSize") == "3"
-          && (← gpS q "lang") == "en" && (← gpS q "trace") == "t1" && (← gpS q "q") == "x")
-        "prepareQuery: path, header and cookie arguments stay out, a query argument goes under its orig")
-
-    (do
-      let ctx ← argCtx #[] #[("args", ← queryArgs)] #[] #[("page_size", .str "3"), ("lang", .str "en")]
-      let q ← SdkUtility.prepareQuery ctx
-      check ((← keysof q) == #["lang", "pageSize"] && (← gpS q "pageSize") == "3")
-        "prepareQuery: a query argument is taken from the data")
-
-    (do
-      let tr ← newMap #[("req", .str "`reqdata`")]
-      let ctx ← argCtx #[] #[("args", ← queryArgs), ("transform", tr)] #[]
-        #[("x_trace", .str "t1"), ("session_id", .str "s1"), ("page_size", .str "2"),
-          ("title", .str "T"), ("$action", .str "a")]
-      let b ← SdkUtility.transformRequest ctx
-      check ((← keysof b) == #["title"] && (← gpS b "title") == "T")
-        "transformRequest: a routed argument is left out of the body")
-
+    headerQueryCases
     fieldArgCase
-
-    (do
-      let body ← newMap #[("kind", .str "raw"), ("media", .str "text/plain")]
-      let ctx ← argCtx #[] #[("body", body)] #[] #[("$body", .str "hello")]
-      SdkUtility.sp ctx "opname" (.str "create")
-      let b ← SdkUtility.prepareBody ctx
-      check (b == .str "hello") "prepareBody: a raw request body is sent as given")
-
-    (do
-      let raw ← newMap #[("body", ← newMap #[("kind", .str "raw"), ("media", .str "text/plain")])]
-      let json ← newMap #[("body", ← newMap #[("kind", .str "json"), ("media", .str "application/json")])]
-      check ((← SdkUtility.bodyText raw (.str "hello")) == some "hello")
-        "bodyText: a raw point's string body is sent as given"
-      check ((← SdkUtility.bodyText json (.str "hello")) == some "\"hello\"")
-        "bodyText: a JSON point's string body is sent as JSON"
-      let node ← newMap #[("a", .str "b")]
-      check ((← SdkUtility.bodyText json node) == some (← jsonify node)
-          && (← SdkUtility.bodyText json .noval) == none)
-        "bodyText: a node is JSON and no body is none")
-
-    (do
-      check (SdkJson.jsonValid "[{\"id\":\"x01\",\"n\":-1.5e3,\"ok\":true,\"no\":null}]"
-          && SdkJson.jsonValid " {} " && !(SdkJson.jsonValid "{\"id\": \"x01\", \"title\": ")
-          && !(SdkJson.jsonValid "not json at all") && !(SdkJson.jsonValid "[1, 2] x")
-          && !(SdkJson.jsonValid "{\"a\" 1}") && !(SdkJson.jsonValid "nul"))
-        "jsonValid: one whole JSON value, nothing truncated, misspelt or trailing")
-
-    (do
-      let bare ← newMap #[("method", .str "GET")]
-      let sent ← SdkRuntime.sentHeaders bare
-      let own ← newMap #[("headers", ← newMap #[("User-Agent", .str "Probe/1.0")])]
-      let mine ← SdkRuntime.sentHeaders own
-      check (SdkRuntime.defaultUserAgent == "Mozilla/5.0 (compatible; ProjectNameSDK/1.0)"
-          && sent == #[("user-agent", SdkRuntime.defaultUserAgent)]
-          && (← gpS (← gp bare "headers") "user-agent") == SdkRuntime.defaultUserAgent
-          && mine == #[("User-Agent", "Probe/1.0")]
-          && isNov (← gp (← gp own "headers") "user-agent"))
-        "sentHeaders: the default agent, recorded, unless the request names one")
-
-    (do
-      check (SdkRuntime.bodyUnreadable "<p>challenge</p>" && SdkRuntime.bodyUnreadable "{\"a\": "
-          && !(SdkRuntime.bodyUnreadable " \n ") && !(SdkRuntime.bodyUnreadable "")
-          && !(SdkRuntime.bodyUnreadable "[{\"id\": 1}]"))
-        "bodyUnreadable: a body that is neither blank nor one JSON value")
-
-    (do
-      let (c1, m1) ← unreadableErr 200.0 (some "application/json") "{\"a\": "
-      check (c1 == "response_json_invalid" && has m1 ("body is not valid JSON (HTTP 200, " ++
-          "content-type application/json, user-agent Probe/1.0, body: {\"a\":)"))
-        "resultBody: a body labelled as JSON that does not parse"
-      let (c2, m2) ← unreadableErr 200.0 none "not json"
-      check (c2 == "response_json_invalid" && has m2 "content-type none")
-        "resultBody: an unlabelled body that is not JSON"
-      let (c3, m3) ← unreadableErr 200.0 (some "text/html") ("<p>\n  challenge </p>" ++ "".pushn 'x' 300)
-      check (c3 == "response_content_type" && has m3 "expected JSON, got text/html"
-          && has m3 "body: <p> challenge </p>xxx" && m3.endsWith "...)")
-        "resultBody: a body labelled as something else, its preview bounded"
-      let (c4, m4) ← unreadableErr 503.0 (some "text/html") "<p>down</p>"
-      check (c4 == "request_status" && has m4 ("request: 503: ERR (HTTP 503, content-type " ++
-          "text/html, user-agent Probe/1.0, body: <p>down</p>)"))
-        "resultBody: an HTTP failure keeps its error, the body described")
-
-    (do
-      let urlFor (base path : String) : SIO (Value × Option Value) := do
-        let spec ← newMap #[("base", .str base), ("path", .str path), ("params", ← emptyMap)]
-        SdkUtility.makeUrl (← newMap #[("spec", spec)])
-      let (_, e1) ← urlFor "http://h" "planet/{planet_id}/moon/{id}"
-      let (code, msg) ← match e1 with
-        | some e => pure (← gpS e "code", ← gpS e "message")
-        | none => pure ("", "")
-      check (code == "url_param_missing" && msg == "URL path has no value for {planet_id}, {id}.")
-        "makeUrl: an unfilled route is refused"
-      let mut kept := true
-      for base in ["https://api.example.test/bot{token}", "http://{{base_url}}", "http://{test-base_url}/"] do
-        if (← urlFor base "planet").2.isSome then kept := false
-      let (_, e2) ← urlFor "http://{{base_url}}" "planet/{id}"
-      let m2 ← match e2 with | some e => gpS e "message" | none => pure ""
-      check (kept && m2 == "URL path has no value for {id}.")
-        "makeUrl: a placeholder in the base is a server variable")
-
-    (do
-      -- `declared` stands for a config generated for an API with a scheme:
-      -- prepareAuth places a credential only under one.
-      let authCtx (auth headers : Array (String × Value)) (declared : Bool) : SIO Value := do
-        let opts ← newMap #[("apikey", .str "user"), ("secret", .str "pass"), ("auth", ← newMap auth)]
-        let spec ← newMap #[("headers", ← newMap headers), ("query", ← emptyMap)]
-        let copts ← if declared then newMap #[("auth", ← newMap #[("prefix", .str "Bearer")])]
-          else emptyMap
-        newMap #[("options", ← TestUtility.atPath opts), ("spec", spec),
-          ("config", ← newMap #[("options", ← TestUtility.atPath copts)])]
-      let c1 ← authCtx #[("prefix", .str "Basic"), ("basic", .bool true)] #[] true
-      let _ ← SdkUtility.prepareAuth c1
-      check ((← gpS (← gp (← gp c1 "spec") "headers") "authorization") == "Basic dXNlcjpwYXNz")
-        "prepareAuth: Basic joins the key and the secret in the header"
-      let c2 ← authCtx #[("prefix", .str "Basic"), ("basic", .bool true), ("in", .str "query"),
-        ("name", .str "api_key")] #[] true
-      let _ ← SdkUtility.prepareAuth c2
-      let s2 ← gp c2 "spec"
-      check (isNov (← gp (← gp s2 "headers") "authorization") && (← gpS (← gp s2 "query") "api_key") == "user")
-        "prepareAuth: Basic under query placement sets no authorization header"
-      let c3 ← authCtx #[("prefix", .str ""), ("in", .str "cookie"), ("name", .str "session")]
-        #[("cookie", .str "a=1; session=old")] true
-      let _ ← SdkUtility.prepareAuth c3
-      check ((← gpS (← gp (← gp c3 "spec") "headers") "cookie") == "a=1; session=user")
-        "prepareAuth: a key in a cookie replaces its own piece of the cookie header"
-      let c4 ← authCtx #[("prefix", .str "Bearer")] #[] false
-      let _ ← SdkUtility.prepareAuth c4
-      check (isNov (← gp (← gp (← gp c4 "spec") "headers") "authorization"))
-        "prepareAuth: a config that declares no auth places no credential"
-      let c5 ← authCtx #[("prefix", .str "Bearer")] #[("authorization", .str "mine")] false
-      let _ ← SdkUtility.prepareAuth c5
-      check ((← gpS (← gp (← gp c5 "spec") "headers") "authorization") == "mine")
-        "prepareAuth: a config that declares no auth leaves the request's own header"
-      let sent (c : Value) : SIO (String × Bool) := do
-        let hs ← gp (← gp c "spec") "headers"
-        pure (← gpS hs "Authorization", isNov (← gp hs "authorization"))
-      let c6 ← authCtx #[("prefix", .str "Bearer")] #[("Authorization", .str "Basic mine")] true
-      SdkUtility.sp c6 "ctrl"
-        (← newMap #[("headers", ← newMap #[("Authorization", .str "Basic mine")])])
-      let _ ← SdkUtility.prepareAuth c6
-      let (h6, clear6) ← sent c6
-      check (h6 == "Basic mine" && clear6)
-        "prepareAuth: a call's own credential header goes in place of the client's"
-      let c7 ← authCtx #[("prefix", .str "Bearer")] #[("Authorization", .str "Basic arg")] true
-      SdkUtility.sp c7 "point"
-        (← newMap #[("args", ← newMap #[("header", ← defs #[("authorization", "Authorization")])])])
-      SdkUtility.sp c7 "reqmatch" (← newMap #[("authorization", .str "Basic arg")])
-      let _ ← SdkUtility.prepareAuth c7
-      let (h7, clear7) ← sent c7
-      check (h7 == "Basic arg" && clear7)
-        "prepareAuth: a header argument of the credential's name goes in place of the client's")
-
-    (do
-      let config ← newMap #[("main", ← newMap #[("name", .str "Demo")]),
-        ("options", ← TestUtility.atPath (← newMap #[
-          ("base", .str "https://{tenant}.example.com/{version}"),
-          ("server", ← newMap #[("tenant", .str ""), ("version", .str "v1")])]))]
-      let baseOf (opts : Value) : SIO String := do pure (SdkUtility.vs (← SdkOption.readIn opts "base"))
-      let test ← SdkUtility.makeOptions config (← emptyMap)
-      SdkUtility.resolveServer config test true
-      check ((← baseOf test) == "https://test-tenant.example.com/v1")
-        "resolveServer: test mode fills a variable with no value"
-      let given ← SdkUtility.makeOptions config
-        (← TestUtility.atPath (← newMap #[("server", ← newMap #[("tenant", .str "acme")])]))
-      SdkUtility.resolveServer config given false
-      check ((← baseOf given) == "https://acme.example.com/v1")
-        "resolveServer: the caller's value and the default fill the URL"
-      let live ← SdkUtility.makeOptions config (← emptyMap)
-      let refused ← thrownBy (SdkUtility.resolveServer config live false)
-      check (has refused "the server variable 'tenant' is required")
-        "resolveServer: a live client refuses a variable with no value")
-
+    bodyCases
+    makeUrlCases
+    prepareAuthCases
+    resolveServerCases
     patchInputCase
 
   go.run sctx
