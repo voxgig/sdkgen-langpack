@@ -781,6 +781,34 @@ def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
   check (0 < (← sent.get) && (← carried.get) == 0 && (← ep.bought.get).size == 0)
     "auth off: no request carried a credential, and no token was bought"
 
+/-- Milliseconds the running context takes to make `n` new maps. -/
+def mapsMs (n : Nat) : SIO Nat := do
+  let t0 ← IO.monoMsNow
+  for _ in [0:n] do
+    let _ ← emptyMap
+  pure ((← IO.monoMsNow) - t0)
+
+/-- A client with the feature on must leave its context's heap its own: once
+    the module-level feature registry reaches the heap, every new node copies
+    it. Each leg builds its client in a fresh context and times the same
+    count of new maps there, so the ratio is the heap's cost alone. -/
+def heapCases : SIO Unit := do
+  let n := 10000
+  let timed (on : Bool) : IO Nat := do
+    let fresh ← mkCtx
+    (do
+      let secrets ← if on then secretsOpts #[← memoryOf #[("other", .str "HEAPVAL01")]]
+        else newMap #[("active", .bool false)]
+      let opts ← optsWith (← withCredential "HEAPKEY01" #[("apikey", .str "HEAPKEY01")]) secrets
+      let _ ← liveClient (← mkWire) opts
+      mapsMs n).run fresh
+  let off ← timed false
+  let on ← timed true
+  if on <= 10 * off + 250 then
+    pass s!"secrets: {n} new maps after a client with the feature on cost what they cost with it off"
+  else
+    fail s!"secrets: {n} new maps took {on} ms after a client with the feature on, {off} ms with it off"
+
 def run (ent : String) : SIO Unit := do
 
   -- ---- inactive: nothing changes ----------------------------------------
@@ -1260,6 +1288,7 @@ def main : IO UInt32 := do
         IO.println "skip: secrets with auth on (this SDK's config declares no auth, so it places no credential)"
         authOffCases ent true
       else run ent
+    heapCases
   go.run sctx
   let p ← npass.get
   let f ← nfail.get

@@ -609,16 +609,12 @@ def secretsFeature : SIO Feature := do
            -- request with the constructor's own message. Construction
            -- contacts nothing; the first network call is the first lookup.
            if (← initerrR.get).isNone then
-             let sctx ← read
-             let refuse : Sekreto.Refuse := fun method url =>
-               let guarded : SIO (Option IO.Error) := do
-                 match ← SdkUtility.getOnlyRefusal url method with
-                 | some e =>
-                   let gmsg ← gpS e "message"
-                   guardR.set (some (← gpS e "code", gmsg))
-                   pure (some (IO.userError gmsg))
-                 | none => pure none
-               guarded.run sctx
+             let refuse : Sekreto.Refuse := fun method url => do
+               match ← SdkUtility.getOnlyRefused url method with
+               | some (code, msg) =>
+                 guardR.set (some (code, msg))
+                 pure (some (IO.userError msg))
+               | none => pure none
              let built ← try (do
                  pure (Except.ok (← Sekreto.sekreto {
                    providers := specs, plugins := featurePlugins,
