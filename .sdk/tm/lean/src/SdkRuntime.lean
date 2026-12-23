@@ -726,58 +726,21 @@ def sharedConfig (configJson : String) : SIO Value := do
     (kept.extract (kept.size + 1 - 8) kept.size).push (key, configJson, config)
   pure config
 
-/-- The client value: options resolved through makeOptions (defaults, then
-    the model's config.options, then the caller's), as every other target
-    does before its first operation, then read once into the table every
-    later read takes them from. The checks that need test mode sit here, as
-    a test client is also one `testSdk` builds. -/
+/-- The client value: options resolved through makeOptions, then read once
+    into the table every later read takes them from. A test client is one
+    `testSdk` builds, in test mode whatever its options say. -/
 def mkClientBase (options config : Value) (mode : String) : SIO Value := do
-  let (opts, cleancfg, listed) ← SdkUtility.resolveOptions config options
-  let on (id : String) : SIO Bool := do pure ((← SdkOption.readIn opts id) == .bool true)
-  let testmode := mode == "test" || (← on "test.active") || (← on "feature.test.active")
-  SdkUtility.refuseRequired config opts cleancfg testmode
-  SdkUtility.resolveServer config opts testmode
-  SdkUtility.refuseKeyless config opts cleancfg testmode
-  let table ← SdkOption.makeOptionTable opts (← SdkUtility.featureOrder config opts listed)
-    testmode .noval (← SdkOption.allowAt opts (SdkOption.entry "allow.method").keys)
-    (← SdkOption.allowAt opts (SdkOption.entry "allow.op").keys)
+  let r ← SdkUtility.resolveOptions config options mode
   -- The registry and the table sit beside the options, which are a copy:
   -- a caller holds the client, and a write to its options changes nothing.
-  newMap #[("options", ← clone opts), ("optable", table), ("cleancfg", cleancfg),
-           ("config", config), ("mode", .str mode)]
+  -- `held` is the copy `Sdk.options` serves.
+  newMap #[("options", ← clone r.opts), ("held", ← clone r.opts), ("optable", r.table),
+           ("cleancfg", r.cleancfg), ("config", config), ("mode", .str mode)]
 
-/-- Build a client Value from options + config JSON strings. -/
-def mkClient (optionsJson configJson : String) : SIO Value := do
-  let c ← mkClientBase (← SdkJson.jsonRead optionsJson) (← sharedConfig configJson) "live"
-  initFeatures c
-  pure c
-
-/-- Build a client from an options `Value` (the generated `newSdk` entry). -/
-def mkClientV (options : Value) (configJson : String) : SIO Value := do
-  let c ← mkClientBase options (← sharedConfig configJson) "live"
-  initFeatures c
-  pure c
-
-/-- A LIVE-mode client over a caller-supplied base transport.
-
-    The lean spelling of the `options.utility.fetcher` seam every dynamically
-    typed target honours: a struct `Value` cannot carry a closure, so the
-    transport is a constructor argument instead of an option. Every feature
-    wraps `base` exactly as it wraps curl, which is what lets a shipped test
-    drive a live client and count what reaches the wire. -/
-def mkClientWith (options : Value) (configJson : String) (base : SdkFeature.Fetcher)
-    : SIO Value := do
-  let c ← mkClientBase options (← sharedConfig configJson) "live"
-  initFeaturesWith c base
-  pure c
-
-/-- A test-mode client: operations are answered from an in-memory store seeded
-    with the entity test data, so entity behaviour is verifiable offline. Each
-    seeded record is found by its key, under `id` and its entity's own id
-    fields. -/
-def mkTestClientV (options : Value) (configJson : String) (seed : Value) : SIO Value := do
-  let c ← mkClientBase options (← sharedConfig configJson) "test"
-  let existing ← gp seed "existing"
+/-- The store a test client answers from, seeded with these records by
+    entity and key: each is found by its key, under `id` and its entity's own
+    id fields. -/
+def seedStore (c existing : Value) : SIO Unit := do
   let store ← (match existing with
     | .map _ => clone existing
     | _ => emptyMap)
@@ -789,6 +752,54 @@ def mkTestClientV (options : Value) (configJson : String) (seed : Value) : SIO V
       if SdkUtility.isMapV r then
         for f in #["id"] ++ own do SdkUtility.sp r f (.str key)
   SdkUtility.sp c "store" store
+
+/-- A client of these options over `base`, else the SDK's own transport.
+    Where they switch the test feature on, as `test.active` does unless the
+    caller switched the feature off, it is the test client `testSdk` builds:
+    its store, seeded with the feature's own entity records, answers in place
+    of any transport. Otherwise it is live. -/
+def mkClientOf (options config : Value) (base : Option SdkFeature.Fetcher := none) :
+    SIO Value := do
+  let c ← mkClientBase options config "live"
+  let opts ← gp c "options"
+  if (← SdkOption.readIn opts "feature.test.active") == .bool true then
+    SdkUtility.sp c "mode" (.str "test")
+    seedStore c (← SdkOption.readIn opts "feature.test.entity")
+    initFeatures c
+  else
+    match base with
+    | some b => initFeaturesWith c b
+    | none => initFeatures c
+  pure c
+
+/-- Build a client Value from options + config JSON strings. -/
+def mkClient (optionsJson configJson : String) : SIO Value := do
+  mkClientOf (← SdkJson.jsonRead optionsJson) (← sharedConfig configJson)
+
+/-- Build a client from an options `Value` (the generated `newSdk` entry). -/
+def mkClientV (options : Value) (configJson : String) : SIO Value := do
+  mkClientOf options (← sharedConfig configJson)
+
+/-- A client over a caller-supplied base transport.
+
+    The lean spelling of the `options.utility.fetcher` seam every dynamically
+    typed target honours: a struct `Value` cannot carry a closure, so the
+    transport is a constructor argument instead of an option. Every feature
+    wraps `base` exactly as it wraps curl, which is what lets a shipped test
+    drive a live client and count what reaches the wire. Options switching the
+    test feature on make it the test client, whose store answers in place of
+    `base`, as the feature's mock replaces a caller's fetcher in ts. -/
+def mkClientWith (options : Value) (configJson : String) (base : SdkFeature.Fetcher)
+    : SIO Value := do
+  mkClientOf options (← sharedConfig configJson) (some base)
+
+/-- A test-mode client: operations are answered from an in-memory store seeded
+    with the entity test data, so entity behaviour is verifiable offline. Each
+    seeded record is found by its key, under `id` and its entity's own id
+    fields. -/
+def mkTestClientV (options : Value) (configJson : String) (seed : Value) : SIO Value := do
+  let c ← mkClientBase options (← sharedConfig configJson) "test"
+  seedStore c (← gp seed "existing")
   initFeatures c
   pure c
 

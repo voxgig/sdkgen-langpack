@@ -6,11 +6,13 @@ import {
 } from '@voxgig/struct'
 
 import {
+  credentialIds,
   each,
   fact,
   optionDocs,
   optionPairs,
   optionPath,
+  serverVariableOption,
   targetFeatures,
 } from '@voxgig/sdkgen'
 
@@ -37,7 +39,6 @@ function leanString(s: string): string {
 }
 
 
-// Lean reserved words that cannot be bare identifiers.
 const LEAN_RESERVED = new Set<string>([
   'do', 'let', 'fun', 'match', 'with', 'if', 'then', 'else', 'by', 'end',
   'namespace', 'section', 'open', 'import', 'def', 'partial', 'mutual',
@@ -160,10 +161,12 @@ function leanCommands(model: any, target: any): {
 }
 
 
-// What the lean runtime reads, by option id: no `extend` or `system`, and the
-// server option only as the base URL's variables, as lean has no named servers.
-const LEAN_OPTIONS = ['server.name', 'apikey', 'password', 'base', 'path.prefix', 'path.suffix',
-  'headers', 'params', 'feature']
+// The options a README lists: none a Lean value cannot carry (a function), and
+// no TLS or buffer setting, which the transport does not read.
+function leanOptionDocs(model: any, target: any): any[] {
+  return optionDocs(model, ['extend', 'limit.buffer', 'system', 'tls', 'utility',
+    ...(0 === fact(model.main[KIT], 'server').length ? ['server'] : [])], target)
+}
 
 const LEAN_OPTION_DESC: Record<string, string> = {
   params: 'Defaults for the path and query parameters an operation declares, keyed by ' +
@@ -171,20 +174,18 @@ const LEAN_OPTION_DESC: Record<string, string> = {
     'A parameter no operation declares is never sent.',
 }
 
-function leanServerDesc(svars: any[]): string {
-  const named = [...svars.filter((v: any) => v.required).map((v: any) => '`' + v.name + '`'),
-    ...svars.filter((v: any) => !v.required).map((v: any) => '`' + v.name + '` (default `' + v.dflt + '`)')]
-  return (svars.some((v: any) => v.required) ? '**Required.** ' : '') +
-    'Values for the server-URL variables: ' + named.join(', ') + '. The API base URL is a template over them.'
+function leanOptionRows(model: any, target: any): string {
+  return leanOptionDocs(model, target)
+    .map((o: any) => '| `' + o.name + '` | `' + ('string' === o.type ? 'String' : 'Value') + '` | ' +
+      (LEAN_OPTION_DESC[o.id] ?? o.desc) + ' |\n').join('')
 }
 
-function leanOptionRows(model: any): string {
-  const svars = fact(model.main[KIT], 'server')
-  const desc: Record<string, string> = { ...LEAN_OPTION_DESC, 'server.name': leanServerDesc(svars) }
-  return optionDocs(model)
-    .filter((o: any) => LEAN_OPTIONS.includes(o.id) && ('server.name' !== o.id || 0 < svars.length))
-    .map((o: any) => '| `' + o.name + '` | `' + ('string' === o.type ? 'String' : 'Value') + '` | ' +
-      (desc[o.id] ?? o.desc) + ' |\n').join('')
+// What a reader learns of a dotted name in the rows; '' where no row has one.
+function leanDottedNote(model: any, target: any): string {
+  const dotted = leanOptionDocs(model, target).find((o: any) => o.name.includes('.'))?.name
+  return null == dotted ? '' : '\nA dotted name is a key inside a map, so `' + dotted + '` is the `' +
+    dotted.slice(dotted.lastIndexOf('.') + 1) + '` key of `' + dotted.slice(0, dotted.lastIndexOf('.')) +
+    '`.\n'
 }
 
 
@@ -207,11 +208,12 @@ function leanClientOptions(model: any): string {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
+  const [credId, secretId] = credentialIds(model)
   const svars = fact(kit, 'server').filter((v: any) => v.required)
   return leanOptions(optionPairs(model, [
-    ...(auth.apikey ? [['apikey', leanEnv(env.apikey)] as [string, any]] : []),
-    ...(auth.secret ? [['password', leanEnv(env.secret)] as [string, any]] : []),
-    ...(0 === svars.length ? [] : [['server.name', svars.map((v: any) =>
+    ...(auth.apikey && null != credId ? [[credId, leanEnv(env.apikey)] as [string, any]] : []),
+    ...(auth.secret && null != secretId ? [[secretId, leanEnv(env.secret)] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model), svars.map((v: any) =>
       [v.name, '.str ' + leanString('<' + v.name + '>')])] as [string, any]]),
   ]))
 }
@@ -241,8 +243,9 @@ function leanCredentialOptions(model: any): string {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
   const required: string[] = fact(kit, 'auth').credential
-  return leanOptions(optionPairs(model, ([['apikey', env.apikey], ['password', env.secret]] as
-    [string, string][]).filter(([id]) => required.includes(optionPath(model, id) as string))
+  const [credId, secretId] = credentialIds(model)
+  return leanOptions(optionPairs(model, ([[credId, env.apikey], [secretId, env.secret]] as
+    [string, string][]).filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, name]) => [id, leanEnv(name)] as [string, any])))
 }
 
@@ -251,6 +254,7 @@ export {
   clean,
   leanClientOptions,
   leanCredentialOptions,
+  leanDottedNote,
   leanOptionRows,
   leanCommands,
   leanSecrets,

@@ -8,7 +8,9 @@ const Fs = require('node:fs')
 const Os = require('node:os')
 const Path = require('node:path')
 
-const { run, install, toolchain, compare, leanRelease, generate, libcurl, MODELS, RECORD } = require('./sdks')
+const {
+  run, install, toolchain, compare, leanRelease, generate, libcurl, FEATURES, MODELS, RECORD,
+} = require('./sdks')
 
 
 // No lake reports this, so a suite run with it never passes.
@@ -361,6 +363,25 @@ describe('sdks.js requires the lines lean\'s memory suite prints', () => {
     strictEqual((await run('lean', fakeSdk('memory-base', 'leanprover/lean4:v4.32.1', undefined, []),
       env(), false)).note, null)
   })
+
+  test('a record naming fewer features asks only for the lines of those it names', async () => {
+    const recorded = (name, features, lines) => {
+      const out = fakeSdk(name, 'leanprover/lean4:v4.32.1', undefined, [...lines, PRIMARY_LINE])
+      Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
+      Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features }))
+      return out
+    }
+    const few = ['debug', 'paging', 'retry']
+    const unrecorded = (line) => !/^memory: C (log|rbac|cost|audit|telemetry|netsim):/.test(line)
+    const nocache = MEMORY_LINES.map((line) => line.replace('cache hits 13.000000', 'cache hits 0.000000'))
+
+    strictEqual((await run('lean', recorded('memory-few', few, nocache.filter(unrecorded)),
+      env())).note, null)
+    await rejects(run('lean', recorded('memory-few-hit', few, MEMORY_LINES.filter(unrecorded)), env()),
+      /no line matching \^memory: A: /)
+    await rejects(run('lean', recorded('memory-all-short', FEATURES, MEMORY_LINES.filter(unrecorded)),
+      env()), /no line matching \^memory: C log: /)
+  })
 })
 
 
@@ -417,7 +438,8 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   })
 
   test('only the models that require the credential refuse a keyless client', () => {
-    deepStrictEqual(Object.keys(MODELS), ['open', 'required', 'public', 'pair', 'basic', 'moved'])
+    deepStrictEqual(Object.keys(MODELS),
+      ['open', 'required', 'public', 'pair', 'basic', 'query', 'cookie', 'moved', 'few'])
     ok(!MODELS.open.auth.includes('required'))
     ok(MODELS.moved.auth.startsWith(MODELS.open.auth))
     ok(!MODELS.moved.keyless.some((line) => line.includes('refused')))
@@ -427,27 +449,55 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     match(MODELS.pair.auth, /\bbasic: true\b.*\brequired: true\b/)
     ok(MODELS.open.keyless.includes('keyless: sent 1 request, no credential'))
     ok(MODELS.required.keyless.includes('keyless: refused without apikey'))
-    ok(MODELS.pair.keyless.includes('keyless: refused without apikey, secret'))
+    ok(MODELS.pair.keyless.includes('keyless: refused without username, password'))
     ok(!MODELS.open.keyless.some((line) => line.includes('refused')))
     ok(MODELS.public.keyless.includes('keyless: sent 1 request, no credential'))
     ok(!MODELS.public.keyless.some((line) => /refused|^keyed/.test(line)))
     ok(!MODELS.basic.keyless.some((line) => line.includes('refused')))
+    for (const name of ['query', 'cookie']) {
+      ok(!MODELS[name].auth.includes('required'), name)
+      ok(!MODELS[name].keyless.some((line) => line.includes('refused')), name)
+    }
+  })
+
+  test('a model names where its secrets suite re-places a bought token', () => {
+    const placed = (name) => /\bin: '(query|cookie)'/.exec(MODELS[name].auth)?.[1] ?? 'header'
+    deepStrictEqual(['query', 'cookie'].map(placed), ['query', 'cookie'])
+    for (const name of Object.keys(MODELS)) {
+      const line = 'secrets: re-placed 1 bought token(s) in the ' + placed(name) +
+        ' as prepareAuth places one'
+      strictEqual(MODELS[name].keyless.includes(line), '' !== MODELS[name].auth, name)
+    }
   })
 
   test('a model names the 401 its construction test reads, where it declares a credential', () => {
-    for (const name of ['open', 'required', 'pair', 'basic']) {
+    for (const name of ['open', 'required', 'pair', 'basic', 'query']) {
       ok(MODELS[name].keyless.includes('keyless: 401 with auth off says so'), name)
     }
-    ok(MODELS.open.keyless.includes('keyless: 401 names apikey'))
-    ok(MODELS.basic.keyless.includes('keyless: 401 with secret set names apikey'))
+    ok(MODELS.open.keyless.includes('keyless: 401 names token'))
+    ok(MODELS.basic.keyless.includes('keyless: 401 with password set names username'))
     ok(MODELS.public.keyless.includes('keyless: 401 names no option'))
     ok(!MODELS.public.keyless.some((line) => line.startsWith('secrets:')))
+    ok(MODELS.query.keyless.includes('keyless: 401 names apikey'))
+    ok(MODELS.cookie.keyless.includes('keyless: 401 names no option'))
+  })
+
+  test('few is open with fewer features, among them none of proxy, cost and audit', () => {
+    strictEqual(MODELS.few.auth, MODELS.open.auth)
+    deepStrictEqual(MODELS.few.keyless, MODELS.open.keyless)
+    ok(MODELS.few.features.every((name) => FEATURES.includes(name)))
+    ok(MODELS.few.features.length < FEATURES.length)
+    for (const name of ['proxy', 'cost', 'audit', 'cache']) ok(!MODELS.few.features.includes(name), name)
+    ok(MODELS.few.features.includes('secrets'))
+    for (const name of Object.keys(MODELS).filter((n) => 'few' !== n)) {
+      strictEqual(MODELS[name].features, undefined, name)
+    }
   })
 
   test('generate refuses a model it does not know, before writing anything', async () => {
     const out = Path.join(tmp, 'unknown-model')
     await rejects(generate(out, env(), 'closed'),
-      /unknown model: closed \(the models are open, required, public, pair, basic, moved\)/)
+      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few\)/)
     ok(!Fs.existsSync(out))
   })
 })

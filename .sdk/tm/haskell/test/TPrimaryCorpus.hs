@@ -33,9 +33,10 @@ import Data.Maybe (catMaybes, listToMaybe)
 import qualified Omni as O
 import OmniResolver
 
-import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, ismap, isNoval, keysof, mkList)
+import VoxgigStruct (Value (..), pattern Str, emptyMap, ismap, isNoval, isNullish, keysof, listItems)
 import SdkTypes
 import SdkHelpers
+import SdkOption (walkKeys)
 import SdkRuntime
 import qualified SdkClient as C
 import Testutil
@@ -52,8 +53,38 @@ clientFor r name = do
     -- (base/prefix/suffix), so it is the SECOND argument. Passing it as the
     -- first made it test options, which makeSpec never reads: every base,
     -- prefix and suffix came out empty.
-    then do sv <- tostruct setup; testSdkAt VNoval sv
+    then do sv <- tostruct setup; C.testSdk VNoval sv
     else C.testSdk0
+
+
+-- The options a case gives, by id or by a former path, where this SDK sets
+-- them, with what makeOptions returns; an error naming an option by a former
+-- name names it by today's.
+translateCorpus :: Value -> IO ()
+translateCorpus spec = do
+  names <- if ismap spec then keysof spec else pure []
+  forM_ names $ \name -> do
+    section <- getp spec name
+    when (ismap section) $ do
+      setup <- getpathS section "DEF.setup"
+      when (ismap setup) $ keysof setup >>= mapM_ (\k -> getp setup k >>= translated >>= setp setup k)
+      groups <- keysof section
+      forM_ groups $ \g -> do
+        group <- getp section g
+        set <- if ismap group then getp group "set" else pure VNoval
+        kases <- case set of VList _ -> listItems set; _ -> pure []
+        forM_ kases $ \kase -> when (ismap kase) $ do
+          forM_ [["ctx"], ["in"], ["in", "config"]] $ \keys -> do
+            holder <- walkKeys kase keys
+            given <- if ismap holder then getp holder "options" else pure VNoval
+            when (ismap given) (setp holder "options" =<< translated given)
+          match <- getp kase "match"
+          out <- if ismap match then getp match "out" else pure VNoval
+          when ("makeOptions" == name && not (isNullish out)) (setp match "out" =<< translated out)
+          err <- getp kase "err"
+          case err of
+            Str text -> setp kase "err" (Str (renamedText text))
+            _ -> pure ()
 
 
 -- A LIVE Context from a corpus map. This port stores spec, result and
@@ -101,7 +132,9 @@ ctxFrom cl ctxmap = do
   put (cConfig ctx) "config"
   -- A case's own options steer the context, as a hand-built one in ts.
   given <- getp ctxmap "options"
-  when (not (isNoval given)) (ownOptions ctx given)
+  when (not (isNoval given)) $ do
+    writeIORef (cOptions ctx) given
+    writeIORef (cOptable ctx) Nothing
 
   -- A context starts with no step output; a case may set some, such as the
   -- auth step's mark.
@@ -181,19 +214,12 @@ arg :: [Value] -> Int -> Value
 arg vs i = if i < length vs then vs !! i else VNoval
 
 
--- Where prepareAuth puts this client's credential, found by placing a probe
--- key: the first header it writes, else the first query parameter.
+-- Where a client's credential goes, as prepareAuth places it on a blank spec:
+-- the first header it writes, else the first query parameter.
 credential :: Client -> IO (Maybe (String, String))
 credential cl = do
-  opts <- atHome =<< clientOptionsMap cl
-  setp opts "apikey" (Str "PROBE")
-  authv <- getp opts "auth"
-  auth <- if ismap authv then pure authv else emptyMap
-  setp auth "prefix" (Str "")
-  setp opts "auth" auth
   root <- readIORef (clRootctx cl)
   ctx <- makeContextImpl (defaultCtxSpec { csClient = Just cl, csUtility = Just (clUtility cl) }) root
-  ownOptions ctx opts
   hm <- emptyMap
   qm <- emptyMap
   writeIORef (cSpec ctx) =<< jo [("headers", hm), ("query", qm)]
@@ -225,6 +251,7 @@ retarget cred@(place, name) node = case node of
 
 tests :: Counters -> Value -> IO ()
 tests c alltests = do
+  translateCorpus =<< getp alltests "primary"
   jalltests <- toomni alltests
   r <- newRunner jalltests "primary"
 
@@ -265,11 +292,18 @@ tests c alltests = do
   clSpec <- clientFor r "makeSpec"
   runsetCtxWith clSpec "makeSpec" (\ctx -> ures (makeSpecUtil ctx))
   -- Read from the config, never from a probe: a probe that finds no
-  -- credential is the regression this section exists to catch.
-  clAuth <- clientFor r "prepareAuth"
-  declared <- maybe (pure False) authDeclared =<< readIORef (clRootctx clAuth)
-  if declared
-    then do
+  -- credential is the regression this section exists to catch. The case
+  -- sends its key as given: a scheme that encodes or signs it cannot.
+  declared <- maybe (pure False) authDeclared =<< readIORef (clRootctx cl)
+  setup <- tostruct (O.getpath (runnerSpec r) ["prepareAuth", "DEF", "setup", "a"])
+  given <- if ismap setup then pure setup else emptyMap
+  raw <- keyed given rawKinds
+  placing <- keyed given placingKinds
+  case (declared, raw) of
+    (False, _) -> putStrLn "skip: prepareAuth (this SDK's config declares no auth, so it places no credential)"
+    (True, Nothing) -> putStrLn ("skip: prepareAuth (" ++ maybe unkeyedReason (const unrawReason) placing ++ ")")
+    (True, Just sdkopts) -> do
+      clAuth <- C.testSdk VNoval sdkopts
       cred <- credential clAuth
       case cred of
         Nothing -> recordFail c "primary.prepareAuth: prepareAuth placed no credential in headers or query"
@@ -281,7 +315,6 @@ tests c alltests = do
             out <- guarded (ures (prepareAuthUtil ctx) >> readIORef (cSpec ctx))
             publish ctxmap ctx
             pure out
-    else putStrLn "skip: prepareAuth (this SDK's config declares no auth, so it places no credential)"
 
   -- Sections that take a bare map or explicit args rather than a ctx.
   runsetVals "makeContext" $ \args -> do
@@ -295,16 +328,9 @@ tests c alltests = do
     let inv = arg args 0
     em <- emptyMap
     ctx <- ctxFrom cl em
-    -- The case's options and config are written where the generator sets
-    -- them, and read back from there.
-    cfg <- getp inv "config"
-    cfgopts <- getp cfg "options"
-    placed <- if ismap cfgopts
-      then do c' <- clone cfg; setp c' "options" =<< atPath cfgopts; pure c'
-      else pure cfg
-    writeIORef (cConfig ctx) placed
-    opt <- getp inv "options"; writeIORef (cOptions ctx) =<< withRequired =<< atPath opt
-    atHome =<< makeOptionsUtil ctx
+    writeIORef (cConfig ctx) =<< getp inv "config"
+    opt <- getp inv "options"; writeIORef (cOptions ctx) =<< withRequired opt
+    makeOptionsUtil ctx
 
   runsetVals "makeError" $ \args -> do
     let a0 = arg args 0

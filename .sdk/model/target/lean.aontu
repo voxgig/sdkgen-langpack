@@ -8,7 +8,7 @@ main: kit: target: lean: {
   base: 'BASE'
   srcfeature: false
 
-  provides: { sekreto: true, option: true }
+  provides: { sekreto: true, option: 5 }
 
   superseded: []
 

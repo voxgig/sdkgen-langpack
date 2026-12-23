@@ -6,9 +6,19 @@ import 'dart:math' show max;
 
 import '../../ProjectNameError.dart';
 import '../../utility/ErrUtility.dart';
+import '../../utility/voxgig_struct.dart' as vs;
 import '../../utility/FetcherUtility.dart' show fetcher, getOnlyRefusal;
+import '../../utility/PrepareHeadersUtility.dart' show cookieKeep;
 import '../../utility/OptionUtility.dart'
-    show OPTION, OptionEntry, configOption, option;
+    show
+        OPTION,
+        OptionEntry,
+        authScheme,
+        configOption,
+        featurePath,
+        option,
+        slotId,
+        slotOption;
 
 import '../base/BaseFeature.dart';
 
@@ -33,14 +43,27 @@ import 'sekreto/src/spec.dart';
 import 'sekreto/src/support.dart';
 
 
+// The URL with the credential's pair in its query, as makeUrl writes one,
+// holding the token in place of the one the API refused.
+String _requery(String url, String name, String token) {
+  final key = '${vs.escurl(name)}';
+  final at = url.indexOf('?');
+  final pairs = at < 0 ? <String>[] : url.substring(at + 1).split('&');
+  final first = pairs.indexWhere((pair) => key == pair.split('=')[0]);
+  final kept = pairs.where((pair) => key != pair.split('=')[0]).toList();
+  kept.insert(first < 0 ? kept.length : first, key + '=' + '${vs.escurl(token)}');
+  return (at < 0 ? url : url.substring(0, at)) + '?' + kept.join('&');
+}
+
+
 // Secret access via a vendored @voxgig/sekreto provider chain, and the
 // access-token exchange some APIs require on top of it. The dart port of
 // tm/ts/src/feature/secrets/SecretsFeature.ts - same contract, dart idiom,
 // and structurally the GO port rather than the ts one (see below).
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The scheme's credential option keeps exactly its old meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
 // provider - a `memory` store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
@@ -61,8 +84,8 @@ import 'sekreto/src/support.dart';
 // One gate, every path, entity and raw alike.
 //
 // THE CREDENTIAL LIVES IN FEATURE STATE, never in the shared options map.
-// The ts reference writes `client._options.apikey` so the synchronous
-// prepareAuth picks it up; here the transport wrapper rewrites the header
+// The ts reference hands the credential to the synchronous prepareAuth
+// from the client; here the transport wrapper rewrites the header
 // itself, from the same `options.auth.prefix` prepareAuth uses, so the two
 // cannot drift and the options map stays exactly as makeOptions built it.
 // (go documents the same choice for a stronger reason - a shared map read
@@ -97,8 +120,13 @@ class SecretsFeature extends BaseFeature {
   // no credential, and neither does this feature.
   bool _declared = false;
 
+  // What prepareAuth places: the client's scheme gives its kind and placement.
+  bool _basic = false;
+  String _where = 'header';
+  String _credname = 'Authorization';
+
   Sekreto? _sekreto;
-  String _secretname = 'apikey';
+  String _secretname = '';
   bool _cache = true;
 
   // A chain that would not BUILD (an unknown provider kind, a spec a
@@ -141,6 +169,13 @@ class SecretsFeature extends BaseFeature {
     _client = ctx.client;
     _initctx = ctx;
     _declared = null != configOption(ctx, OPTION['auth']);
+    final scheme = authScheme(ctx);
+    _basic = 'basic' == vs.getprop(scheme, 'kind');
+    final where = vs.getpath(scheme, 'auth.in');
+    _where = 'query' == where || 'cookie' == where ? where : 'header';
+    final credname = configOption(ctx, OPTION['auth.name']);
+    _credname =
+        credname is String && credname.isNotEmpty ? credname : 'Authorization';
     options = opts is Map ? Map<String, dynamic>.from(opts) : {};
     active = true == options['active'];
 
@@ -148,9 +183,11 @@ class SecretsFeature extends BaseFeature {
       return null;
     }
 
+    // The provider chain is asked for the credential by its option's id.
     final rawname = options['name'];
-    _secretname =
-        (rawname is String && rawname.isNotEmpty) ? rawname : 'apikey';
+    _secretname = (rawname is String && rawname.isNotEmpty)
+        ? rawname
+        : slotId(scheme) ?? '';
     _cache = false != options['cache'];
 
     // Exchange config, normalised once. Null when off, so every later
@@ -172,8 +209,9 @@ class SecretsFeature extends BaseFeature {
     }
 
     // The explicit credentials, when set, are the first store in the chain.
-    // Without an exchange that is `apikey`; with one, `apikey` is an access
-    // token the caller already holds, and the seat belongs to what buys one.
+    // Without an exchange that is the scheme's credential; with one, that is
+    // an access token the caller already holds, and the seat belongs to what
+    // buys one.
     final given = <String, String>{};
     void give(String name, dynamic value) {
       if (value is String && value.isNotEmpty) {
@@ -188,7 +226,7 @@ class SecretsFeature extends BaseFeature {
     // gate refuses with sekreto's own message, as for a broken store.
     try {
       if (null == _exchange) {
-        give(_secretname, _optstr(OPTION['apikey']));
+        give(_secretname, slotOption(ctx, scheme));
       } else if (GRANT_CLIENT == _exchange!.grant) {
         give(CLIENT_ID, (xopts as Map)['clientid']);
         give(CLIENT_SECRET, xopts['clientsecret']);
@@ -344,9 +382,9 @@ class SecretsFeature extends BaseFeature {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - an explicit `apikey`
-    // may already hold a usable access token, and the API is what gets to
-    // say whether it does.
+    // every later purchase. A miss is not fatal here - the credential the
+    // caller set may already be a usable access token, and the API is what
+    // gets to say whether it does.
     _refresh = found ?? '';
 
     return _hold();
@@ -362,8 +400,8 @@ class SecretsFeature extends BaseFeature {
   // the API answers 401 and the transport wrapper buys another.
   Future<bool> _hold() async {
     if (_cred.isEmpty) {
-      final apikey = _optstr(OPTION['apikey']);
-      _cred = apikey.isNotEmpty ? apikey : await _buy();
+      final given = slotOption(_initctx, authScheme(_initctx));
+      _cred = given is String && given.isNotEmpty ? given : await _buy();
     }
     return true;
   }
@@ -382,9 +420,9 @@ class SecretsFeature extends BaseFeature {
     } catch (_err) {}
   }
 
-  // PrepareAuth's decision: auth the config declares, not suppressed by
-  // `auth: null`.
-  bool _authon() => _declared && null != _rawauth();
+  // PrepareAuth's decision: auth the config declares, not switched off by the caller.
+  bool _authon() =>
+      _declared && false != option(_initctx, OPTION['auth.active']);
 
   // The transport wrapper: the ONE seam every wire path crosses.
   //
@@ -413,12 +451,12 @@ class SecretsFeature extends BaseFeature {
       return ctx.error('secrets_provider', _why(err));
     }
 
-    // Inject the resolved credential into THIS request's header. The header
-    // was built by prepareAuth from the options apikey; the chain-resolved
+    // Inject the resolved credential into THIS request, where the scheme
+    // places it. prepareAuth placed it from the options; the chain-resolved
     // value lives in feature state instead, so the wrapper writes it here -
     // same construction, same suppression rules.
     if (_cred.isNotEmpty) {
-      _reauth(fetchdef, _cred);
+      url = _reauth(url, fetchdef, _cred);
     }
 
     if (null == _exchange) {
@@ -431,18 +469,18 @@ class SecretsFeature extends BaseFeature {
   // Buy a token and try the request again when the API says the current one
   // is spent.
   //
-  // The retry rewrites the authorization header IN PLACE on the fetchdef,
-  // because the header was built by the synchronous prepareAuth before this
-  // request left, and it carries the token that just failed. Rebuilt the
-  // way prepareAuth builds it, from the same options auth.prefix, so the
-  // two cannot drift.
+  // The retry rewrites the credential where the scheme places it, IN PLACE
+  // on the fetchdef's headers or in the URL sent again, because prepareAuth
+  // placed it before this request left, and it carries the token that just
+  // failed. Rebuilt the way prepareAuth builds it, from the same options
+  // auth.prefix, so the two cannot drift.
   Future<dynamic> _withRefresh(
       dynamic ctx, dynamic url, dynamic fetchdef, dynamic inner) async {
-    // `auth: null` is the documented way to send NO credential, and
+    // `auth.active: false` is the documented way to send NO credential, and
     // prepareAuth honours it by removing the header. A refusal of a
     // deliberately unauthenticated request is not an expired token and
     // cannot be fixed by buying one - retrying would transmit exactly the
-    // credential the caller suppressed.
+    // credential the caller withheld.
     if (!_authon()) {
       return Future.value(inner(ctx, url, fetchdef));
     }
@@ -484,7 +522,7 @@ class SecretsFeature extends BaseFeature {
         _cred = token;
       }
 
-      _reauth(fetchdef, token);
+      url = _reauth(url, fetchdef, token);
 
       attempt++;
     }
@@ -540,19 +578,20 @@ class SecretsFeature extends BaseFeature {
 
     if (client) {
       for (final held in [
-        [_clientid, CLIENT_ID, 'clientid'],
-        [_clientsecret, CLIENT_SECRET, 'clientsecret'],
+        [_clientid, CLIENT_ID, 'exchange.clientid'],
+        [_clientsecret, CLIENT_SECRET, 'exchange.clientsecret'],
       ]) {
         if ('' == held[0]) {
           throw SekretoError(
               "secrets: no client credentials: the provider chain has no '"
-              "${held[1]}', and feature.secrets.exchange.${held[2]} is unset");
+              "${held[1]}', and ${featurePath('secrets', held[2])} is unset");
         }
       }
     } else if (_refresh.isEmpty) {
       throw SekretoError(
           "secrets: no refresh token: the provider chain has no '"
-          "$_secretname', and feature.secrets.exchange.refresh is unset");
+          "$_secretname', and ${featurePath('secrets', 'exchange.refresh')} "
+          'is unset');
     }
 
     // Relative to the base, which carries any account or tenant segment the
@@ -673,51 +712,56 @@ class SecretsFeature extends BaseFeature {
     } catch (_e) {}
   }
 
-  // The raw `auth` option: a Map when auth is configured, null when the
-  // caller suppressed it with `auth: null`.
-  dynamic _rawauth() => option(_initctx, OPTION['auth']);
+  // Where prepareAuth places the credential: a header, the query of the URL
+  // sent, or the cookie. The URL comes back, holding the token in its query
+  // where the scheme places it there.
+  dynamic _reauth(dynamic url, dynamic fetchdef, String token) {
+    final headers = fetchdef is Map ? fetchdef['headers'] : null;
 
-  void _reauth(dynamic fetchdef, String token) {
-    if (fetchdef is! Map) {
-      return;
+    // Auth switched off means NO credential, the same answer prepareAuth
+    // gives. Reached defensively for the exchange path - _withRefresh does
+    // not retry at all when auth is off - but this is the function that
+    // writes the credential, so it is where the rule has to hold.
+    if (!_authon()) {
+      if (headers is Map) {
+        headers.remove('authorization');
+      }
+      return url;
     }
-    final headers = fetchdef['headers'];
+
+    final given = option(_initctx, OPTION['auth.name']);
+    final name = given is String && given.isNotEmpty ? given : _credname;
+
+    if ('query' == _where) {
+      return _requery('$url', name, token);
+    }
+
     if (headers is! Map) {
-      return;
+      return url;
     }
 
-    // Suppressed auth means NO header, the same answer prepareAuth gives.
-    // Reached defensively for the exchange path - _withRefresh does not
-    // retry at all when auth is null - but this is the function that writes
-    // the credential, so it is where the rule has to hold.
-    final auth = _rawauth();
-    if (!_authon() || auth is! Map) {
-      headers.remove('authorization');
-      return;
+    if ('cookie' == _where) {
+      final existing = headers['cookie'];
+      final kept =
+          existing is String ? cookieKeep(existing, [name]) : <String>[];
+      kept.add(name + '=' + token);
+      headers['cookie'] = kept.join('; ');
+      return url;
     }
 
-    // The header prepareAuth wrote: auth.name, lower-cased.
-    final rawname = option(_initctx, OPTION['auth.name']);
-    final name = rawname is String && rawname.isNotEmpty
-        ? rawname.toLowerCase()
-        : 'authorization';
-
-    // prepareAuth's Basic: a header scheme, whatever else `auth.in` names.
-    final place = '${option(_initctx, OPTION['auth.in']) ?? ''}'.toLowerCase();
-    final basic = true == option(_initctx, OPTION['auth.basic']) &&
-        'query' != place &&
-        'cookie' != place;
-
-    final value = basic ? _pair(token) : token;
+    // prepareAuth's Basic: a header scheme.
+    final value = _basic ? _pair(token) : token;
     final prefix = option(_initctx, OPTION['auth.prefix']);
-    headers[name] =
+    headers[name.toLowerCase()] =
         (prefix is String && prefix.isNotEmpty) ? '$prefix $value' : value;
+    return url;
   }
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
+  // Under Basic the token is the user half: prepareAuth's pair.
   String _pair(String token) {
-    final pair =
-        base64Encode(utf8.encode(token + ':' + _optstr(OPTION['password'])));
+    final pass = slotOption(_initctx, authScheme(_initctx), 'pass');
+    final pair = base64Encode(
+        utf8.encode(token + ':' + (pass is String ? pass : '')));
     _register(pair);
     return pair;
   }

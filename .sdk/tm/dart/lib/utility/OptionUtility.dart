@@ -3,7 +3,7 @@ import '../Schema.dart';
 
 import 'voxgig_struct.dart' as vs;
 
-export '../OptionEntry.dart' show OptionEntry;
+export '../OptionEntry.dart' show OptionEntry, OptionEarlier;
 export '../Schema.dart' show OPTION;
 
 // Each option in slot order, then what make-options derives, in the slots after.
@@ -18,12 +18,18 @@ final Map<String, OptionEntry> DERIVED = <String, OptionEntry>{
   'scheme': OptionEntry(slot: _SIZE + 2),
   'allowmethod': OptionEntry(
       slot: _SIZE + 3,
-      derive: (options) =>
-          allowSet(vs.getpath(options, optionPath('allow.method')))),
+      derive: (options) => allowSet(_given(options, OPTION['allow.method']))),
   'allowop': OptionEntry(
       slot: _SIZE + 4,
-      derive: (options) =>
-          allowSet(vs.getpath(options, optionPath('allow.op')))),
+      derive: (options) => allowSet(_given(options, OPTION['allow.op']))),
+};
+
+// The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
+const Map<String, String> CREDENTIAL_SLOT = <String, String>{
+  'apikey': 'key',
+  'bearer': 'token',
+  'basic': 'user',
+  'hmac': 'id',
 };
 
 // Each feature's options by the key its source reads.
@@ -72,9 +78,16 @@ dynamic _untabled(dynamic ctx, OptionEntry entry) {
       ? entry.derive!(options)
       : !entry.active
           ? entry.dflt
-          : null == entry.path
-              ? null
-              : vs.getpath(options, entry.path);
+          : _given(options, entry);
+}
+
+// The value at an option's path, else the default make-options fills there.
+dynamic _given(dynamic options, OptionEntry? entry) {
+  if (null == entry?.path) {
+    return null;
+  }
+  final val = vs.getpath(options, entry!.path);
+  return null == val && entry.active ? vs.clone(entry.dflt) : val;
 }
 
 // A hand-built client or context may lack the field: it reads as absent.
@@ -125,30 +138,60 @@ String featurePath(String name, String key) =>
 bool secretsActive(dynamic ctx) =>
     true == featureOption(ctx, 'secrets', 'active');
 
-// A feature's options in the shape its own model declares, wherever a project sets them.
+// A feature's options by the keys its source reads, a dotted key as a member.
 Map<String, dynamic> featureOptions(dynamic ctx, String name) {
-  final out = <String, dynamic>{};
-  final given = vs.getprop(option(ctx, OPTION['feature']), name);
-  if (given is Map) {
-    given.forEach((k, v) => out[k.toString()] = v);
-  }
+  final set = vs.getprop(option(ctx, OPTION['feature']), name);
+  dynamic out = set is Map ? set : <String, dynamic>{};
   final own = _FEATURE[name];
   if (null != own) {
     final prefix = optionPath('feature') + '.' + name + '.';
-    // Every moved key goes before any is restored, since options may swap paths.
+    // Every path a key replaces goes before any key is placed: a key may be another's path.
     for (final key in own.keys) {
       final path = own[key]!.path!;
       if (path.startsWith(prefix) && path != prefix + key) {
-        out.remove(path.substring(prefix.length).split('.')[0]);
+        out = _without(out, path.substring(prefix.length).split('.'));
       }
     }
     for (final key in own.keys) {
       final val = option(ctx, own[key]);
       if (null != val) {
-        out[key] = val;
+        out = _within(out, key.split('.'), val);
       }
     }
   }
+  return _stringKeyed(out);
+}
+
+Map<String, dynamic> _stringKeyed(dynamic map) => <String, dynamic>{
+      if (map is Map)
+        for (final key in map.keys) key.toString(): map[key]
+    };
+
+// A copy of a map without the value at a path, and without a map that held only it.
+dynamic _without(dynamic map, List<String> keys) {
+  final key = keys.first;
+  if (map is! Map || !map.containsKey(key)) {
+    return map;
+  }
+  final out = _stringKeyed(map);
+  if (1 == keys.length) {
+    out.remove(key);
+    return out;
+  }
+  final inner = _without(map[key], keys.sublist(1));
+  if (inner is Map && inner.isEmpty) {
+    out.remove(key);
+  } else {
+    out[key] = inner;
+  }
+  return out;
+}
+
+// A copy of a map with a value at a path, making the maps on the way.
+Map<String, dynamic> _within(dynamic map, List<String> keys, dynamic val) {
+  final out = _stringKeyed(map);
+  final key = keys.first;
+  out[key] = 1 == keys.length ? val : _within(out[key], keys.sublist(1), val);
   return out;
 }
 
@@ -169,40 +212,148 @@ List<dynamic> makeOptionTable(dynamic opts, Map<String, dynamic> derived) {
   return table;
 }
 
-// Where a caller set a moved or retired option: the first, by id. A null
-// set there counts, as `auth: null` does.
-({OptionEntry entry, String at, bool moved})? refusedOption(dynamic opts) {
+// The refusal for the deepest path a caller set in a former form or path, at
+// all where retired, or as a credential no scheme reads, and of paths as
+// deep, the first in the table. A path an active option took over is refused
+// as moved.
+({String code, String at, String text})? refusedOption(dynamic opts) {
+  ({String code, String at, String text})? refused;
+  bool deeper(String at) => null == refused || _depth(refused.at) < _depth(at);
+  bool present(String at) => !identical(_ABSENT, _walk(opts, at));
   for (final entry in _ENTRIES) {
-    for (final at in entry.was) {
-      if (isSet(opts, at)) {
-        return (entry: entry, at: at, moved: true);
+    final earlier = entry.earlier;
+    if (null != earlier &&
+        deeper(earlier.at) &&
+        _former(_walk(opts, earlier.at), earlier.at, earlier.from)) {
+      refused = (code: earlier.code, at: earlier.at, text: earlier.text);
+    }
+    for (final at in entry.active ? entry.was : const <String>[]) {
+      if (deeper(at) && present(at)) {
+        refused = (
+          code: 'option_moved',
+          at: at,
+          text: 'has moved: set ' + _movedTo(at) + ' instead'
+        );
       }
     }
-    if (null != entry.retired && isSet(opts, entry.path!)) {
-      return (entry: entry, at: entry.path!, moved: false);
+    if (null != entry.retired && deeper(entry.path!) && present(entry.path!)) {
+      refused = (
+        code: 'option_retired',
+        at: entry.path!,
+        text: 'is retired: ' + entry.retired!
+      );
+    }
+    for (final at in null == entry.unused
+        ? const <String>[]
+        : [entry.path!, ...entry.was]) {
+      if (deeper(at) && present(at) && '' == _movedTo(at)) {
+        refused = (
+          code: 'option_unused',
+          at: at,
+          text: 'is not used: ' + entry.unused!
+        );
+      }
     }
   }
-  return null;
+  return refused;
 }
+
+int _depth(String path) => path.split('.').length;
+
+const Object _ABSENT = Object();
+
+// The value at a path, null included; _ABSENT where nothing is there.
+dynamic _walk(dynamic map, String path) {
+  dynamic node = map;
+  for (final key in path.split('.')) {
+    if (node is! Map || !node.containsKey(key)) {
+      return _ABSENT;
+    }
+    node = node[key];
+  }
+  return node;
+}
+
+// A value of the kind an option's former form took. A map where the options
+// now sit beneath the same path is the former form only with a key of its own.
+bool _former(dynamic val, String at, String from) {
+  if (kindOf(val) != from) {
+    return false;
+  }
+  if ('map' != from) {
+    return true;
+  }
+  final keys = _ENTRIES
+      .where((entry) => entry.active && entry.path!.startsWith(at + '.'))
+      .map((entry) => entry.path!.substring(at.length + 1).split('.')[0])
+      .toList();
+  return keys.isEmpty ||
+      (val as Map).keys.any((key) => !keys.contains(key.toString()));
+}
+
+// Where an option set at a former path is set now: each option that names it.
+String _movedTo(String at) => (_ENTRIES
+        .where((entry) => entry.active && entry.was.contains(at))
+        .map((entry) => entry.path!)
+        .toList()
+      ..sort())
+    .join(' or ');
+
+// A value's kind as the table's former forms name it.
+String kindOf(dynamic val) => null == val
+    ? 'null'
+    : val is List
+        ? 'list'
+        : val is Map
+            ? 'map'
+            : val is String
+                ? 'string'
+                : val is num
+                    ? 'number'
+                    : val is bool
+                        ? 'boolean'
+                        : 'other';
 
 // Whether a map holds a key at a path, whatever its value.
-bool isSet(dynamic map, String path) {
-  final keys = path.split('.');
-  var node = map;
-  for (final key in keys.sublist(0, keys.length - 1)) {
-    node = node is Map ? node[key] : null;
+bool isSet(dynamic map, String path) => !identical(_ABSENT, _walk(map, path));
+
+// The scheme the client authenticates with: none where auth is off, the primary by hand.
+dynamic authScheme(dynamic ctx) {
+  if (false == option(ctx, OPTION['auth.active'])) {
+    return null;
   }
-  return node is Map && node.containsKey(keys.last);
+  final chosen = option(ctx, DERIVED['scheme']);
+  if (null != chosen) {
+    return chosen;
+  }
+  final schemes = vs.getprop(_field(ctx, 'config', (c) => c.config), 'schemes');
+  return schemes is List && schemes.isNotEmpty ? schemes[0] : null;
 }
 
-// The names a comma-separated allow option lists, upper-cased.
-Set<String> allowSet(dynamic list) => list is! String
+// The id of the option a slot of a scheme reads; the credential's slot by default.
+String? slotId(dynamic scheme, [String? slot]) {
+  final id = vs.getprop(vs.getprop(scheme, 'slot'),
+      slot ?? CREDENTIAL_SLOT[vs.getprop(scheme, 'kind')]);
+  return id is String ? id : null;
+}
+
+dynamic slotOption(dynamic ctx, dynamic scheme, [String? slot]) {
+  final id = slotId(scheme, slot);
+  return null == id ? null : option(ctx, OPTION[id]);
+}
+
+// The names an allow option lists, upper-cased.
+Set<String> allowSet(dynamic list) => list is! List
     ? <String>{}
     : list
-        .split(',')
+        .whereType<String>()
         .map((name) => name.trim().toUpperCase())
         .where((name) => '' != name)
         .toSet();
 
 bool allows(dynamic set, dynamic item) =>
     item is String && set is Set && set.contains(item.toUpperCase());
+
+// An allow option's value as a refusal quotes it: its names, comma-separated.
+String allowText(dynamic list) =>
+    list is List ? list.map((name) => '$name').join(',') : '${list ?? ''}';

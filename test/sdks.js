@@ -1,7 +1,8 @@
 // Generates this pack's SDKs as a scaffolded project carries them, then builds
-// one and runs its suite: `npm run sdks -- generate <out> [open|required|public|pair|basic|moved]`,
-// then `npm run sdks -- run <dart|haskell|lean> <out>`. CREATE_SDKGEN names the
-// @voxgig/create-sdkgen package root whose BuildSDK and corpus a project gets.
+// one and runs its suite: `npm run sdks -- generate <out> [model]`, a model of
+// MODELS below, then `npm run sdks -- run <dart|haskell|lean> <out>`.
+// CREATE_SDKGEN names the @voxgig/create-sdkgen package root whose BuildSDK and
+// corpus a project gets.
 
 const Fs = require('node:fs')
 const Path = require('node:path')
@@ -21,13 +22,22 @@ const SCAFFOLD = Path.join('project', 'standard', '.sdk')
 const RECORD = Path.join('.sdk', 'sdks.json')
 
 // Every feature a target of this pack carries, so each SDK this builds
-// compiles and tests them all, not the test feature alone.
+// compiles and tests them all, not the test feature alone, unless its model
+// names fewer.
 const FEATURES = ['audit', 'cache', 'clienttrack', 'cost', 'debug', 'idempotency',
   'log', 'metrics', 'netsim', 'paging', 'proxy', 'ratelimit', 'rbac', 'retry',
   'secrets', 'streaming', 'telemetry', 'timeout']
 
-const ACTIVE = 'main: kit: feature: {\n' +
-  FEATURES.map((f) => '  ' + f + ': active: true\n').join('') + '}\n'
+// The features the reference solardemo SDK generates. A client that switches
+// on any other is refused with feature_unknown, so a test that does so must
+// skip by name.
+const FEW = ['debug', 'idempotency', 'metrics', 'paging', 'ratelimit', 'retry',
+  'secrets', 'timeout']
+
+function active(features) {
+  return 'main: kit: feature: {\n' +
+    features.map((f) => '  ' + f + ': active: true\n').join('') + '}\n'
+}
 
 // Every secrets plugin group, so the vendored sekreto and plugin sources the
 // groups ship are compiled, not only copied. Each target builds the groups
@@ -48,6 +58,8 @@ const MOVED_OPTIONS = `
 main: kit: option: {
   apikey: { path: 'login.value', was: ['apikey'] }
   password: { path: 'login.pass', was: ['secret'] }
+  'key.id': { path: 'signer.ident', was: ['apikey'] }
+  'key.secret': { path: 'signer.code', was: ['secret'] }
   headers: { path: 'request.headers', was: ['headers'] }
   params: { path: 'request.params', was: ['params'] }
   base: { path: 'endpoint.base', was: ['base'] }
@@ -63,8 +75,7 @@ main: kit: option: {
   'tls.fingerprint': { path: 'trust.fingerprint', was: ['tls.fingerprint'] }
   'limit.buffer': { path: 'limit.buffer', was: ['maxBuffer'] }
   auth: { path: 'security', was: ['auth'] }
-  'auth.basic': { path: 'security.basic', was: ['auth.basic'] }
-  'auth.in': { path: 'security.in', was: ['auth.in'] }
+  'auth.active': { path: 'security.active', was: ['auth.active'] }
   'auth.name': { path: 'security.name', was: ['auth.name'] }
   'auth.prefix': { path: 'security.prefix', was: ['auth.prefix'] }
   'auth.scheme': { path: 'security.scheme', was: ['auth.scheme'] }
@@ -82,45 +93,50 @@ main: kit: option: {
 
 // `public` declares no credential: PrepareAuth places nothing and the cases
 // that need one skip. Every other model declares one, so the suites place it:
-// `required` in an `api_key` header with no prefix, as petstore's scheme does,
-// and the rest in `authorization`.
+// `required` an `apikey` in an `api_key` header with no prefix, as petstore's
+// scheme does, `query` and `cookie` an `apikey` in the query or a cookie, and
+// the rest in `authorization`: `open` a bearer `token`, and `pair` and `basic`
+// a `username` and `password` as HTTP Basic. A cookie scheme's config names
+// nothing in `needs`, so its 401 names no option.
 // `keyless` is what its SDK's construction and secrets tests print once they
 // have passed, which a run requires, since a skipped test exits cleanly too.
-// `pair` is an HTTP Basic API that needs both apikey and secret, and `basic`
-// the same API with neither required. `moved` is `open` with every option a
-// caller sets moved, as sdkgen's whole-suite moved-options lane moves them. Its
-// corpus lane alone also requires `auth.scheme`, which refuses a live client
-// built without one, and every client with `auth: null`, as these suites build.
+// `pair` needs both options, and `basic` neither. `moved` is `open` with every
+// option a caller sets moved, as sdkgen's whole-suite moved-options lane moves
+// them. Its corpus lane alone also requires `auth.scheme`, which would refuse
+// every live client these suites build, since none sets one. `few` is `open`
+// generating only the features in FEW, where every other model generates all.
 const MODELS = {
   open: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
     keyless: [
       'keyless: sent 1 request, no credential',
-      'keyless: with auth null, sent 1 request, no credential',
-      'keyed: apikey set, sent 1 request with authorization: Bearer k1',
-      'keyless: 401 names apikey',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: token set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 names token',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 2, bare 2",
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
   },
   required: {
     auth: "main: kit: config: auth: { active: true, prefix: '', name: 'api_key', required: true }\n",
     keyless: [
       'keyless: refused without apikey',
-      'keyless: with auth null, sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
       'keyed: apikey set, sent 1 request with api_key: k1',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
   },
   public: {
     auth: '',
     keyless: [
       'keyless: sent 1 request, no credential',
-      'keyless: with auth null, sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
       'keyless: 401 names no option',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: none, the scheme places no header",
@@ -129,51 +145,101 @@ const MODELS = {
   pair: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, required: true }\n",
     keyless: [
-      'keyless: refused without apikey, secret',
-      'keyless: refused without apikey, given secret',
-      'keyless: refused without secret, given apikey',
-      'keyless: with auth null, sent 1 request, no credential',
-      'keyed: apikey, secret set, sent 1 request with authorization: Basic azE6czE=',
+      'keyless: refused without username, password',
+      'keyless: refused without username, given password',
+      'keyless: refused without password, given username',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: username, password set, sent 1 request with authorization: Basic azE6czE=',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
   },
   basic: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Basic', basic: true }\n",
     keyless: [
       'keyless: sent 1 request, no credential',
-      'keyless: with auth null, sent 1 request, no credential',
-      'keyed: apikey set, sent 1 request with authorization: Basic azE6',
-      'keyless: 401 names apikey and secret',
-      'keyless: 401 with secret set names apikey',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: username set, sent 1 request with authorization: Basic azE6',
+      'keyless: 401 names username and password',
+      'keyless: 401 with password set names username',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 2, bare 2",
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+    ],
+  },
+  query: {
+    auth: "main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }\n",
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: apikey set, sent 1 request with token=k1 in the query',
+      'keyless: 401 names apikey',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: none, the scheme places no header",
+      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the query as prepareAuth places one',
+    ],
+  },
+  cookie: {
+    auth: "main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'session' }\n",
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: apikey set, sent 1 request with cookie: session=k1',
+      'keyless: 401 names no option',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: none, the scheme places no header",
+      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the cookie as prepareAuth places one',
     ],
   },
   moved: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + MOVED_OPTIONS,
     keyless: [
       'keyless: sent 1 request, no credential',
-      'keyless: with auth null, sent 1 request, no credential',
-      'keyed: login.value set, sent 1 request with authorization: Bearer k1',
-      'keyless: 401 names login.value',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: token set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 names token',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 2, bare 2",
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+    ],
+  },
+  few: {
+    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
+    features: FEW,
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: token set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 names token',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: sent 2, bare 2",
+      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
   },
 }
 
 // The lines lean's memory suite prints for its three parts, each with its
-// count of operations and what they grew. Part C names every feature that
-// keeps records, since the SDKs are generated with all of them.
-function leanMemory() {
+// count of operations and what they grew, for the features its record says
+// the SDK generates. Part A makes a cache hit and a retried call where it
+// has those features, and part C names each one it has that keeps records.
+function leanMemory(rec) {
+  const features = rec.features || FEATURES
+  const counted = (name) => features.includes(name) ? '[1-9][\\d.]*' : '0[.0]*'
   const recording = ['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim']
+    .filter((name) => features.includes(name))
   return [
     new RegExp('^memory: A: features .*, \\d+ operations \\([1-9]\\d* failed, ' +
-      'cache hits [1-9][\\d.]*, retries [1-9][\\d.]*\\): nodes \\+\\d+, held by results \\d+, ' +
+      'cache hits ' + counted('cache') + ', retries ' + counted('retry') +
+      '\\): nodes \\+\\d+, held by results \\d+, ' +
       'by the error on the options \\d+, by the client 0, by the arguments 0; ' +
       'funcs \\+0, modify \\+0, injections \\+0$'),
     /^memory: A control without the scope: \d+ operations: nodes \+\d+, held \d+; funcs \+[1-9]/,
@@ -190,7 +256,7 @@ const SUITES = {
     steps: [['dart', 'pub', 'get'], ['dart', 'analyze'], ['dart', 'run', 'test/main.dart']],
   },
   haskell: { version: ['ghc', '--version'], steps: [['make', 'test']] },
-  lean: { version: ['lean', '--version'], steps: [['make', 'test']], printed: leanMemory() },
+  lean: { version: ['lean', '--version'], steps: [['make', 'test']], printed: leanMemory },
 }
 
 // A tally names a count of passes and of failures, as each suite prints them:
@@ -229,16 +295,17 @@ async function generate(out, env = process.env, name = 'open') {
     without.lean = reason
   }
 
+  const features = spec.features || FEATURES
   const consumer = stageConsumer({ recordLog: true })
   try {
     await consumer.addPackage(PKG)
-    for (const feature of FEATURES) {
+    for (const feature of features) {
       await consumer.add('feature', consumer.bundledRef('feature', feature))
     }
     compile(consumer)
 
-    const model = (plugins) =>
-      consumerModel(consumer.sdk, CHILD + SHAPES + BINARY + ACTIVE + spec.auth + (plugins ? PLUGINS : ''))
+    const model = (plugins) => consumerModel(consumer.sdk,
+      CHILD + SHAPES + BINARY + active(features) + spec.auth + (plugins ? PLUGINS : ''))
 
     const files = await sdkFiles(consumer, model(true))
     if (0 < Object.keys(without).length) {
@@ -269,7 +336,8 @@ async function generate(out, env = process.env, name = 'open') {
   Fs.copyFileSync(Path.join(csg, SCAFFOLD, 'test', 'test.json'),
     Path.join(out, '.sdk', 'test', 'test.json'))
   Fs.writeFileSync(Path.join(out, RECORD),
-    JSON.stringify({ model: name, keyless: spec.keyless, swept: SWEPT, without }, null, 2) + '\n')
+    JSON.stringify({ model: name, features, keyless: spec.keyless, swept: SWEPT, without },
+      null, 2) + '\n')
 
   for (const target of TARGETS) {
     if (!Fs.existsSync(Path.join(out, target))) throw new Error(target + ': nothing generated')
@@ -371,7 +439,8 @@ async function run(target, out, env = process.env, held = true) {
       unprinted.map((line) => JSON.stringify(line)).join(', '))
   }
 
-  const unmatched = (held ? suite.printed || [] : []).filter((re) => !lines.some((l) => re.test(l)))
+  const unmatched = (held && suite.printed ? suite.printed(record(out)) : [])
+    .filter((re) => !lines.some((l) => re.test(l)))
   if (0 < unmatched.length) {
     throw new Error(target + ': the suite printed no line matching ' +
       unmatched.map((re) => re.source).join(', '))
@@ -589,7 +658,8 @@ async function main([verb, ...args]) {
     const { level, message } = await compare(args[0], out(1), out(2), args[3])
     return console.log('::' + level + '::' + message)
   }
-  throw new Error('usage: sdks.js generate <out> [open|required|public|pair|basic|moved] | run <target> <out> | ' +
+  throw new Error('usage: sdks.js generate <out> [open|required|public|pair|basic|query|cookie|moved|few] | ' +
+    'run <target> <out> | ' +
     'install <target> <out> | compare <target> <head-out> <base-out> <base-name>')
 }
 

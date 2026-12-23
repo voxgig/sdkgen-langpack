@@ -9,34 +9,50 @@ import 'FetcherUtility.dart';
 import 'OptionUtility.dart' hide secretsActive;
 import 'OptionUtility.dart' as option_utility show secretsActive;
 
+// The auth options a scheme sets, by the key after `auth.` in each option's id.
+const List<String> _SCHEME_AUTH = ['prefix', 'name'];
+
 // A credential is one by its record, wherever the model moves it.
 final List<OptionEntry> _SECRETS =
     OPTION.values.where((entry) => entry.active && entry.secret).toList();
 
+// The options whose type the spec cannot default: lists and integers.
+final List<OptionEntry> _TYPED =
+    OPTION.values.where((entry) => entry.active && null != entry.dflt).toList();
+
 dynamic makeOptions(dynamic ctx) {
   final utility = ctx.utility;
   final options = ctx.options;
+  final given = options is Map ? options : const <String, dynamic>{};
 
   final config = ctx.config ?? {};
-  final cfgopts = vs.getprop(config, 'options') ?? {};
+  dynamic cfgopts = vs.getprop(config, 'options') ?? {};
   final sdkname = (vs.getpath(config, 'main.name') ?? 'SDK').toString();
 
-  // The secret registry exists BEFORE validation, fed from the raw input, so
-  // the constructor's own rejection of a mistyped credential is clean too.
-  final cleancfg = makeCleanConfig(vs.merge([
-    {},
-    vs.clone(CLEAN_OPTSPEC),
-    vs.clone(cleanSettings(cfgopts)),
-    vs.clone(cleanSettings(options)),
-  ]));
+  dynamic opts = vs.clone(given);
+
+  // Registered BEFORE validation, so refusing a mistyped credential is clean too.
+  final cleanopts = <String, dynamic>{...CLEAN_DEFAULTS};
+  for (final layer in [cfgopts, opts]) {
+    for (final key in CLEAN_SETTINGS) {
+      final val = _read(layer, 'clean.' + key);
+      if (null != val && kindOf(val) == kindOf(CLEAN_DEFAULTS[key])) {
+        cleanopts[key] = val;
+      }
+    }
+  }
+  final cleancfg = makeCleanConfig(cleanopts);
   final cleanctx = {'cleancfg': cleancfg};
-  _addSensitiveOptions(cleanctx, options);
+  _addSensitiveOptions(cleanctx, opts);
   for (final raw in [
-    ...splitvalues(_read(cfgopts, 'clean.values')),
-    ...splitvalues(_read(options, 'clean.values')),
+    ...cleanValues(_read(cfgopts, 'clean.values')),
+    ...cleanValues(_read(opts, 'clean.values')),
   ]) {
     cleanAdd(cleanctx, raw);
   }
+
+  ProjectNameError refusal(String code, String msg) =>
+      ProjectNameError(code, clean(cleanctx, msg), ctx);
 
   // Feature add-order. `options.feature` may be given as an ordered List of
   // { name, active, ...opts } entries (the List position IS the order in
@@ -45,8 +61,7 @@ dynamic makeOptions(dynamic ctx) {
   // explicit order; a map defaults to test-first so the `test` mock
   // transport is installed as the base of the transport wrapper chain.
   final featureorder = <String>[];
-  dynamic mergeOptions = options ?? {};
-  final rawFeature = vs.getprop(options, 'feature');
+  final rawFeature = vs.getprop(opts, 'feature');
   if (rawFeature is List) {
     final fmap = <String, dynamic>{};
     for (final entry in rawFeature) {
@@ -62,105 +77,67 @@ dynamic makeOptions(dynamic ctx) {
         featureorder.add(fname);
       }
     }
-    mergeOptions = vs.clone(options);
-    mergeOptions['feature'] = fmap;
+    opts['feature'] = fmap;
   }
-  _addSecrets(cleanctx, mergeOptions);
+  _addSecrets(cleanctx, opts);
 
-  // Refused before validation: a moved or retired option, naming where it is set now.
-  final refused = refusedOption(mergeOptions);
+  // Refused before validation: an option in a former form, at a former path,
+  // retired, or a credential no scheme reads, saying why.
+  final refused = refusedOption(opts);
   if (null != refused) {
-    final entry = refused.entry;
-    throw refused.moved
-        ? ProjectNameError(
-            'option_moved',
-            clean(
-                cleanctx,
-                sdkname +
-                    ': the ' +
-                    refused.at +
-                    ' option has moved: set ' +
-                    entry.path! +
-                    ' instead'),
-            ctx)
-        : ProjectNameError(
-            'option_retired',
-            clean(
-                cleanctx,
-                sdkname +
-                    ': the ' +
-                    refused.at +
-                    ' option is retired' +
-                    ('' == entry.retired ? '' : ': ' + entry.retired!)),
-            ctx);
+    throw refusal(
+        refused.code, sdkname + ': the ' + refused.at + ' option ' + refused.text);
   }
 
-  // The model's options for a feature sit beneath the caller's, key by key.
-  final given = vs.getprop(mergeOptions, 'feature');
-  final fdefaults = _featureDefaults(vs.getprop(config, 'feature'), given);
-  if (!identical(fdefaults, given)) {
-    mergeOptions = mergeOptions is Map ? vs.clone(mergeOptions) : {};
-    mergeOptions['feature'] = fdefaults;
+  // Either switch puts the client in test mode; the mock transport is on
+  // unless the caller switched the feature off itself.
+  if (true == _read(opts, 'test.active') &&
+      null != vs.getpath(config, 'feature.test') &&
+      !isSet(opts, featurePath('test', 'active'))) {
+    _place(opts, featurePath('test', 'active'), true);
   }
 
-  // The config carries the primary scheme alone, so there is no other for
-  // `auth.scheme` to choose.
+  final fdefaults =
+      _featureDefaults(vs.getprop(config, 'feature'), vs.getprop(opts, 'feature'));
+  if (!identical(fdefaults, vs.getprop(opts, 'feature'))) {
+    opts['feature'] = fdefaults;
+  }
+
+  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+  final scheme = _authScheme(refusal, config, given, sdkname);
+  final schemeauth = vs.getprop(scheme, 'auth');
+  if (schemeauth is Map) {
+    cfgopts = _schemeAuth(cfgopts, schemeauth);
+  }
 
   // Custom utility overrides.
-  final customUtils = _read(mergeOptions, 'utility') ?? {};
+  final customUtils = _read(opts, 'utility') ?? {};
   for (final item in vs.items(customUtils)) {
     utility.setUtility(item[0], item[1]);
   }
 
-  final optspec = makeOptspec();
+  // Dart specific: the (function-valued) system.fetch is put back after
+  // validate, defaulting to the dart:io transport.
+  final sysFetch = _read(given, 'system.fetch') ?? httpFetch;
 
-  // Dart specific: preserve the (function-valued) system.fetch across
-  // merge/validate, defaulting to the dart:io transport.
-  final sysFetch = _read(options, 'system.fetch') ?? httpFetch;
-
-  // `auth: null` is the documented way to disable auth outright, and
-  // prepareAuth honours it before it ever reads the apikey. It cannot survive
-  // validate: depending on the struct port a stored null is either REPLACED
-  // by the optspec default — transmitting the credential the caller withheld
-  // — or REJECTED outright. Withhold the key for validate, then put the null
-  // back. Same fix as ts/js/go makeOptions.
-  //
-  // Suppliedness cannot be recovered after validate, hence here, and it must
-  // tell an ABSENT auth from a present null, which a read of the value cannot.
-  final authpath = optionPath('auth');
-  final authSuppressed =
-      isSet(options, authpath) && null == vs.getpath(options, authpath);
-
-  // User option maps are cloned first — their (possibly narrow) literal
-  // types must not constrain the merged structures. The config side is the
-  // module-level Config's own maps, which merge writes back into: uncloned,
-  // one client's headers reach every client constructed after it.
-  dynamic opts = vs.merge([{}, vs.clone(cfgopts), vs.clone(mergeOptions)]);
+  // Cloned: the module-level Config must not carry one client's options into the next.
+  opts = _overlay(vs.clone(cfgopts), opts);
+  for (final entry in _TYPED) {
+    if (!isSet(opts, entry.path!)) {
+      _place(opts, entry.path!, vs.clone(entry.dflt));
+    }
+  }
   _addSecrets(cleanctx, opts);
 
-  if (authSuppressed) {
-    _unplace(opts, authpath);
-  }
-
   try {
-    _checkFeatureOptions(opts, vs.getprop(config, 'feature'));
-    opts = vs.validate(opts, optspec);
+    opts = vs.validate(opts, _givenOptspec(OPTSPEC, opts));
   } catch (err) {
-    // The rejection quotes the offending value. StructError's message is
-    // final, so the cleaned one is rebuilt rather than edited.
-    final msg = clean(cleanctx, errmsg(err));
-    if (err is vs.StructError) {
-      throw vs.StructError(msg);
-    }
-    throw ProjectNameError('options_invalid', msg, ctx);
+    throw refusal('options_invalid', errmsg(err));
   }
 
   _place(opts, optionPath('system.fetch'), sysFetch);
 
-  // Restore the suppression the optspec default would otherwise erase.
-  if (authSuppressed) {
-    _place(opts, authpath, null);
-  }
+  final authoff = false == _read(opts, 'auth.active');
 
   final testmode = true == _read(opts, 'test.active') ||
       true == vs.getpath(opts, featurePath('test', 'active'));
@@ -174,75 +151,135 @@ dynamic makeOptions(dynamic ctx) {
     }
   }
   if (null != unset) {
-    throw ProjectNameError(
-        'option_required',
-        clean(cleanctx, sdkname + ': the ' + unset.path! + ' option is required'),
-        ctx);
+    throw refusal(
+        'option_required', sdkname + ': the ' + unset.path! + ' option is required');
   }
 
-  // Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-  // Every placeholder must resolve to a non-empty value: from the server
-  // option (user), else the Config default. A placeholder that resolves to ''
-  // is a construction ERROR in live mode — the URL cannot work — but in test
-  // mode substitutes the deterministic value `test-<name>` so offline tests
-  // need no configuration. The SDK constructor has no error return, so a
-  // missing required variable THROWS: construction-time misconfiguration.
-  final baseVal = _read(opts, 'base');
-  if (baseVal is String && baseVal.contains('{')) {
-    final server = _read(opts, 'server.name') ?? {};
+  // A server named by the caller gives the base URL, unless the caller gave
+  // one, and its variables' defaults, beneath the caller's.
+  final named = _read(given, 'server.name');
+  final givenbase = _read(given, 'base');
+  var variables = _read(opts, 'server.variable');
+  if (named is String) {
+    final servers = _list(vs.getprop(config, 'servers'));
+    final found = servers.firstWhere(
+        (s) => named == vs.getprop(s, 'name'),
+        orElse: () => null);
+    if (null == found) {
+      throw refusal(
+          'server_unknown',
+          sdkname +
+              ": no server is named '" +
+              named +
+              "': the API declares " +
+              (servers.isEmpty
+                  ? 'none'
+                  : servers.map((s) => '${vs.getprop(s, 'name')}').join(', ')));
+    }
+    if (givenbase is! String || '' == givenbase) {
+      _place(opts, optionPath('base'), vs.getprop(found, 'url'));
+    }
+    variables = _overlay(vs.clone(vs.getprop(found, 'variables') ?? {}),
+        vs.clone(_read(given, 'server.variable')));
+    _place(opts, optionPath('server.variable'), variables);
+  }
 
+  final base = _read(opts, 'base');
+  if (base is String && base.contains('{')) {
+    final vars = variables is Map ? variables : const {};
     _place(
         opts,
         optionPath('base'),
-        baseVal.replaceAllMapped(
-          RegExp(r'\{([A-Za-z0-9_]+)\}'),
-          (m) {
-            final name = m.group(1) as String;
-            final raw = vs.getprop(server, name);
-            final val = raw is String ? raw : '';
-            if ('' == val) {
-              if (testmode) {
-                return 'test-' + name;
-              }
-              throw ProjectNameError(
-                'server_var_required',
-                "$sdkname: the server variable '$name' is required: the API "
-                        "base URL is '$baseVal' — pass " +
-                    _passed(optionPath('server.name'), "{ '$name': '...' }") +
-                    ' in the SDK options',
-              );
+        base.replaceAllMapped(RegExp(r'\{([A-Za-z0-9_]+)\}'), (m) {
+          final name = m.group(1) as String;
+          final raw = vars[name];
+          final val = raw is String ? raw : '';
+          if ('' == val) {
+            if (testmode) {
+              return 'test-' + name;
             }
-            return val;
-          },
-        ));
+            throw refusal(
+                'server_var_required',
+                "$sdkname: the server variable '$name' is required: "
+                        "the API base URL is '$base' — pass " +
+                    _passed(optionPath('server.variable'), "{ $name: '...' }") +
+                    ' in the SDK options');
+          }
+          return val;
+        }));
+  }
+
+  // An active feature is one this SDK generates or an extend instance carries.
+  final cfgfeature = vs.getprop(config, 'feature');
+  final generated = <String>[
+    if (cfgfeature is Map) ...cfgfeature.keys.map((k) => k.toString())
+  ]..sort();
+  final extend = _read(opts, 'extend');
+  final extended = <String>[
+    if (extend is List)
+      for (final f in extend) _featureName(f)
+  ];
+  final fmap = vs.getprop(opts, 'feature');
+  final unknown = (fmap is Map
+          ? (fmap.keys.map((k) => k.toString()).toList()..sort())
+          : <String>[])
+      .where((fname) =>
+          true == vs.getprop(fmap[fname], 'active') &&
+          !generated.contains(fname) &&
+          !extended.contains(fname))
+      .firstOrNull;
+  if (null != unknown) {
+    throw refusal(
+        'feature_unknown',
+        sdkname +
+            ": no feature is named '" +
+            unknown +
+            "': the SDK generates " +
+            (generated.isEmpty ? 'none' : generated.join(', ')));
   }
 
   // Refused without the credential the scheme needs, unless auth is off,
   // the client is in test mode, or the secrets feature supplies it later.
-  final credential = vs.getprop(config, 'credential');
-  final missing = (credential is List ? credential : const [])
+  final credential = _list(vs.getprop(scheme, 'credential') ??
+          vs.getprop(config, 'credential'))
       .map((path) => path.toString())
-      .where((path) {
+      .toList();
+  final missing = credential.where((path) {
     final val = vs.getpath(opts, path);
     return val is! String || '' == val;
   }).toList();
-  if (missing.isNotEmpty &&
-      !authSuppressed &&
-      !testmode &&
-      !secretsActive(opts)) {
-    final msg = sdkname +
-        ': the API requires a credential: set the ' +
-        missing.join(' and ') +
-        ' option' +
-        (1 < missing.length ? 's' : '') +
-        ', or, for a client that calls only endpoints needing no credential, '
-            "pass '" +
-        authpath +
-        "': null";
-    throw ProjectNameError('auth_required', '${clean(cleanctx, msg)}', ctx);
+  if (missing.isNotEmpty && !authoff && !testmode && !secretsActive(opts)) {
+    throw refusal(
+        'auth_required',
+        sdkname +
+            ': the API requires a credential: set the ' +
+            missing.join(' and ') +
+            ' option' +
+            (1 < missing.length ? 's' : '') +
+            ', or, for a client that calls only endpoints needing no credential, '
+                'set ' +
+            optionPath('auth.active') +
+            ' to false');
   }
 
-  // A signing scheme is the hmac feature's, which this target does not carry.
+  if (null != scheme && !authoff) {
+    _place(opts, optionPath('auth.scheme'), vs.getprop(scheme, 'name'));
+    if ('hmac' == vs.getprop(scheme, 'kind') &&
+        !testmode &&
+        true != vs.getpath(opts, featurePath('hmac', 'active'))) {
+      throw refusal(
+          'hmac_inactive',
+          sdkname +
+              ": the auth scheme '" +
+              '${vs.getprop(scheme, 'name')}' +
+              "' signs every request, and the hmac feature that signs " +
+              (generated.contains('hmac')
+                  ? 'is not active: set ' + featurePath('hmac', 'active') + ', or'
+                  : 'is not in this SDK:') +
+              ' choose another scheme with ' +
+              optionPath('auth.scheme'));
+    }
+  }
 
   // Resolve the feature add-order: an explicit List order (above) wins, and
   // the names it leaves out follow it test-first, then sorted, so the
@@ -253,13 +290,10 @@ dynamic makeOptions(dynamic ctx) {
       for (final it in vs.items(featureMap)) it[0].toString()
     ];
     // A feature this SDK generates is placed too where its switch sits outside the map.
-    final generated = vs.getprop(config, 'feature');
-    if (generated is Map) {
-      for (final n in generated.keys.map((k) => k.toString())) {
-        if (!listed.contains(n) &&
-            true == vs.getpath(opts, featurePath(n, 'active'))) {
-          listed.add(n);
-        }
+    for (final n in generated) {
+      if (!listed.contains(n) &&
+          true == vs.getpath(opts, featurePath(n, 'active'))) {
+        listed.add(n);
       }
     }
     final names = listed.where((n) => !featureorder.contains(n)).toList();
@@ -285,12 +319,124 @@ dynamic makeOptions(dynamic ctx) {
   ctx.optable = makeOptionTable(opts, {
     'featureorder': featureorder,
     'testmode': testmode,
-    'scheme': null,
+    'scheme': null == scheme || authoff ? null : vs.clone(scheme),
     'allowmethod': allowSet(_read(opts, 'allow.method')),
     'allowop': allowSet(_read(opts, 'allow.op')),
   });
 
   return opts;
+}
+
+// The caller's scheme, else the named server's, else the default server's
+// where the caller gave no base, else the primary.
+dynamic _authScheme(ProjectNameError Function(String, String) refusal,
+    dynamic config, dynamic given, String sdkname) {
+  final schemes = _list(vs.getprop(config, 'schemes'));
+  if (false == _read(given, 'auth.active') || schemes.isEmpty) {
+    return null;
+  }
+
+  final servers = _list(vs.getprop(config, 'servers'));
+  final named = _read(given, 'server.name');
+  final givenbase = _read(given, 'base');
+  final server = named is String
+      ? servers.firstWhere((s) => named == vs.getprop(s, 'name'),
+          orElse: () => null)
+      : givenbase is! String || '' == givenbase
+          ? servers.firstOrNull
+          : null;
+  final asked = _read(given, 'auth.scheme');
+  final name = asked is String && '' != asked ? asked : vs.getprop(server, 'scheme');
+  if (name is! String || '' == name) {
+    return schemes[0];
+  }
+
+  // A declared name, else a kind exactly one scheme has.
+  final kinded = schemes.where((s) => name == vs.getprop(s, 'kind')).toList();
+  final found =
+      schemes.firstWhere((s) => name == vs.getprop(s, 'name'), orElse: () => null) ??
+          (1 == kinded.length ? kinded[0] : null);
+  final names = schemes
+      .map((s) => '${vs.getprop(s, 'name') ?? ''}')
+      .where((n) => '' != n)
+      .toList();
+  if (null == found && 1 < kinded.length) {
+    throw refusal(
+        'scheme_ambiguous',
+        sdkname +
+            ': the API declares ' +
+            '${kinded.length}' +
+            " '" +
+            name +
+            "' schemes: name one of " +
+            kinded.map((s) => '${vs.getprop(s, 'name')}').join(', '));
+  }
+  if (null == found) {
+    throw refusal(
+        'scheme_unknown',
+        sdkname +
+            ": no auth scheme is named '" +
+            name +
+            "': the API declares " +
+            (names.isEmpty ? 'none' : names.join(', ')));
+  }
+
+  // PrepareAuth places a credential where the primary scheme does, and nowhere else.
+  String where(dynamic s) {
+    final at = vs.getpath(s, 'auth.in');
+    return at is String && '' != at ? at : 'header';
+  }
+
+  final primary = where(schemes[0]);
+  if ('hmac' != vs.getprop(found, 'kind') && where(found) != primary) {
+    throw refusal(
+        'scheme_placement',
+        sdkname +
+            ": the auth scheme '" +
+            name +
+            "' sends its credential in the " +
+            where(found) +
+            ', and this client places one in the ' +
+            primary);
+  }
+
+  return found;
+}
+
+// A copy of the config's options with the primary's auth options replaced by
+// the scheme's, each at its option's path.
+dynamic _schemeAuth(dynamic cfgopts, Map auth) {
+  final out = vs.clone(cfgopts);
+  for (final key in _SCHEME_AUTH) {
+    if (null == auth[key]) {
+      _unplace(out, optionPath('auth.' + key));
+    } else {
+      _place(out, optionPath('auth.' + key), auth[key]);
+    }
+  }
+  return out;
+}
+
+// The over values on base, which it changes: maps merge at every depth, and
+// anything else, a list among them, replaces what is beneath it.
+dynamic _overlay(dynamic base, dynamic over) {
+  if (base is! Map || over is! Map) {
+    return null == over ? base : over;
+  }
+  for (final key in over.keys) {
+    base[key] = _overlay(base[key], over[key]);
+  }
+  return base;
+}
+
+List<dynamic> _list(dynamic val) => val is List ? val : const <dynamic>[];
+
+String _featureName(dynamic feature) {
+  try {
+    return '${feature?.name}';
+  } catch (_e) {
+    return '${vs.getprop(feature, 'name')}';
+  }
 }
 
 // The secrets feature supplies the credential at the transport, after the
@@ -307,11 +453,12 @@ void _addSecrets(dynamic cleanctx, dynamic opts) {
   }
 }
 
-// A value as a caller passes it at a path: `{ 'a': { 'b': value } }`.
+// A value as a caller passes it at a path, in the words every target uses:
+// `{ a: { b: value } }`.
 String _passed(String path, String value) => path
     .split('.')
     .reversed
-    .fold(value, (inner, key) => "{ '" + key + "': " + inner + ' }');
+    .fold(value, (inner, key) => '{ ' + key + ': ' + inner + ' }');
 
 // Sets a value at a path, making the maps on the way.
 void _place(dynamic map, String path, dynamic value) {
@@ -337,8 +484,7 @@ void _unplace(dynamic map, String path) {
   }
 }
 
-// A key the caller sets replaces the model's default whole, so a list is
-// never merged.
+// The model's options for a feature sit beneath the caller's.
 dynamic _featureDefaults(dynamic cfgfeature, dynamic feature) {
   if (null != feature && feature is! Map) {
     return feature;
@@ -356,110 +502,67 @@ dynamic _featureDefaults(dynamic cfgfeature, dynamic feature) {
           (null != given && given is! Map)) {
         continue;
       }
-      final merged = <String, dynamic>{};
-      (vs.clone(dflt) as Map).forEach((k, v) => merged[k.toString()] = v);
-      if (given is Map) {
-        given.forEach((k, v) => merged[k.toString()] = v);
-      }
-      out[name.toString()] = merged;
+      out[name.toString()] = _overlay(vs.clone(dflt), given);
     }
   }
   return null == feature && out.isEmpty ? feature : out;
 }
 
-// The generated option spec leaves the feature options open, so the keys a
-// feature declares are checked here, and the values its `optspec` types; a
-// feature whose model says `strict: false`, and a name the SDK has no class
-// for, stay open. A key the model moves is declared where it moved to.
-void _checkFeatureOptions(dynamic opts, dynamic cfgfeature) {
-  final feature = vs.getprop(opts, 'feature');
-  if (feature is! Map || cfgfeature is! Map) {
-    return;
-  }
-  for (final name in feature.keys) {
-    final fdef = cfgfeature[name];
-    final fopts = feature[name];
-    if (fdef is! Map || false == fdef['strict'] || fopts is! Map) {
-      continue;
-    }
-    final prefix = optionPath('feature') + '.' + name.toString() + '.';
-    final at = <String, List<String>?>{};
-    for (final entry in OPTION.values) {
-      if (name == entry.feature && entry.active) {
-        at[entry.key!] = entry.path!.startsWith(prefix)
-            ? entry.path!.substring(prefix.length).split('.')
-            : null;
-      }
-    }
-    List<String>? keysOf(String key) => at.containsKey(key) ? at[key] : [key];
+// The spec less the optional entries the options leave out, one per set:
+// validating their alternatives is the bulk of a client's construction.
+final Map<String, dynamic> _GIVEN_OPTSPEC = <String, dynamic>{};
 
-    final declared = <String>{'active'};
-    for (final part in ['options', 'optspec']) {
-      final decl = fdef[part];
-      if (decl is Map) {
-        declared.addAll(decl.keys.map((k) => k.toString()));
-      }
-    }
-    declared.addAll(at.values.whereType<List<String>>().map((keys) => keys[0]));
-    final stray = fopts.keys
-        .map((k) => k.toString())
-        .where((k) => !declared.contains(k))
-        .toList();
-    if (stray.isNotEmpty) {
-      throw ProjectNameError(
-          'options_invalid',
-          'Unexpected keys at field feature.' +
-              name.toString() +
-              ': ' +
-              stray.join(', '));
-    }
-    final optspec = fdef['optspec'];
-    if (optspec is Map && optspec.isNotEmpty) {
-      final typed = <String, dynamic>{_OPEN: true};
-      final nested = <String, Map<String, dynamic>>{};
-      optspec.forEach((k, v) {
-        final keys = keysOf(k.toString());
-        if (null == keys) {
-          return;
-        }
-        if (1 == keys.length) {
-          typed[keys[0]] = _optional(v);
-        } else {
-          _placeAt(nested.putIfAbsent(keys[0], () => {_OPEN: true}),
-              keys.sublist(1), _optional(v));
-        }
-      });
-      nested.forEach((key, spec) => typed[key] = _optional(spec));
-      vs.validate({
-        'feature': {name.toString(): fopts}
-      }, {
-        _OPEN: true,
-        'feature': {_OPEN: true, name.toString(): _optional(typed)},
-      });
-    }
+dynamic _givenOptspec(dynamic optspec, dynamic opts) {
+  final top = _unusedOptional(optspec, opts);
+  final named =
+      _unusedOptional(vs.getprop(optspec, 'feature'), vs.getprop(opts, 'feature'));
+  if (top.isEmpty && named.isEmpty) {
+    return optspec;
   }
+  final key = top.join(',') + '|' + named.join(',');
+  return _GIVEN_OPTSPEC[key] ??= () {
+    final spec = vs.clone(optspec);
+    for (final name in top) {
+      vs.delprop(spec, name);
+    }
+    for (final name in named) {
+      vs.delprop(vs.getprop(spec, 'feature'), name);
+    }
+    return spec;
+  }();
 }
 
-const _OPEN = '`\$OPEN`';
-
-// A moved option is typed at its leaf. The maps above it stay open, since the
-// feature's options there that have no type are not checked here.
-void _placeAt(Map<String, dynamic> node, List<String> keys, dynamic spec) {
-  var at = node;
-  for (final key in keys.sublist(0, keys.length - 1)) {
-    at = at.putIfAbsent(key, () => <String, dynamic>{_OPEN: true})
-        as Map<String, dynamic>;
+// An absent value gives no keys. A map spec left with no named key validates
+// as open, unless its `$CHILD` names every given key anyway.
+List<String> _unusedOptional(dynamic spec, dynamic given) {
+  given ??= <String, dynamic>{};
+  if (spec is! Map || given is! Map) {
+    return const <String>[];
   }
-  at[keys.last] = spec;
+  final names = vs.keysof(given);
+  final keys = vs.keysof(spec);
+  final drop = keys
+      .where((key) =>
+          !key.contains(r'$') &&
+          !names.contains(key) &&
+          _optionalEntry(spec[key]))
+      .toList();
+  final named = keys.any((key) => !key.contains(r'$') && !drop.contains(key));
+  return named || spec.containsKey(r'`$CHILD`') ? drop : const <String>[];
 }
 
-// Absent or null passes, as the generated option spec widens every slot.
-List<dynamic> _optional(dynamic spec) => [
-      '`\$NOF`',
-      {'min': 1},
-      spec,
-      '`\$NIL`'
-    ];
+// [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+bool _optionalEntry(dynamic spec) {
+  if (spec is! List || spec.length < 3) {
+    return false;
+  }
+  final count = spec[1];
+  return r'`$NOF`' == spec[0] &&
+      r'`$NIL`' == spec.last &&
+      count is Map &&
+      1 == count.length &&
+      1 == count['min'];
+}
 
 // The clean settings are never secrets, wherever the model places them.
 final List<String> _CLEANPATHS = [
@@ -467,24 +570,19 @@ final List<String> _CLEANPATHS = [
   ...CLEAN_SETTINGS.map((key) => optionPath('clean.' + key)),
 ];
 
-// The keys directly under `feature` name features, not fields: `secrets` is
-// a feature, and its settings are not secrets for sitting under its name.
-// Entity blocks hold per-entity settings and seeded records, never a credential.
+// Registration skips rbac's rules, keyed by entity and op names, the test
+// feature's entity data, and the clean settings wherever the model places them.
+// The keys directly under `feature` name features, not fields: `secrets` is no secret.
 void _addSensitiveOptions(dynamic ctx, dynamic options) {
-  final rest = _without(options, [..._CLEANPATHS, 'feature', 'entity']);
-  final test = vs.getprop(options, 'test');
-  if (rest is Map && test is Map) {
-    rest['test'] = _without(test, ['entity']);
-  }
-  cleanAddSensitive(ctx, rest);
+  cleanAddSensitive(ctx, _without(options, [..._CLEANPATHS, 'feature']));
   final feature = vs.getprop(options, 'feature');
+  dynamic plain(dynamic fopts, dynamic name) =>
+      _without(fopts, ['entity', if ('rbac' == name) 'rules']);
   if (feature is Map) {
-    for (final fopts in feature.values) {
-      cleanAddSensitive(ctx, _without(fopts, ['entity']));
-    }
+    feature.forEach((name, fopts) => cleanAddSensitive(ctx, plain(fopts, name)));
   } else if (feature is List) {
     for (final fopts in feature) {
-      cleanAddSensitive(ctx, _without(fopts, ['entity']));
+      cleanAddSensitive(ctx, plain(fopts, vs.getprop(fopts, 'name')));
     }
   } else {
     cleanAddSensitive(ctx, feature);

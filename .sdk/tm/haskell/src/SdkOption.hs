@@ -7,17 +7,20 @@
 {-# LANGUAGE PatternSynonyms #-}
 module SdkOption where
 
+import Control.Monad (foldM)
 import Data.Array (bounds, listArray, (!))
 import Data.Char (isSpace, toUpper)
 import Data.IORef
-import Data.List (sortBy)
+import Data.List (intercalate, isPrefixOf, sort, sortBy)
 import qualified Data.Map.Strict as Map
 import Data.Ord (comparing)
 
 import VoxgigStruct
-  ( Value (..), pattern Str, getpropRaw, delprop, keysof, emptyMap, mkList, isNullish )
+  ( Value (..), pattern Str, getpropRaw, delprop, keysof, emptyMap, listItems, mkList, isNullish )
 import SdkTypes
-import SdkHelpers (OptionEntry (..), blankOption, buildCV, getp, isTrueV, setp, splitOnChar)
+import SdkHelpers
+  ( OptionEarlier (..), OptionEntry (..), blankOption, buildCV, getp, isTrueV, setp
+  , splitOnChar, vstring )
 import SdkSchema (optionTable)
 
 -- Each option in slot order, then what make_options derives, in the slots after.
@@ -91,14 +94,47 @@ unplaceAt node@(VMap _) [lastKey] = () <$ delprop node (Str lastKey)
 unplaceAt node@(VMap _) (key : rest) = do next <- getpropRaw node key; unplaceAt next rest
 unplaceAt _ _ = pure ()
 
--- The names a comma-separated allow option lists, upper-cased.
+-- A shallow copy of a map; anything else gives an empty one.
+copyMap :: Value -> IO Value
+copyMap m = do
+  out <- emptyMap
+  case m of
+    VMap _ -> keysof m >>= mapM_ (\k -> getpropRaw m k >>= setp out k)
+    _ -> pure ()
+  pure out
+
+-- Removes the value at a path from a map, copying each map below it on the
+-- way, and a map left empty.
+dropCopied :: Value -> [String] -> IO ()
+dropCopied node [key] = () <$ delprop node (Str key)
+dropCopied node (key : rest) = do
+  next <- getpropRaw node key
+  case next of
+    VMap _ -> do
+      mine <- copyMap next
+      dropCopied mine rest
+      left <- keysof mine
+      if null left then () <$ delprop node (Str key) else setp node key mine
+    _ -> pure ()
+dropCopied _ [] = pure ()
+
+-- Sets a value at a path in a map, copying each map below it on the way.
+placeCopied :: Value -> [String] -> Value -> IO ()
+placeCopied node [key] v = setp node key v
+placeCopied node (key : rest) v = do
+  next <- getpropRaw node key
+  mine <- copyMap next
+  placeCopied mine rest v
+  setp node key mine
+placeCopied _ [] _ = pure ()
+
+-- The names an allow option lists, upper-cased.
 allowSet :: Value -> IO Value
 allowSet list = do
   set <- emptyMap
-  case list of
-    Str names -> mapM_ (\name -> setp set name (VBool True))
-      (filter (not . null) (map (map toUpper . trim) (splitOnChar ',' names)))
-    _ -> pure ()
+  names <- case list of VList _ -> listItems list; _ -> pure []
+  mapM_ (\name -> setp set name (VBool True))
+    (filter (not . null) [map toUpper (trim name) | Str name <- names])
   pure set
   where trim = reverse . dropWhile isSpace . reverse . dropWhile isSpace
 
@@ -109,13 +145,24 @@ allows set item
       VMap _ -> isSetAt set [map toUpper item]
       _ -> pure False
 
--- An option as make_options reads it from an options map.
+-- An allow option as a refusal quotes it.
+allowText :: Value -> IO String
+allowText list = case list of
+  VList _ -> intercalate "," . map vstring <$> listItems list
+  _ -> pure (vstring list)
+
+-- An option as make_options reads it from an options map, else the default
+-- it fills there.
 readOption :: Value -> OptionEntry -> IO Value
 readOption options e
-  | oeSlot e == oeSlot derivedAllowmethod = allowSet =<< walkKeys options (oeKeys (optionEntry "allow.method"))
-  | oeSlot e == oeSlot derivedAllowop = allowSet =<< walkKeys options (oeKeys (optionEntry "allow.op"))
+  | oeSlot e == oeSlot derivedAllowmethod = allowSet =<< readOption options (optionEntry "allow.method")
+  | oeSlot e == oeSlot derivedAllowop = allowSet =<< readOption options (optionEntry "allow.op")
   | not (oeActive e) = maybe (pure VNoval) buildCV (oeDefault e)
-  | otherwise = walkKeys options (oeKeys e)
+  | otherwise = do
+      v <- walkKeys options (oeKeys e)
+      case (v, oeDefault e) of
+        (VNoval, Just d) -> buildCV d
+        _ -> pure v
 
 -- An option's value at its path in a map, by its id.
 readAt :: Value -> String -> IO Value
@@ -179,29 +226,23 @@ featurePath name key = maybe (optionPath "feature" ++ "." ++ name ++ "." ++ key)
 secretsActive :: Context -> IO Bool
 secretsActive ctx = isTrueV <$> featureOption ctx "secrets" "active"
 
--- A feature's options in the shape its own model declares, wherever a project sets them.
+-- A feature's options by the keys its source reads, a dotted key as a member.
 featureOptions :: Context -> String -> IO Value
 featureOptions ctx name = do
-  out <- emptyMap
   fm <- option ctx (optionEntry "feature")
-  given <- walkKeys fm [name]
-  case given of
-    VMap _ -> keysof given >>= mapM_ (\k -> getpropRaw given k >>= setp out k)
-    _ -> pure ()
-  let own = [e | e <- optionEntries, oeFeature e == Just name]
+  out <- copyMap =<< walkKeys fm [name]
+  let own = [(e, key) | e <- optionEntries, oeFeature e == Just name, Just key <- [oeKey e]]
       prefix = oeKeys (optionEntry "feature") ++ [name]
       under (p : ps) (k : ks) | p == k = under ps ks
       under [] rest = Just rest
       under _ _ = Nothing
-  -- Every moved key goes before any is restored, since options may swap paths.
-  mapM_ (\e -> case (under prefix (oeKeys e), oeKey e) of
-      (Just rest@(first : _), Just key) | rest /= [key] -> () <$ delprop out (Str first)
+  -- Every path a key replaces goes before any key is placed: a key may be another's path.
+  mapM_ (\(e, key) -> case under prefix (oeKeys e) of
+      Just rest@(_ : _) | rest /= splitPath key -> dropCopied out rest
       _ -> pure ()) own
-  mapM_ (\e -> case oeKey e of
-      Just key -> do
-        v <- option ctx e
-        case v of VNoval -> pure (); _ -> setp out key v
-      Nothing -> pure ()) own
+  mapM_ (\(e, key) -> do
+      v <- option ctx e
+      case v of VNoval -> pure (); _ -> placeCopied out (splitPath key) v) own
   pure out
 
 -- Each option read once at its path, or its default where it is off, then the derived values.
@@ -213,24 +254,108 @@ makeOptionTable opts featureorder testmode scheme allowmethod allowop = do
   let all' = vals ++ [order, VBool testmode, scheme, allowmethod, allowop]
   pure (listArray (0, length all' - 1) all')
 
--- Where a caller set a moved or retired option: the first, by id.
-refusedOption :: Value -> IO (Maybe (OptionEntry, String, Bool))
-refusedOption opts = go optionEntries
+-- Why a caller's options are refused before they are validated.
+data Refusal = Refusal { rfCode :: String, rfAt :: String, rfText :: String }
+
+-- The refusal for the deepest path a caller set in a former form or path, at
+-- all where retired, or as a credential no scheme reads, the first by id of
+-- paths as deep. A path an active option took over is refused as moved.
+refusedOption :: Value -> IO (Maybe Refusal)
+refusedOption opts = foldM entry Nothing optionEntries
   where
-    go [] = pure Nothing
-    go (e : rest) = do
-      was <- firstSet (oeWas e)
-      case was of
-        Just at -> pure (Just (e, at, True))
-        Nothing -> do
-          retiredSet <- case oeRetired e of
-            Just _ -> isSetAt opts (oeKeys e)
-            Nothing -> pure False
-          if retiredSet then pure (Just (e, oePath e, False)) else go rest
-    firstSet [] = pure Nothing
-    firstSet (at : more) = do
-      set <- isSetAt opts (splitPath at)
-      if set then pure (Just at) else firstSet more
+    deeper Nothing _ = True
+    deeper (Just r) at = depth (rfAt r) < depth at
+    setAt at = isSetAt opts (splitPath at)
+    hit acc at test refusal
+      | deeper acc at = do yes <- test; pure (if yes then Just refusal else acc)
+      | otherwise = pure acc
+    entry acc e = do
+      acc1 <- case oeEarlier e of
+        Just ea -> hit acc (eaAt ea)
+          (do v <- walkKeys opts (splitPath (eaAt ea)); former v (eaAt ea) (eaFrom ea))
+          (Refusal (eaCode ea) (eaAt ea) (eaText ea))
+        Nothing -> pure acc
+      acc2 <- foldM (\a at -> hit a at (setAt at)
+          (Refusal "option_moved" at ("has moved: set " ++ movedTo at ++ " instead")))
+        acc1 (if oeActive e then oeWas e else [])
+      acc3 <- case oeRetired e of
+        Just why -> hit acc2 (oePath e) (setAt (oePath e))
+          (Refusal "option_retired" (oePath e) ("is retired: " ++ why))
+        Nothing -> pure acc2
+      case oeUnused e of
+        Just why -> foldM (\a at -> if null (movedTo at)
+            then hit a at (setAt at) (Refusal "option_unused" at ("is not used: " ++ why))
+            else pure a) acc3 (oePath e : oeWas e)
+        Nothing -> pure acc3
+
+depth :: String -> Int
+depth = length . splitPath
+
+-- A value of the kind an option's former form took. A map where the options
+-- now sit beneath the same path is the former form only with a key of its own.
+former :: Value -> String -> String -> IO Bool
+former v at from
+  | kindOf v /= from = pure False
+  | "map" /= from = pure True
+  | otherwise = do
+      let below = [takeWhile (/= '.') (drop (length at + 1) (oePath e))
+                  | e <- optionEntries, oeActive e, (at ++ ".") `isPrefixOf` oePath e]
+      given <- keysof v
+      pure (null below || any (`notElem` below) given)
+
+-- Where an option set at a former path is set now: each option that names it.
+movedTo :: String -> String
+movedTo at = intercalate " or " (sort [oePath e | e <- optionEntries, oeActive e, at `elem` oeWas e])
+
+-- A value's kind as the table's former forms name it.
+kindOf :: Value -> String
+kindOf v = case v of
+  VNull -> "null"
+  VList _ -> "list"
+  VMap _ -> "map"
+  Str _ -> "string"
+  VNum _ -> "number"
+  VBool _ -> "boolean"
+  _ -> "other"
+
+-- The scheme the client authenticates with: none where auth is off, the primary by hand.
+authScheme :: Context -> IO Value
+authScheme ctx = do
+  active <- option ctx (optionEntry "auth.active")
+  case active of
+    VBool False -> pure VNoval
+    _ -> do
+      chosen <- option ctx derivedScheme
+      case chosen of
+        VMap _ -> pure chosen
+        _ -> do
+          cfg <- readIORef (cConfig ctx)
+          schemes <- getp cfg "schemes"
+          case schemes of
+            VList _ -> do xs <- listItems schemes; pure (case xs of (s : _) -> s; [] -> VNoval)
+            _ -> pure VNoval
+
+-- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
+credentialSlot :: String -> Maybe String
+credentialSlot kind = lookup kind [("apikey", "key"), ("bearer", "token"), ("basic", "user"), ("hmac", "id")]
+
+-- The id of the option a slot of a scheme reads; the credential's slot by default.
+slotId :: Value -> Maybe String -> IO (Maybe String)
+slotId scheme slot = case scheme of
+  VMap _ -> do
+    kind <- getp scheme "kind"
+    slots <- getp scheme "slot"
+    let named = case (slot, kind) of
+          (Just s, _) -> Just s
+          (Nothing, Str k) -> credentialSlot k
+          _ -> Nothing
+    case (named, slots) of
+      (Just n, VMap _) -> do v <- getp slots n; pure (case v of Str s -> Just s; _ -> Nothing)
+      _ -> pure Nothing
+  _ -> pure Nothing
+
+slotOption :: Context -> Value -> Maybe String -> IO Value
+slotOption ctx scheme slot = slotId scheme slot >>= maybe (pure VNoval) (option ctx . optionEntry)
 
 -- A string option's value by id; "" where it is not a string.
 optionString :: Context -> String -> IO String

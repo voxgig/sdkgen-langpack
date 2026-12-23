@@ -5,9 +5,9 @@
 {-# LANGUAGE PatternSynonyms #-}
 module SdkHelpers where
 
-import Data.Char (isSpace, toLower, toUpper)
+import Data.Char (toLower, toUpper)
 import Data.IORef
-import Data.List (dropWhileEnd, isPrefixOf)
+import Data.List (isPrefixOf)
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), dummyInj, emptyList, emptyMap, mkList, mkMap
@@ -301,13 +301,6 @@ substrContains hay needle
     go [] = False
     go s@(_ : rest) = needle `isPrefixOf` s || go rest
 
--- Whether a comma-separated allow option names the item: whole names, any case.
-allowListHas :: Value -> String -> Bool
-allowListHas (Str list) item =
-  not (null item) && any ((== upper item) . upper . trim) (splitOnChar ',' list)
-  where trim = dropWhileEnd isSpace . dropWhile isSpace
-allowListHas _ _ = False
-
 strReplaceAll :: String -> String -> String -> String
 strReplaceAll s find repl
   | null find = s
@@ -361,13 +354,24 @@ data OptionEntry = OptionEntry
   , oeRequired :: Bool
   , oeSecret   :: Bool
   , oeRetired  :: Maybe String
+  , oeEarlier  :: Maybe OptionEarlier
+  , oeUnused   :: Maybe String
   , oeDefault  :: Maybe CV
   , oeFeature  :: Maybe String
   , oeKey      :: Maybe String
+  }
+
+-- A form the option had: a value of kind `eaFrom` at `eaAt` is refused with `eaCode`.
+data OptionEarlier = OptionEarlier
+  { eaAt   :: String
+  , eaFrom :: String
+  , eaCode :: String
+  , eaText :: String
   }
 
 blankOption :: OptionEntry
 blankOption = OptionEntry
   { oeId = "", oeSlot = -1, oePath = "", oeKeys = [], oeHome = Nothing, oeWas = []
   , oeActive = False, oeRequired = False, oeSecret = False, oeRetired = Nothing
-  , oeDefault = Nothing, oeFeature = Nothing, oeKey = Nothing }
+  , oeEarlier = Nothing, oeUnused = Nothing, oeDefault = Nothing, oeFeature = Nothing
+  , oeKey = Nothing }

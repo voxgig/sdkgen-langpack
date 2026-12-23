@@ -64,8 +64,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     : ''
   const apikeyLiveField = authActive
     ? `
-        'apikey': env['${PROJENVNAME}_APIKEY'],${secret ? `
-        'secret': env['${PROJENVNAME}_SECRET'],` : ''}`
+        ...credential(env['${PROJENVNAME}_APIKEY']${secret ? `, env['${PROJENVNAME}_SECRET']` : ''}),`
     : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
@@ -76,9 +75,11 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const serverEnvEntry = svars
     .map((v: any) => `\n    '${serverVarEnv(PROJENVNAME, v.name)}': ${dartStringLiteral(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-        'server': <String, dynamic>{${svars
+        'server': <String, dynamic>{
+          'variable': <String, dynamic>{${svars
       .map((v: any) => `
-          ${dartString(v.name)}: env['${serverVarEnv(PROJENVNAME, v.name)}'],`).join('')}
+            ${dartString(v.name)}: env['${serverVarEnv(PROJENVNAME, v.name)}'],`).join('')}
+          },
         },`
 
   const ff = projectPath('src/cmp/dart/fragment/')

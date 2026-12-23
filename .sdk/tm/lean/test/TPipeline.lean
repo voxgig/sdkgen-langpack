@@ -102,11 +102,11 @@ def allowEdgeCases : SIO Unit := do
     pure m
   let bare ← emptyMap
   let other ← allowing "other" (.str "x")
-  check ((← opCode (← allowing "op" (.str ""))) == "point_op_allow"
+  check ((← opCode (← allowing "op" (← newList #[]))) == "point_op_allow"
       && (← opCode (← allowing "op" .null)) == "point_op_allow"
       && (← opCode (← scalar "allow.op")) == "point_op_allow")
     "makePoint: an empty, null or non-map allow.op refuses every operation"
-  check ((← specCode (← allowing "method" (.str ""))) == "spec_method_allow"
+  check ((← specCode (← allowing "method" (← newList #[]))) == "spec_method_allow"
       && (← specCode (← allowing "method" .null)) == "spec_method_allow"
       && (← specCode (← scalar "allow.method")) == "spec_method_allow")
     "makeSpec: an empty, null or non-map allow.method refuses every method"
@@ -126,7 +126,8 @@ def allowKeyCases : SIO Unit := do
     let op ← newMap #[("entity", .str "widget"), ("name", .str "list"), ("input", .str "match"),
       ("points", ← newList #[plain, acting])]
     let reqmatch ← newMap (match action with | some a => #[("$action", Value.str a)] | none => #[])
-    let options ← TestUtility.atPath (← newMap #[("allow", ← newMap #[("op", .str allowop)])])
+    let names ← newList ((allowop.splitOn ",").toArray.map Value.str)
+    let options ← TestUtility.atPath (← newMap #[("allow", ← newMap #[("op", names)])])
     let r ← SdkUtility.makePoint (← newMap #[("op", op), ("reqmatch", reqmatch), ("options", options)])
     let code ← gpS r "code"
     let orig ← gpS r "orig"
@@ -362,6 +363,211 @@ def matchBodyCases : SIO Unit := do
   check (isNov none1 && isNov none2 && isNov none3)
     "prepareBody: a list, load or remove whose point declares no fields sends no body"
 
+-- ---------------------------------------------------------------------------
+-- prepareAuth over this SDK's first scheme: a key or a token goes out as it
+-- is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
+-- ---------------------------------------------------------------------------
+
+/-- A cookie credential as prepareAuth writes the key `K`: `<name>=K`. -/
+def cookieKeyed (v : String) : Bool :=
+  match v.splitOn "=" with
+  | [name, "K"] => name != "" && !(name.contains ';')
+  | _ => false
+
+def bags : SIO (Array (String × Value)) := do
+  pure #[("headers", ← emptyMap), ("query", ← emptyMap)]
+
+/-- prepareAuth over a context of these options, where the generator sets
+    them, and this config, the SDK's own where none. -/
+def authed (opts : Array (String × Value)) (cfg : Option Value) (spec : Array (String × Value))
+    (ctrl : Array (String × Value) := #[]) (args : Option Value := none)
+    (reqmatch : Array (String × Value) := #[]) : SIO Value := do
+  let config ← match cfg with
+    | some c => pure c
+    | none => SdkJson.jsonRead SdkConfig.configJson
+  let ctx ← newMap #[("options", ← TestUtility.atPath (← TestUtility.nested opts)),
+    ("spec", ← newMap spec), ("config", config), ("out", ← emptyMap),
+    ("ctrl", ← newMap ctrl), ("reqmatch", ← newMap reqmatch)]
+  if let some a := args then SdkUtility.sp ctx "point" (← newMap #[("args", a)])
+  let _ ← SdkUtility.prepareAuth ctx
+  pure ctx
+
+def bagOf (ctx : Value) (place : String) : SIO Value := do gp (← gp ctx "spec") place
+
+def withAuth (auth cred : Array (String × Value)) : Array (String × Value) :=
+  cred ++ auth.map fun (k, v) => ("auth." ++ k, v)
+
+def bearer (cred : Array (String × Value)) : Array (String × Value) :=
+  withAuth #[("prefix", .str "Bearer")] cred
+
+def credOf (key : String) : SIO (Array (String × Value)) :=
+  TestUtility.credentialPairs none (.str key) .noval
+
+def credOf2 (key pass : String) : SIO (Array (String × Value)) :=
+  TestUtility.credentialPairs none (.str key) (.str pass)
+
+/-- Where prepareAuth writes a credential: the bag, its name, the value and a
+    cookie credential's `<name>=` lead-in; none where this SDK places none. -/
+def probe (opts : Array (String × Value)) : SIO (Option (String × String × String × String)) := do
+  let ctx ← authed opts none (← bags)
+  for place in #["headers", "query"] do
+    let bag ← bagOf ctx place
+    if SdkUtility.isMapV bag then
+      if let some name := (← keysof bag)[0]? then
+        let v ← gpS bag name
+        let pair := if name == "cookie" && place == "headers" && cookieKeyed v
+          then String.ofList v.toList.dropLast else ""
+        return some (place, name, v, pair)
+  pure none
+
+def prepareAuthCases : SIO Unit := do
+  let first ← TestUtility.firstScheme
+  let firstKind ← if isNov first then pure "" else gpS first "kind"
+  let firstIds ← TestUtility.slotIds first
+  let basic := firstKind == "basic"
+  let sentAs (key pass : String) : String :=
+    if basic then SdkUtility.base64Encode (key ++ ":" ++ pass) else key
+  let cred ← probe (bearer (← credOf "K"))
+  -- Every credential this SDK could place: each slot its scheme binds set,
+  -- so something lands unless the API is public.
+  let anyCred ← probe (bearer (← credOf2 "K" "S"))
+  -- What prepareAuth leaves where the probe found the credential, over a
+  -- spec seeded there.
+  let placed (seed : Option String) (opts : Array (String × Value)) : SIO (Option String) := do
+    let spec ← bags
+    if let (some (w, n, _, p), some v) := (cred, seed) then
+      if let some (_, bag) := spec.find? (·.1 == w) then SdkUtility.sp bag n (.str (p ++ v))
+    let ctx ← authed opts none spec
+    match cred with
+    | none => pure none
+    | some (w, n, _, _) =>
+      match (← gp (← bagOf ctx w) n) with
+      | .str got => pure (some got)
+      | _ => pure none
+  -- A config whose primary scheme is this SDK's, placed as given; none where
+  -- this SDK's primary places no credential.
+  let placedAs (auth : Array (String × Value)) : SIO (Option Value) := do
+    if isNov first || firstKind == "hmac" || firstIds.isEmpty then return none
+    let scheme ← clone first
+    SdkUtility.sp scheme "auth" (← newMap auth)
+    pure (some (← newMap #[("options", ← emptyMap), ("schemes", ← newList #[scheme])]))
+  let withPlaced (name : String) (auth : Array (String × Value)) (body : Value → SIO Bool) :
+      SIO Unit := do
+    match (← placedAs auth) with
+    | none => IO.println s!"skip - {name}: this SDK declares no scheme that places a credential"
+    | some cfg => check (← body cfg) name
+
+  let bare ← newMap #[("options", ← TestUtility.atPath (← TestUtility.nested
+    (withAuth #[("prefix", .str "")] (← credOf "K"))))]
+  match (← SdkUtility.prepareAuth bare) with
+  | (_, some e) => check ((← gpS e "code") == "auth_no_spec") "prepareAuth: guards a missing spec"
+  | (_, none) => fail "prepareAuth: guards a missing spec"
+
+  -- Without this the cases below cannot fail for an SDK whose credential the
+  -- probe misses: every one of them takes the public-API path instead.
+  let needs ← if isNov first then pure .noval else gp first "needs"
+  let needed ← match needs with
+    | .list _ => pure !(← listItemsOf needs).isEmpty
+    | _ => pure false
+  check (cred.isSome == anyCred.isSome && (cred.isSome || firstKind == "hmac" || !needed))
+    "prepareAuth: the probe finds the credential this SDK places"
+
+  let put ← match cred with
+    -- A public API places nothing, and that is the whole assertion.
+    | none => do pure (← placed none (bearer (← credOf "K"))).isNone
+    -- A cookie credential is a `<name>=<key>` pair, which leaves no room for
+    -- the option's prefix; a header credential is prefix-joined, and a query
+    -- credential is the raw key.
+    | some (w, _, v, pair) =>
+      pure (if pair != "" then cookieKeyed v
+        else v == (if w == "headers" then "Bearer " ++ sentAs "K" "" else "K"))
+  check put "prepareAuth: the credential is placed where this API puts it"
+  let raw ← placed none (withAuth #[("prefix", .str "")] (← credOf "K"))
+  check (raw == cred.map (fun (_, _, _, pair) => pair ++ sentAs "K" ""))
+    "prepareAuth: a raw credential (empty prefix) goes in as is"
+  check (← placed (some "stale") (bearer (← credOf ""))).isNone
+    "prepareAuth: an empty credential drops it"
+  check (← placed (some "stale") (withAuth #[("active", .bool false)] (← credOf "K"))).isNone
+    "prepareAuth: auth switched off drops the credential"
+  check (← placed (some "stale") (bearer #[])).isNone
+    "prepareAuth: a missing credential option drops the credential"
+
+  -- HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+  -- Lob documents its key as the user with a blank password.
+  let blankName := "prepareAuth: HTTP Basic sends the user with a blank password"
+  if !basic then IO.println s!"skip - {blankName}: this SDK's primary scheme is not HTTP Basic"
+  else
+    let outside := match cred with
+      | some (w, _, _, pair) => w != "headers" || pair != ""
+      | none => false
+    if outside then
+      IO.println s!"skip - {blankName}: this SDK's HTTP Basic credential travels outside a header of its own"
+    else
+      let auth := withAuth #[("prefix", .str "Basic")]
+      let encoded (s : String) : Option String := some ("Basic " ++ SdkUtility.base64Encode s)
+      let full ← placed none (auth (← credOf2 "K" "S"))
+      let lone ← placed none (auth (← credOf "K"))
+      let blank ← placed none (auth (← credOf2 "K" ""))
+      let nouser ← placed (some "stale") (auth (← credOf2 "" "S"))
+      check (cred.isSome && full == encoded "K:S" && lone == encoded "K:" && blank == encoded "K:"
+          && nouser.isNone) blankName
+
+  let undeclared ← newMap #[("options", ← emptyMap)]
+  let none1 ← authed (bearer (← credOf "K")) (some undeclared) #[("headers", ← emptyMap)]
+  check (isNov (← gp (← bagOf none1 "headers") "authorization"))
+    "prepareAuth: a config that declares no scheme places no credential"
+  let none2 ← authed (bearer (← credOf "K")) (some undeclared)
+    #[("headers", ← newMap #[("authorization", .str "mine")])]
+  check ((← gpS (← bagOf none2 "headers") "authorization") == "mine")
+    "prepareAuth: a config that declares no scheme leaves the request's own header"
+
+  -- A query parameter has no room for a prefix, and HTTP Basic is a header
+  -- form: the credential goes in as given.
+  withPlaced "prepareAuth: a query scheme sends the key under its name and no header"
+    #[("prefix", .str ""), ("in", .str "query"), ("name", .str "api_key")] fun cfg => do
+      let ctx ← authed (← credOf2 "K" "S") (some cfg) (← bags)
+      pure (isNov (← gp (← bagOf ctx "headers") "authorization")
+        && (← gpS (← bagOf ctx "query") "api_key") == "K")
+  withPlaced "prepareAuth: a cookie scheme replaces its own piece of the cookie header"
+    #[("prefix", .str ""), ("in", .str "cookie"), ("name", .str "session")] fun cfg => do
+      let ctx ← authed (← credOf "K") (some cfg)
+        #[("headers", ← newMap #[("cookie", .str "a=1; session=old")])]
+      let h ← bagOf ctx "headers"
+      pure (isNov (← gp h "authorization") && (← gpS h "cookie") == "a=1; session=K")
+  withPlaced "prepareAuth: a header scheme's name travels lower-cased"
+    #[("prefix", .str ""), ("name", .str "X-Api-Key")] fun cfg => do
+      let ctx ← authed (← credOf "K") (some cfg) #[("headers", ← emptyMap)]
+      let h ← bagOf ctx "headers"
+      pure (isNov (← gp h "authorization") && (← gpS h "x-api-key") == sentAs "K" "")
+  withPlaced "prepareAuth: a call's own credential header goes in place of the client's"
+    #[("prefix", .str "Bearer")] fun cfg => do
+      let own := #[("Authorization", Value.str "Basic mine")]
+      let ctx ← authed (bearer (← credOf "K")) (some cfg) #[("headers", ← newMap own)]
+        (ctrl := #[("headers", ← newMap own)])
+      let h ← bagOf ctx "headers"
+      let sent ← gp (← gp (← gp ctx "out") "credential") "sent"
+      pure ((← gpS h "Authorization") == "Basic mine" && isNov (← gp h "authorization")
+        && sent == .bool true)
+  withPlaced "prepareAuth: a call's own credential header goes out with no client credential"
+    #[("prefix", .str "Bearer")] fun cfg => do
+      let own := #[("authorization", Value.str "mine")]
+      let ctx ← authed (bearer (← credOf "")) (some cfg) #[("headers", ← newMap own)]
+        (ctrl := #[("headers", ← newMap own)])
+      pure ((← gpS (← bagOf ctx "headers") "authorization") == "mine")
+  withPlaced "prepareAuth: a header argument of the credential's name goes in place of the client's"
+    #[("prefix", .str "Bearer")] fun cfg => do
+      let argCtx (val : Option Value) : SIO Value := do
+        let own : Array (String × Value) := match val with
+          | some v => #[("authorization", v)]
+          | none => #[]
+        let args ← newMap #[("header", ← defs #[("authorization", "Authorization")])]
+        let ctx ← authed (bearer (← credOf "K")) (some cfg) #[("headers", ← newMap own)]
+          (args := some args) (reqmatch := own)
+        gp (← bagOf ctx "headers") "authorization"
+      let given ← argCtx (some (.str "Basic arg"))
+      let absent ← argCtx none
+      pure (given == .str "Basic arg" && absent == .str ("Bearer " ++ sentAs "K" ""))
+
 def patchInputCase : SIO Unit := do
   check (SdkUtility.opInputOf "patch" == "data" && SdkUtility.opInputOf "update" == "data"
       && SdkUtility.opInputOf "load" == "match")
@@ -374,14 +580,14 @@ def allowListCases : SIO Unit := do
       let op ← newMap #[("name", .str "load"), ("points", ← newList #[point])]
       let options ← TestUtility.atPath (← newMap #[("allow", ← newMap #[("op", allowop)])])
       SdkUtility.makePoint (← newMap #[("op", op), ("options", options)])
-    let refused ← attempt (.str "reload,unload")
-    let named ← attempt (.str "list,\n LOAD")
+    let refused ← attempt (← newList #[.str "reload", .str "unload"])
+    let named ← attempt (← newList #[.str "list", .str "\n LOAD"])
     check ((← gpS refused "code") == "point_op_allow" && (← gpS named "method") == "GET")
       "makePoint: an allow list names whole operations, in any case"
     let numbered ← attempt (.num 5.0)
-    let listed ← attempt (← newList #[.str "load"])
-    check ((← gpS numbered "code") == "point_op_allow" && (← gpS listed "code") == "point_op_allow")
-      "makePoint: an allow.op that is not a string allows nothing")
+    let joined ← attempt (.str "load")
+    check ((← gpS numbered "code") == "point_op_allow" && (← gpS joined "code") == "point_op_allow")
+      "makePoint: an allow.op that is not a list allows nothing")
 
 def headerQueryCases : SIO Unit := do
   (do
@@ -551,79 +757,24 @@ def makeUrlCases : SIO Unit := do
     check (kept && m2 == "URL path has no value for {id}.")
       "makeUrl: a placeholder in the base is a server variable")
 
-def prepareAuthCases : SIO Unit := do
-  (do
-    -- `declared` stands for a config generated for an API with a scheme:
-    -- prepareAuth places a credential only under one.
-    let authCtx (auth headers : Array (String × Value)) (declared : Bool) : SIO Value := do
-      let opts ← newMap #[("apikey", .str "user"), ("secret", .str "pass"), ("auth", ← newMap auth)]
-      let spec ← newMap #[("headers", ← newMap headers), ("query", ← emptyMap)]
-      let copts ← if declared then newMap #[("auth", ← newMap #[("prefix", .str "Bearer")])]
-        else emptyMap
-      newMap #[("options", ← TestUtility.atPath opts), ("spec", spec),
-        ("config", ← newMap #[("options", ← TestUtility.atPath copts)])]
-    let c1 ← authCtx #[("prefix", .str "Basic"), ("basic", .bool true)] #[] true
-    let _ ← SdkUtility.prepareAuth c1
-    check ((← gpS (← gp (← gp c1 "spec") "headers") "authorization") == "Basic dXNlcjpwYXNz")
-      "prepareAuth: Basic joins the key and the secret in the header"
-    let c2 ← authCtx #[("prefix", .str "Basic"), ("basic", .bool true), ("in", .str "query"),
-      ("name", .str "api_key")] #[] true
-    let _ ← SdkUtility.prepareAuth c2
-    let s2 ← gp c2 "spec"
-    check (isNov (← gp (← gp s2 "headers") "authorization") && (← gpS (← gp s2 "query") "api_key") == "user")
-      "prepareAuth: Basic under query placement sets no authorization header"
-    let c3 ← authCtx #[("prefix", .str ""), ("in", .str "cookie"), ("name", .str "session")]
-      #[("cookie", .str "a=1; session=old")] true
-    let _ ← SdkUtility.prepareAuth c3
-    check ((← gpS (← gp (← gp c3 "spec") "headers") "cookie") == "a=1; session=user")
-      "prepareAuth: a key in a cookie replaces its own piece of the cookie header"
-    let c4 ← authCtx #[("prefix", .str "Bearer")] #[] false
-    let _ ← SdkUtility.prepareAuth c4
-    check (isNov (← gp (← gp (← gp c4 "spec") "headers") "authorization"))
-      "prepareAuth: a config that declares no auth places no credential"
-    let c5 ← authCtx #[("prefix", .str "Bearer")] #[("authorization", .str "mine")] false
-    let _ ← SdkUtility.prepareAuth c5
-    check ((← gpS (← gp (← gp c5 "spec") "headers") "authorization") == "mine")
-      "prepareAuth: a config that declares no auth leaves the request's own header"
-    let sent (c : Value) : SIO (String × Bool) := do
-      let hs ← gp (← gp c "spec") "headers"
-      pure (← gpS hs "Authorization", isNov (← gp hs "authorization"))
-    let c6 ← authCtx #[("prefix", .str "Bearer")] #[("Authorization", .str "Basic mine")] true
-    SdkUtility.sp c6 "ctrl"
-      (← newMap #[("headers", ← newMap #[("Authorization", .str "Basic mine")])])
-    let _ ← SdkUtility.prepareAuth c6
-    let (h6, clear6) ← sent c6
-    check (h6 == "Basic mine" && clear6)
-      "prepareAuth: a call's own credential header goes in place of the client's"
-    let c7 ← authCtx #[("prefix", .str "Bearer")] #[("Authorization", .str "Basic arg")] true
-    SdkUtility.sp c7 "point"
-      (← newMap #[("args", ← newMap #[("header", ← defs #[("authorization", "Authorization")])])])
-    SdkUtility.sp c7 "reqmatch" (← newMap #[("authorization", .str "Basic arg")])
-    let _ ← SdkUtility.prepareAuth c7
-    let (h7, clear7) ← sent c7
-    check (h7 == "Basic arg" && clear7)
-      "prepareAuth: a header argument of the credential's name goes in place of the client's")
-
-def resolveServerCases : SIO Unit := do
+def resolveOptionsCases : SIO Unit := do
   (do
     let config ← newMap #[("main", ← newMap #[("name", .str "Demo")]),
-      ("options", ← TestUtility.atPath (← newMap #[
+      ("options", ← TestUtility.atPath (← TestUtility.nested #[
         ("base", .str "https://{tenant}.example.com/{version}"),
-        ("server", ← newMap #[("tenant", .str ""), ("version", .str "v1")])]))]
-    let baseOf (opts : Value) : SIO String := do pure (SdkUtility.vs (← SdkOption.readIn opts "base"))
-    let test ← SdkUtility.makeOptions config (← emptyMap)
-    SdkUtility.resolveServer config test true
+        ("server.variable", ← newMap #[("tenant", .str ""), ("version", .str "v1")])]))]
+    let baseOf (r : SdkUtility.Resolved) : SIO String := do
+      pure (SdkUtility.vs (← SdkOption.readIn r.opts "base"))
+    let test ← SdkUtility.resolveOptions config (← emptyMap) "test"
     check ((← baseOf test) == "https://test-tenant.example.com/v1")
-      "resolveServer: test mode fills a variable with no value"
-    let given ← SdkUtility.makeOptions config
-      (← TestUtility.atPath (← newMap #[("server", ← newMap #[("tenant", .str "acme")])]))
-    SdkUtility.resolveServer config given false
+      "resolveOptions: test mode fills a server variable with no value"
+    let given ← SdkUtility.resolveOptions config
+      (← TestUtility.atPath (← TestUtility.nested #[("server.variable.tenant", .str "acme")]))
     check ((← baseOf given) == "https://acme.example.com/v1")
-      "resolveServer: the caller's value and the default fill the URL"
-    let live ← SdkUtility.makeOptions config (← emptyMap)
-    let refused ← thrownBy (SdkUtility.resolveServer config live false)
+      "resolveOptions: the caller's value and the default fill the URL"
+    let refused ← thrownBy (do let _ ← SdkUtility.resolveOptions config (← emptyMap))
     check (has refused "the server variable 'tenant' is required")
-      "resolveServer: a live client refuses a variable with no value")
+      "resolveOptions: a live client refuses a server variable with no value")
 
 def main : IO UInt32 := do
   let sctx ← mkCtx
@@ -640,7 +791,7 @@ def main : IO UInt32 := do
     bodyCases
     makeUrlCases
     prepareAuthCases
-    resolveServerCases
+    resolveOptionsCases
     patchInputCase
 
   go.run sctx

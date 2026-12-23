@@ -18,7 +18,7 @@ Future<void> main() async {
   final out = <String, dynamic>{};
 
   final sdk = ProjectNameSDK(live(
-      <String, dynamic>{'base': 'http://127.0.0.1:9', 'auth': null}));
+      <String, dynamic>{'base': 'http://127.0.0.1:9', 'auth': {'active': false}}));
   final post = await sdk.direct(<String, dynamic>{
     'path': '/planet/p1',
     'method': 'POST',

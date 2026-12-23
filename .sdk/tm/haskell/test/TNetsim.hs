@@ -27,7 +27,8 @@ tests c = do
     pure (not (isTrueV ok))
 
   runTest c "netsim.failstatus_surfaces_status" $ do
-    net <- jo [("failTimes", VNum 1), ("failStatus", VNum 503)]
+    failing <- jo [("times", VNum 1), ("status", VNum 503)]
+    net <- jo [("fail", failing)]
     opt <- jo [("net", net)]
     sdk <- C.testSdk opt VNoval
     args <- jo [("path", Str "/ping")]
@@ -37,7 +38,8 @@ tests c = do
     pure (not (isTrueV ok) && toInt st == 503)
 
   runTest c "netsim.errortimes_conn_error" $ do
-    net <- jo [("errorTimes", VNum 1)]
+    erring <- jo [("times", VNum 1)]
+    net <- jo [("error", erring)]
     opt <- jo [("net", net)]
     sdk <- C.testSdk opt VNoval
     args <- jo [("path", Str "/ping")]

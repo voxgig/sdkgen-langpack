@@ -121,6 +121,29 @@ def canaryHeader : String := "CANARY-HEADER-z1x4c7v0b3"
 def canaryValue : String := "CANARY-VALUE-n5m8b2v9c4"
 def mask : String := "[redacted]"
 
+/-- The scheme a client takes where nothing chooses one. -/
+def plainScheme : SIO Value := do TestUtility.schemeOf (← emptyMap)
+
+/-- The values a sweep's client registers. Where the client takes no
+    credential, nothing else registers the credential canary. -/
+def cleanValues : SIO Value := do
+  let keys ← TestUtility.slotIds (← plainScheme)
+  newList (#[Value.str canaryValue] ++ (if keys.isEmpty then #[Value.str canaryApikey] else #[]))
+
+/-- A signing scheme places no credential in the request: its signature is
+    written on the transport's own copy, which no diagnostic reads. -/
+def signs : SIO Bool := do
+  let s ← plainScheme
+  match s with
+  | .map _ => pure ((← SdkUtility.gpS s "kind") == "hmac")
+  | _ => pure false
+
+/-- The credential canaries at the options of the first scheme's slots, plus
+    each option the config's credential list names. -/
+def canaryOptions : SIO Value := do
+  TestUtility.nested (← TestUtility.withCredential canaryApikey
+    (← TestUtility.credentialPairs none (.str canaryApikey) (.str canarySecret)))
+
 /-- The marker a body of bytes carries. -/
 def canaryContent : String := "CANARY-CONTENT-b7n3v9x1c5"
 
@@ -229,11 +252,12 @@ def makeCleanSdk (sc : Scenario) (cleanopts : Option (Array (String × Value)))
     if SdkUtility.isMapV (← SdkRuntime.gp cfeat name) then
       SdkUtility.sp feature name (← newMap #[("active", .bool true)])
   let headers ← newMap #[("X-Custom-Token", .str canaryHeader)]
-  let opts ← newMap #[("apikey", .str canaryApikey), ("secret", .str canarySecret),
-                      ("headers", headers), ("feature", feature)]
+  let opts ← canaryOptions
+  SdkUtility.sp opts "headers" headers
+  SdkUtility.sp opts "feature" feature
   -- none builds the client with no clean block at all, as most callers do.
   if let some more := cleanopts then
-    SdkUtility.sp opts "clean" (← newMap (#[("values", Value.str canaryValue)] ++ more))
+    SdkUtility.sp opts "clean" (← newMap (#[("values", ← cleanValues)] ++ more))
   let capture : SdkFeature.Feature := { name := "capture", hook := fun stage ctx => do
     if stage == "PreRequest" || stage == "PreResponse" || stage == "PreUnexpected" then
       pushValue ("ctx@" ++ stage) (← SdkUtility.contextJson ctx) }
@@ -267,27 +291,12 @@ def binaryCandidates : Array Candidate := #[${listed(binary)}
 /-- An operation and the match it completes with. -/
 abbrev Target := Candidate × Array (String × Value)
 
-/-- The options given, plus each option the config's credential list names
-    that they leave out, set to the value given, where the generator sets it. -/
-def withCredential (value : String) (opts : Array (String × Value)) :
-    SIO (Array (String × Value)) := do
-  let mut all := opts
-  match (← SdkRuntime.gp (← SdkJson.jsonRead SdkConfig.configJson) "credential") with
-  | .list i =>
-    for n in (← listItems i) do
-      if let .str s := n then
-        let home := TestUtility.homeOf s
-        if !(all.any (·.1 == home)) then all := all.push (home, .str value)
-  | _ => pure ()
-  pure all
-
 /-- The first operation that completes against a plain 200: with no
     arguments, else with every path parameter its points declare filled in. -/
 def usableOp : SIO (Option Target) := do
   for c in candidates do
     for m in #[(#[] : Array (String × Value)), c.params.map (fun p => (p, Value.str "p1"))] do
-      let client ← TestUtility.mkClientWith
-        (← TestUtility.nested (← withCredential canaryApikey #[("apikey", .str canaryApikey)])) SdkConfig.configJson
+      let client ← TestUtility.mkClientWith (← canaryOptions) SdkConfig.configJson
         (fun _ _ _ => do pure ((← responseOf 200.0 (← newMap #[("id", .str "i1")]) #[]), none))
       let ok ← try (do let _ ← c.run client (← newMap m) (← emptyMap) (← emptyMap); pure true)
         catch _ => pure false
@@ -375,13 +384,14 @@ def cleanSweep : SIO Unit := do
         if SdkUtility.isMapV ex then explains := explains.push (key, ex)
         -- The client is a struct value whose serialisation IS its options
         -- map (documented as the raw credential), so it is not a surface.
-    -- A credential mistyped as a map, with and without a clean block. Lean's
-    -- makeOptions validates nothing, so only a project that requires the
-    -- credential refuses it: what an operation on that client leaves, or the
-    -- refusal, is swept instead.
-    for withClean in #[true, false] do
-      let mopts ← newMap #[("apikey", ← newMap #[("value", .str canaryApikey)])]
-      if withClean then SdkUtility.sp mopts "clean" (← newMap #[("values", .str canaryValue)])
+    -- A credential mistyped as a map is rejected by validation, whose message
+    -- quotes the value it rejected; with and without a clean block.
+    let bound ← TestUtility.slotIds (← plainScheme)
+    for withClean in (if bound.isEmpty then #[] else #[true, false]) do
+      let mopts ← TestUtility.nested (← TestUtility.credentialPairs none
+        (← newMap #[("value", .str canaryApikey)]) .noval)
+      if withClean then
+        SdkUtility.sp mopts "clean" (← newMap #[("values", ← newList #[.str canaryValue])])
       try
         let mclient ← TestUtility.mkClientWith mopts SdkConfig.configJson
           (fun _ url fd => do pure ((← scenarioNotfound.respond url fd), none))
@@ -416,7 +426,7 @@ def cleanSweep : SIO Unit := do
       check (numOf (← SdkRuntime.gp e "status") == 404.0) "clean: the 404 error carries its status"
       let spec ← SdkRuntime.gp e "spec"
       let (slot, masked) ← credentialSlot spec
-      check (authSuppressed || masked) s!"clean: the credential slot is masked ({slot})"
+      check (authSuppressed || (← signs) || masked) s!"clean: the credential slot is masked ({slot})"
       check ((← headerOf (← SdkRuntime.gp spec "headers") "x-custom-token") == mask)
         "clean: the custom token header is masked"
     match explains.find? (·.1 == "ok/explain") with
@@ -441,7 +451,7 @@ def cleanSensitivity : SIO Unit := do
       "clean: with clean off, the canary shows (the sweep can see a leak)"
     let e ← SdkRuntime.gp ctrl "err"
     let text ← jsonify (← SdkRuntime.gp e "spec") (← newMap #[("indent", .num 0.0)])
-    check (authSuppressed || containsStr text canaryApikey ||
+    check (authSuppressed || (← signs) || containsStr text canaryApikey ||
            containsStr text (SdkUtility.base64Encode (canaryApikey ++ ":" ++ canarySecret)))
       "clean: the raw spec carries the credential when clean is off"
     -- Explaining a failure must not cost it its error.
@@ -562,8 +572,8 @@ def responseSensitivity : SIO Unit := do
 /-- A clean keys list is a setting, never a secret, wherever the model places
     it: the list is not masked, and a name it lists is. -/
 def cleanKeys : SIO Unit := do
-  let (_, cfg) ← TestUtility.makeOptionsCfg (← SdkJson.jsonRead SdkConfig.configJson)
-    (← TestUtility.nested #[("clean.keys", .str "key,pass")])
+  let (_, cfg) ← TestUtility.makeOptionsCfg (← newMap #[("options", ← emptyMap)])
+    (← TestUtility.nested #[("clean.keys", ← newList #[.str "key", .str "pass"])])
   let ctx ← newMap #[("cleancfg", cfg)]
   check (SdkUtility.vs (← SdkUtility.clean ctx (.str "a key,pass b")) == "a key,pass b")
     "clean: a clean keys list is not registered as a secret"

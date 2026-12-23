@@ -112,7 +112,7 @@ Construct a live SDK client.
 
 | Key | Type | Description |
 | --- | --- | --- |
-${hsOptionRows(model, (name: string) => '`' + name + '`')}${hsDottedNote(model)}
+${hsOptionRows(model, (name: string) => '`' + name + '`', target)}${hsDottedNote(model, target)}
 
 ### Test constructors
 

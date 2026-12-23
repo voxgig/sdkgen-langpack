@@ -9,16 +9,17 @@
 
 module TPrimaryUtility (tests) where
 
-import Control.Exception (try)
-import Control.Monad (when)
+import Control.Exception (SomeException, try)
+import Control.Monad (forM, when)
 import Data.IORef
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import Data.Maybe (isNothing)
 
-import VoxgigStruct (Value (..), pattern Str, ismap, readMap, emptyMap, emptyList, isNoval, keysof)
+import VoxgigStruct (Value (..), pattern Str, clone, ismap, readMap, emptyMap, emptyList, isNoval, keysof)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime
-import SdkOption (splitPath, walkKeys)
+import SdkOption (optionEntry, placeAt, splitPath, walkKeys)
 import qualified SdkClient as C
 import Testutil
 
@@ -108,7 +109,7 @@ tests c alltests = do
     h <- prepareHeadersUtil ctx
     q <- prepareQueryUtil ctx
     p <- prepareParamsUtil ctx
-    raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+    off <- authOff; raw <- jo [("auth", off)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
     o <- makeOptionsUtil ctx
     cv <- cleanUtil ctx (Str "x")
     pure (m == "GET" && ismap h && ismap q && ismap p && ismap o && vstring cv == "x")
@@ -193,7 +194,7 @@ tests c alltests = do
   runTest c "primary.fetcher_live_calls_system_fetch" $ do
     recRef <- newIORef ([] :: [Value])
     let fetchFn = VFunc (\_ args _ _ -> do modifyIORef recRef (++ [args]); jo [("status", VNum 200), ("statusText", Str "OK")])
-    sys <- jo [("fetch", fetchFn)]; opts <- jo [("auth", VNull), ("system", sys)]
+    off <- authOff; sys <- jo [("fetch", fetchFn)]; opts <- jo [("auth", off), ("system", sys)]
     cl <- newSdkAt opts
     ctx <- mkCtx cl "load"
     hm <- emptyMap; fd <- jo [("method", Str "GET"), ("headers", hm)]
@@ -231,15 +232,15 @@ tests c alltests = do
     bs <- getp fd "body"
     pure (isNothing merr && (case bs of Str s -> substrContains s "name"; _ -> False))
 
-  runTest c "primary.make_options_map" $ do
+  runTest c "primary.make_options" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+    off <- authOff; raw <- jo [("auth", off)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
     o <- makeOptionsUtil ctx
     pure (ismap o)
 
   runTest c "primary.make_options_derives_clean_config" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- jo =<< withCredential "SECRET-abcdef" [("apikey", Str "SECRET-abcdef")]
+    raw <- jo =<< withCredential "SECRET-abcdef" =<< secretPairs "SECRET-abcdef"
     writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
     o <- makeOptionsUtil ctx
     -- The registry sits on the context, beside the options, not in them.
@@ -254,7 +255,7 @@ tests c alltests = do
 
   runTest c "primary.clean_masks_registered_and_named" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- jo =<< withCredential "SECRET-abcdef" [("apikey", Str "SECRET-abcdef")]
+    raw <- jo =<< withCredential "SECRET-abcdef" =<< secretPairs "SECRET-abcdef"
     writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
@@ -271,7 +272,7 @@ tests c alltests = do
     cl <- C.testSdk0
     ctrl <- jo [("throw", VBool False)]
     ctx <- mkCtxCtrl cl "load" ctrl
-    raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+    off <- authOff; raw <- jo [("auth", off)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     cleanAddUtil ctx (Str "CODE-SECRET-12")
@@ -283,8 +284,10 @@ tests c alltests = do
 
   runTest c "primary.clean_with_a_huge_hint_still_masks" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    hc <- jo [("hint", Str "5000000000000000000")]
-    raw <- jo =<< withCredential "HINT-SECRET-abcdef" [("apikey", Str "HINT-SECRET-abcdef"), ("clean", hc)]
+    keys <- credentialPairs Nothing (Str "HINT-SECRET-abcdef") VNoval
+    values <- ja [Str "HINT-SECRET-abcdef" | null keys]
+    hc <- jo [("hint", VNum 5000000000000000000), ("values", values)]
+    raw <- jo =<< withCredential "HINT-SECRET-abcdef" (keys ++ [("clean", hc)])
     writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
@@ -293,7 +296,7 @@ tests c alltests = do
 
   runTest c "primary.clean_masks_registered_property_names" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+    off <- authOff; raw <- jo [("auth", off)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     cleanAddUtil ctx (Str "ZZVAL-abc123")
@@ -305,7 +308,7 @@ tests c alltests = do
 
   runTest c "primary.clean_add_sensitive_every_scalar" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    raw <- jo [("auth", VNull)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+    off <- authOff; raw <- jo [("auth", off)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     apikey <- jo [("value", Str "NESTED-SECRET-1")]
@@ -323,11 +326,13 @@ tests c alltests = do
 
   runTest c "primary.clean_honours_the_config_clean_block" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    cfgclean <- jo [("keys", Str "zzsens"), ("values", Str "CONFIG-SEEDED-1")]
+    zzsens <- ja [Str "zzsens"]; seededV <- ja [Str "CONFIG-SEEDED-1"]
+    cfgclean <- jo [("keys", zzsens), ("values", seededV)]
     cfgopts <- atPath =<< jo [("clean", cfgclean)]
     config <- jo [("options", cfgopts)]
     writeIORef (cConfig ctx) config
-    uclean <- jo [("values", Str "CALLER-SEEDED-2")]
+    callerV <- ja [Str "CALLER-SEEDED-2"]
+    uclean <- jo [("values", callerV)]
     raw <- jo [("clean", uclean)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
@@ -337,16 +342,19 @@ tests c alltests = do
     sens <- getp mc "my_zzsens"; other <- getp mc "other"
     seeded <- walkKeys cfgopts (splitPath (pathOf "clean.values"))
     keys <- walkKeys cfgopts (splitPath (pathOf "clean.keys"))
+    seededL <- case seeded of VList _ -> map vstring <$> vlistItems seeded; _ -> pure []
+    keysL <- case keys of VList _ -> map vstring <$> vlistItems keys; _ -> pure []
     pure (vstring s == "a [redacted] b [redacted]" && vstring sens == "[redacted]"
-          && vstring other == "y" && vstring seeded == "CONFIG-SEEDED-1" && vstring keys == "zzsens")
+          && vstring other == "y" && seededL == ["CONFIG-SEEDED-1"] && keysL == ["zzsens"])
 
-  -- A clean setting is never a secret, wherever the model places it: a moved
-  -- list of key names is not registered, though a name it holds is masked.
+  -- A clean setting is never a secret, wherever the model places it: a list
+  -- of key names is not registered, though a name it holds is masked.
   runTest c "primary.clean_settings_register_nothing_where_the_model_places_them" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
     cfgopts <- emptyMap
     writeIORef (cConfig ctx) =<< jo [("options", cfgopts)]
-    uclean <- jo [("keys", Str "key,pass")]
+    names <- ja [Str "key", Str "pass"]
+    uclean <- jo [("keys", names)]
     raw <- jo [("clean", uclean)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
     _ <- makeOptionsUtil ctx
     kept <- cleanUtil ctx (Str "a key,pass b")
@@ -360,12 +368,14 @@ tests c alltests = do
     providers <- ja [provider]
     sec <- jo [("active", VBool False), ("providers", providers)]
     fm <- jo [("secrets", sec)]
-    raw <- jo [("auth", VNull), ("feature", fm)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+    off <- authOff; raw <- jo [("auth", off), ("feature", fm)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
     _ <- makeOptionsUtil ctx
     values <- flip getp "values" =<< readIORef (cCleancfg ctx)
     vals <- case values of VList _ -> map vstring <$> vlistItems values; _ -> pure []
     pure ("REAL-TOKEN-1" `elem` vals && "vaultish" `notElem` vals)
 
+  -- A feature's entity block is test data, never a credential. The client's
+  -- own entity options are retired: given at all, they are refused.
   runTest c "primary.entity_blocks_are_not_read" $ do
     let seeded kvs = do
           rec <- jo [("id", Str "ZZTOKEN01"), ("note", Str "PLAINRECORD-t5r3e1w9")]
@@ -376,25 +386,40 @@ tests c alltests = do
           test <- seeded [("active", VBool False)]
           pure [("zzfeat", token), ("test", test)]
         named (n, f) = do setp f "name" (Str n); pure f
-    fmap and $ mapM (\mkFeature -> do
-      cl <- C.testSdk0; ctx <- mkCtx cl "load"
-      alias <- jo [("zzkey", Str "PLAINALIAS-m2n4b6v8")]
-      ent <- jo [("zztoken", VNull)]; setp ent "zztoken" =<< jo [("alias", alias)]
-      test <- seeded []
+        made kvs = do
+          cl <- C.testSdk0; ctx <- mkCtx cl "load"
+          off <- authOff
+          raw <- jo (("auth", off) : kvs)
+          writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+          o <- makeOptionsUtil ctx
+          writeIORef (cOptions ctx) o
+          pure ctx
+    unread <- fmap and $ mapM (\mkFeature -> do
       fv <- mkFeature
-      raw <- jo [("auth", VNull), ("feature", fv), ("entity", ent), ("test", test)]
-      writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
-      o <- makeOptionsUtil ctx
-      writeIORef (cOptions ctx) o
+      ctx <- made [("feature", fv)]
       values <- flip getp "values" =<< readIORef (cCleancfg ctx)
       vals <- case values of VList _ -> map vstring <$> vlistItems values; _ -> pure []
       record <- cleanUtil ctx (Str "record PLAINRECORD-t5r3e1w9")
-      aliased <- cleanUtil ctx (Str "alias PLAINALIAS-m2n4b6v8")
       pure ("FEATTOKEN-z9y8x7w6" `elem` vals
-            && all (`notElem` vals) ["ZZTOKEN01", "PLAINRECORD-t5r3e1w9", "PLAINALIAS-m2n4b6v8"]
-            && vstring record == "record PLAINRECORD-t5r3e1w9"
-            && vstring aliased == "alias PLAINALIAS-m2n4b6v8"))
+            && all (`notElem` vals) ["ZZTOKEN01", "PLAINRECORD-t5r3e1w9"]
+            && vstring record == "record PLAINRECORD-t5r3e1w9"))
       [feature >>= jo, feature >>= mapM named >>= ja]
+    retired <- fmap and $ forM ["entity", "test.entity"] $ \oid -> do
+      alias <- jo [("zzkey", Str "PLAINALIAS-m2n4b6v8")]
+      block <- jo . (: []) . (,) "zztoken" =<< jo [("alias", alias)]
+      given <- emptyMap
+      placeAt given (splitPath oid) block
+      kvs <- keysof given >>= mapM (\k -> (,) k <$> getp given k)
+      r <- try (made kvs) :: IO (Either SomeException Context)
+      case (oeRetired (optionEntry oid), r) of
+        (Nothing, Right _) -> pure True
+        (Just reason, Left e) -> do
+          t <- failureText e
+          pure ("option_retired: " `isPrefixOf` t
+                && ("the " ++ oid ++ " option is retired: " ++ reason) `isSuffixOf` t
+                && not ("PLAINALIAS" `isInfixOf` t))
+        _ -> pure False
+    pure (unread && retired)
 
   runTest c "primary.make_request_guard_no_spec" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
@@ -497,14 +522,24 @@ tests c alltests = do
     v <- paramUtil ctx (Str "id")
     pure (vstring v == "item01")
 
-  runTest c "primary.prepare_auth_apikey" $ do
-    cl <- C.testSdk0; ctx <- mkCtx cl "load"
-    a <- jo [("prefix", Str "Bearer")]; d <- atPath =<< jo [("auth", a)]; writeIORef (cConfig ctx) =<< jo [("options", d)]
-    ap <- jo [("prefix", Str "Bearer")]; ownOptions ctx =<< jo [("apikey", Str "K"), ("auth", ap)]
-    hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
-    _ <- prepareAuthUtil ctx
-    spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
-    pure (vstring av == "Bearer K")
+  -- The credential goes out under the first scheme's header, prefixed.
+  first <- firstScheme
+  firstKind <- if isNoval first then pure "" else vstring <$> getp first "kind"
+  firstIds <- slotIds first
+  if isNoval first || "hmac" == firstKind || null firstIds
+    then skipTest c "primary.prepare_auth_credential" "this SDK declares no scheme that places a credential"
+    else runTest c "primary.prepare_auth_credential" $ do
+      cl <- C.testSdk0; ctx <- mkCtx cl "load"
+      scheme <- clone first
+      setp scheme "auth" =<< jo [("prefix", Str "Bearer")]
+      schemes <- ja [scheme]; eo <- emptyMap
+      writeIORef (cConfig ctx) =<< jo [("options", eo), ("schemes", schemes)]
+      keys <- credentialPairs Nothing (Str "K") VNoval
+      ap <- jo [("prefix", Str "Bearer")]; ownOptions ctx =<< jo (keys ++ [("auth", ap)])
+      hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp
+      _ <- prepareAuthUtil ctx
+      spv <- readIORef (cSpec ctx); h <- getp spv "headers"; av <- getp h "authorization"
+      pure (vstring av == "Bearer " ++ (if "basic" == firstKind then base64Encode "K:" else "K"))
 
   runTest c "primary.prepare_body_match_is_noval" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
@@ -716,6 +751,7 @@ tests c alltests = do
     pure (step == "resform")
 
   runTest c "primary.new_sdk_mode_live" $ do
-    cl <- newSdkAt =<< jo [("auth", VNull)]
+    off <- authOff
+    cl <- newSdkAt =<< jo [("auth", off)]
     m <- readIORef (clMode cl)
     pure (m == "live")

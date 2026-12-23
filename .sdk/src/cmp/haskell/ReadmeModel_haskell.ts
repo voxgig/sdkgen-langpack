@@ -49,7 +49,7 @@ ${client.lines}  Sdk.newSdk opts
 
 | Option (map key) | Type | Description |
 | --- | --- | --- |
-${hsOptionRows(model, (name: string) => '`' + name + '`')}${hsDottedNote(model)}
+${hsOptionRows(model, (name: string) => '`' + name + '`', target)}${hsDottedNote(model, target)}
 ### Test client
 
 \`\`\`haskell

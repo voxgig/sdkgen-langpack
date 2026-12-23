@@ -3,7 +3,7 @@
 // (via byName, Dart's analogue of dynamic property access).
 
 import 'harness.dart';
-import 'utility.dart' show atPath;
+import 'utility.dart' show atPath, credential;
 
 import '../lib/ProjectNameSDK.dart';
 
@@ -11,7 +11,7 @@ void tests() {
   describe('Custom', () {
     test('basic', (t) async {
       final client = ProjectNameSDK.test({}, atPath({
-        'apikey': 'APIKEY01',
+        ...credential('APIKEY01'),
 
         // NOTE: original utility members must remain in place.
         'utility': {

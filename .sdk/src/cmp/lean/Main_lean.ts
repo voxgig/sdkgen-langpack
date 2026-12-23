@@ -151,6 +151,9 @@ def testSdk (seed : Value) (options : Value) : SIO Value :=
 /-- Test client with default options. -/
 def testSdk0 (seed : Value) : SIO Value := do testSdk seed (← emptyMap)
 
+/-- A copy of the client's resolved options: a write to it changes nothing. -/
+def options (client : Value) : SIO Value := do clone (← getprop client (.str "held"))
+
 end Sdk
 
 ${namespaces}`)

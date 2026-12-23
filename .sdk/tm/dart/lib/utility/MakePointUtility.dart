@@ -1,7 +1,8 @@
 import 'voxgig_struct.dart' as vs;
 
 import 'OpKeyUtility.dart' show opAction, opKeys;
-import 'OptionUtility.dart' show DERIVED, OPTION, allows, option, optionPath;
+import 'OptionUtility.dart'
+    show DERIVED, OPTION, allowText, allows, option, optionPath;
 import 'ParamUtility.dart' show argList, paramValue, pointProp;
 
 bool _isParam(dynamic point, dynamic key) => argList(point, 'params')
@@ -117,7 +118,7 @@ dynamic makePoint(dynamic ctx) {
             '" not allowed by SDK option ' +
             optionPath('allow.op') +
             ' value: "' +
-            (option(ctx, OPTION['allow.op']) ?? '').toString() +
+            allowText(option(ctx, OPTION['allow.op'])) +
             '"');
   }
 

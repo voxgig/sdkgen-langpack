@@ -46,8 +46,7 @@ def gpS := SdkUtility.gpS
 
 def memConfig : String := r#"{
   "main": {"name": "Mem"},
-  "options": {"base": "http://api.test", "headers": {"content-type": "application/json"},
-    "auth": {"prefix": ""}},
+  "options": {"base": "http://api.test", "headers": {"content-type": "application/json"}},
   "entity": {
     "item": {"name": "item", "op": {
       "list": {"name": "list", "points": [{"kind": "http", "method": "GET",
@@ -75,6 +74,12 @@ def memConfig : String := r#"{
     }}
   }
 }"#
+
+/-- The memory model with this SDK's features, which these clients switch on. -/
+def memFeatured : SIO String := do
+  let config ← SdkJson.jsonRead memConfig
+  SdkUtility.sp config "feature" (← SdkUtility.gp (← SdkJson.jsonRead SdkConfig.configJson) "feature")
+  jsonEncode config
 
 /-- A server whose records are Lean data. `/item/fail-*` answers 500, and
     `/item/flaky-*` answers 503 to its first request and 200 to the next. -/
@@ -283,7 +288,7 @@ def numAt (v : Value) (k : String) : SIO Float := do
     its request id header is new on every request and is part of the cache
     key, so with it on the cache never hits. -/
 def quietFeatures : SIO (Array (String × Value)) := do
-  pure #[("retry", ← onOpts #[("minDelay", .num 1.0), ("maxDelay", .num 1.0)]),
+  pure #[("retry", ← onOpts #[("delay", ← newMap #[("min", .num 1.0), ("max", .num 1.0)])]),
     ("cache", ← onOpts #[]), ("timeout", ← onOpts #[]), ("idempotency", ← onOpts #[]),
     ("metrics", ← onOpts #[]), ("ratelimit", ← onOpts #[]),
     ("proxy", ← onOpts #[]), ("streaming", ← onOpts #[])]
@@ -294,10 +299,10 @@ def present (names : Array String) (feats : Array (String × Value)) : Array (St
 def ROUNDS : Nat := 12
 
 def partA : SIO Unit := do
-  let names := SdkFeatures.featureNames
+  let names ← TestUtility.generatedNames
   let feats := present names (← quietFeatures)
   let sv ← mkServer
-  let c ← TestUtility.mkClientWith (← liveOpts feats) memConfig (serve sv)
+  let c ← TestUtility.mkClientWith (← liveOpts feats) (← memFeatured) (serve sv)
   let _ ← runLoop withScope c 2
   let warm ← sizes
   let t ← runLoop withScope c ROUNDS 2
@@ -316,7 +321,7 @@ def partA : SIO Unit := do
     s!"memory: A grows the node heap by exactly what the results and the errors hold ({t.grown} vs {t.held})"
   -- Control: the same calls without the scope.
   let sv2 ← mkServer
-  let c2 ← TestUtility.mkClientWith (← liveOpts feats) memConfig (serve sv2)
+  let c2 ← TestUtility.mkClientWith (← liveOpts feats) (← memFeatured) (serve sv2)
   let _ ← runLoop withoutScope c2 2
   let warm2 ← sizes
   let t2 ← runLoop withoutScope c2 ROUNDS 2
@@ -326,9 +331,9 @@ def partA : SIO Unit := do
     s!"memory: A's check fails with the scope taken out ({t2.grown} vs {t2.held})"
 
 def partB : SIO Unit := do
-  let feats := present SdkFeatures.featureNames (← quietFeatures)
+  let feats := present (← TestUtility.generatedNames) (← quietFeatures)
   let sv ← mkServer
-  let c ← TestUtility.mkClientWith (← liveOpts feats) memConfig (serve sv)
+  let c ← TestUtility.mkClientWith (← liveOpts feats) (← memFeatured) (serve sv)
   let once (r : Nat) : SIO Unit := do
     for call in round r do
       let _ ← scope (do
@@ -364,10 +369,10 @@ def recorders : SIO (Array (String × Value × Option Nat)) := do
 def LOG_BOUND : Nat := 48
 
 def partC : SIO Unit := do
-  let names := SdkFeatures.featureNames
+  let names ← TestUtility.generatedNames
   let loop (feats : Array (String × Value)) : SIO (Tally × Sizes × Sizes) := do
     let sv ← mkServer
-    let c ← TestUtility.mkClientWith (← liveOpts feats) memConfig (serve sv)
+    let c ← TestUtility.mkClientWith (← liveOpts feats) (← memFeatured) (serve sv)
     let _ ← runLoop withScope c 2
     let warm ← sizes
     let t ← runLoop withScope c ROUNDS 2
@@ -400,7 +405,7 @@ def partC : SIO Unit := do
     check (kept == 0 && after.funcs == warm.funcs && after.injs == warm.injs)
       s!"memory: C {name} keeps no records ({kept})"
     measured := measured + 1
-  check (measured == names.size) s!"memory: C measures every feature ({measured} of {names.size})"
+  check (measured == names.size) s!"memory: C measures every feature this SDK generates ({measured} of {names.size})"
 
 def main : IO UInt32 := do
   let sctx ← mkCtx

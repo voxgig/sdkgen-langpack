@@ -11,6 +11,8 @@ class OptionEntry {
   final bool required;
   final bool secret;
   final String? retired;
+  final OptionEarlier? earlier;
+  final String? unused;
   final dynamic dflt;
   final String? feature;
   final String? key;
@@ -25,9 +27,27 @@ class OptionEntry {
     this.required = false,
     this.secret = false,
     this.retired,
+    this.earlier,
+    this.unused,
     this.dflt,
     this.feature,
     this.key,
     this.derive,
+  });
+}
+
+// A form an option took before, at a path: a value of that kind there is
+// refused with the code and the words that say what to pass now.
+class OptionEarlier {
+  final String at;
+  final String from;
+  final String code;
+  final String text;
+
+  const OptionEarlier({
+    required this.at,
+    required this.from,
+    required this.code,
+    required this.text,
   });
 }

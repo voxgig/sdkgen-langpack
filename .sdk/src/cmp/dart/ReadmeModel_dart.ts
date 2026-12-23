@@ -32,7 +32,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const opRows = ['load', 'list', 'create', 'update', 'patch', 'remove']
     .filter((o) => opUnion.has(o)).map((o) => opRowDefs[o] + '\n').join('')
 
-  const optionRows = optionDocs(model, unreadOptions(model))
+  const optionRows = optionDocs(model, unreadOptions(model), target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${model.const.Name}SDK

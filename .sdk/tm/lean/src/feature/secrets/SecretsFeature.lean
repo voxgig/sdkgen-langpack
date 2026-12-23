@@ -3,7 +3,7 @@
    require on top of it. The lean port of tm/go/feature/secrets_feature.go -
    same contract, seam for seam, in this target's idiom.
 
-   The SDK's `apikey` option keeps exactly its old meaning: an explicit
+   The option the API's scheme binds keeps exactly its meaning: an explicit
    credential given in code. This feature makes it ONE SOURCE among several
    rather than the only one: when active, the credential is resolved through
    a sekreto chain in which the explicit option (when set) is the FIRST
@@ -15,11 +15,10 @@
    fetcher chain (there is no raw direct()/graphql() client method - graphql
    is a point kind inside the pipeline). So this feature wraps the transport
    (`setFetcher`), exactly as go does, and resolves THERE: the wrapper is the
-   sole writer of the authorization header for a chain-resolved credential
-   (prepareAuth wrote it from `options.apikey`; the wrapper rewrites it from
-   the resolved value with the same construction and the same `auth: null`
-   suppression), and nothing is ever written back into the shared options
-   map.
+   sole writer of the credential for a chain-resolved one (prepareAuth wrote
+   it from the scheme's option; the wrapper rewrites it from the resolved
+   value with the same construction, and none where auth is switched off),
+   and nothing is ever written back into the shared options map.
 
    MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
    op proceeds, unauthenticated if nothing else supplies a credential. A
@@ -35,7 +34,7 @@
    or from `exchange.url` when that names the token endpoint itself. Under
    `exchange.grant: 'client_credentials'` the chain resolves `client.id` and
    `client.secret` instead, and the purchase is the OAuth client credentials
-   grant: a form body carrying `exchange.scope`, the pair as HTTP Basic. The
+   grant: a form body carrying `client.scope`, the pair as HTTP Basic. The
    access token is what every request carries; a response status in
    `exchange.statuses` (401) buys another and retries the same request once,
    and a token bought with `expires_in` is bought again a minute before it
@@ -227,54 +226,46 @@ def NOTAPROVIDER : String := "sekreto: not a provider or a provider spec: "
 /-- The error a refusal carries, with sekreto's own message. -/
 def refusal (msg : String) : SIO Value := SdkUtility.mkErr "secrets_refused" msg
 
-/-- `url` with its query's `name` parameter set to `value` where the first
-    one stood, else at the end, and every other one removed. -/
-def requery (url name : String) (value : Option String) : SIO String := do
+/-- The URL with the credential's pair in its query, as makeUrl writes one,
+    holding the token in place of the one the API refused. -/
+def requery (url name token : String) : SIO String := do
   let key ← SdkUtility.escurlS name
-  let (base, query) := match url.splitOn "?" with
-    | b :: rest => (b, "?".intercalate rest)
-    | [] => (url, "")
-  let entry ← match value with
-    | some v => pure (some (key ++ "=" ++ (← SdkUtility.escurlS v)))
-    | none => pure none
-  let mut kept : Array String := #[]
-  let mut placed := false
-  for pair in (if query == "" then [] else query.splitOn "&") do
-    if (pair.splitOn "=").headD "" != key then kept := kept.push pair
-    else if !placed then
-      placed := true
-      if let some e := entry then kept := kept.push e
-  if !placed then
-    if let some e := entry then kept := kept.push e
-  return if kept.isEmpty then base else base ++ "?" ++ "&".intercalate kept.toList
+  let pair := key ++ "=" ++ (← SdkUtility.escurlS token)
+  let (path, pairs) := match url.splitOn "?" with
+    | path :: rest@(_ :: _) => (path, ("?".intercalate rest).splitOn "&")
+    | _ => (url, [])
+  let named (p : String) : Bool := (p.splitOn "=").headD "" == key
+  let before := pairs.takeWhile (!named ·)
+  let after := (pairs.filter (!named ·)).drop before.length
+  pure (path ++ "?" ++ "&".intercalate (before ++ [pair] ++ after))
 
-/-- Places the resolved token where prepareAuth places the options apikey, so
-    the two cannot drift, and returns the URL the request goes to: in the
-    query, in the cookie, or in the header under `auth.name`, lower-cased, as
-    the Basic pair with the password where the header carries Basic, behind
-    `auth.prefix`; and nothing where auth is off. `ctx` is the operation
-    context (options and config), `fetchdef` the outgoing request. -/
-def reauth (ctx : Value) (url : String) (fetchdef : Value) (token : String) : SIO String := do
-  let on ← SdkUtility.authOn ctx
-  let (place, name) ← SdkUtility.authPlaceOf ctx
-  if place == "query" then return ← requery url name (if on then some token else none)
+/-- Rewrite THIS request's credential from the resolved token as prepareAuth
+    builds it, so the two cannot drift: in the header, query or cookie the
+    scheme places it in, as the Basic pair, behind `auth.prefix`, and not at
+    all where auth is off. Returns the URL, whose query may now hold it. -/
+def reauth (ctx fetchdef : Value) (url token : String) : SIO String := do
   let headers ← gp fetchdef "headers"
-  if !(SdkUtility.isMapV headers) then return url
+  if !(← SdkUtility.authOn ctx) then
+    if SdkUtility.isMapV headers then SdkUtility.dp headers "authorization"
+    return url
+  let (place, declared) ← SdkUtility.declaredPlace ctx
+  let named ← SdkUtility.clientName ctx place declared
+  if place == "query" then return ← requery url named token
+  if !SdkUtility.isMapV headers then return url
   if place == "cookie" then
-    SdkUtility.setCookie headers name (if on then some token else none)
+    SdkUtility.setCookie headers named (some token)
     return url
-  if !on then
-    SdkUtility.dp headers "authorization"
-    return url
-  let value ← if (← SdkOption.option ctx "auth.basic") == .bool true then do
+  let scheme ← SdkOption.authScheme ctx
+  -- Under Basic the token is the user half: prepareAuth's pair.
+  let value ← if (← gpS scheme "kind") == "basic" then do
       let pair := SdkUtility.base64Encode (token ++ ":" ++
-        SdkUtility.vs (← SdkOption.option ctx "password"))
+        SdkUtility.vs (← SdkOption.slotOption ctx scheme (some "pass")))
       SdkUtility.cleanAdd ctx (.str pair)
       pure pair
     else pure token
-  let pfx ← SdkUtility.authPrefix ctx
-  sp headers name (.str (if pfx != "" then pfx ++ " " ++ value else value))
-  return url
+  let pfx := SdkUtility.vs (← SdkOption.option ctx "auth.prefix")
+  sp headers named.toLower (.str (if pfx != "" then pfx ++ " " ++ value else value))
+  pure url
 
 /-- Is this response's status one the exchange treats as "token spent"? -/
 def spent (x : Exchange) (res : Value) : SIO Bool := do
@@ -306,7 +297,7 @@ def secretsFeature : SIO Feature := do
   -- When the bought token is renewed, on the `nowMs` clock; 0 for never.
   let renewatR ← IO.mkRef (0.0 : Float)
   let exchangeR ← IO.mkRef (none : Option Exchange)
-  let nameR ← IO.mkRef "apikey"
+  let nameR ← IO.mkRef ""
   let cacheR ← IO.mkRef true
   -- A vault provider's own request meets the GET-only guard too. sekreto
   -- raises the refusal as an IO.Error, which carries only a message, so the
@@ -343,17 +334,16 @@ def secretsFeature : SIO Feature := do
         return .ok token
       let grant := x.grant == GRANT_CLIENT
       if grant then
-        let held := [(← clientidR.get, CLIENT_ID, "clientid"),
-                     (← clientsecretR.get, CLIENT_SECRET, "clientsecret")]
-        for (value, name, option) in held do
+        let held := [(← clientidR.get, CLIENT_ID, "exchange.clientid"),
+                     (← clientsecretR.get, CLIENT_SECRET, "exchange.clientsecret")]
+        for (value, name, key) in held do
           if value == "" then
             return .error (← refusal ("secrets: no client credentials: the provider chain has no '" ++
-              name ++ "', and " ++ SdkOption.featurePath "secrets" "exchange" ++ "." ++ option ++
-              " is unset"))
+              name ++ "', and " ++ SdkOption.featurePath "secrets" key ++ " is unset"))
       else if (← refreshR.get) == "" then
         return .error (← refusal ("secrets: no refresh token: the provider chain has no '" ++
-          (← nameR.get) ++ "', and " ++ SdkOption.featurePath "secrets" "exchange" ++
-          ".refresh is unset"))
+          (← nameR.get) ++ "', and " ++ SdkOption.featurePath "secrets" "exchange.refresh" ++
+          " is unset"))
       let userBase := SdkUtility.vs (← SdkOption.option client "base")
       let base ← if userBase != "" then pure userBase
                  else do pure (SdkUtility.vs (← SdkOption.configOption client "base"))
@@ -432,9 +422,9 @@ def secretsFeature : SIO Feature := do
   -- the API answers 401 and the transport wrapper buys another.
   let hold (client : Value) : SIO (Option Value) := do
     if (← credR.get) == "" then
-      let apikey := SdkUtility.vs (← SdkOption.option client "apikey")
-      if apikey != "" then
-        credR.set apikey
+      let given := SdkUtility.vs (← SdkOption.slotOption client (← SdkOption.authScheme client))
+      if given != "" then
+        credR.set given
       else
         match ← buy client with
         | .ok _ => pure ()
@@ -463,15 +453,15 @@ def secretsFeature : SIO Feature := do
         -- An UNCACHED miss after an earlier hit is a revocation: the
         -- chain now says no provider has the secret, so the resolved
         -- value must not keep going out on the wire. (An explicit
-        -- apikey OPTION is never lost here - it seats FIRST in the chain
-        -- as a memory provider, so the chain HITS while one is set.) A
-        -- miss is asked again, as a failure is.
+        -- credential OPTION is never lost here - it seats FIRST in the
+        -- chain as a memory provider, so the chain HITS while one is set.)
+        -- A miss is asked again, as a failure is.
         credR.set (found.getD "")
         settledR.set found.isSome
         return none
       | some _ =>
         -- Exchanging: the chain resolved the REFRESH token. A miss is
-        -- not fatal here - an explicit `apikey` may already hold a usable
+        -- not fatal here - an explicit credential may already hold a usable
         -- access token, and the API is what gets to say whether it does.
         refreshR.set (found.getD "")
         hold client
@@ -495,7 +485,8 @@ def secretsFeature : SIO Feature := do
       return none
 
   -- Buy a token and try the request again when the API says the current
-  -- one is spent. The retry rewrites the credential IN PLACE.
+  -- one is spent. The retry rewrites the credential where the scheme places
+  -- it: IN PLACE on the request's headers, or in the URL sent again.
   let withrefresh (x : Exchange) (ctx : Value) (u : String) (f : Value)
       (inner : Fetcher) : SIO (Value × Option Value) := do
     -- An unauthenticated request's refusal is not an expired token, and a
@@ -503,8 +494,8 @@ def secretsFeature : SIO Feature := do
     if !(← SdkUtility.authOn ctx) then return ← inner ctx u f
     let client ← clientOf ctx
     let mut attempt := 0
-    let mut url := u
-    let mut out ← inner ctx url f
+    let mut sendTo := u
+    let mut out ← inner ctx sendTo f
     -- The credential each attempt went out with, captured before it left:
     -- it is what tells a stale refusal apart from a fresh one.
     let mut used ← credR.get
@@ -524,9 +515,9 @@ def secretsFeature : SIO Feature := do
           -- than this one - the caller asked for data, and the refusal is
           -- the more useful of the two.
           return out
-      url ← reauth ctx url f token
+      sendTo ← reauth ctx f sendTo token
       used := token
-      out ← inner ctx url f
+      out ← inner ctx sendTo f
       attempt := attempt + 1
     pure out
 
@@ -541,17 +532,20 @@ def secretsFeature : SIO Feature := do
       | some e => pure (.noval, some e)
       | none =>
         let cred ← credR.get
-        let u ← if cred != "" then reauth ctx u f cred else pure u
+        let sendTo ← if cred != "" then reauth ctx f u cred else pure u
         match ← exchangeR.get with
-        | none => inner ctx u f
-        | some x => withrefresh x ctx u f inner
+        | none => inner ctx sendTo f
+        | some x => withrefresh x ctx sendTo f inner
 
   pure { name := "secrets", version := "0.1.0"
        , init := fun ctx opts => do
            if !(← optActive opts) then return ()
            let client ← clientOf ctx
 
-           let name ← optStr opts "name" "apikey"
+           -- The provider chain is asked for the credential by its option's id.
+           let named ← optStr opts "name" ""
+           let bound ← SdkOption.slotId (← SdkOption.authScheme client)
+           let name := if named != "" then named else bound.getD ""
            nameR.set name
            cacheR.set (← optBool opts "cache" true)
 
@@ -578,13 +572,14 @@ def secretsFeature : SIO Feature := do
 
            -- The explicit values are the FIRST store in the chain. WHICH
            -- options they are depends on the exchange: without one the
-           -- secret IS the credential the transport sends, so `apikey`;
-           -- under the refresh grant the secret is a REFRESH token and
-           -- `apikey` is a starting access token, so `exchange.refresh`;
+           -- secret IS the credential the transport sends, so the scheme's;
+           -- under the refresh grant the secret is a REFRESH token and the
+           -- scheme's credential a starting access token, so `refresh`;
            -- under the client credentials grant, the client's id and secret.
            let mut seats : List (String × String) := []
            match ← exchangeR.get with
-           | none => seats := [(name, SdkUtility.vs (← SdkOption.option client "apikey"))]
+           | none => seats := [(name, SdkUtility.vs
+               (← SdkOption.slotOption client (← SdkOption.authScheme client)))]
            | some x =>
              if x.grant == GRANT_CLIENT then
                seats := [(CLIENT_ID, ← gpS xopts "clientid"),
@@ -633,6 +628,9 @@ def secretsFeature : SIO Feature := do
            -- request with the constructor's own message. Construction
            -- contacts nothing; the first network call is the first lookup.
            if (← initerrR.get).isNone then
+             -- sekreto parks this in module-global state, which marks all it
+             -- reaches as shared between threads. Reaching the struct
+             -- context, it would make every later allocation copy the heap.
              let refuse : Sekreto.Refuse := fun method url => do
                match ← SdkUtility.getOnlyRefused url method with
                | some (code, msg) =>

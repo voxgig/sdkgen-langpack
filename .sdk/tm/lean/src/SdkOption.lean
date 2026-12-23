@@ -63,26 +63,33 @@ def place (node : Value) (keys : Array String) (v : Value) : SIO Unit := do
 /-- An option's value at its path in a map, by its id. -/
 def readIn (map : Value) (id : String) : SIO Value := walkKeys map (entry id).keys
 
-/-- A value as a caller passes it at a path, spelled in Lean. -/
+/-- A value as a caller passes it at a path: `{ a: { b: value } }`. -/
 def passed (at' value : String) : String :=
-  match (at'.splitOn ".").reverse with
-  | [] => value
-  | last :: outer => outer.foldl (fun inner key => "(\"" ++ key ++ "\", ← newMap #[" ++ inner ++ "])")
-      ("(\"" ++ last ++ "\", " ++ value ++ ")")
+  (at'.splitOn ".").foldr (fun key inner => "{ " ++ key ++ ": " ++ inner ++ " }") value
 
-/-- The names a comma-separated allow option lists, upper-cased, as a map. -/
+/-- The names an allow option lists, upper-cased, as a map. -/
 def allowSet (list : Value) : SIO Value := do
   let set ← emptyMap
-  if let .str names := list then
-    for name in names.splitOn "," do
-      let upper := name.trimAscii.toString.toUpper
-      if upper != "" then
-        let _ ← setprop set (.str upper) (.bool true)
+  if let .list _ := list then
+    for name in (← listItemsOf list) do
+      if let .str n := name then
+        let upper := n.trimAscii.toString.toUpper
+        if upper != "" then
+          let _ ← setprop set (.str upper) (.bool true)
   pure set
+
+/-- An allow option as a refusal quotes it. -/
+def allowText (list : Value) : SIO String := do
+  match list with
+  | .list _ => pure (",".intercalate ((← listItemsOf list).toList.map fun
+      | .str n => n
+      | _ => ""))
+  | .str s => pure s
+  | _ => pure ""
 
 /-- An allow option's set at its path: none where the path is absent, which
     only a hand-built context has, and which allows all; a value on the path
-    that is not a map, or an option that is not a string, allows nothing. -/
+    that is not a map, or an option that is not a list, allows nothing. -/
 def allowAt (options : Value) (keys : Array String) : SIO Value := do
   let mut cur := options
   for k in keys do
@@ -106,12 +113,15 @@ def dfltOf (e : OptionEntry) : SIO Value := do
   | some json => SdkJson.jsonRead json
   | none => pure .noval
 
-/-- An option as make-options reads it from an options map. -/
+/-- An option as make-options reads it from an options map, else the default
+    it fills there. -/
 def readOptions (options : Value) (e : OptionEntry) : SIO Value := do
   if e.slot == derivedAllowmethod.slot then allowAt options (entry "allow.method").keys
   else if e.slot == derivedAllowop.slot then allowAt options (entry "allow.op").keys
   else if !e.active then dfltOf e
-  else walkKeys options e.keys
+  else
+    let v ← walkKeys options e.keys
+    if isNoval v then dfltOf e else pure v
 
 def slotOf (table : Value) (n : Int) : SIO Value := do
   if n < 0 then return .noval
@@ -161,24 +171,54 @@ def featurePath (name key : String) : String :=
 def secretsActive (ctx : Value) : SIO Bool := do
   pure ((← featureOption ctx "secrets" "active") == .bool true)
 
-/-- A feature's options in the shape its own model declares, wherever a project sets them. -/
-def featureOptions (ctx : Value) (name : String) : SIO Value := do
+/-- A shallow copy of a map; anything else gives an empty one. -/
+def copyMap (m : Value) : SIO Value := do
   let out ← emptyMap
-  for (k, v) in (← mapEntriesOf (← walkKeys (← option ctx "feature") #[name])) do
+  for (k, v) in (← mapEntriesOf m) do
     let _ ← setprop out (.str k) v
+  pure out
+
+/-- Removes the value at a path from a map, copying each map below it on the
+    way, and a map left empty. -/
+partial def dropCopied (node : Value) (keys : List String) : SIO Unit := do
+  match keys with
+  | [] => pure ()
+  | [k] => let _ ← delprop node (.str k)
+  | k :: rest =>
+    match (← getpropRaw node k) with
+    | next@(.map _) =>
+      let mine ← copyMap next
+      dropCopied mine rest
+      if (← keysof mine).isEmpty then let _ ← delprop node (.str k)
+      else let _ ← setprop node (.str k) mine
+    | _ => pure ()
+
+/-- Sets a value at a path in a map, copying each map below it on the way. -/
+partial def placeCopied (node : Value) (keys : List String) (v : Value) : SIO Unit := do
+  match keys with
+  | [] => pure ()
+  | [k] => let _ ← setprop node (.str k) v
+  | k :: rest =>
+    let mine ← copyMap (← getpropRaw node k)
+    placeCopied mine rest v
+    let _ ← setprop node (.str k) mine
+
+/-- A feature's options by the keys its source reads, a dotted key nested,
+    wherever a project sets them. -/
+def featureOptions (ctx : Value) (name : String) : SIO Value := do
+  let out ← copyMap (← walkKeys (← option ctx "feature") #[name])
   let own := entries.filter (·.feature == some name)
   let under := (entry "feature").keys.push name
-  -- Every moved key goes before any is restored, since options may swap paths.
+  -- Every path a key replaces goes before any key is placed: a key may be another's path.
   for e in own do
     if let some key := e.key then
       if under.size < e.keys.size && e.keys.extract 0 under.size == under &&
-          e.keys.extract under.size e.keys.size != #[key] then
-        let _ ← delprop out (.str e.keys[under.size]!)
+          e.keys.extract under.size e.keys.size != (key.splitOn ".").toArray then
+        dropCopied out (e.keys.extract under.size e.keys.size).toList
   for e in own do
     if let some key := e.key then
       let v ← entryValue ctx e
-      if !(isNoval v) then
-        let _ ← setprop out (.str key) v
+      if !(isNoval v) then placeCopied out (key.splitOn ".") v
   pure out
 
 /-- Each option read once at its path, or its default where it is off, then the derived values. -/
@@ -190,13 +230,111 @@ def makeOptionTable (opts : Value) (featureorder : Array String) (testmode : Boo
   let order ← newList (featureorder.map Value.str)
   newList (items ++ #[order, .bool testmode, scheme, allowmethod, allowop])
 
-/-- Where a caller set a moved or retired option: the first, by slot. The
-    flag is true where it moved. -/
-def refusedOption (opts : Value) : SIO (Option (OptionEntry × String × Bool)) := do
+/-- Why a caller's options are refused before they are validated. -/
+structure Refusal where
+  code : String
+  at' : String
+  text : String
+
+/-- A value's kind as the table's former forms name it. -/
+def kindOf : Value → String
+  | .null => "null"
+  | .list _ => "list"
+  | .map _ => "map"
+  | .str _ => "string"
+  | .num _ => "number"
+  | .bool _ => "boolean"
+  | _ => "other"
+
+def depth (at' : String) : Nat := (at'.splitOn ".").length
+
+/-- Where an option set at a former path is set now: each option that names it. -/
+def movedTo (at' : String) : String :=
+  " or ".intercalate ((entries.filter (fun e => e.active && e.was.contains at')).map (·.path)
+    |>.qsort (· < ·)).toList
+
+/-- A value of the kind an option's former form took. A map where the options
+    now sit beneath the same path is the former form only with a key of its own. -/
+def former (v : Value) (at' kind : String) : SIO Bool := do
+  if kindOf v != kind then return false
+  if kind != "map" then return true
+  let below := entries.filterMap fun e =>
+    if e.active && e.path.startsWith (at' ++ ".") then
+      some (((e.path.drop (at'.length + 1)).toString.splitOn ".").headD "")
+    else none
+  let given ← keysof v
+  pure (below.isEmpty || given.any (!below.contains ·))
+
+/-- The refusal for the deepest path a caller set in a former form or path, at
+    all where retired, or as a credential no scheme reads, the first by slot of
+    paths as deep. A path an active option took over is refused as moved. -/
+def refusedOption (opts : Value) : SIO (Option Refusal) := do
+  let mut found : Option Refusal := none
+  let deeper (acc : Option Refusal) (at' : String) : Bool :=
+    match acc with
+    | none => true
+    | some r => depth r.at' < depth at'
   for e in entries do
-    for was in e.was do
-      if (← isSet opts (was.splitOn ".").toArray) then return some (e, was, true)
-    if e.retired.isSome && (← isSet opts e.keys) then return some (e, e.path, false)
-  return none
+    if let some ea := e.earlier then
+      if deeper found ea.path then
+        if (← former (← walkKeys opts (ea.path.splitOn ".").toArray) ea.path ea.kind) then
+          found := some { code := ea.code, at' := ea.path, text := ea.text }
+    if e.active then
+      for was in e.was do
+        if deeper found was && (← isSet opts (was.splitOn ".").toArray) then
+          found := some { code := "option_moved", at' := was,
+                          text := "has moved: set " ++ movedTo was ++ " instead" }
+    if let some why := e.retired then
+      if deeper found e.path && (← isSet opts e.keys) then
+        found := some { code := "option_retired", at' := e.path, text := "is retired: " ++ why }
+    if let some why := e.unused then
+      for at' in #[e.path] ++ e.was do
+        if movedTo at' == "" && deeper found at' && (← isSet opts (at'.splitOn ".").toArray) then
+          found := some { code := "option_unused", at' := at', text := "is not used: " ++ why }
+  return found
+
+/-- The scheme a client authenticates with: none where auth is off, the
+    config's primary for a context built by hand. -/
+def authScheme (ctx : Value) : SIO Value := do
+  if (← option ctx "auth.active") == .bool false then return .noval
+  match (← entryValue ctx derivedScheme) with
+  | s@(.map _) => pure s
+  | _ =>
+    match (← getpropRaw (← getpropRaw ctx "config") "schemes") with
+    | l@(.list _) => pure (((← listItemsOf l)[0]?).getD .noval)
+    | _ => pure .noval
+
+/-- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`. -/
+def credentialSlot : String → Option String
+  | "apikey" => some "key"
+  | "bearer" => some "token"
+  | "basic" => some "user"
+  | "hmac" => some "id"
+  | _ => none
+
+/-- The id of the option a slot of a scheme reads; the credential's slot by default. -/
+def slotId (scheme : Value) (slot : Option String := none) : SIO (Option String) := do
+  let .map _ := scheme | return none
+  let kind ← getpropRaw scheme "kind"
+  let named := match slot, kind with
+    | some s, _ => some s
+    | none, .str k => credentialSlot k
+    | none, _ => none
+  let some n := named | return none
+  match (← getpropRaw (← getpropRaw scheme "slot") n) with
+  | .str id => pure (some id)
+  | _ => pure none
+
+/-- The option a slot of a scheme reads. -/
+def slotOption (ctx scheme : Value) (slot : Option String := none) : SIO Value := do
+  match (← slotId scheme slot) with
+  | some id => option ctx id
+  | none => pure .noval
+
+/-- A scheme's placement: a header, the query or a cookie. -/
+def schemeIn (scheme : Value) : SIO String := do
+  match (← getpropRaw (← getpropRaw scheme "auth") "in") with
+  | .str w => pure (if w == "query" || w == "cookie" then w else "header")
+  | _ => pure "header"
 
 end SdkOption

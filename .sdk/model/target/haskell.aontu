@@ -8,7 +8,7 @@ main: kit: target: haskell: {
   base: 'BASE'
   srcfeature: false
 
-  provides: { sekreto: true, option: true }
+  provides: { sekreto: true, option: 5 }
 
   # Entities are generic (config-driven F.makeEntity): the entity phase runs,
   # as it does for every SDK, and its component writes no module; no

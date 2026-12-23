@@ -9,6 +9,7 @@ import {
 
 import {
   canonScalarKey,
+  credentialIds,
   entityIdField,
   fact,
   matchExampleItems,
@@ -220,8 +221,9 @@ function credentialPairs(model: any): [string, any][] {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
   const credential = fact(kit, 'auth').credential
-  return ([['apikey', env.apikey], ['password', env.secret]] as [string, string][])
-    .filter(([id]) => credential.includes(optionPath(model, id)))
+  const [credId, secretId] = credentialIds(model)
+  return ([[credId, env.apikey], [secretId, env.secret]] as [string, string][])
+    .filter(([id]) => null != id && credential.includes(optionPath(model, id)))
     .map(([id, name]) => [id, 'Platform.environment[' + dartString(name) + ']'])
 }
 
@@ -232,15 +234,18 @@ function dartClient(model: any, pad: string): { imports: string, ctor: string } 
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
   const svars = fact(kit, 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(auth.apikey ? [['apikey', `Platform.environment['${env.apikey}']`]] : []),
-    ...(auth.secret ? [['password', `Platform.environment['${env.secret}']`]] : []),
+    ...(auth.apikey && null != credId ?
+      [[credId, `Platform.environment['${env.apikey}']`]] : []),
+    ...(auth.secret && null != secretId ?
+      [[secretId, `Platform.environment['${env.secret}']`]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, dartString('<' + v.name + '>')])]]),
   ] as [string, any][])
   const Name = model.const.Name
   return {
-    imports: auth.apikey ? `import 'dart:io';\n` : '',
+    imports: auth.apikey && null != credId ? `import 'dart:io';\n` : '',
     ctor: 0 === pairs.length ? `${Name}SDK()` :
       `${Name}SDK({${dartEntries(pairs, pad + '  ')}\n${pad}})`,
   }
