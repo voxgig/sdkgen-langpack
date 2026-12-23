@@ -2002,7 +2002,8 @@ sdkTest config makeFeature testopts sdkopts = do
 -- ------------------------------------------------------------------
 
 runOpPipeline :: Context -> IO () -> IO Value
-runOpPipeline ctx postDone = withLateDone ctx VNoval (\predone -> runOpStages ctx predone postDone)
+runOpPipeline ctx postDone = withLateDone ctx VNoval $ \predone ->
+  runOpStages ctx predone (postDone >> doneUtil ctx)
 
 -- An operation's stages, with PreDone on every exit, as a `finally` runs: a
 -- refusal, a failed step or a throw leaves before it, so it runs late, after
@@ -2075,8 +2076,9 @@ cleanUnexpected ctx e
     sameNode (VMap a) (VMap b) = a == b
     sameNode _ _ = False
 
-runOpStages :: Context -> IORef Bool -> IO () -> IO Value
-runOpStages ctx predone postDone = do
+-- The stages, then `finish`, which hands back what the operation resolves to.
+runOpStages :: Context -> IORef Bool -> IO Value -> IO Value
+runOpStages ctx predone finish = do
   let fh n = featureHookUtil ctx n
       setOut k v = do out <- readIORef (cOut ctx); setp out k v
   fh "PrePoint"
@@ -2111,8 +2113,7 @@ runOpStages ctx predone postDone = do
                       setOut "result" result
                       writeIORef predone True
                       fh "PreDone"
-                      postDone
-                      doneUtil ctx
+                      finish
 
 -- Truncate a materialised stream when the signal fn returns true (checked
 -- before each element, mirroring an async iterator's per-yield cancellation).
@@ -2214,15 +2215,15 @@ makeEntity client name entopts = do
             -- The stream is read inside the operation's catch path: a feature's
             -- stream that fails leaves cleaned, like any other failure.
             items <- withLateDone ctx [] $ \predone -> do
-              _ <- runOpStages ctx predone (pure ())
-              rv <- readIORef (cResult ctx)
-              raw <- case rv of
-                VMap _ -> do
-                  sf <- getp rv "stream"
-                  case sf of
-                    VFunc _ -> do r <- callVfn sf VNoval; case r of VList _ -> listItems r; _ -> pure []
-                    _ -> do resdata <- getp rv "resdata"; case resdata of VList _ -> listItems resdata; VNoval -> pure []; v -> pure [v]
-                _ -> pure []
+              out <- runOpStages ctx predone $ do
+                sf <- (`getp` "stream") =<< readIORef (cResult ctx)
+                case sf of
+                  -- done does not run on this path, so its record is cleaned here.
+                  VFunc _ -> cleanExplain ctx >> callVfn sf VNoval
+                  _ -> doneUtil ctx
+              raw <- case out of
+                VList _ -> listItems out
+                _ -> pure [out | not (isNullish out)]
               sig <- getp coV "signal"
               case sig of
                 VFunc _ -> streamTakeUntil sig raw

@@ -94,6 +94,21 @@ class _Boom extends BaseFeature {
   }
 }
 
+// Streams its own items, whatever the result.
+class _Streams extends BaseFeature {
+  final List<dynamic> items;
+
+  _Streams(this.items) {
+    name = 'streams';
+  }
+
+  @override
+  dynamic PreResult(dynamic ctx) {
+    ctx.result.stream = () => Stream<dynamic>.fromIterable(items);
+    return null;
+  }
+}
+
 void tests() {
   describe('call:path-arguments', () {
     Map<String, dynamic> update(
@@ -376,6 +391,21 @@ void tests() {
         deepEqual(await quiet.toList(), []);
         equal(boom.ctx.ctrl['err'].message, 'boom at ${at.last}');
       }
+    });
+  });
+
+  describe('call:failed-stream', () {
+    test('a failed result that a feature streams is read', (t) async {
+      final calls = _Calls('list', {
+        'orig': '/moon',
+        'parts': ['moon'],
+      });
+      final utility = calls.client.utility();
+      final inner = utility.fetcher;
+      utility.fetcher = (dynamic ctx, dynamic url, dynamic fetchdef) async =>
+          {...(await inner(ctx, url, fetchdef)) as Map, 'status': 500};
+      utility.featureAdd(calls.client.rootctx, _Streams(['a', 'b']));
+      deepEqual(await calls.entity.stream('list', {}).toList(), ['a', 'b']);
     });
   });
 }

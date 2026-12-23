@@ -17,7 +17,7 @@ import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO
 import System.Timeout (timeout)
 
-import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, listItems)
+import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, jsonify, listItems)
 import SdkTypes
 import SdkHelpers
 import SdkConfig (makeConfig, makeFeature)
@@ -122,7 +122,7 @@ tests :: Counters -> IO ()
 tests c = do
   pathArguments c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
-  proxies c
+  failedStream c >> proxies c
 
 pathArguments :: Counters -> IO ()
 pathArguments c = do
@@ -390,6 +390,31 @@ quietErrors c = do
   runTest c "call.no_throw_lets_a_timeout_end_the_call" $ do
     ent <- hooked "list" [] 200 (\name _ -> when (name == "PreSpec") (threadDelay 5000000))
     isNothing <$> timeout 50000 (quiet list ent)
+
+failedStream :: Counters -> IO ()
+failedStream c = do
+  let key = "k0123456789abcdef"
+      -- What a stream of a failed result yields, and its explain record.
+      stream give = do
+        secret <- secretPairs key
+        ent <- hooked "list" secret 500 $ \name ctx -> when (name == "PreResult") $ do
+          result <- readIORef (cResult ctx)
+          when give (setp result "stream" . vfunc0 $ ja [Str "a", Str "b"])
+        explain <- emptyMap
+        ctrl <- jo [("explain", explain)]
+        opts <- jo [("ctrl", ctrl)]
+        match <- jo [("q", Str key)]
+        got <- try (eStream ent "list" match opts)
+        record <- jsonify explain VNoval
+        pure (either (\(SdkException _) -> Nothing) (Just . map vstring) got, record)
+
+  runTest c "call.a_failed_result_that_a_feature_streams_is_read" $ do
+    (items, record) <- stream True
+    pure (items == Just ["a", "b"] && "fetchdef" `isInfixOf` record && not (key `isInfixOf` record))
+
+  runTest c "call.a_failed_result_with_no_stream_raises_its_error" $ do
+    (items, record) <- stream False
+    pure (isNothing items && not (key `isInfixOf` record))
 
 proxies :: Counters -> IO ()
 proxies c = do

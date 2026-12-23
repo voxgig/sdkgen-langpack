@@ -305,6 +305,10 @@ code and a test run can see these changes, each in the targets it names:
   control map, so a call that failed under `throw: false` looked like one that
   found nothing. A `remove` that failed so marked its entity as deleted, and no
   longer does.
+- **`haskell`: `eStream` reads the stream of a failed result.** Where a project's
+  own feature puts a stream on such a result, its items are now yielded and no
+  error is raised. The error came first. The `streaming` feature puts none on a
+  failed result, which raises its error as before.
 - **`haskell` and `lean`: the `proxy` feature follows its options.** With
   `env` on, a `url` or a `bypass` left empty is read from `HTTPS_PROXY`,
   `HTTP_PROXY` and `NO_PROXY`, or from their lower-case spellings. `lean` read
