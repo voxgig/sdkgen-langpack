@@ -224,10 +224,11 @@ retryFeature = do
         opts <- readIORef options
         retries <- optInt opts "retries" 2
         let loop attempt = do
-              (r, e) <- inner ctx url fd
-              ret <- retryable r e
-              if not ret || attempt >= retries then pure (r, e)
-              else do w <- backoff r attempt; track ctx; sleepOf opts w; loop (attempt + 1)
+              out <- try (inner ctx url fd)
+              ret <- either (pure . not . isAsyncException) (uncurry retryable) out
+              -- What the last attempt threw is thrown on, as it came.
+              if not ret || attempt >= retries then either throwIO pure out
+              else do w <- backoff (either (const VNoval) fst out) attempt; track ctx; sleepOf opts w; loop (attempt + 1)
         loop 0
       initFn ctx opts = do
         om <- toOptsMap opts; writeIORef options om

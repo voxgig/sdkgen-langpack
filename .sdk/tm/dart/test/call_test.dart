@@ -10,8 +10,8 @@ import 'utility.dart' show live;
 import '../lib/ProjectNameSDK.dart';
 
 // A client whose config holds one entity with one operation, and whose
-// transport keeps each request and answers an empty list with the next of
-// `links`.
+// transport keeps each request and answers an empty list, once it has thrown
+// on the first `throws` of them. An answer carries the next of `links`.
 class _Calls {
   final String action;
   final List<Map<String, dynamic>> sent = [];
@@ -20,7 +20,7 @@ class _Calls {
   late final ProjectNameEntityBase entity;
 
   _Calls(this.action, Map<String, dynamic> point,
-      [Map<String, dynamic> options = const {}]) {
+      [Map<String, dynamic> options = const {}, int throws = 0]) {
     client = ProjectNameSDK(live(<String, dynamic>{
       'base': 'http://api.test',
       'auth': {'active': false},
@@ -32,6 +32,9 @@ class _Calls {
         'line': '${fetchdef['method']} $url',
         'body': body is String ? jsonDecode(body) : body,
       });
+      if (sent.length <= throws) {
+        throw StateError('no route to host');
+      }
       return <String, dynamic>{
         'status': 200,
         'statusText': 'OK',
@@ -296,6 +299,35 @@ void tests() {
     leveled('setting and reading the match are printed', () async {
       final hooks = await printed(() async => logging({}).entity.match({'id': 'm1'}));
       deepEqual(hooks, ['PostConstruct', 'PostConstructEntity', 'SetMatch', 'GetMatch']);
+    });
+  });
+
+  describe('call:thrown-error', () {
+    // A list over a transport that throws on its first requests, under two
+    // retries: its error, and how many requests the transport was handed.
+    Future<List<dynamic>> list(int throws) async {
+      final calls = _Calls('list', {
+        'orig': '/moon',
+        'parts': ['moon'],
+      }, const {}, throws);
+      config.makeFeature('retry').init(calls.client.rootctx,
+          {'active': true, 'retries': 2, 'minDelay': 1});
+      dynamic failed;
+      try {
+        await calls.call({});
+      } catch (err) {
+        failed = err;
+      }
+      return [failed?.message, calls.sent.length];
+    }
+
+    test('a transport that throws fails the operation by name, once retry gives up', (t) async {
+      if (!config.hasFeature('retry')) {
+        t.skip('no retry feature');
+        return;
+      }
+      deepEqual(await list(3), ['ProjectNameSDK: list: no route to host', 3]);
+      deepEqual(await list(2), [null, 3]);
     });
   });
 }

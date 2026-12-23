@@ -5,14 +5,17 @@
 
 module TCall (tests) where
 
-import Control.Exception (finally)
+import Control.Concurrent (threadDelay)
+import Control.Exception (finally, try)
 import Control.Monad (forM, forM_)
 import Data.IORef
 import Data.List (isInfixOf, stripPrefix)
+import Data.Maybe (isNothing)
 import Foreign.C (CInt (..), CString, withCString)
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO
+import System.Timeout (timeout)
 
 import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, listItems)
 import SdkTypes
@@ -65,6 +68,14 @@ moonPoint = do
   parts <- ja [Str "moon"]
   pure [("orig", Str "/moon"), ("parts", parts)]
 
+-- An operation's error, as its code and message.
+failure :: IO a -> IO (Maybe (String, String))
+failure act = do
+  r <- try act
+  case r of
+    Left (SdkException e) -> Just <$> ((,) <$> errCode e <*> errMsg e)
+    Right _ -> pure Nothing
+
 -- The point of an update whose route names the planet and the moon, with the
 -- names its config keeps out of the body.
 updatePoint :: Maybe [String] -> Value -> IO [(String, Value)]
@@ -97,7 +108,7 @@ stderrLines act = do
 tests :: Counters -> IO ()
 tests c = do
   pathArguments c >> trailingSlash c >> followedLinks c
-  logLevels c >> proxies c
+  logLevels c >> thrownErrors c >> proxies c
 
 pathArguments :: Counters -> IO ()
 pathArguments c = do
@@ -267,6 +278,52 @@ logLevels c = do
       (ent, _) <- calls "list" point (("feature", feature) : secret)
       eList ent match ctrl
     pure (any ("/page" `isInfixOf`) lines' && not (any (key `isInfixOf`) lines'))
+
+thrownErrors :: Counters -> IO ()
+thrownErrors c = do
+  -- A list over a transport that throws on the first `n` requests it is
+  -- handed, under a retry feature of two retries, and how many it was handed.
+  let throwing n = do
+        handed <- newIORef (0 :: Int)
+        point <- moonPoint
+        ent <- entityOf "list" point [] $ \sdk -> do
+          writeIORef (uFetcher (clUtility sdk)) $ \_ _ _ -> do
+            modifyIORef' handed (+ 1)
+            k <- readIORef handed
+            if k <= n then ioError (userError "no route to host") else answer 200
+          retry sdk
+        pure (ent, handed)
+      retry sdk = do
+        feature <- makeFeature "retry"
+        opts <- jo [("active", VBool True), ("retries", VNum 2), ("minDelay", VNum 1)]
+        root <- readIORef (clRootctx sdk)
+        forM_ root $ \ctx -> fInit feature ctx opts
+      list ent = do { match <- emptyMap; ctrl <- emptyMap; eList ent match ctrl }
+
+  runTest c "call.a_transport_that_throws_fails_the_operation_by_name" $ do
+    (ent, handed) <- throwing 3
+    failed <- failure (list ent)
+    n <- readIORef handed
+    pure (n == 3 && failed == Just ("request_fetch", "ProjectNameSDK: list: user error (no route to host)"))
+
+  runTest c "call.retry_tries_again_what_a_transport_throws" $ do
+    (ent, handed) <- throwing 2
+    failed <- failure (list ent)
+    n <- readIORef handed
+    pure (n == 3 && isNothing failed)
+
+  runTest c "call.a_timeout_around_an_operation_ends_it" $ do
+    handed <- newIORef (0 :: Int)
+    point <- moonPoint
+    ent <- entityOf "list" point [] $ \sdk -> do
+      writeIORef (uFetcher (clUtility sdk)) $ \_ _ _ -> do
+        modifyIORef' handed (+ 1)
+        threadDelay 5000000
+        answer 200
+      retry sdk
+    ended <- timeout 50000 (list ent)
+    n <- readIORef handed
+    pure (n == 1 && isNothing ended)
 
 proxies :: Counters -> IO ()
 proxies c = do

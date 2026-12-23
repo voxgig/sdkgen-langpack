@@ -288,6 +288,15 @@ code and a test run can see these changes, each in the targets it names:
   `base` names no host, as `/api` names none, the path now starts with one
   slash. In `lean` it could start with two, which reads as a URL on another
   host, and in `dart` and `haskell` it started with none.
+- **`haskell`: what a transport throws is the operation's error.** An exception
+  that a `system.fetch` raises fails the call with the code `request_fetch` and
+  the operation's name in the message, and the `retry` feature tries the request
+  again, as it does one the transport reports as failed. Such a call failed at
+  once, with the code `unexpected` and no name. An asynchronous exception, such
+  as the one `System.Timeout.timeout` sends, ends the call as before.
+- **`lean`: `retry` tries again what a transport throws.** An error that the
+  transport given to `SdkRuntime.mkClientWith` throws was caught outside the
+  features, so `retry` did not see it.
 - **`haskell` and `lean`: the `proxy` feature follows its options.** With
   `env` on, a `url` or a `bypass` left empty is read from `HTTPS_PROXY`,
   `HTTP_PROXY` and `NO_PROXY`, or from their lower-case spellings. `lean` read

@@ -499,11 +499,17 @@ def testFetcher : SdkFeature.Fetcher := fun ctx _url _fetchdef => do
 -- is outermost; the base of the chain is the mock (test mode) or curl (live).
 -- ---------------------------------------------------------------------------
 
+/-- What a fetcher throws, carried as an error it returns: that is the shape
+    the features around a transport and the stages after it read. -/
+def carried (fetch : SdkFeature.Fetcher) : SdkFeature.Fetcher := fun ctx url fetchdef => do
+  try fetch ctx url fetchdef
+  catch e => pure (.noval, some (← SdkUtility.mkErr "request_fetch" (toString e)))
+
 /-- Construct and initialise every configured feature for this client, over
     the given BASE transport (the innermost fetcher every feature wraps). -/
 def initFeaturesWith (client : Value) (baseF : SdkFeature.Fetcher) : SIO Unit := do
-  SdkFeature.setFetcher client baseF
-  SdkFeature.setBaseFetcher client baseF
+  SdkFeature.setFetcher client (carried baseF)
+  SdkFeature.setBaseFetcher client (carried baseF)
   let ctx ← newMap #[("client", client)]
   let fo ← emptyMap
   let mut ids : Array Value := #[]
@@ -565,8 +571,7 @@ def failOp (client ctx : Value) (errv : Value) : SIO Value := do
     and the failure is priced, logged and measured like any other. -/
 def fetchResponse (fetch : SdkFeature.Fetcher) (ctx : Value) (url : String)
     (fetchdef : Value) : SIO Value := do
-  let (resp, ferr) ← (try fetch ctx url fetchdef
-    catch e => do pure (.noval, some (← SdkUtility.mkErr "request_fetch" (toString e))))
+  let (resp, ferr) ← carried fetch ctx url fetchdef
   let response ← match resp with
     | .map i => pure (Value.map i)
     | _ => newMap #[("status", .num (-1.0)), ("statusText", .str ""), ("headers", ← emptyMap)]

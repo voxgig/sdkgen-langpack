@@ -172,6 +172,28 @@ def logLevelCases : SIO Unit := do
     check ((out.splitOn "/page").length > 1 && (out.splitOn key).length == 1)
       s!"a log line masks a credential ({out})"
 
+def thrownErrorCases : SIO Unit := do
+  -- A list over a transport that throws on the first `n` requests it is
+  -- handed, under two retries: its error, the error's code, and how many the
+  -- transport was handed.
+  let throwing (n : Nat) : SIO (String × String × Nat) := do
+    let handed ← IO.mkRef 0
+    let client ← clientOver (action := "list") (point := moonPoint)
+      (options := #[("feature.retry.active", .bool true), ("feature.retry.count", .num 2.0),
+        ("feature.retry.delay.min", .num 1.0)]) fun _ _ _ => do
+        handed.modify (· + 1)
+        if (← handed.get) ≤ n then throw (IO.userError "no route to host")
+        emptyList200
+    let ctrl ← emptyMap
+    let failed ← try (do let _ ← SdkRuntime.opList client "zzmoon" (← emptyMap) ctrl; pure "")
+      catch e => pure (toString e)
+    pure (failed, ← SdkUtility.gpS (← SdkUtility.gp ctrl "err") "code", ← handed.get)
+  let spent ← throwing 3
+  check (spent == ("CallSDK: list: no route to host", "request_fetch", 3))
+    s!"a transport that throws fails the operation by name ({spent})"
+  let answered ← throwing 2
+  check (answered == ("", "", 3)) s!"retry tries again what a transport throws ({answered})"
+
 /-- Sends one live request to port 1 of this machine under these proxy options,
     given as JSON, in the environment this process was started with. Nothing
     listens on the ports used, so curl's error names the one it went to. -/
@@ -229,6 +251,7 @@ def main (args : List String) : IO UInt32 := do
   trailingSlashCases.run sctx
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx
+  (TestUtility.whenGenerated #["retry"] "what a transport throws" thrownErrorCases).run sctx
   (TestUtility.whenGenerated #["proxy"] "the proxy" proxyCases).run sctx
   let p ← npass.get
   let f ← nfail.get

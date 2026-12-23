@@ -11,7 +11,8 @@
 {-# LANGUAGE PatternSynonyms #-}
 module SdkRuntime where
 
-import Control.Exception (throwIO, try)
+import Control.Exception
+  ( SomeAsyncException (..), SomeException, displayException, fromException, throwIO, try )
 import Control.Monad (filterM, foldM, forM, forM_, unless, when)
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import Data.Char (chr, isAlphaNum, isAsciiLower, isAsciiUpper, isDigit, isHexDigit, isSpace, digitToInt, ord, toLower, toUpper)
@@ -2147,6 +2148,20 @@ makeFetchDefUtil ctx = do
           pure (fetchdef, Nothing)
     _ -> do e <- mkErr "fetchdef_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)
 
+-- What a transport throws is carried as an error it returns. An exception
+-- sent from another thread, such as a timeout around the call, is thrown on.
+carried :: Either SomeException (Value, Maybe Value) -> IO (Value, Maybe Value)
+carried (Right out) = pure out
+carried (Left e)
+  | Just (SomeAsyncException _) <- fromException e = throwIO e
+  | Just (SdkException ev) <- fromException e = do
+      known <- isErr ev
+      err <- if known then pure ev else mkErr "request_fetch" =<< errMsg ev
+      pure (VNoval, Just err)
+  | otherwise = do
+      err <- mkErr "request_fetch" (displayException e)
+      pure (VNoval, Just err)
+
 makeRequestUtil :: Context -> UResult
 makeRequestUtil ctx = do
   out <- readIORef (cOut ctx)
@@ -2177,7 +2192,7 @@ makeRequestUtil ctx = do
               url <- getStrD fetchdef "url" ""
               u <- cu ctx
               fetcher <- readIORef (uFetcher u)
-              (fetched, fetchErr) <- fetcher ctx url fetchdef
+              (fetched, fetchErr) <- carried =<< try (fetcher ctx url fetchdef)
               response <- case fetchErr of
                 Just fe -> do setp response0 "err" fe; pure response0
                 Nothing ->
