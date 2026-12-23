@@ -109,9 +109,7 @@ def validateGroups : List (String × Bool) :=
    ("keys", false), ("match", false), ("contains", false), ("unique", false),
    ("if", false), ("defs", false), ("unknown", false)]
 
-def runAll (r : Run) : SIO Unit := do
-
-  -- minor
+def minorSets (r : Run) : SIO Unit := do
   runset r "minor.isnode" (getset r ["minor", "isnode"])
     (fun v => pure (.bool (isnode v)))
   runset r "minor.ismap" (getset r ["minor", "ismap"])
@@ -222,7 +220,7 @@ def runAll (r : Run) : SIO Unit := do
       | .num n => flatten (← getp vin "val") (depth := fToInt n)
       | _ => flatten (← getp vin "val"))
 
-  -- walk
+def walkSets (r : Run) : SIO Unit := do
   runset r "walk.log" (single (getset r ["walk", "log"]) (out := ["after"]))
     walkLogSubject
   runset r "walk.basic" (getset r ["walk", "basic"])
@@ -239,7 +237,7 @@ def runAll (r : Run) : SIO Unit := do
   runset r "walk.depth" (getset r ["walk", "depth"]) walkDepthSubject
     (nullflag := false)
 
-  -- merge
+def mergeSets (r : Run) : SIO Unit := do
   runset r "merge.basic" (single (getset r ["merge", "basic"]))
     (fun vin => do merge (← clone vin))
   runset r "merge.cases" (getset r ["merge", "cases"]) (fun v => merge v)
@@ -248,7 +246,7 @@ def runAll (r : Run) : SIO Unit := do
   runset r "merge.depth" (getset r ["merge", "depth"])
     (fun vin => do merge (← getp vin "val") (maxdepth := ← getp vin "depth"))
 
-  -- getpath
+def getpathSets (r : Run) : SIO Unit := do
   runset r "getpath.basic" (getset r ["getpath", "basic"])
     (fun vin => do getpath (← getp vin "store") (← getp vin "path"))
   runset r "getpath.relative" (getset r ["getpath", "relative"])
@@ -278,7 +276,7 @@ def runAll (r : Run) : SIO Unit := do
       let d : InjDef := { dHandler := some h }
       getpath store (← getp vin "path") (.idef d))
 
-  -- inject
+def injectSets (r : Run) : SIO Unit := do
   runset r "inject.basic" (single (getset r ["inject", "basic"]))
     (fun vin => do
       inject (← clone (← getp vin "val")) (← clone (← getp vin "store")))
@@ -290,7 +288,7 @@ def runAll (r : Run) : SIO Unit := do
   runset r "inject.deep" (getset r ["inject", "deep"])
     (fun vin => do inject (← getp vin "val") (← getp vin "store"))
 
-  -- transform
+def transformSets (r : Run) : SIO Unit := do
   runset r "transform.basic" (single (getset r ["transform", "basic"]))
     (fun vin => do transform (← getp vin "data") (← getp vin "spec"))
   for gn in ["paths", "cmds", "each", "pack", "ref"] do
@@ -312,7 +310,7 @@ def runAll (r : Run) : SIO Unit := do
   runset r "transform.apply" (getset r ["transform", "apply"])
     (fun vin => do transform (← getp vin "data") (← getp vin "spec"))
 
-  -- validate
+def validateSets (r : Run) : SIO Unit := do
   for (gn, nullflag) in validateGroups do
     runset r ("validate." ++ gn) (getset r ["validate", gn])
       (fun vin => do
@@ -329,11 +327,12 @@ def runAll (r : Run) : SIO Unit := do
     unless validateGroups.any (·.1 == gn) do
       r.failures.modify (·.push s!"validate.{gn}: the corpus holds a group this runner does not run")
 
-  -- select
+def selectSets (r : Run) : SIO Unit := do
   for gn in ["basic", "operators", "edge", "alts"] do
     runset r ("select." ++ gn) (getset r ["select", gn])
       (fun vin => do select (← getp vin "obj") (← getp vin "query"))
 
+def nullsemSets (r : Run) : SIO Unit := do
   -- nullsem: does a PRESENT key holding a JSON null read as "no value"?
   -- Every group runs {null: false} — the whole point of the section is the
   -- distinction the null flag would erase.
@@ -368,6 +367,17 @@ def runAll (r : Run) : SIO Unit := do
   runset r "nullsem.keysof" (getset r ["nullsem", "keysof"])
     (fun v => do newList ((← keysof v).map (fun s => Value.str s)))
     (nullflag := false)
+
+def runAll (r : Run) : SIO Unit := do
+  minorSets r
+  walkSets r
+  mergeSets r
+  getpathSets r
+  injectSets r
+  transformSets r
+  validateSets r
+  selectSets r
+  nullsemSets r
 
 -- ---------------- main --------------------------------------------------
 

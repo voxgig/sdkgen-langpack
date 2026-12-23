@@ -2537,9 +2537,6 @@ describe('the struct corpus runners in the templates', () => {
 // of their own that main calls.
 test('no definition in the lean test templates is longer than 150 lines', () => {
   const LIMIT = 150
-  // Long before the limit was set. Each must leave this list once it fits.
-  const KNOWN = ['StructCorpus.lean runAll', 'TPipeline.lean main',
-    'TPrimaryUtility.lean main', 'TSecrets.lean run']
   const START = /^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|partial|unsafe)\s+)*(?:def|theorem|abbrev|instance|structure|inductive)\s+(\S+)/
   const BREAK = /^(?:\/-|--|namespace\b|end\b|open\b|section\b|set_option\b|import\b|#)/
   const root = Path.join(PKG, '.sdk', 'tm', 'lean', 'test')
@@ -2564,8 +2561,5 @@ test('no definition in the lean test templates is longer than 150 lines', () => 
     })
     close(lines.length)
   }
-  deepStrictEqual(long.filter((d) => !KNOWN.includes(d)), [],
-    'lean: a test template definition is longer than ' + LIMIT + ' lines')
-  deepStrictEqual(KNOWN.filter((d) => !long.includes(d)), [],
-    'lean: a definition on the known list now fits; take it off the list')
+  deepStrictEqual(long, [], 'lean: a test template definition is longer than ' + LIMIT + ' lines')
 })

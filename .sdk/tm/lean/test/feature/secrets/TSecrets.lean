@@ -809,8 +809,7 @@ def heapCases : SIO Unit := do
   else
     fail s!"secrets: {n} new maps took {on} ms after a client with the feature on, {off} ms with it off"
 
-def run (ent : String) : SIO Unit := do
-
+def inactiveCases (ent : String) : SIO Unit := do
   -- ---- inactive: nothing changes ----------------------------------------
   (do
     let w ← mkWire
@@ -849,6 +848,7 @@ def run (ent : String) : SIO Unit := do
         (← credentialIs (← lastAuth w) "PLAINKEY01" (← credentialSecret "PLAINKEY01")))
       "inactive: a declared-off feature is not installed and touches nothing")
 
+def chainCases (ent : String) : SIO Unit := do
   -- ---- active: the chain and the explicit option ------------------------
   (do
     let w ← mkWire
@@ -905,6 +905,7 @@ def run (ent : String) : SIO Unit := do
     let _ ← listAll c ent
     check ((← credentialIs (← lastAuth w) "named01")) "active: secret name is configurable")
 
+def refusalCases (ent : String) : SIO Unit := do
   -- ---- active: a provider ERROR refuses, a construction failure refuses,
   --      a malformed entry refuses - each with its CONTROL leg ------------
   --
@@ -977,6 +978,7 @@ def run (ent : String) : SIO Unit := do
       | none => false)
       ("active: the malformed-entry refusal carries sekreto's wording, got: " ++ (err.getD "<no error>")))
 
+def recoveryCases (ent : String) : SIO Unit := do
   -- ---- active: recovery, and the cache ---------------------------------
   let fileSpec ← newMap #[("kind", .str "file"), ("name", .str "disk"), ("dir", .str SCRATCH)]
 
@@ -1026,6 +1028,7 @@ def run (ent : String) : SIO Unit := do
     check ((← credentialIs (← lastAuth w) "one")) "active: cache true keeps the first answer"
     dropSecret "APIKEY")
 
+def vocabularyCases (ent : String) : SIO Unit := do
   -- ---- active: the plugin vocabulary -----------------------------------
   (do
     match SecretsFeature.featurePlugins with
@@ -1075,26 +1078,19 @@ def run (ent : String) : SIO Unit := do
           hasText msg "[GET-ONLY GUARD] blocked POST /v1/auth/approle/login")
         s!"active: a GET-only run refuses a vault provider's login with the guard's own error ({code}: {msg})")
 
-  -- ---- the exchange ----------------------------------------------------
-  --
-  -- A LIVE client whose base transport answers the token endpoint itself and
-  -- hands every other request to the counting wire: every purchase is
-  -- recorded, and the tokens are numbered so a retry's header can be told
-  -- from the first.
-  let ep ← mkEndpoint
+def xopts (extra : Array (String × Value) := #[]) : SIO Value := do
+  let x ← newMap #[("active", .bool true)]
+  for (k, v) in extra do sp x k v
+  pure x
+
+def xsecrets (providers : Array Value) (x : Value) (extra : Array (String × Value) := #[])
+    : SIO Value := do
+  secretsOpts providers (#[("name", .str "refresh_token"), ("exchange", x)] ++ extra)
+
+def exchangeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Unit := do
   let bought := ep.bought
-  let endpointStatus := ep.status
   let xClient := endpointClient ep
   let resetExchange : SIO Unit := resetEndpoint ep
-  let xopts (extra : Array (String × Value) := #[]) : SIO Value := do
-    let x ← newMap #[("active", .bool true)]
-    for (k, v) in extra do sp x k v
-    pure x
-  let refreshChain ← memoryOf #[("REFRESH_TOKEN", .str "r1")]
-  let xsecrets (providers : Array Value) (x : Value) (extra : Array (String × Value) := #[])
-      : SIO Value := do
-    secretsOpts providers (#[("name", .str "refresh_token"), ("exchange", x)] ++ extra)
-
   (do
     resetExchange
     let w ← mkWire
@@ -1169,6 +1165,11 @@ def run (ent : String) : SIO Unit := do
     check ((← w.sent.get) == 2 && (← bought.get).size == 2)
       "exchange: exchange.statuses is configurable")
 
+def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Unit := do
+  let bought := ep.bought
+  let endpointStatus := ep.status
+  let xClient := endpointClient ep
+  let resetExchange : SIO Unit := resetEndpoint ep
   (do
     resetExchange
     let w ← mkWire
@@ -1270,6 +1271,22 @@ def run (ent : String) : SIO Unit := do
     check (err.isNone && (← bought.get).size == 0 && (← purchases c) == 1.0)
       "exchange: test mode buys nothing and needs no token endpoint")
 
+def run (ent : String) : SIO Unit := do
+  inactiveCases ent
+  chainCases ent
+  refusalCases ent
+  recoveryCases ent
+  vocabularyCases ent
+  -- ---- the exchange ----------------------------------------------------
+  --
+  -- A LIVE client whose base transport answers the token endpoint itself and
+  -- hands every other request to the counting wire: every purchase is
+  -- recorded, and the tokens are numbered so a retry's header can be told
+  -- from the first.
+  let ep ← mkEndpoint
+  let refreshChain ← memoryOf #[("REFRESH_TOKEN", .str "r1")]
+  exchangeCases ent ep refreshChain
+  exchangeEdgeCases ent ep refreshChain
   exchangeTransportCases ent
   expiryCases ent
   urlCases ent
