@@ -160,7 +160,7 @@ Make a direct HTTP request to any API endpoint. Returns a result \`Map\` with \`
 | \`fetchargs['params']\` | \`Map\` | Path parameter values. |
 | \`fetchargs['query']\` | \`Map\` | Query string parameters. |
 | \`fetchargs['headers']\` | \`Map\` | Request headers (merged with defaults). |
-| \`fetchargs['body']\` | \`dynamic\` | Request body (maps are JSON-serialized). |
+| \`fetchargs['body']\` | \`dynamic\` | Request body. A map or a list is sent as JSON, a \`String\` as it is, in UTF-8 unless the content type names another charset, and a \`Uint8List\` as its bytes. |
 
 **Returns:** \`Future<Map>\`
 
@@ -326,13 +326,12 @@ ${updateLines}  // ${'patch' === opname ? 'Only the fields to change' : 'Fields 
 `)
           }
 
-          // The transport writes a body as text, so bytes are not sent yet.
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
               tier: codecTier(target),
               feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a `String`',
-              binary: false,
+              values: 'a `String`, a `Uint8List`, a `List<int>` of bytes, a `ByteBuffer` or a `Stream<List<int>>`',
+              once: 'a stream',
             })
             if ('' !== note) Content(note)
           }

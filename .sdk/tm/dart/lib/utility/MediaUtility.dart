@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'voxgig_struct.dart' as vs;
 
 import 'ParamUtility.dart';
@@ -65,6 +67,22 @@ bool isRawRequest(dynamic point) =>
     'raw' == vs.getprop(pointProp(point, 'body'), 'kind');
 
 dynamic rawBody(dynamic reqdata) => reqdata is Map ? reqdata[RAW_BODY] : null;
+
+// Bytes go out as they are. A list of numbers is bytes only as the body of a
+// raw request; anywhere else it is a JSON array.
+bool isBytes(dynamic body, dynamic point) =>
+    body is TypedData || (body is List<int> && isRawRequest(point));
+
+// A stream is read in full before the request goes out, so that a retry and a
+// redirect send the same bytes.
+Future<void> holdBody(dynamic fetchdef) async {
+  final body = fetchdef['body'];
+  if (body is Stream<List<int>>) {
+    final all = BytesBuilder(copy: false);
+    await body.forEach(all.add);
+    fetchdef['body'] = all.takeBytes();
+  }
+}
 
 bool hasHeader(dynamic headers, String name) =>
     (headers as Map).keys.any((key) => name == key.toString().toLowerCase());

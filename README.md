@@ -246,6 +246,12 @@ produces any more.
 0.15.0 needs sdkgen 5.0.0 or later, as 0.14 did. A caller, a project's own
 code and a test run can see these changes, each in the targets it names:
 
+- **`dart`: a request body is sent in UTF-8**, or in the charset its content type
+  names. It was sent in Latin-1, so a body with a character outside that, such as
+  `€`, failed with `Contains invalid characters`, and an `é` arrived as a byte
+  that is no UTF-8. The `$body` of a raw request and the `body` of `direct` can
+  also be a `Uint8List`, a `ByteBuffer` or a stream of bytes, sent as the bytes
+  they hold. A `Uint8List` went out as a JSON list of numbers.
 - **`haskell`: a client takes less time to create.** Its options were checked
   against every option a client can set, and are now checked against the ones
   this client sets. What is accepted and what is refused stay as they were.

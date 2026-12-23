@@ -3,6 +3,7 @@ import '../Result.dart';
 import 'voxgig_struct.dart' as vs;
 
 import 'ErrUtility.dart';
+import 'MediaUtility.dart' show isBytes;
 
 dynamic makeFetchDef(dynamic ctx) {
   final spec = ctx.spec;
@@ -34,7 +35,7 @@ dynamic makeFetchDef(dynamic ctx) {
   };
 
   if (null != spec.body) {
-    fetchdef['body'] = vs.isnode(spec.body)
+    fetchdef['body'] = vs.isnode(spec.body) && !isBytes(spec.body, ctx.point)
         ? vs.jsonify(spec.body, {'indent': 0})
         : spec.body;
   }

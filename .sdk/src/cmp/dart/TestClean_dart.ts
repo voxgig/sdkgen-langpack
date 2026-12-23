@@ -196,16 +196,9 @@ List<String> contentLeaks(String text, [String marker = CONTENT]) {
   return found;
 }
 
-// The bytes the transport was handed. A list of bytes is handed on as its
-// JSON text.
+// The bytes the transport was handed.
 Future<List<int>?> sentBytes(dynamic body) async {
   if (body is String) {
-    try {
-      final values = jsonDecode(body);
-      if (values is List && values.every((v) => v is int)) {
-        return values.cast<int>();
-      }
-    } catch (_e) {}
     return utf8.encode(body);
   }
   if (body is TypedData) {

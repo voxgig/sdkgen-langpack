@@ -18,6 +18,7 @@ import 'dart:io'
         Process,
         ServerSocket,
         Socket;
+import 'dart:typed_data';
 
 import 'harness.dart';
 import 'utility.dart'
@@ -1492,6 +1493,25 @@ void tests() {
       ok(null != ctx.ctrl['explain']['fetchdef']);
     });
 
+    test('a stream reaches the transport as the bytes it holds', (t) async {
+      dynamic sent;
+      final ctx = base({
+        'utility': utilWith((c, u, f) async {
+          sent = f['body'];
+          return resp(200, {});
+        }),
+        'spec': {
+          'step': 's',
+          'method': 'POST',
+          'headers': {},
+          'body': Stream<List<int>>.fromIterable([[1, 2], [3]]),
+        },
+      });
+      await stdutil.makeRequest(ctx);
+      ok(sent is Uint8List, '$sent');
+      deepEqual([1, 2, 3], sent);
+    });
+
     test('a fetchdef error surfaces as a response error', (t) async {
       final u = Utility();
       u.makeFetchDef = (dynamic c) => ProjectNameError('fetchdef_boom', 'boom', null);
@@ -1541,6 +1561,37 @@ void tests() {
       ok(fd['body'] is String);
       ok(fd['url'].toString().contains('http://h'));
       ok(null != ctx.result); // result was lazily created
+    });
+
+    test('bytes go out as they are, and a list of numbers as JSON unless the request is raw',
+        (t) {
+      dynamic sent(dynamic body, [Map<String, dynamic>? point]) {
+        final ctx = base({
+          'spec': {
+            'step': 's',
+            'method': 'POST',
+            'headers': {},
+            'base': 'http://h',
+            'prefix': '',
+            'suffix': '',
+            'parts': ['a'],
+            'path': 'a',
+            'body': body,
+          },
+        });
+        ctx.point = point;
+        return stdutil.makeFetchDef(ctx)['body'];
+      }
+
+      final raw = <String, dynamic>{
+        'body': {'kind': 'raw', 'media': 'image/png', 'binary': true},
+      };
+      final numbers = <int>[1, 2];
+      final bytes = Uint8List.fromList(numbers);
+      ok(identical(bytes, sent(bytes)));
+      ok(identical(bytes, sent(bytes, raw)));
+      ok(identical(numbers, sent(numbers, raw)));
+      equal('[1,2]', sent(numbers));
     });
   });
 
@@ -2686,6 +2737,80 @@ void tests() {
       }
     });
 
+    test('text goes out as UTF-8, or in the charset its content type names, and bytes as they are',
+        (t) async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final got = <List<int>>[];
+      final lengths = <int>[];
+      server.listen((req) async {
+        lengths.add(req.contentLength);
+        got.add(await req.fold<List<int>>(<int>[], (all, part) => all..addAll(part)));
+        await req.response.close();
+      });
+      final url = 'http://127.0.0.1:${server.port}';
+      final client = _live(url);
+      Future<List<int>> sent(dynamic body, [String? type]) async {
+        await httpFetch('$url/', <String, dynamic>{
+          'method': 'POST',
+          'headers': <String, dynamic>{if (null != type) 'content-type': type},
+          'body': body,
+        });
+        equal(got.last.length, lengths.last);
+        return got.last;
+      }
+
+      try {
+        const text = '{"name": "caf\u00e9 \u20ac \u2603 \u{1f389}"}';
+        for (final type in [null, 'application/json', 'application/json; charset=utf-8']) {
+          deepEqual(utf8.encode(text), await sent(text, type), '$type');
+        }
+        deepEqual([0x63, 0xe9], await sent('c\u00e9', 'text/plain; charset=ISO-8859-1'));
+
+        final bytes = Uint8List.fromList([0x89, 0x50, 0x00, 0xff]);
+        for (final body in <dynamic>[bytes, bytes.toList(), bytes.buffer]) {
+          deepEqual(bytes.toList(), await sent(body, 'image/png'), '${body.runtimeType}');
+        }
+
+        client.rootctx.config = <String, dynamic>{
+          ...client.rootctx.config as Map,
+          'entity': {
+            'zzmoon': {
+              'op': {
+                'create': {
+                  'points': [
+                    <String, dynamic>{
+                      'method': 'POST',
+                      'orig': '/moon',
+                      'parts': ['moon'],
+                      'args': <String, dynamic>{},
+                      'transform': {'req': r'`reqdata`', 'res': r'`body`'},
+                    }
+                  ]
+                }
+              }
+            }
+          },
+        };
+        final entity = ProjectNameEntityBase(client, null)..name = 'zzmoon';
+        const name = 'caf\u00e9 \u20ac \u2603 \u{1f389}';
+        final record = <String, dynamic>{'name': name};
+        await entity.stream('create', {'reqdata': record}).toList();
+        deepEqual(utf8.encode('{"name":"$name"}'), got.last);
+        final res = await client.direct(
+            <String, dynamic>{'path': '/', 'method': 'PUT', 'body': record});
+        equal(true, res['ok'], '$res');
+        deepEqual(record, jsonDecode(utf8.decode(got.last)));
+
+        final streamed = await client.direct(<String, dynamic>{
+          'path': '/', 'method': 'POST', 'body': Stream<List<int>>.fromIterable([[0x89, 0x50], [0xff]])});
+        equal(true, streamed['ok'], '$streamed');
+        deepEqual([0x89, 0x50, 0xff], got.last);
+      } finally {
+        client.close();
+        await server.close(force: true);
+      }
+    });
+
     test('marks a body that is not JSON and sends the default agent', (t) async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((req) {
@@ -3476,7 +3601,10 @@ void tests() {
           }
         });
         final err = probe.stderr.transform(utf8.decoder).join();
-        final code = await probe.exitCode.timeout(Duration(seconds: 120));
+        final code = await probe.exitCode.timeout(Duration(seconds: 120), onTimeout: () {
+          probe.kill();
+          return -1;
+        });
         equal(0, code, 'the probe failed: ${lines.join('\n')} ${await err}');
         ok(done.isRunning, 'the probe printed no done line: $lines');
         ok(done.elapsedMilliseconds < 5000,

@@ -1291,7 +1291,9 @@ describe('sdkgen-langpack', () => {
       model: consumerModel(consumer.sdk, BINARY), root: docsRoot(),
     })
     const said = {
-      dart: 'Declares a binary `image/png` body, which this SDK cannot send yet.',
+      dart: 'Sends its body unencoded, as `image/png`: pass it as `$body`, a `String`, a `Uint8List`, ' +
+        'a `List<int>` of bytes, a `ByteBuffer` or a `Stream<List<int>>`. A stream is read in full ' +
+        'before the request is sent, so that a retry sends the same bytes.\n',
       haskell: 'Sends its body unencoded, as `image/png`: pass it as `$body`, ' +
         'a `VStr` holding the bytes.',
       lean: 'Declares a binary `image/png` body, which this SDK cannot send yet.',
