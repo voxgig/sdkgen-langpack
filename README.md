@@ -515,11 +515,11 @@ print the lines its model names, and when its clean sweep does not print
 `response` with N above zero, for the same reason: a sweep with no operation
 to drive skips, and its suite passes. And it fails when a primary corpus
 section prints `primary.<section>: ran N of M case(s)` with N other than M, or
-with none to run, and when `makePoint` prints no such line, since `lean` skips
-by name a section its corpus lacks. `run haskell` fails as well when its tests
-allocate more memory on average than the harness allows, because that figure
-rises first when a client takes longer to create. It reports the toolchain it
-ran under.
+with none to run, and when `makePoint` or `clean` prints no such line, since
+`lean` skips by name a section its corpus lacks. `run haskell` fails as well when
+its tests allocate more memory on average than the harness allows, because that
+figure rises first when a client takes longer to create. It reports the
+toolchain it ran under.
 
 `generate` turns every secrets plugin group on, and every feature unless the
 model names fewer, so each suite compiles the vendored sekreto and plugin

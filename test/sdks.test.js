@@ -73,10 +73,11 @@ const MEMORY_LINES = [
     'memory: C ' + name + ': N=108, +108 slots (exactly 108), funcs +0, injections +0'),
 ]
 
-// What a primary corpus prints for a section that ran every case.
+// What a primary corpus prints for the two sections a run requires.
 const PRIMARY_LINE = 'primary.makePoint: ran 22 of 22 case(s)'
+const CLEAN_LINE = 'primary.clean: ran 4 of 4 case(s)'
 
-function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, PRIMARY_LINE]) {
+function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, PRIMARY_LINE, CLEAN_LINE]) {
   const out = Path.join(tmp, name)
   for (const target of ['dart', 'haskell', 'lean']) {
     Fs.mkdirSync(Path.join(out, target), { recursive: true })
@@ -509,7 +510,7 @@ describe('sdks.js reads the line each primary corpus section prints', () => {
   for (const target of ['dart', 'haskell', 'lean']) {
 
     test(target + ' passes where each section ran every case it declares', async () => {
-      const out = suiteSdk('corpus-ran', target, [URL_LINE, PRIMARY_LINE])
+      const out = suiteSdk('corpus-ran', target, [URL_LINE, PRIMARY_LINE, CLEAN_LINE])
       strictEqual((await run(target, out, env())).tallies.length, 1)
     })
 
@@ -527,11 +528,16 @@ describe('sdks.js reads the line each primary corpus section prints', () => {
       }
     })
 
-    test(target + ' fails without the makePoint line, unless it is a base branch\'s', async () => {
-      for (const [name, lines] of [['corpus-silent', []], ['corpus-skipped', [URL_LINE]]]) {
+    test(target + ' fails without the makePoint and clean lines, unless it is a base branch\'s', async () => {
+      const line = (name) => '"primary.' + name + ': ran N of M case(s)"'
+      for (const [name, lines, missing] of [
+        ['corpus-silent', [], line('makePoint') + ' or ' + line('clean')],
+        ['corpus-skipped', [URL_LINE, CLEAN_LINE], line('makePoint')],
+        ['corpus-unclean', [URL_LINE, PRIMARY_LINE], line('clean')],
+      ]) {
         const out = suiteSdk(name, target, lines)
         await rejects(run(target, out, env()), {
-          message: target + ': the suite printed no "primary.makePoint: ran N of M case(s)" line',
+          message: target + ': the suite printed no ' + missing + ' line',
         })
         strictEqual((await run(target, out, env(), false)).tallies.length, 1)
       }
@@ -543,7 +549,7 @@ describe('sdks.js reads the line each primary corpus section prints', () => {
 describe('sdks.js bounds what a haskell test allocates', () => {
 
   test('a run passes at the bound and fails over it, or with no figure', async () => {
-    const at = (name, alloc) => suiteSdk('alloc-' + name, 'haskell', [PRIMARY_LINE], alloc)
+    const at = (name, alloc) => suiteSdk('alloc-' + name, 'haskell', [PRIMARY_LINE, CLEAN_LINE], alloc)
     const max = SUITES.haskell.alloc
     ok(0 < max)
 

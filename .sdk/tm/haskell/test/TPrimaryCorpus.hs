@@ -7,9 +7,9 @@
 -- OmniResolver, exactly as the ts/js reference harness does.
 --
 -- This is what makes the target FULL tier. `TPrimaryUtility` remains beside
--- it: its hand-written cases cover utilities the 22 corpus sections do not
--- reach (featureAdd/featureHook/featureInit, fetcher, clean), and deleting
--- them to "replace with the corpus" would lose coverage rather than gain it.
+-- it: its hand-written cases cover utilities no corpus section reaches
+-- (featureAdd/featureHook/featureInit, fetcher), and deleting them to
+-- "replace with the corpus" would lose coverage rather than gain it.
 --
 -- Every section uses `runsetArgs`: a `ctx` entry arrives as the first
 -- argument, a MAP, which the call site turns into a LIVE Context, runs the
@@ -343,6 +343,10 @@ tests c alltests = do
       _ -> makeErrorUtil ctx Nothing
     publish a0 ctx
     pure out
+
+  runsetVals "clean" $ \args -> do
+    ctx <- ctxFrom cl (arg args 0)
+    cleanUtil ctx (arg args 1)
 
   runsetVals "operator" $ \args -> do
     op <- newOperation (arg args 0)

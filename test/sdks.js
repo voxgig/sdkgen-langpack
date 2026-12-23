@@ -471,8 +471,10 @@ async function run(target, out, env = process.env, held = true) {
       short.map((m) => JSON.stringify(m[0])).join(', '))
   }
   // lean names a section its corpus lacks as skipped, and passes without it.
-  if (held && !sections.some((m) => 'makePoint' === m[1])) {
-    throw new Error(target + ': the suite printed no "primary.makePoint: ran N of M case(s)" line')
+  const unrun = ['makePoint', 'clean'].filter((name) => held && !sections.some((m) => name === m[1]))
+  if (0 < unrun.length) {
+    throw new Error(target + ': the suite printed no ' +
+      unrun.map((name) => '"primary.' + name + ': ran N of M case(s)"').join(' or ') + ' line')
   }
 
   console.log('\n' + target + ': ' + tallies.map((t) => t.line).join('; ') +

@@ -425,6 +425,11 @@ void tests() {
       });
     });
 
+    test('clean-basic', (t) async {
+      await _setup();
+      await _sec('clean.basic', _utility.clean);
+    });
+
     // The case compares the endpoint as configured, which the Point class
     // the context builds does not keep whole.
     test('makePoint-basic', (t) async {
