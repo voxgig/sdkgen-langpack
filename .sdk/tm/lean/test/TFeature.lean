@@ -1162,6 +1162,27 @@ def parseProbeCases : SIO Unit := do
         s!"transport: reading an 8 MB body of short lines peaks under 64 MB ({peak} KiB)"
   | _ => fail s!"transport: the parse probe printed {said} {out.stderr}"
 
+/-- The child's half: check and read a JSON document holding one string of
+    `size` bytes, print the verdict and the size read, then the peak. -/
+def jsonProbe (size : Nat) : IO Unit := do
+  let doc := ("{\"blob\":\"".pushn 'a' size).append "\"}"
+  let blob ← (do gpS (← SdkJson.jsonRead doc) "blob").run (← mkCtx)
+  IO.println s!"json: {SdkJson.jsonValid doc} {blob.utf8ByteSize}"
+  IO.println s!"peak: {← peakKiB}"
+
+def jsonProbeCases : SIO Unit := do
+  let out ← IO.Process.output { cmd := (← IO.appPath).toString, args := #["json-probe", "8000000"] }
+  let said := out.stdout.trimAscii.toString
+  match (said.splitOn "\n").flatMap (·.splitOn " ") with
+  | ["json:", valid, size, "peak:", peak] =>
+    check (valid == "true" && size == "8000000")
+      s!"transport: an 8 MB JSON string is valid and read whole ({valid}, {size} B)"
+    if peak == "0" then IO.println "skip - transport: no peak memory to read here"
+    else
+      check ((peak.toNat?.getD 0) < 64 * 1024)
+        s!"transport: checking and reading an 8 MB JSON string peaks under 64 MB ({peak} KiB)"
+  | _ => fail s!"transport: the JSON probe printed {said} {out.stderr}"
+
 def transportCases : SIO Unit := do
   -- transport: curl's `-i` output, past a 100 Continue block
   (do
@@ -1222,9 +1243,19 @@ def transportCases : SIO Unit := do
     check (fits "a\nb\r\nc\td é" && !fits "a\x00b" && !fits "a\x1ab" && !fits "a\x7fb")
       "transport: a body with a control character but a line break or tab does not travel in curl's config")
 
+  -- transport: what the JSON reader and its strict check make of awkward text
+  (do
+    let v ← SdkJson.jsonRead " {\"a\": \"é\\u00e9\\n\\\"x\\\"\", \"b\": [1, -2.5e1, true, null], \"c\": {}} "
+    check ((← gpS v "a") == "éé\n\"x\"" && (← jsonify (← gp v "b") (← newMap #[("indent", .num 0.0)])) == "[1,-25,true,null]")
+      "transport: the JSON reader reads escapes, characters past ASCII, numbers and literals"
+    check ((["[1, \"é\"]", " {} ", "\"\\u00e9\"", "-0.5e+3"].all SdkJson.jsonValid) &&
+        !(["{\"a\":\"x\ty\"}", "[1,]", "\"\\u00g9\"", "{} x", "\"é", "nul"].any SdkJson.jsonValid))
+      "transport: the strict JSON check takes a value and refuses a control character, a stray comma, a bad escape and trailing text")
+
   requestProbeCases
   realCurlCases
   parseProbeCases
+  jsonProbeCases
 
 def routeCases : SIO Unit := do
   -- pipeline: the match becomes the query string, the point's method is sent
@@ -1852,6 +1883,9 @@ def main (args : List String) : IO UInt32 := do
   let sctx ← mkCtx
   if let ["parse-probe", lines] := args then
     parseProbe (lines.toNat?.getD 0)
+    return 0
+  if let ["json-probe", size] := args then
+    jsonProbe (size.toNat?.getD 0)
     return 0
   if let ["request-probe", "control"] := args then
     controlProbe
