@@ -267,8 +267,9 @@ upgrade guide lists for 5.0.0, in all three targets unless one is named:
 - **Every refusal has the code and words of sdkgen's `ts` target**, among them
   `options_invalid` for a value the option spec refuses, `server_var_required`,
   and `feature_unknown` for an active feature the SDK does not generate. dart
-  and haskell raise the code with the message; lean's message is the same, and
-  carries no code.
+  and haskell raise the code with the message. lean's construction errors
+  carry ts's words without a code: each is an `IO.userError`, which holds a
+  message alone.
 - **`test.active` puts a client in test mode** as `feature.test.active` does,
   and switches the `test` feature on unless the caller sets
   `feature.test.active: false`. In dart and haskell that feature's mock
