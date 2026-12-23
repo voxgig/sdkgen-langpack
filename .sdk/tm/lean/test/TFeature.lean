@@ -1001,6 +1001,7 @@ def requestProbeCases : SIO Unit := do
     check (args != "" && !hasSub args "api.test" && !hasSub args "widget" && !hasSub args probeQueryValue)
       s!"transport: no part of the URL, path or query, is an argument ({(said.take 200).toString})"
     check (hasSub config ("url = \"" ++ probeUrl ++ "\"")) "transport: the URL reaches curl in its config"
+    check (lines.contains "globoff") "transport: curl's config turns its URL globbing off"
     let sentValues := lines.filterMap fun l =>
       if l.startsWith "header = \"" then
         some (": ".intercalate ((((l.drop 10).dropEnd 1).toString.splitOn ": ").drop 1))
@@ -1119,6 +1120,10 @@ def realCurlCases : SIO Unit := do
     let (_, _, _, large) ← sendThrough s url probeLargeBody
     check (large.size == probeLargeBody.utf8ByteSize && large.toList.all (· == 98))
       s!"transport: curl sends a 200 KiB body whole from its file ({large.size} B)"
+    let (_, _, globbed, _) ← sendThrough s (s!"http://127.0.0.1:{(← s.getSockName).port}" ++
+      "/g[1-2]/{x,y}?w=a") "x"
+    check (globbed.startsWith "POST /g[1-2]/{x,y}?w=a HTTP/1.1\r\n")
+      s!"transport: curl sends a bracket and a brace in the URL as written, in one request ({(globbed.take 60).toString})"
   catch e => fail s!"transport: curl sends a request from its config ({e})"
 
 -- ---------------------------------------------------------------------------

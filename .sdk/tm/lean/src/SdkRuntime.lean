@@ -180,7 +180,8 @@ def bodyFitsConfig (body : String) : Bool :=
     argument has a size limit (128 KiB on Linux), so nothing of a request is
     one. A curl that meets a line longer than it reads may apply the lines
     before it and drop the rest, so the body comes last, after the proxy and
-    the headers the pipeline prepared. -/
+    the headers the pipeline prepared. `globoff` sends a bracket or a brace
+    in the URL as written, where curl would expand it into several requests. -/
 def curlConfig (method url : String) (secs : Float) (headers : Array (String × String))
     (body : CurlBody) (proxy : String) : String :=
   let bodyLines : Array String := match body with
@@ -190,7 +191,7 @@ def curlConfig (method url : String) (secs : Float) (headers : Array (String × 
   let hasCT := headers.any (fun kv => kv.1.toLower == "content-type")
   let headers := if !bodyLines.isEmpty && !hasCT then headers.push ("Content-Type", "application/json")
     else headers
-  let lines := #["url = " ++ curlQuote url, "request = " ++ curlQuote method,
+  let lines := #["globoff", "url = " ++ curlQuote url, "request = " ++ curlQuote method,
       "max-time = " ++ curlQuote (numToString secs)]
     ++ (if proxy == "" then #[] else #["proxy = " ++ curlQuote proxy])
     ++ curlHeaderLines headers
