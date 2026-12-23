@@ -255,6 +255,10 @@ produces any more.
   section the suites run prints `primary.<section>: ran N of M case(s)`.
   `haskell` fails a section that declares no cases, or whose cases did not
   each run once, where it counted that section as a pass.
+- **`lean`: a JSON request body carries no white space outside its strings.**
+  It was indented by two spaces, and sdkgen's own targets send it without them
+  since voxgig/sdkgen#822. The value is the same and its bytes are fewer: a
+  server or a recorded fixture that compares the bytes sees the change.
 
 ## Moving a project from 0.12.0 to 0.12.1
 

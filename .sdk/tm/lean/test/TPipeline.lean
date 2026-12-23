@@ -489,10 +489,15 @@ def main : IO UInt32 := do
         "bodyText: a raw point's string body is sent as given"
       check ((← SdkUtility.bodyText json (.str "hello")) == some "\"hello\"")
         "bodyText: a JSON point's string body is sent as JSON"
-      let node ← newMap #[("a", .str "b")]
-      check ((← SdkUtility.bodyText json node) == some (← jsonify node)
+      let node ← newMap #[("a", .str "x  y"), ("n", ← newMap #[("b", ← newList #[.num 1.0, .bool true])])]
+      check ((← SdkUtility.bodyText json node) == some "{\"a\":\"x  y\",\"n\":{\"b\":[1,true]}}")
+        "bodyText: a nested map is JSON with no white space outside its strings"
+      let list ← newList #[.str "x  y", ← newMap #[("c", .null)]]
+      check ((← SdkUtility.bodyText json list) == some "[\"x  y\",{\"c\":null}]")
+        "bodyText: a list is JSON with no white space outside its strings"
+      check ((← SdkUtility.bodyText json (.str "x  y")) == some "\"x  y\""
           && (← SdkUtility.bodyText json .noval) == none)
-        "bodyText: a node is JSON and no body is none")
+        "bodyText: a string keeps its two spaces, and no body is none")
 
     (do
       check (SdkJson.jsonValid "[{\"id\":\"x01\",\"n\":-1.5e3,\"ok\":true,\"no\":null}]"
