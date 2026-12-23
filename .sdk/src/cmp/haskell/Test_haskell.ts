@@ -3,7 +3,7 @@ import type {
   ModelEntity
 } from '@voxgig/apidef'
 
-import { cmp, each, Folder, File, Content, entityCollection, opParams, opReachable } from '@voxgig/sdkgen'
+import { cmp, each, Folder, File, Content, entityCollection, flowRemoveChecked, opParams, opReachable } from '@voxgig/sdkgen'
 
 import { hsString, hsVarName, testGroups } from './utility_haskell'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_haskell'
@@ -226,6 +226,10 @@ ${fill('pat', 'cd', 'patch', '    ')}    ctrl2 <- emptyMap
 `
   }
   if (hasCreate && hasRemove) {
+    // A load the remove's own match reaches shows the record there before
+    // and not found after, as a flow's checked remove does.
+    const removeMatch = Object.fromEntries(['id', ...parents('remove')].map((n) => [n, n]))
+    const checked = flowRemoveChecked(e, { o: 'remove', m: removeMatch })
     defs += `  runTest c "${e.name}.remove" $ do
     sdk <- C.testSdk opts VNoval
     ent <- C.${fn} sdk VNoval
@@ -235,13 +239,20 @@ ${createFill}    ctrl <- emptyMap
     cd <- eDataGet created
     cid <- getp cd "id"
     rm <- jo [("id", cid)]; ctrl2 <- emptyMap
-${fill('rm', 'cd', 'remove', '    ')}    -- \`remove\` resolves to the entity, marked. It KEEPS the data it held.
+${fill('rm', 'cd', 'remove', '    ')}${checked ? `    held <- eDataGet =<< eLoad ent rm =<< emptyMap
+    hid <- getp held "id"
+` : ''}    -- \`remove\` resolves to the entity, marked. It KEEPS the data it held.
     removed <- eRemove ent rm ctrl2
     gone <- readIORef (eDeleted removed)
     rd <- eDataGet removed
     rid <- getp rd "id"
-    pure (gone && vstring rid == vstring cid)
-`
+${checked ? `    after <- try (eLoad ent rm =<< emptyMap) :: IO (Either SdkException Entity)
+    absent <- case after of
+      Left (SdkException err) -> (404 ==) . toInt <$> getpathS err "result.status"
+      Right _ -> pure False
+    pure (gone && vstring rid == vstring cid && vstring hid == vstring cid && absent)
+` : `    pure (gone && vstring rid == vstring cid)
+`}`
   }
   // An op-less entity (no list/load/create — e.g. a bare path entity)
   // appends no runTest, leaving the do-block ending on `opts <- jo [...]`

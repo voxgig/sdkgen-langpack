@@ -1,12 +1,12 @@
-// The dart target's typed models, against the bundled ts target's for the
-// same model.
+// What the dart target generates: its typed models, against the bundled ts
+// target's for the same model, and its flow tests' remove step.
 
 const { test, describe, before, after } = require('node:test')
-const { ok, deepStrictEqual } = require('node:assert')
+const { ok, strictEqual, deepStrictEqual } = require('node:assert')
 
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 
-const { PKG, compile, consumerModel } = require('./stage')
+const { PKG, CHILD, SHAPES, compile, consumerModel } = require('./stage')
 
 
 // A list with two routes on different paths and no parameter both require:
@@ -66,7 +66,9 @@ describe('sdkgen-langpack: dart', () => {
     await consumer.addPackage(PKG)
     await consumer.add('target', consumer.bundledRef('target', 'ts'))
     compile(consumer)
-    files = (await generateInto(consumer, { model: consumerModel(consumer.sdk, COMET) })).files
+    files = (await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, COMET + CHILD + SHAPES),
+    })).files
   })
 
   after(() => {
@@ -85,5 +87,39 @@ describe('sdkgen-langpack: dart', () => {
     deepStrictEqual(expected, ['size', 'label'], 'ts: CometListMatch is not every route\'s')
     deepStrictEqual(members(dart, 'class CometListMatch {', /^  \S+ (\w+);$/gm), expected,
       'dart: CometListMatch differs from the ts target\'s')
+  })
+
+
+  // The flow's remove step, from its REMOVE comment to the step after it.
+  function removeStep(entity) {
+    const src = fileEnding(files, '/' + entity + '/' + entity.charAt(0).toUpperCase() +
+      entity.slice(1) + 'Entity_test.dart')
+    ok(null != src, 'dart: no entity test for ' + entity)
+    const start = src.indexOf('// REMOVE')
+    ok(-1 < start, 'dart: the ' + entity + ' flow has no remove step')
+    return src.slice(start, src.indexOf('\n\n\n', start))
+  }
+
+
+  test('a checked remove loads the record before and finds it gone after', () => {
+    const step = removeStep('moon')
+    const load = step.indexOf('equal((await moon_ref01_ent.load(moon_ref01_match_rm0)).data()[\'id\'], ' +
+      'moon_ref01_data[\'id\']);')
+    const remove = step.indexOf('await moon_ref01_ent.remove(moon_ref01_match_rm0);')
+    const after = step.indexOf('ok(true == gone?.notFound,')
+    ok(-1 < load && load < remove && remove < after,
+      'dart: the moon remove is not loaded before and found gone after:\n' + step)
+    ok(step.includes("moon_ref01_match_rm0['planet_id'] = moon_ref01_data['planet_id'] ?? " +
+      "setup['idmap']['planet_id'] ?? setup['idmap']['planet01'];"),
+      'dart: the moon remove does not take its parent from the record:\n' + step)
+    strictEqual((step.match(/if \(!live\) \{/g) || []).length, 2,
+      'dart: the moon remove checks outside the offline run:\n' + step)
+  })
+
+
+  test('a remove whose load the match cannot reach is not checked', () => {
+    const step = removeStep('star')
+    ok(step.includes('.remove(') && !step.includes('.load(') && !step.includes('notFound'),
+      'dart: the star remove loads although its only load is an action:\n' + step)
   })
 })

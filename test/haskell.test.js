@@ -8,7 +8,7 @@ const { spawnSync } = require('node:child_process')
 
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 
-const { PKG, compile, consumerModel } = require('./stage')
+const { PKG, CHILD, SHAPES, compile, consumerModel } = require('./stage')
 
 
 // An entity beside planet for each name, with a list, load, create and
@@ -154,6 +154,35 @@ describe('sdkgen-langpack: haskell', () => {
         'haskell: the runner does not check the shared config')
     })
   }
+
+
+  test('a remove test loads the record before and finds it gone after', async () => {
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, CHILD + SHAPES),
+    })
+    const tests = Object.keys(files).filter((f) => /^haskell\/test\/SdkGenTests\//.test(f))
+      .map((f) => String(files[f])).join('\n')
+    const removeTest = (name) => {
+      const start = tests.indexOf('  runTest c "' + name + '.remove" $ do\n')
+      ok(-1 < start, 'haskell: no remove test for ' + name)
+      return tests.slice(start, tests.indexOf('\n\n', start))
+    }
+
+    const moon = removeTest('moon')
+    const before = moon.indexOf('    held <- eDataGet =<< eLoad ent rm =<< emptyMap\n')
+    const remove = moon.indexOf('    removed <- eRemove ent rm ctrl2\n')
+    const after = moon.indexOf('    after <- try (eLoad ent rm =<< emptyMap) :: IO (Either SdkException Entity)\n')
+    ok(-1 < before && before < remove && remove < after,
+      'haskell: the moon remove is not loaded before and found gone after:\n' + moon)
+    ok(moon.includes('setp rm "planet_id" =<< getp cd "planet_id"'),
+      'haskell: the moon remove does not take its parent from the record:\n' + moon)
+    ok(/&& vstring hid == vstring cid && absent\)$/m.test(moon),
+      'haskell: the moon remove test does not require both loads:\n' + moon)
+
+    const star = removeTest('star')
+    ok(star.includes('eRemove ent rm ctrl2') && !star.includes('eLoad'),
+      'haskell: the star remove loads although its only load is an action:\n' + star)
+  })
 
 
   // GHC compiles a module whole, so a module that grew with the model would
