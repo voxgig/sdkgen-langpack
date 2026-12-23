@@ -607,6 +607,7 @@ def retryCases : SIO Unit := do
       && SdkFeatures.retryAfterMs "" == none
       && SdkFeatures.retryAfterMs "Sun, 06 Nov 1994 08:49:37 GMT" == none)
     "retry: Retry-After is whole seconds; anything else, a date included, leaves the backoff"
+  if (← TestUtility.without #["retry"] "retry: the statuses it retries") then return
   let calls (status : Float) : SIO Nat := do
     let w ← mkWire
     let n ← IO.mkRef 0
@@ -641,6 +642,7 @@ def cacheCases : SIO Unit := do
   check ((← life "public, max-age=1") == 1000.0 && (← life "max-age=\"9\"") == 5000.0
       && (← life "no-cache") == 0.0 && (← life "private") == 0.0)
     "cache: max-age caps the ttl, and no-cache and private store nothing"
+  if (← TestUtility.without #["cache"] "cache: a live client's reads and writes") then return
   let o ← liveOpts #[("cache", ← onOpts #[])]
   let widget : SIO (Value × Option Value) := do
     answer 200.0 "OK" (← newMap #[("widget", ← newMap #[("id", .str "i1")])]) #[]
@@ -684,6 +686,7 @@ def cacheCases : SIO Unit := do
 
 /-- rbac: the rule lookup, the '*' permission and deny. -/
 def rbacCases : SIO Unit := do
+  if (← TestUtility.without #["rbac"] "rbac: the rule lookup, the '*' permission and deny") then return
   let run (opts : Array (String × Value)) : SIO (String × Value) := do
     let c ← TestUtility.mkClientWith (← liveOpts #[("rbac", ← onOpts opts)]) (← pipeFeatured)
       (recording (← mkWire) okReply)
@@ -707,34 +710,39 @@ def actionKeyCases : SIO Unit := do
     let c ← TestUtility.mkClientWith (← liveOpts feats) (← pipeFeatured) (recording (← mkWire) okReply)
     let m ← newMap (#[("id", .str "g1")] ++ (if action then #[("$action", .str "archive")] else #[]))
     pure (← thrown (SdkRuntime.opLoad c "gadget" m (← emptyMap)), c)
-  let rules ← newMap #[("gadget.load:archive", .str "gadget:archive"), ("gadget.load", .str "gadget:read")]
-  let rbac ← onOpts #[("rules", rules), ("permissions", ← newList #[.str "gadget:read"])]
-  let (denied, rc) ← call #[("rbac", rbac)] true
-  let last ← gp (← bucketOf rc "rbac") "last"
-  let (plain, _) ← call #[("rbac", rbac)] false
-  check (hasSub denied "Permission \"gadget:archive\" required for operation \"load:archive\"" &&
-      (← gpS last "action") == "archive" && plain == "")
-    s!"rbac: a rule for '<entity>.<op>:<action>' wins, and the action is reported ({denied})"
+  TestUtility.whenGenerated #["rbac"] "rbac: a rule for '<entity>.<op>:<action>'" (do
+    let rules ← newMap #[("gadget.load:archive", .str "gadget:archive"), ("gadget.load", .str "gadget:read")]
+    let rbac ← onOpts #[("rules", rules), ("permissions", ← newList #[.str "gadget:read"])]
+    let (denied, rc) ← call #[("rbac", rbac)] true
+    let last ← gp (← bucketOf rc "rbac") "last"
+    let (plain, _) ← call #[("rbac", rbac)] false
+    check (hasSub denied "Permission \"gadget:archive\" required for operation \"load:archive\"" &&
+        (← gpS last "action") == "archive" && plain == "")
+      s!"rbac: a rule for '<entity>.<op>:<action>' wins, and the action is reported ({denied})")
   let rates ← newMap #[("gadget.load:archive", .num 5.0), ("gadget.load", .num 1.0)]
   let feats : Array (String × Value) := #[("cost", ← onOpts #[("rates", rates)]),
     ("metrics", ← onOpts #[]), ("audit", ← onOpts #[])]
-  let (_, c) ← call feats true
-  let cost ← bucketOf c "cost"
-  let clast ← gp cost "last"
-  check ((← numAt (← gp cost "total") "amount") == 5.0 &&
-      (← keysof (← gp cost "ops")) == #["gadget.load:archive"] &&
-      (← gpS clast "action") == "archive" && (← gpS clast "entity") == "gadget")
-    s!"cost: a rate for '<entity>.<op>:<action>' prices the call, filed under it ({← jsonify cost})"
-  check ((← keysof (← gp (← bucketOf c "metrics") "ops")) == #["gadget.load:archive"])
-    "metrics: a call with an action is filed under '<entity>.<op>:<action>'"
-  let recs ← match (← gp (← bucketOf c "audit") "records") with
-    | .list i => listItems i
-    | _ => pure #[]
-  check (recs.size == 1 && (← gpS recs[0]! "action") == "archive")
-    "audit: the record names the call's action"
+  let (_, c) ← call (← feats.filterM (TestUtility.generates ·.1)) true
+  TestUtility.whenGenerated #["cost"] "cost: a rate for '<entity>.<op>:<action>'" (do
+    let cost ← bucketOf c "cost"
+    let clast ← gp cost "last"
+    check ((← numAt (← gp cost "total") "amount") == 5.0 &&
+        (← keysof (← gp cost "ops")) == #["gadget.load:archive"] &&
+        (← gpS clast "action") == "archive" && (← gpS clast "entity") == "gadget")
+      s!"cost: a rate for '<entity>.<op>:<action>' prices the call, filed under it ({← jsonify cost})")
+  TestUtility.whenGenerated #["metrics"] "metrics: a call with an action" (do
+    check ((← keysof (← gp (← bucketOf c "metrics") "ops")) == #["gadget.load:archive"])
+      "metrics: a call with an action is filed under '<entity>.<op>:<action>'")
+  TestUtility.whenGenerated #["audit"] "audit: the record of a call with an action" (do
+    let recs ← match (← gp (← bucketOf c "audit") "records") with
+      | .list i => listItems i
+      | _ => pure #[]
+    check (recs.size == 1 && (← gpS recs[0]! "action") == "archive")
+      "audit: the record names the call's action")
 
 /-- telemetry: random W3C ids, carried on the request. -/
 def telemetryCases : SIO Unit := do
+  if (← TestUtility.without #["telemetry"] "telemetry: span ids and trace context") then return
   let w ← mkWire
   let c ← TestUtility.mkClientWith (← liveOpts #[("telemetry", ← onOpts #[])]) (← pipeFeatured)
     (recording w okReply)
@@ -773,6 +781,7 @@ def pagingWalk (opts : Array (String × Value)) (answers : Array (SIO (Value × 
 /-- paging: a body cursor, a Link header followed on the SDK's origin and
     recorded off it, the `next` option, and RFC 3986 resolution. -/
 def pagingCases : SIO Unit := do
+  if (← TestUtility.without #["paging"] "paging: cursors, Link headers and the next option") then return
   let body (kvs : Array (String × Value)) (hdrs : Array (String × Value) := #[])
       : SIO (Value × Option Value) := do
     answer 200.0 "OK" (← newMap kvs) hdrs
@@ -998,10 +1007,11 @@ printf 'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\r\n{"id":"w1"
 "#
 
 /-- The child's half: a live client over curl creates a record whose body
-    holds `note`, with a query, a header and a proxy, and prints the
-    outcome. -/
+    holds `note`, with a query, a header and, where this SDK has the
+    feature, a proxy, and prints the outcome. -/
 def requestProbe (note : String) : SIO Unit := do
-  let opts ← liveOpts #[("proxy", ← onOpts #[("url", .str probeProxy)])]
+  let proxy ← onOpts #[("url", .str probeProxy)]
+  let opts ← liveOpts (if (← TestUtility.generates "proxy") then #[("proxy", proxy)] else #[])
   SdkUtility.sp opts "headers" (← newMap #[("x-probe", .str probeHeaderValue)])
   let c ← TestUtility.mkClientV opts (← pipeFeatured)
   try
@@ -1038,6 +1048,7 @@ def requestProbeCases : SIO Unit := do
   if System.Platform.isWindows then
     IO.println "skip - transport: the stub curl these cases put first on PATH is a POSIX shell script"
     return
+  let proxied := !(← TestUtility.without #["proxy"] "transport: the proxy in curl's config")
   IO.FS.withTempDir fun dir => do
     let said ← runRequestProbe dir "small" false
     let args ← readIn dir "args"
@@ -1052,18 +1063,20 @@ def requestProbeCases : SIO Unit := do
       else none
     check (args != "" && !hasSub args probeSmallBody && !hasSub args "proxy.test" &&
         !sentValues.isEmpty && sentValues.all (fun v => v == "" || !hasSub args v))
-      "transport: no header value, body or proxy setting is an argument"
+      s!"transport: no header value{if proxied then ", body or proxy setting" else " or body"} is an argument"
     check (hasSub config ("header = \"x-probe: " ++ probeHeaderValue ++ "\"") &&
-        hasSub config ("proxy = \"" ++ probeProxy ++ "\""))
-      "transport: the headers and the proxy reach curl in its config"
+        (!proxied || hasSub config ("proxy = \"" ++ probeProxy ++ "\"")))
+      s!"transport: the headers{if proxied then " and the proxy" else ""} reach curl in its config"
     check (hasSub config "data-raw = \"" && hasSub config probeSmallBody &&
         !hasSub config "data-binary" && (← readIn dir "bodypath") == "")
       "transport: a small body travels in curl's config, with no file"
     let proxyAt := lines.findIdx? (·.startsWith "proxy = ")
     let headerAt := lines.findIdx? (·.startsWith "header = ")
-    check ((match proxyAt, headerAt with | some p, some h => decide (p < h) | _, _ => false) &&
-        (lines.getLast?.getD "").startsWith "data-raw = ")
-      s!"transport: the proxy comes before the headers in curl's config, and the body last ({lines.map (fun l => (l.splitOn " ").headD "")})"
+    let ordered := match proxyAt, headerAt with | some p, some h => decide (p < h) | _, _ => false
+    let order := if proxied then "the proxy comes before the headers in curl's config, and the body last"
+      else "the body comes last in curl's config"
+    check ((!proxied || ordered) && (lines.getLast?.getD "").startsWith "data-raw = ")
+      s!"transport: {order} ({lines.map (fun l => (l.splitOn " ").headD "")})"
   IO.FS.withTempDir fun dir => do
     let said ← runRequestProbe dir "large" false
     let config ← readIn dir "config"
@@ -1323,7 +1336,7 @@ def routeCases : SIO Unit := do
   allowDefaultCases
 
   -- pipeline: a feature's query param (paging, at PreRequest) survives makeSpec
-  (do
+  TestUtility.whenGenerated #["paging"] "pipeline: paging's query param reaches the wire" (do
     let w ← mkWire
     let opts ← liveOpts #[("paging", ← onOpts #[("limit", .num 2.0)])]
     let c ← TestUtility.mkClientWith opts (← pipeFeatured)
@@ -1565,7 +1578,7 @@ def cleanCases : SIO Unit := do
 
   -- proxy: the userinfo of the proxy URL is registered, and the password
   -- runs from the first colon, colons included.
-  (do
+  TestUtility.whenGenerated #["proxy"] "proxy: a password holding a colon" (do
     let w ← mkWire
     let opts ← liveOpts #[("proxy", ← onOpts #[("url", .str "http://user:abc:def@proxy.local:8080")])]
     let c ← TestUtility.mkClientWith opts (← pipeFeatured)
@@ -1574,7 +1587,7 @@ def cleanCases : SIO Unit := do
     check (SdkUtility.vs s == "pw [redacted]")
       s!"proxy: a password holding a colon is registered whole ({SdkUtility.vs s})")
 
-  (do
+  TestUtility.whenGenerated #["proxy"] "proxy: a percent-encoded password" (do
     let w ← mkWire
     let opts ← liveOpts #[("proxy", ← onOpts #[("url", .str "http://user:p%C3%A4ss@proxy.local:8080")])]
     let c ← TestUtility.mkClientWith opts (← pipeFeatured)
@@ -1662,7 +1675,7 @@ def stageCases : SIO Unit := do
       s!"pipeline: a failure before the transport dispatches PreUnexpected, then PreDone ({early})")
 
   -- pipeline: a failed attempt is priced, and no pending cost carries over
-  (do
+  TestUtility.whenGenerated #["cost"] "pipeline: a failed attempt is priced" (do
     let w ← mkWire
     let failNext ← IO.mkRef true
     let opts ← liveOpts #[("cost", ← onOpts #[("unit", .num 1.0)])]
@@ -1683,7 +1696,7 @@ def stageCases : SIO Unit := do
       "pipeline: no pending cost leaks into the next operation")
 
   -- pipeline: response headers and the per-call ctrl reach the hooks
-  (do
+  TestUtility.whenGenerated #["cost"] "pipeline: a server-reported cost header" (do
     let w ← mkWire
     let opts ← liveOpts #[("cost", ← onOpts #[("header", .str "X-Cost"), ("price", .num 2.0)])]
     let c ← TestUtility.mkClientWith opts (← pipeFeatured)
@@ -1699,14 +1712,14 @@ def stageCases : SIO Unit := do
 
 def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := do
   -- log: counts requests
-  (do
+  TestUtility.whenGenerated #["log"] "log: counts requests" (do
     let c ← clientWith seed #[("log", ← onOpts #[])]
     let _ ← listAll c ent
     let b ← bucketOf c "log"
     check ((← numAt b "calls") == 1.0) "log: counts one request")
 
   -- metrics: totals and a per-op bucket
-  (do
+  TestUtility.whenGenerated #["metrics"] "metrics: totals and a per-op bucket" (do
     let c ← clientWith seed #[("metrics", ← onOpts #[])]
     let _ ← listAll c ent
     let _ ← listAll c ent
@@ -1718,7 +1731,7 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
     check ((← keysof ops).size >= 1) "metrics: per-op bucket created")
 
   -- telemetry: one span per operation, closed out
-  (do
+  TestUtility.whenGenerated #["telemetry"] "telemetry: one span per operation, closed out" (do
     let c ← clientWith seed #[("telemetry", ← onOpts #[])]
     let _ ← listAll c ent
     let b ← bucketOf c "telemetry"
@@ -1728,7 +1741,7 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
     check ((← numAt b "active") == 0.0) "telemetry: span closed (active back to 0)")
 
   -- audit: one record per operation
-  (do
+  TestUtility.whenGenerated #["audit"] "audit: one record per operation" (do
     let c ← clientWith seed #[("audit", ← onOpts #[])]
     let _ ← listAll c ent
     let b ← bucketOf c "audit"
@@ -1737,7 +1750,7 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
     check (n == 1) "audit: records one operation")
 
   -- debug: an entry, with sensitive headers redacted
-  (do
+  TestUtility.whenGenerated #["debug"] "debug: an entry, with sensitive headers redacted" (do
     let c ← clientWith seed #[("debug", ← onOpts #[])]
     let _ ← listAll c ent
     let b ← bucketOf c "debug"
@@ -1752,7 +1765,7 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
     | _ => fail "debug: no entries list")
 
   -- idempotency: injects a key header on mutating ops only
-  (do
+  TestUtility.whenGenerated #["idempotency"] "idempotency: injects a key header on mutating ops only" (do
     let c ← clientWith seed #[("idempotency", ← onOpts #[])]
     let _ ← listAll c ent
     let b0 ← bucketOf c "idempotency"
@@ -1765,7 +1778,7 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
       check ((← gpS b "last") != "") "idempotency: records the issued key")
 
   -- clienttrack: request/session headers and a request count
-  (do
+  TestUtility.whenGenerated #["clienttrack"] "clienttrack: request/session headers and a request count" (do
     let c ← clientWith seed #[("clienttrack", ← onOpts #[])]
     let _ ← listAll c ent
     let b ← bucketOf c "clienttrack"
@@ -1774,7 +1787,7 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
     check ((← gpS b "lastRequestId") != "") "clienttrack: assigns a request id")
 
   -- rbac: denies when the required permission is absent, allows when granted
-  (do
+  TestUtility.whenGenerated #["rbac"] "rbac: denies an operation without the permission" (do
     let rules ← newMap #[("list", .str "read")]
     let c ← clientWith seed #[("rbac", ← onOpts #[("rules", rules)])]
     let denied ← (try
@@ -1784,7 +1797,7 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
     check denied "rbac: denies an operation without the permission"
     let b ← bucketOf c "rbac"
     check ((← numAt b "denied") == 1.0) "rbac: records the denial")
-  (do
+  TestUtility.whenGenerated #["rbac"] "rbac: allows when the permission is granted" (do
     let rules ← newMap #[("list", .str "read")]
     let perms ← newList #[.str "read"]
     let c ← clientWith seed #[("rbac", ← onOpts #[("rules", rules), ("permissions", perms)])]
@@ -1794,7 +1807,7 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
 
 def controlCases (ent : String) (seed : Value) : SIO Unit := do
   -- cache: second identical read is served from the cache
-  (do
+  TestUtility.whenGenerated #["cache"] "cache: second identical read is served from the cache" (do
     let c ← clientWith seed #[("cache", ← onOpts #[])]
     let _ ← listAll c ent
     let _ ← listAll c ent
@@ -1803,7 +1816,7 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
     check ((← numAt b "hit") == 1.0) "cache: second read is a hit")
 
   -- ratelimit: a tight burst throttles
-  (do
+  TestUtility.whenGenerated #["ratelimit"] "ratelimit: a tight burst throttles" (do
     let c ← clientWith seed #[("ratelimit", ← onOpts #[("rate", .num 1.0), ("burst", .num 1.0)])]
     let _ ← listAll c ent
     let _ ← listAll c ent
@@ -1811,7 +1824,7 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
     check ((← numAt b "throttled") >= 1.0) "ratelimit: throttles the second call")
 
   -- netsim: offline simulation fails the request
-  (do
+  TestUtility.whenGenerated #["netsim"] "netsim: offline simulation fails the request" (do
     let c ← clientWith seed #[("netsim", ← onOpts #[("offline", .bool true)])]
     let failed ← (try
         let _ ← listAll c ent
@@ -1822,7 +1835,7 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
     check ((← numAt b "calls") == 1.0) "netsim: records the simulated call")
 
   -- netsim: failStatus is surfaced as the response status
-  (do
+  TestUtility.whenGenerated #["netsim"] "netsim: failStatus is surfaced as the response status" (do
     let c ← clientWith seed #[("netsim", ← onOpts #[("fail", ← newMap #[("status", .num 503.0)])])]
     let _ ← (try
         let _ ← listAll c ent
@@ -1832,7 +1845,7 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
     check ((← numAt b "calls") == 1.0) "netsim: failStatus simulation runs")
 
   -- proxy: annotates the transport and records the route
-  (do
+  TestUtility.whenGenerated #["proxy"] "proxy: annotates the transport and records the route" (do
     let c ← clientWith seed #[("proxy", ← onOpts #[("url", .str "http://proxy.local:8080")])]
     let _ ← listAll c ent
     let b ← bucketOf c "proxy"
@@ -1840,20 +1853,20 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
     check ((← gpS b "url") == "http://proxy.local:8080") "proxy: records the proxy url")
 
   -- timeout: a generous budget does not trip
-  (do
+  TestUtility.whenGenerated #["timeout"] "timeout: a generous budget does not trip" (do
     let c ← clientWith seed #[("timeout", ← onOpts #[("ms", .num 30000.0)])]
     let _ ← listAll c ent
     pass "timeout: request within budget succeeds")
 
   -- retry: a healthy transport is not retried
-  (do
+  TestUtility.whenGenerated #["retry"] "retry: a healthy transport is not retried" (do
     let c ← clientWith seed #[("retry", ← onOpts #[])]
     let _ ← listAll c ent
     let b ← bucketOf c "retry"
     check ((← numAt b "attempts") == 0.0) "retry: no retry on a healthy response")
 
   -- paging: annotates the query and counts items
-  (do
+  TestUtility.whenGenerated #["paging"] "paging: annotates the query and counts items" (do
     let c ← clientWith seed #[("paging", ← onOpts #[("limit", .num 2.0)])]
     let _ ← listAll c ent
     let b ← bucketOf c "paging"
@@ -1861,7 +1874,7 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
     check ((← numAt b "items") >= 1.0) "paging: counts the returned items")
 
   -- streaming: reports the emitted items
-  (do
+  TestUtility.whenGenerated #["streaming"] "streaming: reports the emitted items" (do
     let c ← clientWith seed #[("streaming", ← onOpts #[])]
     let _ ← listAll c ent
     let b ← bucketOf c "streaming"

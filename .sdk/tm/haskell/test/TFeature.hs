@@ -22,20 +22,17 @@ import SdkFeatures (direct, siphash24, hex64)
 import Harness
 import Testutil
 
--- What clean makes of `text` on a real client whose proxy URL is `url`;
--- Nothing when this SDK has no proxy feature.
-proxyClean :: String -> String -> IO (Maybe String)
+-- What clean makes of `text` on a real client whose proxy URL is `url`.
+proxyClean :: String -> String -> IO String
 proxyClean url text = do
-  present <- hasFeature "proxy"
-  if not present then pure Nothing else do
-    popts <- jo [("active", VBool True), ("url", Str url)]
-    fm <- jo [("proxy", popts)]
-    off <- jo [("active", VBool False)]
-    sdk <- newSdkAt =<< jo [("auth", off), ("feature", fm)]
-    mroot <- readIORef (clRootctx sdk)
-    case mroot of
-      Nothing -> pure (Just "")
-      Just root -> Just . vstring <$> cleanUtil root (Str text)
+  popts <- jo [("active", VBool True), ("url", Str url)]
+  fm <- jo [("proxy", popts)]
+  off <- jo [("active", VBool False)]
+  sdk <- newSdkAt =<< jo [("auth", off), ("feature", fm)]
+  mroot <- readIORef (clRootctx sdk)
+  case mroot of
+    Nothing -> pure ""
+    Just root -> vstring <$> cleanUtil root (Str text)
 
 -- number field of a tracking bucket (absent -> -999)
 bnum :: Value -> String -> IO Double
@@ -767,13 +764,13 @@ tests c = do
 
   -- The client's own constructor, since the harness client carries no
   -- derived clean registry for the userinfo to reach.
-  runTest c "feature.proxy_registers_a_password_holding_a_colon" $ do
+  runWith c ["proxy"] "feature.proxy_registers_a_password_holding_a_colon" $ do
     s <- proxyClean "http://user:abc:def@proxy.local:8080" "pw abc:def"
-    pure (maybe True (== "pw [redacted]") s)
+    pure (s == "pw [redacted]")
 
-  runTest c "feature.proxy_registers_a_password_decoded_as_utf8" $ do
+  runWith c ["proxy"] "feature.proxy_registers_a_password_decoded_as_utf8" $ do
     s <- proxyClean "http://user:p%C3%A4ss@proxy.local:8080" "pw päss"
-    pure (maybe True (== "pw [redacted]") s)
+    pure (s == "pw [redacted]")
 
   runTest c "feature.proxy_bypasses_noproxy_hosts" $ do
     (srv, calls) <- recordingServer Nothing
@@ -1197,7 +1194,7 @@ tests c = do
               && src == "unit" && amount == 1 && attempts == 1 && sq == 1)
       _ -> pure False
 
-  runTest c "feature.cost_direct_is_charged_without_hooks" $ do
+  runWith c ["cost"] "feature.cost_direct_is_charged_without_hooks" $ do
     let fetchFn = VFunc (\_ _ _ _ -> do
           hm <- jo [("content-type", Str "application/json")]
           d <- jo [("ok", VBool True)]

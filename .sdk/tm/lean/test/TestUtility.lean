@@ -187,6 +187,32 @@ def placeAt (node : Value) (path : String) (v : Value) (replace : Bool := false)
       let _ ← setprop cur (.str last) merged
   | _, _ => let _ ← setprop cur (.str last) v
 
+-- ---- the features this SDK was generated with ----
+
+/-- Whether this SDK was generated with the named feature: the constructor
+    refuses an active feature its config's `feature` map does not hold. -/
+def generates (name : String) : SIO Bool := do
+  let feature ← getpropRaw (← SdkJson.jsonRead SdkConfig.configJson) "feature"
+  let .map _ := feature | return false
+  let .map _ := (← getpropRaw feature name) | return false
+  return true
+
+/-- The catalog's features this SDK was generated with, in catalog order. -/
+def generatedNames : SIO (Array String) := SdkFeatures.featureNames.filterM generates
+
+/-- True where this SDK was generated without one of the named features,
+    once it has said that the cases `subject` names skip. -/
+def without (names : Array String) (subject : String) : SIO Bool := do
+  for n in names do
+    unless (← generates n) do
+      IO.println s!"skip - {subject}: this SDK was generated without the {n} feature"
+      return true
+  return false
+
+/-- Runs `cases` where this SDK was generated with every named feature. -/
+def whenGenerated (names : Array String) (subject : String) (cases : SIO Unit) : SIO Unit := do
+  unless (← without names subject) do cases
+
 -- ---- the schemes of this SDK, and the options each binds ----
 
 /-- The slots a scheme binds, a key or user before a secret. -/

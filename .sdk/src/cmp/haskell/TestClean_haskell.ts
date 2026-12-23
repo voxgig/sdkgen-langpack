@@ -77,7 +77,7 @@ function render(
   candidates: string[],
 ): string {
   return `-- Generated secret-redaction sweep. Every credential slot holds a canary,
--- every diagnostic feature this SDK carries captures into a sink, a real
+-- every diagnostic feature this SDK generates captures into a sink, a real
 -- operation runs through every outcome, and every string that leaves the SDK
 -- is searched for the canaries and their encoded forms. The second action
 -- switches clean off and requires the canary to show, so a sweep that cannot
@@ -103,7 +103,6 @@ import SdkHelpers
 import SdkRuntime (base64Encode, escurlS, contextToValue, utf8Bytes)
 import qualified SdkClient as C
 import qualified SdkFeatures as F
-import Harness (hasFeature)
 import Testutil
 
 -- Generated: the credential's wire placement is fixed when the SDK is built.
@@ -259,7 +258,7 @@ makeSdk sc sinks cleanopts extras = do
   let capture name = vfunc1 (\\rec -> do pushValue sinks name rec; pure VNoval)
   feature <- emptyMap
   let addFeature fname extra = do
-        present <- hasFeature fname
+        present <- generates fname
         when present $ do fo <- jo (("active", VBool True) : extra); setp feature fname fo
   addFeature "log" [("logger", capture "log")]
   addFeature "debug" [("sink", capture "debug")]

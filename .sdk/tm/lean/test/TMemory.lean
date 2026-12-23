@@ -299,7 +299,7 @@ def present (names : Array String) (feats : Array (String × Value)) : Array (St
 def ROUNDS : Nat := 12
 
 def partA : SIO Unit := do
-  let names := SdkFeatures.featureNames
+  let names ← TestUtility.generatedNames
   let feats := present names (← quietFeatures)
   let sv ← mkServer
   let c ← TestUtility.mkClientWith (← liveOpts feats) (← memFeatured) (serve sv)
@@ -331,7 +331,7 @@ def partA : SIO Unit := do
     s!"memory: A's check fails with the scope taken out ({t2.grown} vs {t2.held})"
 
 def partB : SIO Unit := do
-  let feats := present SdkFeatures.featureNames (← quietFeatures)
+  let feats := present (← TestUtility.generatedNames) (← quietFeatures)
   let sv ← mkServer
   let c ← TestUtility.mkClientWith (← liveOpts feats) (← memFeatured) (serve sv)
   let once (r : Nat) : SIO Unit := do
@@ -369,7 +369,7 @@ def recorders : SIO (Array (String × Value × Option Nat)) := do
 def LOG_BOUND : Nat := 48
 
 def partC : SIO Unit := do
-  let names := SdkFeatures.featureNames
+  let names ← TestUtility.generatedNames
   let loop (feats : Array (String × Value)) : SIO (Tally × Sizes × Sizes) := do
     let sv ← mkServer
     let c ← TestUtility.mkClientWith (← liveOpts feats) (← memFeatured) (serve sv)
@@ -405,7 +405,7 @@ def partC : SIO Unit := do
     check (kept == 0 && after.funcs == warm.funcs && after.injs == warm.injs)
       s!"memory: C {name} keeps no records ({kept})"
     measured := measured + 1
-  check (measured == names.size) s!"memory: C measures every feature ({measured} of {names.size})"
+  check (measured == names.size) s!"memory: C measures every feature this SDK generates ({measured} of {names.size})"
 
 def main : IO UInt32 := do
   let sctx ← mkCtx

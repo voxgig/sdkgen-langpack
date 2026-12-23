@@ -503,6 +503,24 @@ runTest c name act = do
 skipTest :: Counters -> String -> String -> IO ()
 skipTest _ name reason = putStrLn ("skip: " ++ name ++ " (" ++ reason ++ ")")
 
+-- Whether this SDK was generated with the named feature: the constructor
+-- refuses an active feature its config's `feature` map does not hold, though
+-- the factory builds every feature (Harness.hasFeature).
+generates :: String -> IO Bool
+generates name = do
+  fm <- flip getp "feature" =<< makeConfig
+  v <- case fm of VMap _ -> getp fm name; _ -> pure VNoval
+  pure (case v of VMap _ -> True; _ -> False)
+
+-- A test whose client the constructor builds with the named features on: it
+-- runs where this SDK was generated with each of them, and skips otherwise.
+runWith :: Counters -> [String] -> String -> IO Bool -> IO ()
+runWith c names name act = do
+  missing <- filterM' (fmap not . generates) names
+  case missing of
+    (n : _) -> skipTest c name ("this SDK was generated without the " ++ n ++ " feature")
+    [] -> runTest c name act
+
 -- Run an IO action that raises on failure (used for imperative-style checks).
 runAction :: Counters -> String -> IO () -> IO ()
 runAction c name act = do
