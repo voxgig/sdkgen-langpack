@@ -239,7 +239,7 @@ function optionTables(text) {
       (/^(Name|Key)$/.test(head[1]) && /\*\*(Parameters|Options)\b/.test(lead)))) return
     const rows = []
     for (let j = i + 2; j < lines.length && lines[j].startsWith('|'); j++) {
-      const cell = /^\| `(?:options\['([a-z]+)'\]|([a-z]+))` \|/.exec(lines[j])
+      const cell = /^\| `(?:options\['([a-z][a-z.]*)'\]|([a-z][a-z.]*))` \|/.exec(lines[j])
       if (null != cell && 'options' !== (cell[1] || cell[2])) rows.push({ name: cell[1] || cell[2], line: lines[j] })
     }
     if (0 < rows.length) tables.push(rows)
@@ -898,18 +898,18 @@ describe('sdkgen-langpack', () => {
   })
 
 
-  // prepareAuth base64-encodes `key:secret` only when the config marks the
-  // scheme as HTTP Basic.
+  // prepareAuth base64-encodes the user and password only where the config's
+  // scheme is HTTP Basic.
   for (const repr of ['literal', 'data']) {
     test('the dart config marks HTTP Basic (' + repr + ')', async () => {
-      const BASIC = /['"]basic\\?['"]\s*:\s*true/
+      const BASIC = /['"]kind\\?['"]\s*:\s*\\?['"]basic\\?['"]/
       const config = async (auth) => String((await generateInto(consumer, {
         model: consumerModel(consumer.sdk, "main: kit: config: repr: '" + repr + "'\n" +
           'main: kit: config: auth: ' + auth),
       })).files['dart/lib/Config.dart'])
 
       ok(BASIC.test(await config("{ active: true, prefix: 'Basic', basic: true }")),
-        'dart: an HTTP Basic config drops auth.basic')
+        'dart: an HTTP Basic config does not mark its scheme basic')
       ok(!BASIC.test(await config("{ active: true, prefix: 'Bearer' }")),
         'dart: a Bearer config is marked as Basic')
     })
@@ -1120,12 +1120,18 @@ describe('sdkgen-langpack', () => {
 
   // The rows come from sdkgen's optionDocs, less what a runtime does not read.
   test('each options table lists what the constructor takes', async () => {
+    const LISTED = ['apikey', 'token', 'username', 'password', 'server.name', 'server.variable']
     const LISTS = {
       off: { dart: [], haskell: [], lean: [] },
-      bearer: { dart: ['apikey'], haskell: ['apikey'], lean: ['apikey'] },
+      bearer: { dart: ['token'], haskell: ['token'], lean: ['token'] },
       query: { dart: ['apikey'], haskell: ['apikey'], lean: ['apikey'] },
-      basic: { dart: ['apikey', 'secret'], haskell: ['apikey', 'secret'], lean: ['apikey', 'secret'] },
-      server: { dart: ['server'], haskell: ['server'], lean: ['server'] },
+      basic: {
+        dart: ['password', 'username'], haskell: ['password', 'username'], lean: ['password', 'username'],
+      },
+      server: {
+        dart: ['server.name', 'server.variable'], haskell: ['server.name', 'server.variable'],
+        lean: ['server.name', 'server.variable'],
+      },
     }
     for (const [shape, extra] of Object.entries(AUTH_MODELS)) {
       const { files } = await generateInto(consumer, {
@@ -1138,7 +1144,7 @@ describe('sdkgen-langpack', () => {
         for (const rows of tables) {
           const names = rows.map((r) => r.name)
           ok(names.includes('base'), shape + ' ' + target + ': a table without base: ' + names)
-          deepStrictEqual(names.filter((n) => ['apikey', 'secret', 'server'].includes(n)),
+          deepStrictEqual(names.filter((n) => LISTED.includes(n)),
             LISTS[shape][target], shape + ' ' + target + ': the credential and server rows')
           deepStrictEqual(rows.filter((r) => /authorization/i.test(r.line)).map((r) => r.line), [],
             shape + ' ' + target + ': a row names the authorization header')
@@ -1149,8 +1155,8 @@ describe('sdkgen-langpack', () => {
 
 
   // Both lean quick starts construct the client from the same options.
-  test('lean quick starts pass the API key the API needs, from <ENV>_APIKEY', async () => {
-    const APIKEY = '("apikey", .str ((← IO.getEnv "DEMO_APIKEY").getD ""))'
+  test('lean quick starts pass the credential the API needs, from <ENV>_APIKEY', async () => {
+    const TOKEN = '("token", .str ((← IO.getEnv "DEMO_APIKEY").getD ""))'
     for (const [shape, extra] of [['off', AUTH_MODELS.off], ['bearer', AUTH_MODELS.bearer]]) {
       const { files } = await generateInto(consumer, {
         model: consumerModel(consumer.sdk, extra), root: docsRoot(),
@@ -1160,7 +1166,7 @@ describe('sdkgen-langpack', () => {
       for (const code of starts) {
         ok(null != code, shape + ': a lean quick start is missing')
         const ctor = (/Sdk\.newSdk (.*)$/m.exec(code) || [])[1]
-        strictEqual(ctor, 'bearer' === shape ? '(← newMap #[' + APIKEY + '])' : '(← emptyMap)',
+        strictEqual(ctor, 'bearer' === shape ? '(← newMap #[' + TOKEN + '])' : '(← emptyMap)',
           shape + ': the lean client options:\n' + code)
       }
     }
@@ -1381,22 +1387,24 @@ describe('sdkgen-langpack', () => {
       .map((path) => codeBlocks(files[path], target).find((code) => /newSdk|SDK\(/.test(code)))
     const server = await docs(AUTH_MODELS.server)
     for (const code of quick(server, 'dart')) {
-      ok(/'server': \{'tenant': '<tenant>'\},/.test(code) && !/'version'/.test(code),
+      ok(/'server': \{'variable': \{'tenant': '<tenant>'\}\},/.test(code) && !/'version'/.test(code),
         'dart: the quick start does not pass the required server variable alone:\n' + code)
     }
     for (const code of quick(server, 'haskell')) {
-      ok(code.includes('server <- jo [("tenant", Str "<tenant>")]') && code.includes('("server", server)'),
+      ok(code.includes('serverVariable <- jo [("tenant", Str "<tenant>")]') &&
+        code.includes('server <- jo [("variable", serverVariable)]') && code.includes('("server", server)'),
         'haskell: the quick start does not pass the required server variable:\n' + code)
     }
     const basic = await docs(AUTH_MODELS.basic)
     for (const code of quick(basic, 'dart')) {
-      ok(code.includes("'secret': Platform.environment['DEMO_SECRET'],"),
-        'dart: the quick start does not pass the Basic secret:\n' + code)
+      ok(code.includes("'username': Platform.environment['DEMO_APIKEY'],") &&
+        code.includes("'password': Platform.environment['DEMO_SECRET'],"),
+      'dart: the quick start does not pass the Basic user and password:\n' + code)
     }
     for (const code of quick(basic, 'haskell')) {
       ok(code.includes('msecret <- lookupEnv "DEMO_SECRET"') &&
-        code.includes('("secret", maybe VNoval Str msecret)'),
-      'haskell: the quick start does not pass the Basic secret:\n' + code)
+        code.includes('("username", maybe VNoval Str mkey), ("password", maybe VNoval Str msecret)'),
+      'haskell: the quick start does not pass the Basic user and password:\n' + code)
     }
   })
 
@@ -1538,7 +1546,7 @@ describe('sdkgen-langpack', () => {
       model: consumerModel(consumer.sdk, AUTH_MODELS.query + '\n' + AUTH_MODELS.server),
     })
     const config = String(files['lean/src/SdkConfig.lean'])
-    ok(config.includes('\\"server\\":{\\"tenant\\":\\"\\",\\"version\\":\\"v1\\"}'),
+    ok(config.includes('\\"server\\":{\\"variable\\":{\\"tenant\\":\\"\\",\\"version\\":\\"v1\\"}}'),
       'lean: the config has no server defaults:\n' + config.slice(0, 600))
     ok(config.includes('\\"in\\":\\"query\\"') && config.includes('\\"name\\":\\"api_key\\"'),
       'lean: the config has no credential placement')
@@ -1555,12 +1563,12 @@ describe('sdkgen-langpack', () => {
       model: consumerModel(consumer.sdk, AUTH_MODELS.bearer.replace(' }', ', required: true }')),
     })
     const named = {
-      dart: (files) => /final List<dynamic> credential = <dynamic>\[\s*'apikey',\s*\];/
+      dart: (files) => /final List<dynamic> credential = <dynamic>\[\s*'token',\s*\];/
         .test(String(files['dart/lib/Config.dart'])),
       haskell: (files) => String(files['haskell/src/SdkConfig.hs'])
-        .includes('("credential", (CVList [(CVStr "apikey")]))'),
+        .includes('("credential", (CVList [(CVStr "token")]))'),
       lean: (files) => String(files['lean/src/SdkConfig.lean'])
-        .includes('\\"credential\\":[\\"apikey\\"]'),
+        .includes('\\"credential\\":[\\"token\\"]'),
     }
     for (const target of TARGETS) {
       ok(named[target](required.files), target + ': a required credential is not in the config')
@@ -1594,32 +1602,34 @@ describe('sdkgen-langpack', () => {
 
 
   // The option spec is the model's, so an option the model adds is accepted.
-  test('an option added to main.kit.optspec reaches each runtime\'s option spec', async () => {
+  test('an option added under main.kit.option reaches each runtime\'s option spec', async () => {
     const { files } = await generateInto(consumer, {
-      model: consumerModel(consumer.sdk, "main: kit: optspec: region: ''"),
+      model: consumerModel(consumer.sdk, "main: kit: option: region: { default: '' }"),
     })
     ok(/^\s+'region': '',$/m.test(String(files['dart/lib/Schema.dart'])),
       'dart: the generated option spec has no region')
     ok(String(files['haskell/src/SdkSchema.hs']).includes('("region", (CVStr ""))'),
       'haskell: the generated option spec has no region')
     ok(/^import '\.\.\/Schema\.dart';$/m.test(String(files['dart/lib/utility/MakeOptionsUtility.dart'])) &&
-      String(files['dart/lib/utility/MakeOptionsUtility.dart']).includes('final optspec = makeOptspec();'),
+      String(files['dart/lib/utility/MakeOptionsUtility.dart'])
+        .includes('opts = vs.validate(opts, _givenOptspec(OPTSPEC, opts));'),
     'dart: makeOptions does not validate against the generated spec')
     ok(String(files['haskell/src/SdkRuntime.hs']).includes('optspec <- optSpec\n') &&
       !/^optSpecValue\b/m.test(String(files['haskell/src/SdkRuntime.hs'])),
     'haskell: makeOptions does not validate against the generated spec')
 
     const dartSpec = String(files['dart/lib/Schema.dart'])
-    ok(['secret', 'in', 'name'].every((key) => new RegExp("^\\s+'" + key + "': '',$", 'm').test(dartSpec)),
-      'dart: the generated option spec refuses the secret or the placement a config declares')
+    ok(['name', 'prefix'].every((key) => new RegExp("^\\s+'" + key + "': '',$", 'm').test(dartSpec)),
+      'dart: the generated option spec refuses the placement a caller sets')
     const hsSpec = String(files['haskell/src/SdkSchema.hs'])
-    ok(['secret', 'in', 'name'].every((key) => hsSpec.includes('("' + key + '", (CVStr ""))')),
-      'haskell: the generated option spec refuses the secret or the placement a config declares')
+    ok(['name', 'prefix'].every((key) => hsSpec.includes('("' + key + '", (CVStr ""))')),
+      'haskell: the generated option spec refuses the placement a caller sets')
 
-    ok(String(files['dart/lib/utility/CleanUtility.dart']).includes('cleanSettings(makeOptspec())'),
-      'dart: the clean defaults are not the generated spec\'s')
-    ok(String(files['haskell/src/SdkRuntime.hs']).includes('cleanOptSpec = cleanLayer =<< optSpec\n') &&
-      String(files['haskell/src/SdkRuntime.hs']).includes('speclayer <- cleanOptSpec\n'),
+    ok(String(files['dart/lib/utility/CleanUtility.dart'])
+      .includes("vs.clone(vs.getpath(OPTSPEC, optionPath('clean.' + key)))"),
+    'dart: the clean defaults are not the generated spec\'s')
+    ok(String(files['haskell/src/SdkRuntime.hs']).includes('cleanDefaults = do\n  spec <- optSpec\n') &&
+      String(files['haskell/src/SdkRuntime.hs']).includes('dflts <- cleanDefaults\n'),
       'haskell: the clean defaults are not the generated spec\'s')
     const lean = String(files['lean/src/SdkUtility.lean'])
     const makeOptions = lean.slice(lean.indexOf('def makeOptions '), lean.indexOf('def makeContext '))
@@ -2301,82 +2311,69 @@ describe('generated source comments', () => {
 })
 
 
-// Where the credential travels, read from the config's auth at run time.
+// Where the credential travels, read from the config's scheme at run time.
 describe('credential placement in the templates', () => {
   const TM = Path.join(PKG, '.sdk', 'tm')
 
-  test('dart: Basic is a header scheme, and the key goes where auth.in says', () => {
+  test('dart: Basic is a header scheme, and the credential goes where its scheme places it', () => {
     const src = Fs.readFileSync(Path.join(TM, 'dart/lib/utility/PrepareAuthUtility.dart'), 'utf8')
-    ok(src.includes("if ('header' == where && true == option(ctx, OPTION['auth.basic']))"),
+    ok(src.includes("if ('basic' == vs.getprop(scheme, 'kind') && 'header' == where) {"),
       'dart: the Basic branch is not gated on the header placement')
-    ok(src.includes("vs.setprop(spec.query, name, apikey.toString())") &&
-      src.includes('_setCookie(spec.headers, name, apikey.toString())'),
+    ok(src.includes('vs.setprop(spec.query, name, cred.toString())') &&
+      src.includes('_setCookie(spec.headers, name, cred.toString())'),
     'dart: prepareAuth places no credential in the query or a cookie')
     ok(!/HEADER_auth|'authorization'/.test(src), 'dart: prepareAuth names the authorization header itself')
 
     const suite = Fs.readFileSync(Path.join(TM, 'dart/test/pipeline_test.dart'), 'utf8')
-    ok(suite.includes("test('Basic under query placement sets no authorization header'"),
-      'dart: the pipeline suite does not run Basic under query placement')
+    ok(suite.includes("test('a key in the query goes under its name, in no header'"),
+      'dart: the pipeline suite does not run its scheme under query placement')
   })
 
-  test('lean: a templated base needs its variables, and Basic joins the key and the secret in a header', () => {
+  test('lean: a templated base needs its variables, and Basic joins the user and the password in a header', () => {
     const util = Fs.readFileSync(Path.join(TM, 'lean/src/SdkUtility.lean'), 'utf8')
-    ok(util.includes('def resolveServer (config opts : Value) (testmode : Bool) : SIO Unit := do') &&
+    ok(util.includes('def resolveOptions (config options : Value) (mode : String := "live") : SIO Resolved := do') &&
       util.includes("else if testmode then url := url.replace ph (\"test-\" ++ name)"),
     'lean: no server-variable rule in SdkUtility')
-    ok(util.includes('if place == "header" && (← SdkOption.option ctx "auth.basic") == .bool true then do'),
+    ok(util.includes('else if kind == "basic" && place == "header" then'),
       'lean: prepareAuth has no Basic branch gated on the header placement')
     const runtime = Fs.readFileSync(Path.join(TM, 'lean/src/SdkRuntime.lean'), 'utf8')
-    ok(runtime.includes('SdkUtility.resolveServer config opts testmode'),
-      'lean: a client is constructed without resolving its server variables')
+    ok(runtime.includes('SdkUtility.resolveOptions config options mode'),
+      'lean: a client is constructed without resolving its options')
 
     const suite = Fs.readFileSync(Path.join(TM, 'lean/test/TPipeline.lean'), 'utf8')
-    for (const name of ['resolveServer: a live client refuses a variable with no value',
-      'prepareAuth: Basic under query placement sets no authorization header']) {
+    for (const name of ['resolveOptions: a live client refuses a server variable with no value',
+      'prepareAuth: a query scheme sends the key under its name and no header']) {
       ok(suite.includes('"' + name + '"'), 'lean: the pipeline suite does not check ' + name)
     }
   })
 
-  test('haskell: Basic joins the key and the secret in a header, and the key goes where auth.in says', () => {
+  test('haskell: Basic joins the user and the password in a header, and the credential goes where its scheme places it', () => {
     const src = Fs.readFileSync(Path.join(TM, 'haskell/src/SdkRuntime.hs'), 'utf8')
-    ok(src.includes('else if "header" == place && isTrueV basicV') &&
-      src.includes('b64 = base64Encode (apikeyStr ++ ":" ++ pass)'),
+    ok(src.includes('else if "basic" == kind && "header" == place') &&
+      src.includes('b64 = base64Encode (credS ++ ":" ++ vstring pass)'),
     'haskell: prepareAuth has no Basic branch gated on the header placement')
 
     const suite = Fs.readFileSync(Path.join(TM, 'haskell/test/TPipeline.hs'), 'utf8')
-    for (const name of ['prepare_auth.basic_header_joins_key_and_secret',
-      'prepare_auth.basic_in_query_sets_no_authorization_header',
-      'prepare_auth.query_placement_named_key_no_header']) {
-      ok(suite.includes('runTest c "' + name + '"'), 'haskell: the pipeline suite does not run ' + name)
+    for (const name of ['prepare_auth.basic_sends_the_user_with_a_blank_password',
+      'prepare_auth.query_placement_named_key_no_header',
+      'prepare_auth.cookie_placement_keeps_other_cookies']) {
+      ok(suite.includes('"' + name + '"'), 'haskell: the pipeline suite does not run ' + name)
     }
   })
 })
 
 
-// lean takes no option spec from the model, so its clean defaults are a copy
-// of the model's clean options, held in step here.
+// lean's clean defaults are the generated option table's, so they follow the
+// model's clean records with no copy to hold in step.
 describe('the clean defaults in the templates', () => {
-  // A model from sdkgen 4.66.0 declares each default in a record of its own;
-  // an older one declares them all in one clean block.
-  function modelDefault(model, key) {
-    const record = model.match(
-      new RegExp("^  'clean\\." + key + "': \\{\\n\\s+default: \\*'([^']*)' \\| top$", 'm'))
-    if (record) return record[1]
-    const at = model.indexOf('\n  clean: {')
-    const block = -1 === at ? null :
-      model.slice(at).match(new RegExp('^\\s+' + key + ": '([^']*)'", 'm'))
-    ok(block, 'sdkgen\'s model declares no default for clean.' + key)
-    return block[1]
-  }
-
-  test('lean redacts by the keys, mask and limits sdkgen\'s model names', () => {
-    const model = Fs.readFileSync(require.resolve('@voxgig/sdkgen/model/sdkgen.aontu'), 'utf8')
+  test('lean redacts by the defaults sdkgen\'s clean records declare', () => {
     const util = Fs.readFileSync(Path.join(PKG, '.sdk', 'tm', 'lean/src/SdkUtility.lean'), 'utf8')
-    for (const key of ['keys', 'values', 'mask', 'hint', 'min']) {
-      const want = modelDefault(model, key)
-      ok(util.includes('("' + key + '", .str "' + want + '")'),
-        'lean: clean.' + key + ' is not the model\'s ' + JSON.stringify(want))
-    }
+    const defaults = util.slice(util.indexOf('def cleanDefaults '), util.indexOf('def normkey '))
+    ok(defaults.includes('let e := SdkOption.entry ("clean." ++ key)') &&
+      defaults.includes('SdkOption.dfltOf e'),
+    'lean: the clean defaults are not read from the option table:\n' + defaults)
+    ok(!/\("(?:keys|values|mask|hint|min)", \.(?:str "|num \d)/.test(util),
+      'lean: a clean default is a copy held in the template')
   })
 })
 

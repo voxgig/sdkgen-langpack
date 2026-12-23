@@ -408,7 +408,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     match(MODELS.pair.auth, /\bbasic: true\b.*\brequired: true\b/)
     ok(MODELS.open.keyless.includes('keyless: sent 1 request, no credential'))
     ok(MODELS.required.keyless.includes('keyless: refused without apikey'))
-    ok(MODELS.pair.keyless.includes('keyless: refused without apikey, secret'))
+    ok(MODELS.pair.keyless.includes('keyless: refused without username, password'))
     ok(!MODELS.open.keyless.some((line) => line.includes('refused')))
     ok(MODELS.public.keyless.includes('keyless: sent 1 request, no credential'))
     ok(!MODELS.public.keyless.some((line) => /refused|^keyed/.test(line)))
@@ -419,8 +419,8 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     for (const name of ['open', 'required', 'pair', 'basic']) {
       ok(MODELS[name].keyless.includes('keyless: 401 with auth off says so'), name)
     }
-    ok(MODELS.open.keyless.includes('keyless: 401 names apikey'))
-    ok(MODELS.basic.keyless.includes('keyless: 401 with secret set names apikey'))
+    ok(MODELS.open.keyless.includes('keyless: 401 names token'))
+    ok(MODELS.basic.keyless.includes('keyless: 401 with password set names username'))
     ok(MODELS.public.keyless.includes('keyless: 401 names no option'))
     ok(!MODELS.public.keyless.some((line) => line.startsWith('secrets:')))
   })

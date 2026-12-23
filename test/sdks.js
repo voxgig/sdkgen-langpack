@@ -48,6 +48,8 @@ const MOVED_OPTIONS = `
 main: kit: option: {
   apikey: { path: 'login.value', was: ['apikey'] }
   password: { path: 'login.pass', was: ['secret'] }
+  'key.id': { path: 'signer.ident', was: ['apikey'] }
+  'key.secret': { path: 'signer.code', was: ['secret'] }
   headers: { path: 'request.headers', was: ['headers'] }
   params: { path: 'request.params', was: ['params'] }
   base: { path: 'endpoint.base', was: ['base'] }
@@ -63,8 +65,7 @@ main: kit: option: {
   'tls.fingerprint': { path: 'trust.fingerprint', was: ['tls.fingerprint'] }
   'limit.buffer': { path: 'limit.buffer', was: ['maxBuffer'] }
   auth: { path: 'security', was: ['auth'] }
-  'auth.basic': { path: 'security.basic', was: ['auth.basic'] }
-  'auth.in': { path: 'security.in', was: ['auth.in'] }
+  'auth.active': { path: 'security.active', was: ['auth.active'] }
   'auth.name': { path: 'security.name', was: ['auth.name'] }
   'auth.prefix': { path: 'security.prefix', was: ['auth.prefix'] }
   'auth.scheme': { path: 'security.scheme', was: ['auth.scheme'] }
@@ -82,23 +83,23 @@ main: kit: option: {
 
 // `public` declares no credential: PrepareAuth places nothing and the cases
 // that need one skip. Every other model declares one, so the suites place it:
-// `required` in an `api_key` header with no prefix, as petstore's scheme does,
-// and the rest in `authorization`.
+// `required` an `apikey` in an `api_key` header with no prefix, as petstore's
+// scheme does, and the rest in `authorization`: `open` a bearer `token`, and
+// `pair` and `basic` a `username` and `password` as HTTP Basic.
 // `keyless` is what its SDK's construction and secrets tests print once they
 // have passed, which a run requires, since a skipped test exits cleanly too.
-// `pair` is an HTTP Basic API that needs both apikey and secret, and `basic`
-// the same API with neither required. `moved` is `open` with every option a
-// caller sets moved, as sdkgen's whole-suite moved-options lane moves them. Its
-// corpus lane alone also requires `auth.scheme`, which refuses a live client
-// built without one, and every client with `auth: null`, as these suites build.
+// `pair` needs both options, and `basic` neither. `moved` is `open` with every
+// option a caller sets moved, as sdkgen's whole-suite moved-options lane moves
+// them. Its corpus lane alone also requires `auth.scheme`, which would refuse
+// every live client these suites build, since none sets one.
 const MODELS = {
   open: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
     keyless: [
       'keyless: sent 1 request, no credential',
-      'keyless: with auth null, sent 1 request, no credential',
-      'keyed: apikey set, sent 1 request with authorization: Bearer k1',
-      'keyless: 401 names apikey',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: token set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 names token',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 2, bare 2",
@@ -109,7 +110,7 @@ const MODELS = {
     auth: "main: kit: config: auth: { active: true, prefix: '', name: 'api_key', required: true }\n",
     keyless: [
       'keyless: refused without apikey',
-      'keyless: with auth null, sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
       'keyed: apikey set, sent 1 request with api_key: k1',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
@@ -120,7 +121,7 @@ const MODELS = {
     auth: '',
     keyless: [
       'keyless: sent 1 request, no credential',
-      'keyless: with auth null, sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
       'keyless: 401 names no option',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: none, the scheme places no header",
@@ -129,11 +130,11 @@ const MODELS = {
   pair: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, required: true }\n",
     keyless: [
-      'keyless: refused without apikey, secret',
-      'keyless: refused without apikey, given secret',
-      'keyless: refused without secret, given apikey',
-      'keyless: with auth null, sent 1 request, no credential',
-      'keyed: apikey, secret set, sent 1 request with authorization: Basic azE6czE=',
+      'keyless: refused without username, password',
+      'keyless: refused without username, given password',
+      'keyless: refused without password, given username',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: username, password set, sent 1 request with authorization: Basic azE6czE=',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
     ],
@@ -142,10 +143,10 @@ const MODELS = {
     auth: "main: kit: config: auth: { active: true, prefix: 'Basic', basic: true }\n",
     keyless: [
       'keyless: sent 1 request, no credential',
-      'keyless: with auth null, sent 1 request, no credential',
-      'keyed: apikey set, sent 1 request with authorization: Basic azE6',
-      'keyless: 401 names apikey and secret',
-      'keyless: 401 with secret set names apikey',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: username set, sent 1 request with authorization: Basic azE6',
+      'keyless: 401 names username and password',
+      'keyless: 401 with password set names username',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 2, bare 2",
@@ -155,9 +156,9 @@ const MODELS = {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + MOVED_OPTIONS,
     keyless: [
       'keyless: sent 1 request, no credential',
-      'keyless: with auth null, sent 1 request, no credential',
-      'keyed: login.value set, sent 1 request with authorization: Bearer k1',
-      'keyless: 401 names login.value',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: token set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 names token',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 2, bare 2",

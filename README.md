@@ -10,7 +10,7 @@ voxgig-sdkgen package add @voxgig/sdkgen-langpack
 npm run generate
 ```
 
-That installs all three targets. The pack needs `@voxgig/sdkgen` 4.78.0 or
+That installs all three targets. The pack needs `@voxgig/sdkgen` 5.0.0 or
 later, so a project updates sdkgen before it updates the pack. To take just
 one:
 
@@ -65,8 +65,8 @@ As in sdkgen's own targets, a client built without a credential is created and
 sends none, unless the project sets `main: kit: config: auth: required: true`.
 Then construction refuses a client that lacks an option the generated
 config's `credential` list names, naming each one it lacks (an HTTP Basic
-scheme names `apikey` and `secret`), unless its `auth` option is null, it is
-in test mode, or its `secrets` feature is active. dart and haskell raise the
+scheme names `username` and `password`), unless its `auth.active` option is
+false, it is in test mode, or its `secrets` feature is active. dart and haskell raise the
 refusal with the code `auth_required`; lean, whose construction errors carry
 no code, throws an `IO.userError` with the same message.
 
@@ -75,9 +75,10 @@ no code, throws an `IO.userError` with the same message.
 As in sdkgen's own targets from 4.65.0, the auth step marks the call's
 context, `out.credential`, with whether it put a credential on the request,
 and the error a `401` or `403` becomes names what the client lacks:
-`request: 401: Unauthorized: the apikey option is not set` (`the apikey and
-secret options are not set` for HTTP Basic), or `auth is switched off for
-this client`. Only the options in the config's `needs` list that the client
+`request: 401: Unauthorized: the token option is not set` under a bearer
+scheme (`the username and password options are not set` for HTTP Basic, `the
+apikey option is not set` for an API key), or `auth is switched off for this
+client`. Only the options in the config's `needs` list that the client
 has not set as a non-empty string are named, and with each of them set there
 is no ending. The auth step leaves no mark where the client's `secrets`
 feature is active, which places the credential later, at the transport,
@@ -196,7 +197,7 @@ groups' files trimmed from the tree, the secrets suite registered, and a
 the `def: dart:`, `def: haskell:` and `def: lean:` maps; packs consume core
 feature models rather than copying them. The dart and lean entries ship from
 4.10.0 on and the haskell ones from 4.60.0; `engines.sdkgen` here requires
-`>=4.78.0`. Against an sdkgen without a target's entries the feature emits no
+`>=5.0.0`. Against an sdkgen without a target's entries the feature emits no
 plugin definitions for it, and that target's secrets test says so by name.
 
 **Haskell links OpenSSL for a group that needs it.** sekreto's haskell
@@ -239,6 +240,43 @@ vendor`, not a hand copy. `make vendor-audit` lists what upstream ships, in
 a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
+
+## Moving a project to sdkgen 5.0.0
+
+sdkgen 5.0.0 refuses to generate a target that does not declare `provides: {
+option: 5 }`. All three targets declare it and read the option records of
+5.0.0, so this release of the pack needs that sdkgen, and a project updates
+both together. A caller and a project's own code can see the changes sdkgen's
+upgrade guide lists for 5.0.0, in all three targets unless one is named:
+
+- **The credential option is named for its scheme**: `apikey` for an API key,
+  `token` for a bearer token, and `username` and `password` for HTTP Basic in
+  a header. A client refuses a credential option that no scheme reads with
+  `option_unused`, and `apikey` or `secret` where another option took the key
+  over with `option_moved`.
+- **`auth: { active: false }` switches auth off.** A client given `auth: null`
+  refuses it with `option_retyped`. `auth.in`, `auth.basic`, `entity` and
+  `test.entity` are retired, refused with `option_retired`: the scheme in the
+  model says where the credential goes.
+- **Server variables go under `server.variable`**, and `server.name` chooses
+  a named server.
+- **The allow and clean lists are lists.** The 4.x string form is refused
+  with `option_retyped`, which names the list form.
+- **Every refusal has the code and words of sdkgen's `ts` target**, among them
+  `options_invalid` for a value the option spec refuses, `server_var_required`,
+  and `feature_unknown` for an active feature the SDK does not generate. dart
+  and haskell raise the code with the message; lean's message is the same, and
+  carries no code.
+- **`test.active` puts a client in test mode** as `feature.test.active` does,
+  so in dart and haskell the `test` feature's mock transport answers. lean has
+  no `test` feature: its client in test mode still sends live requests, and
+  `Sdk.testSdk` builds the offline one.
+- **The options of a client are read through `options`.** haskell's
+  `SdkRuntime.clientOptionsMap` is `options`, which `SdkClient` exports too,
+  and lean gains `Sdk.options`. Each returns a copy of the options the client
+  reads, as dart's `options()` already did. A haskell module of the project's
+  own that imports `SdkClient` or `SdkRuntime` unqualified and defines an
+  `options` of its own qualifies one of them.
 
 ## Moving a project from 0.12.0 to 0.12.1
 
