@@ -294,7 +294,6 @@ import qualified SdkFeatures as F
 import qualified SdkClient as C
 import qualified TReadmeExamples
 import Testutil
-import SdkJson (jsonRead)
 
 -- Load an entity fixture (../.sdk/test/entity/<name>/<Name>TestData.json).
 loadFixture :: String -> IO Value
@@ -303,8 +302,7 @@ loadFixture entName = do
   -- plain lowercase of the CamelCase entName (createresult) misses the
   -- underscores for multi-word entities. Convert CamelCase -> snake_case.
   let lname = camelToSnake entName
-  raw <- readUtf8 ("../.sdk/test/entity/" ++ lname ++ "/" ++ entName ++ "TestData.json")
-  jsonRead raw
+  readJson ("../.sdk/test/entity/" ++ lname ++ "/" ++ entName ++ "TestData.json")
   where
     toLowerCh ch = if ch >= 'A' && ch <= 'Z' then toEnum (fromEnum ch + 32) else ch
     camelToSnake [] = []

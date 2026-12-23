@@ -10,7 +10,6 @@ import Data.IORef
 import System.Exit (exitFailure)
 
 import Testutil
-import SdkJson (jsonRead)
 import StructCorpus (runStructCorpus)
 import qualified TPipeline
 import qualified TFeature
@@ -20,6 +19,7 @@ import qualified TPrimaryUtility
 import qualified TPrimaryCorpus
 import qualified TClean
 import qualified TConstruction
+import qualified TJson
 -- #SecretsTestImport
 import qualified SdkGenTests
 
@@ -27,8 +27,7 @@ main :: IO ()
 main = do
   c <- newCounters
 
-  raw <- readUtf8 "../.sdk/test/test.json"
-  alltests <- jsonRead raw
+  alltests <- readJson "../.sdk/test/test.json"
 
   TPipeline.tests c
   TFeature.tests c
@@ -38,6 +37,7 @@ main = do
   TPrimaryCorpus.tests c alltests
   TClean.tests c
   TConstruction.tests c
+  TJson.tests c
 -- #SecretsTests
   SdkGenTests.genTests c
 

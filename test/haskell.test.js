@@ -110,6 +110,20 @@ describe('sdkgen-langpack: haskell', () => {
   })
 
 
+  test('a config embedded as data is held as packed text, and read from it', async () => {
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, "main: kit: config: repr: 'data'"),
+    })
+    const config = String(files['haskell/src/SdkConfig.hs'])
+    const held = /^configData :: (.+)$/m.exec(config)
+    ok(null != held, 'haskell: SdkConfig.hs embeds no configData:\n' + config.slice(0, 800))
+    strictEqual(held[1], 'T.Text', 'haskell: configData is held as ' + held[1] + ', not packed text')
+    ok(/^import qualified Data\.Text as T$/m.test(config), 'haskell: SdkConfig.hs does not import Data.Text')
+    ok(/^jsonRead :: T\.Text -> IO Value$/m.test(String(files['haskell/src/SdkJson.hs'])),
+      'haskell: jsonRead does not read packed text')
+  })
+
+
   test('an accessor never takes a name the Prelude exports', (t) => {
     const res = spawnSync('ghc', ['-e', ':browse Prelude'], { encoding: 'utf8' })
     if (null != res.error) {

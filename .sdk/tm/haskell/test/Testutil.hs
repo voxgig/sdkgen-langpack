@@ -15,12 +15,14 @@ import Data.List (isPrefixOf, maximumBy, sortBy)
 import Data.Maybe (catMaybes, isJust)
 import Data.Ord (Down (..), comparing)
 import System.Exit (exitFailure)
+import qualified Data.Text.IO as TIO
 import System.IO (IOMode (ReadMode), hGetContents, hSetEncoding, utf8, withFile)
 
 import VoxgigStruct (Value (..), pattern Str, clone, delprop, emptyMap, getpropRaw, keysof, listItems, mkList)
 import SdkHelpers (OptionEntry (..), errCode, errMsg, getp, jo, setp)
 import SdkTypes (Client (..), Context (..), Feature (..), SdkException (..))
 import SdkConfig (makeConfig)
+import SdkJson (jsonRead)
 import SdkOption (optionEntries, optionEntry, placeAt, splitPath, walkKeys)
 import SdkRuntime (featureAddUtil)
 import SdkSchema (optSpec)
@@ -203,6 +205,12 @@ readUtf8 path = withFile path ReadMode $ \h -> do
   s <- hGetContents h
   _ <- evaluate (length s)
   pure s
+
+-- A JSON file read as UTF-8 text.
+readJson :: FilePath -> IO Value
+readJson path = withFile path ReadMode $ \h -> do
+  hSetEncoding h utf8
+  TIO.hGetContents h >>= jsonRead
 
 newCounters :: IO Counters
 newCounters = Counters <$> newIORef 0 <*> newIORef 0 <*> newIORef []

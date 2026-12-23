@@ -165,7 +165,7 @@ responseBody res = case res of
       _ -> do
         b <- getp res "body"
         case b of
-          Str t -> orNoval (jsonRead t)
+          VStr t -> orNoval (jsonRead t)
           _ -> pure b
   _ -> pure VNoval
 
