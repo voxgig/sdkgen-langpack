@@ -88,7 +88,10 @@ Object? _thrown(void Function() build) {
 void _refused(Map<String, dynamic> options, String code,
     [List<String> words = const []]) {
   final err = _thrown(() => _construct(options));
-  ok(null != err, 'construction was not refused: ' + jsonEncode(options));
+  ok(
+      null != err,
+      'construction was not refused: ' +
+          jsonEncode(options, toEncodable: (val) => '$val'));
   ok(err is ProjectNameError, 'not the SDK\'s own error: $err');
   equal(errcode(err), code, errmsg(err));
   for (final word in words) {
