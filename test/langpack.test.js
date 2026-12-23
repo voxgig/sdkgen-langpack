@@ -785,7 +785,8 @@ describe('sdkgen-langpack', () => {
     for (const line of [
       '    em1 <- emptyMap; em2 <- emptyMap\n    entmap <- getp existing "moon"',
       '    setp em1 "planet_id" =<< getp rec0 "planet_id"\n    lst <- eList ent em1 em2',
-      '        setp m "planet_id" =<< getp rec0 "planet_id"\n        loaded <- eLoad ent m ctrl',
+      '        rec0 <- seededRecord sdk "moon" entmap id0\n        setp m "planet_id" =<< getp rec0 "planet_id"\n' +
+        '        loaded <- eLoad ent m ctrl',
       '  let parentVals = [("planet_id", Str "P1")]',
       '    setp d "planet_id" =<< getp rec0 "planet_id"\n    ctrl <- emptyMap\n    created <- eCreate ent d ctrl',
     ]) {
