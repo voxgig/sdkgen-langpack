@@ -144,6 +144,22 @@ function leanSecrets(model: any, target: any): {
 }
 
 
+// How a reader builds this SDK and runs its executables: through make where a
+// secrets plugin group links C stubs that only `make ffi` compiles.
+function leanCommands(model: any, target: any): {
+  ffi: boolean, build: string, exe: (name: string, args?: string) => string,
+} {
+  const ffi = leanSecrets(model, target).ffi
+  return {
+    ffi,
+    build: ffi ? 'make build' : 'lake build',
+    exe: (name: string, args: string = '') => ffi
+      ? 'make exe EXE=' + name + ('' === args ? '' : ' ARGS=' + args)
+      : 'lake exe ' + name + ('' === args ? '' : ' ' + args),
+  }
+}
+
+
 // What the lean runtime reads, by option id: no `extend` or `system`, and the
 // server option only as the base URL's variables, as lean has no named servers.
 const LEAN_OPTIONS = ['server.name', 'apikey', 'password', 'base', 'path.prefix', 'path.suffix',
@@ -236,6 +252,7 @@ export {
   leanClientOptions,
   leanCredentialOptions,
   leanOptionRows,
+  leanCommands,
   leanSecrets,
   leanString,
   leanVarName,

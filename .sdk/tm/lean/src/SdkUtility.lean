@@ -159,13 +159,8 @@ def isBinaryResponse (point : Value) (ctype : String) : SIO Bool := do
 
 def CLEAN_MAXDEPTH : Nat := 32
 
-/-- The `clean` block of the option spec (main.kit.optspec.clean in the sdkgen
-    base model), held here because lean's generated schema holds no option
-    spec. Numbers are strings, like every optspec value. -/
-def cleanOptSpec : SIO Value :=
-  newMap #[("active", .bool true),
-           ("keys", .str "key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature"),
-           ("values", .str ""), ("mask", .str "[redacted]"), ("hint", .str "0"), ("min", .str "4")]
+/-- The defaults of the `clean` options, from the generated schema. -/
+def cleanOptSpec : SIO Value := SdkJson.jsonRead SdkSchema.cleanSpec
 
 def normkey (k : String) : String :=
   String.ofList (k.toLower.toList.filter (fun c => c != '-' && c != '_'))
