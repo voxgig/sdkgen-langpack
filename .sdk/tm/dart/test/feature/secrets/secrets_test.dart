@@ -1553,7 +1553,8 @@ void _authon() {
         equal(true, res['ok'], '${res['err']}');
         deepEqual(['POST /api/moved/token {"refresh_token":"$REFRESH"}'],
             o.followed);
-        deepEqual(['/api/thing'], o.elsewhere.map((r) => r['url']).toList());
+        deepEqual(['/api/thing'],
+            o.elsewhere.map((r) => '${r['url']}'.split('?')[0]).toList());
 
         o.followed.clear();
         o.elsewhere.clear();

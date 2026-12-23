@@ -8,6 +8,7 @@ import '../../ProjectNameError.dart';
 import '../../utility/ErrUtility.dart';
 import '../../utility/voxgig_struct.dart' as vs;
 import '../../utility/FetcherUtility.dart' show fetcher, getOnlyRefusal;
+import '../../utility/PrepareHeadersUtility.dart' show cookieKeep;
 import '../../utility/OptionUtility.dart'
     show
         OPTION,
@@ -40,6 +41,19 @@ import 'sekreto/src/provider.dart';
 import 'sekreto/src/sekreto.dart';
 import 'sekreto/src/spec.dart';
 import 'sekreto/src/support.dart';
+
+
+// The URL with the credential's pair in its query, as makeUrl writes one,
+// holding the token in place of the one the API refused.
+String _requery(String url, String name, String token) {
+  final key = '${vs.escurl(name)}';
+  final at = url.indexOf('?');
+  final pairs = at < 0 ? <String>[] : url.substring(at + 1).split('&');
+  final first = pairs.indexWhere((pair) => key == pair.split('=')[0]);
+  final kept = pairs.where((pair) => key != pair.split('=')[0]).toList();
+  kept.insert(first < 0 ? kept.length : first, key + '=' + '${vs.escurl(token)}');
+  return (at < 0 ? url : url.substring(0, at)) + '?' + kept.join('&');
+}
 
 
 // Secret access via a vendored @voxgig/sekreto provider chain, and the
@@ -109,6 +123,7 @@ class SecretsFeature extends BaseFeature {
   // What prepareAuth places: the client's scheme gives its kind and placement.
   bool _basic = false;
   String _where = 'header';
+  String _credname = 'Authorization';
 
   Sekreto? _sekreto;
   String _secretname = '';
@@ -158,6 +173,9 @@ class SecretsFeature extends BaseFeature {
     _basic = 'basic' == vs.getprop(scheme, 'kind');
     final where = vs.getpath(scheme, 'auth.in');
     _where = 'query' == where || 'cookie' == where ? where : 'header';
+    final credname = configOption(ctx, OPTION['auth.name']);
+    _credname =
+        credname is String && credname.isNotEmpty ? credname : 'Authorization';
     options = opts is Map ? Map<String, dynamic>.from(opts) : {};
     active = true == options['active'];
 
@@ -433,12 +451,12 @@ class SecretsFeature extends BaseFeature {
       return ctx.error('secrets_provider', _why(err));
     }
 
-    // Inject the resolved credential into THIS request's header. The header
-    // was built by prepareAuth from the options; the chain-resolved
+    // Inject the resolved credential into THIS request, where the scheme
+    // places it. prepareAuth placed it from the options; the chain-resolved
     // value lives in feature state instead, so the wrapper writes it here -
     // same construction, same suppression rules.
     if (_cred.isNotEmpty) {
-      _reauth(fetchdef, _cred);
+      url = _reauth(url, fetchdef, _cred);
     }
 
     if (null == _exchange) {
@@ -451,11 +469,11 @@ class SecretsFeature extends BaseFeature {
   // Buy a token and try the request again when the API says the current one
   // is spent.
   //
-  // The retry rewrites the authorization header IN PLACE on the fetchdef,
-  // because the header was built by the synchronous prepareAuth before this
-  // request left, and it carries the token that just failed. Rebuilt the
-  // way prepareAuth builds it, from the same options auth.prefix, so the
-  // two cannot drift.
+  // The retry rewrites the credential where the scheme places it, IN PLACE
+  // on the fetchdef's headers or in the URL sent again, because prepareAuth
+  // placed it before this request left, and it carries the token that just
+  // failed. Rebuilt the way prepareAuth builds it, from the same options
+  // auth.prefix, so the two cannot drift.
   Future<dynamic> _withRefresh(
       dynamic ctx, dynamic url, dynamic fetchdef, dynamic inner) async {
     // `auth.active: false` is the documented way to send NO credential, and
@@ -504,7 +522,7 @@ class SecretsFeature extends BaseFeature {
         _cred = token;
       }
 
-      _reauth(fetchdef, token);
+      url = _reauth(url, fetchdef, token);
 
       attempt++;
     }
@@ -694,35 +712,49 @@ class SecretsFeature extends BaseFeature {
     } catch (_e) {}
   }
 
-  void _reauth(dynamic fetchdef, String token) {
-    if (fetchdef is! Map) {
-      return;
-    }
-    final headers = fetchdef['headers'];
-    if (headers is! Map) {
-      return;
-    }
+  // Where prepareAuth places the credential: a header, the query of the URL
+  // sent, or the cookie. The URL comes back, holding the token in its query
+  // where the scheme places it there.
+  dynamic _reauth(dynamic url, dynamic fetchdef, String token) {
+    final headers = fetchdef is Map ? fetchdef['headers'] : null;
 
-    // Auth switched off means NO header, the same answer prepareAuth gives.
-    // Reached defensively for the exchange path - _withRefresh does not
-    // retry at all when auth is off - but this is the function that writes
-    // the credential, so it is where the rule has to hold.
+    // Auth switched off means NO credential, the same answer prepareAuth
+    // gives. Reached defensively for the exchange path - _withRefresh does
+    // not retry at all when auth is off - but this is the function that
+    // writes the credential, so it is where the rule has to hold.
     if (!_authon()) {
-      headers.remove('authorization');
-      return;
+      if (headers is Map) {
+        headers.remove('authorization');
+      }
+      return url;
     }
 
-    // The header prepareAuth wrote: auth.name, lower-cased.
-    final rawname = option(_initctx, OPTION['auth.name']);
-    final name = rawname is String && rawname.isNotEmpty
-        ? rawname.toLowerCase()
-        : 'authorization';
+    final given = option(_initctx, OPTION['auth.name']);
+    final name = given is String && given.isNotEmpty ? given : _credname;
+
+    if ('query' == _where) {
+      return _requery('$url', name, token);
+    }
+
+    if (headers is! Map) {
+      return url;
+    }
+
+    if ('cookie' == _where) {
+      final existing = headers['cookie'];
+      final kept =
+          existing is String ? cookieKeep(existing, [name]) : <String>[];
+      kept.add(name + '=' + token);
+      headers['cookie'] = kept.join('; ');
+      return url;
+    }
 
     // prepareAuth's Basic: a header scheme.
-    final value = _basic && 'header' == _where ? _pair(token) : token;
+    final value = _basic ? _pair(token) : token;
     final prefix = option(_initctx, OPTION['auth.prefix']);
-    headers[name] =
+    headers[name.toLowerCase()] =
         (prefix is String && prefix.isNotEmpty) ? '$prefix $value' : value;
+    return url;
   }
 
   // Under Basic the token is the user half: prepareAuth's pair.
