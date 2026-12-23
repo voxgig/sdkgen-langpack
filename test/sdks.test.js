@@ -398,7 +398,8 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   })
 
   test('only the models that require the credential refuse a keyless client', () => {
-    deepStrictEqual(Object.keys(MODELS), ['open', 'required', 'public', 'pair', 'basic', 'moved'])
+    deepStrictEqual(Object.keys(MODELS),
+      ['open', 'required', 'public', 'pair', 'basic', 'query', 'cookie', 'moved'])
     ok(!MODELS.open.auth.includes('required'))
     ok(MODELS.moved.auth.startsWith(MODELS.open.auth))
     ok(!MODELS.moved.keyless.some((line) => line.includes('refused')))
@@ -413,22 +414,38 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     ok(MODELS.public.keyless.includes('keyless: sent 1 request, no credential'))
     ok(!MODELS.public.keyless.some((line) => /refused|^keyed/.test(line)))
     ok(!MODELS.basic.keyless.some((line) => line.includes('refused')))
+    for (const name of ['query', 'cookie']) {
+      ok(!MODELS[name].auth.includes('required'), name)
+      ok(!MODELS[name].keyless.some((line) => line.includes('refused')), name)
+    }
+  })
+
+  test('a model names where its secrets suite re-places a bought token', () => {
+    const placed = (name) => /\bin: '(query|cookie)'/.exec(MODELS[name].auth)?.[1] ?? 'header'
+    deepStrictEqual(['query', 'cookie'].map(placed), ['query', 'cookie'])
+    for (const name of Object.keys(MODELS)) {
+      const line = 'secrets: re-placed 1 bought token(s) in the ' + placed(name) +
+        ' as prepareAuth places one'
+      strictEqual(MODELS[name].keyless.includes(line), '' !== MODELS[name].auth, name)
+    }
   })
 
   test('a model names the 401 its construction test reads, where it declares a credential', () => {
-    for (const name of ['open', 'required', 'pair', 'basic']) {
+    for (const name of ['open', 'required', 'pair', 'basic', 'query']) {
       ok(MODELS[name].keyless.includes('keyless: 401 with auth off says so'), name)
     }
     ok(MODELS.open.keyless.includes('keyless: 401 names token'))
     ok(MODELS.basic.keyless.includes('keyless: 401 with password set names username'))
     ok(MODELS.public.keyless.includes('keyless: 401 names no option'))
     ok(!MODELS.public.keyless.some((line) => line.startsWith('secrets:')))
+    ok(MODELS.query.keyless.includes('keyless: 401 names apikey'))
+    ok(MODELS.cookie.keyless.includes('keyless: 401 names no option'))
   })
 
   test('generate refuses a model it does not know, before writing anything', async () => {
     const out = Path.join(tmp, 'unknown-model')
     await rejects(generate(out, env(), 'closed'),
-      /unknown model: closed \(the models are open, required, public, pair, basic, moved\)/)
+      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved\)/)
     ok(!Fs.existsSync(out))
   })
 })

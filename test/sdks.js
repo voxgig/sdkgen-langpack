@@ -1,7 +1,8 @@
 // Generates this pack's SDKs as a scaffolded project carries them, then builds
-// one and runs its suite: `npm run sdks -- generate <out> [open|required|public|pair|basic|moved]`,
-// then `npm run sdks -- run <dart|haskell|lean> <out>`. CREATE_SDKGEN names the
-// @voxgig/create-sdkgen package root whose BuildSDK and corpus a project gets.
+// one and runs its suite: `npm run sdks -- generate <out> [model]`, a model of
+// MODELS below, then `npm run sdks -- run <dart|haskell|lean> <out>`.
+// CREATE_SDKGEN names the @voxgig/create-sdkgen package root whose BuildSDK and
+// corpus a project gets.
 
 const Fs = require('node:fs')
 const Path = require('node:path')
@@ -84,8 +85,10 @@ main: kit: option: {
 // `public` declares no credential: PrepareAuth places nothing and the cases
 // that need one skip. Every other model declares one, so the suites place it:
 // `required` an `apikey` in an `api_key` header with no prefix, as petstore's
-// scheme does, and the rest in `authorization`: `open` a bearer `token`, and
-// `pair` and `basic` a `username` and `password` as HTTP Basic.
+// scheme does, `query` and `cookie` an `apikey` in the query or a cookie, and
+// the rest in `authorization`: `open` a bearer `token`, and `pair` and `basic`
+// a `username` and `password` as HTTP Basic. A cookie scheme's config names
+// nothing in `needs`, so its 401 names no option.
 // `keyless` is what its SDK's construction and secrets tests print once they
 // have passed, which a run requires, since a skipped test exits cleanly too.
 // `pair` needs both options, and `basic` neither. `moved` is `open` with every
@@ -104,6 +107,7 @@ const MODELS = {
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 2, bare 2",
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
   },
   required: {
@@ -115,6 +119,7 @@ const MODELS = {
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
   },
   public: {
@@ -137,6 +142,7 @@ const MODELS = {
       'keyed: username, password set, sent 1 request with authorization: Basic azE6czE=',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
   },
   basic: {
@@ -150,6 +156,34 @@ const MODELS = {
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 2, bare 2",
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+    ],
+  },
+  query: {
+    auth: "main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }\n",
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: apikey set, sent 1 request with token=k1 in the query',
+      'keyless: 401 names apikey',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: none, the scheme places no header",
+      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the query as prepareAuth places one',
+    ],
+  },
+  cookie: {
+    auth: "main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'session' }\n",
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: apikey set, sent 1 request with cookie: session=k1',
+      'keyless: 401 names no option',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: none, the scheme places no header",
+      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the cookie as prepareAuth places one',
     ],
   },
   moved: {
@@ -163,6 +197,7 @@ const MODELS = {
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 2, bare 2",
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
   },
 }
@@ -576,7 +611,8 @@ async function main([verb, ...args]) {
     const { level, message } = await compare(args[0], out(1), out(2), args[3])
     return console.log('::' + level + '::' + message)
   }
-  throw new Error('usage: sdks.js generate <out> [open|required|public|pair|basic|moved] | run <target> <out> | ' +
+  throw new Error('usage: sdks.js generate <out> [open|required|public|pair|basic|query|cookie|moved] | ' +
+    'run <target> <out> | ' +
     'install <target> <out> | compare <target> <head-out> <base-out> <base-name>')
 }
 

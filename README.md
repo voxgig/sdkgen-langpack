@@ -283,6 +283,11 @@ upgrade guide lists for 5.0.0, in all three targets unless one is named:
   own that imports `SdkClient` or `SdkRuntime` unqualified and defines an
   `options` of its own qualifies one of them.
 
+The `secrets` feature places the credential it resolves or buys where the
+scheme places one, as ts does: in a header, the query or a cookie. Before this
+release all three targets wrote it to a header under the scheme's name, so an
+API that reads its key from the query or a cookie did not receive it.
+
 ## Moving a project from 0.12.0 to 0.12.1
 
 0.12.1 changes each target's struct corpus runner and nothing else. The runner
@@ -394,24 +399,24 @@ npm run sdks -- run haskell /tmp/sdk   # or dart, or lean
 
 `run` fails when a command fails, and when the suite prints no pass and fail
 counts or a count of no passes, since a suite that runs nothing exits cleanly.
-It fails too when the SDK's keyless construction test does not print the
-lines its model names, and when its clean sweep does not print
+It fails too when the SDK's keyless construction and secrets tests do not
+print the lines its model names, and when its clean sweep does not print
 `clean: content swept N surface(s), 0 leak(s)` and the same line for
 `response` with N above zero, for the same reason: a sweep with no operation
 to drive skips, and its suite passes. It reports the toolchain it ran under.
 
-`generate` turns every feature and every secrets plugin group on, and
-declares a Bearer credential, so each suite compiles the vendored sekreto and
-plugin sources its groups ship and places a credential. Its second argument
-names the model: `open`, the default; `required`, the same API with
-`required: true` on its auth, whose clients built without the credential are
-refused; `public`, the same API declaring no credential at all, where the
-cases that need one skip; `pair`, an HTTP Basic API that requires both
-`apikey` and `secret`; or `basic`, the same API requiring neither, whose
-construction test reads a `401` with only `secret` set. The workflow runs
-`open`, `required` and `public`. Under `pair` every suite passes but the
-tests that expect the credential as one raw token, where HTTP Basic sends the
-encoded pair (#65), which `basic` shares.
+`generate` turns every feature and every secrets plugin group on, so each
+suite compiles the vendored sekreto and plugin sources its groups ship. Its
+second argument names the model: `open`, the default, an API with a bearer
+`token` it does not require; `required`, an API key in an `api_key` header
+that the project requires, so a client built without it is refused; `public`,
+an API declaring no credential at all, where the cases that need one skip;
+`pair`, an HTTP Basic API that requires both `username` and `password`;
+`basic`, the same API requiring neither, whose construction test reads a
+`401` with only `password` set; `query` and `cookie`, an API key the scheme
+places in the query or in a cookie, where each secrets suite re-places a
+bought token; or `moved`, `open` with every option a caller sets moved to a
+path of the model's own. The workflow runs all but `pair` and `basic`.
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`
