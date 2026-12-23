@@ -8,7 +8,11 @@ module TCall (tests) where
 import Control.Exception (finally)
 import Control.Monad (forM, forM_)
 import Data.IORef
+import Data.List (isInfixOf, stripPrefix)
+import Foreign.C (CInt (..), CString, withCString)
+import GHC.IO.Handle (hDuplicate, hDuplicateTo)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
+import System.IO
 
 import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, listItems)
 import SdkTypes
@@ -76,8 +80,24 @@ updatePoint named req = do
   pure [ ("method", Str "PUT"), ("orig", Str "/planet/{planetId}/moon/{moonId}"), ("parts", parts)
        , ("params", params), ("args", args), ("transform", tr) ]
 
+foreign import ccall unsafe "remove" removeFile :: CString -> IO CInt
+
+-- What an action writes to stderr, a line each.
+stderrLines :: IO a -> IO [String]
+stderrLines act = do
+  (path, h) <- openTempFile "." "stderr.txt"
+  _ <- withCString path removeFile
+  saved <- hDuplicate stderr
+  hDuplicateTo h stderr
+  _ <- act `finally` (hDuplicateTo saved stderr >> hClose saved)
+  hSeek h AbsoluteSeek 0
+  text <- hGetContents h
+  length text `seq` pure (lines text)
+
 tests :: Counters -> IO ()
-tests c = pathArguments c >> followedLinks c >> proxies c
+tests c = do
+  pathArguments c >> followedLinks c >> logLevels c
+  proxies c
 
 pathArguments :: Counters -> IO ()
 pathArguments c = do
@@ -140,6 +160,69 @@ followedLinks c = do
   runWith c ["paging"] "call.a_followed_link_names_no_host_where_the_base_has_none" $ do
     urls <- walk "/api" ["/.//other.test/items?page=2"]
     pure (urls == ["/other.test/items?page=2"])
+
+logLevels :: Counters -> IO ()
+logLevels c = do
+  let stages = ["PrePoint", "PreSpec", "PreRequest", "PreResponse", "PreResult"]
+      staged = filter (`elem` stages)
+      logging opts = do
+        logOpts <- jo (("active", VBool True) : opts)
+        feature <- jo [("log", logOpts)]
+        point <- moonPoint
+        fst <$> calls "list" point [("feature", feature)]
+      list ent = do
+        match <- emptyMap
+        ctrl <- emptyMap
+        eList ent match ctrl
+      level name = [("level", Str name)]
+      -- The hooks the built-in logger writes a line for while an action runs.
+      written act = map hookOf <$> stderrLines act
+      hookOf line = maybe line (takeWhile (/= ' ')) (stripPrefix "name=log hook=" line)
+
+  runWith c ["log"] "call.log_writes_a_line_per_hook_up_to_info_and_for_an_unknown_level" $ do
+    hooks <- forM ([] : map level ["trace", "debug", "info", "verbose"]) $ \opts ->
+      written (logging opts >>= list)
+    pure (all ((== stages) . staged) hooks)
+
+  runWith c ["log"] "call.log_writes_nothing_above_info" $ do
+    hooks <- forM ["warn", "error", "fatal", "silent"] $ \name ->
+      written (logging (level name) >>= list)
+    pure (all null hooks)
+
+  runWith c ["log"] "call.a_client_keeps_its_log_level_when_another_is_made" $ do
+    hooks <- written $ do
+      first <- logging (level "info")
+      _ <- logging (level "silent")
+      list first
+    pure (staged hooks == stages)
+
+  runWith c ["log"] "call.a_supplied_logger_takes_every_record" $ do
+    taken <- newIORef []
+    let logger = vfunc1 $ \record -> do
+          hook <- getStrD record "hook" ""
+          VNoval <$ modifyIORef' taken (++ [hook])
+    hooks <- written (logging (("logger", logger) : level "silent") >>= list)
+    records <- readIORef taken
+    pure (staged records == stages && null hooks)
+
+  runWith c ["log"] "call.log_writes_a_line_for_setting_and_reading_the_match" $ do
+    hooks <- written $ do
+      ent <- logging []
+      F.entityMatch ent . Just =<< jo [("id", Str "m1")]
+    pure (hooks == ["PostConstruct", "PostConstructEntity", "SetMatch", "GetMatch"])
+
+  runWith c ["log", "paging"] "call.log_masks_a_credential_in_its_line" $ do
+    let key = "k0123456789abcdef"
+    point <- moonPoint
+    on <- jo [("active", VBool True)]
+    feature <- jo [("log", on), ("paging", on)]
+    match <- emptyMap
+    ctrl <- (\next -> jo [("paging", next)]) =<< jo [("next", Str ("/" ++ key ++ "/page"))]
+    secret <- secretPairs key
+    lines' <- stderrLines $ do
+      (ent, _) <- calls "list" point (("feature", feature) : secret)
+      eList ent match ctrl
+    pure (any ("/page" `isInfixOf`) lines' && not (any (key `isInfixOf`) lines'))
 
 proxies :: Counters -> IO ()
 proxies c = do

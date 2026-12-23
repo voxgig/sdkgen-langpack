@@ -60,12 +60,34 @@ def appendCapped (parent : Value) (key : String) (v : Value) (max : Nat) : SIO U
 def baseFeature : SIO Feature := do
   pure { name := "base" }
 
--- A log line leaves the pipeline, so the bucket keeps the CLEANED record:
--- the spec after auth holds the credential. Lean options cannot carry a
--- logger closure, so the record is the bucket's `last` entry.
+/-- An unknown name is read as info. -/
+def logLevel (name : String) : Nat :=
+  match name with
+  | "trace" => 10
+  | "debug" => 20
+  | "warn" => 40
+  | "error" => 50
+  | "fatal" => 60
+  | "silent" => 70
+  | _ => 30
+
+-- Every hook logs at info: a line on stderr where `level` lets it through.
+-- Lean options cannot carry a logger closure, so the bucket's `last` entry is
+-- the record one would receive, whatever the level. A line and a record leave
+-- the pipeline, so both are CLEANED: the spec after auth holds the credential.
 def logFeature : SIO Feature := do
+  let level ← IO.mkRef "info"
   pure { name := "log"
+       , init := fun _ opts => do level.set (← optStr opts "level" "info")
        , hook := fun stage ctx => do
+           if #["PrePoint", "PreSpec", "PreRequest", "PreResponse", "PreResult"].contains stage
+               && logLevel (← level.get) <= logLevel "info" then do
+             let spec ← gp ctx "spec"
+             let route := " ".intercalate
+               ([← gpS spec "method", ← gpS spec "path"].filter (· != ""))
+             let line ← SdkUtility.clean ctx
+               (.str s!"name=log hook={stage} op={← SdkUtility.opnameOf ctx} spec={route}")
+             try IO.eprintln (vs line) catch _ => pure ()
            if stage == "PreRequest" then do
              let b ← trackCtx ctx "log" (newMap #[("calls", .num 0.0)])
              bumpNum b "calls" 1.0

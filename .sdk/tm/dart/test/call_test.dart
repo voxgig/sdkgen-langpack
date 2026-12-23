@@ -1,6 +1,7 @@
 // Whole calls, on a config and over a transport of this file's own, so every
 // SDK runs every case.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'harness.dart';
@@ -165,5 +166,75 @@ void tests() {
 
     walk('names no host where the base has none', '/api',
         ['/.//other.test/items?page=2'], ['GET /other.test/items?page=2']);
+  });
+
+  describe('call:log-level', () {
+    const stages = ['PrePoint', 'PreSpec', 'PreRequest', 'PreResponse', 'PreResult'];
+
+    _Calls logging(Map<String, dynamic> log) => _Calls('list', {
+          'orig': '/moon',
+          'parts': ['moon'],
+        }, {
+          'feature': {
+            'log': {'active': true, ...log}
+          }
+        });
+
+    // The hooks the built-in logger prints a line for while `body` runs.
+    Future<List<dynamic>> printed(Future<dynamic> Function() body) async {
+      final hooks = <dynamic>[];
+      await runZoned(body, zoneSpecification: ZoneSpecification(
+          print: (self, parent, zone, line) =>
+              hooks.add(RegExp(r'^\[info\] (\w+) \{').firstMatch(line)?.group(1) ?? line)));
+      return hooks;
+    }
+
+    void leveled(String name, Future<void> Function() body) => test(name, (t) async {
+          if (!config.hasFeature('log')) {
+            t.skip('no log feature');
+            return;
+          }
+          await body();
+        });
+
+    leveled('up to info, and for a name no level has, a line is printed per hook', () async {
+      for (final log in [
+        <String, dynamic>{},
+        for (final level in ['trace', 'debug', 'info', 'verbose']) {'level': level}
+      ]) {
+        final hooks = await printed(() => logging(log).call({}));
+        deepEqual(hooks.where(stages.contains).toList(), stages, '$log');
+      }
+    });
+
+    leveled('above info nothing is printed', () async {
+      for (final level in ['warn', 'error', 'fatal', 'silent']) {
+        deepEqual(await printed(() => logging({'level': level}).call({})), [], level);
+      }
+    });
+
+    leveled('a client keeps its level when another is made', () async {
+      final hooks = await printed(() {
+        final first = logging({'level': 'info'});
+        logging({'level': 'silent'});
+        return first.call({});
+      });
+      deepEqual(hooks.where(stages.contains).toList(), stages);
+    });
+
+    leveled('a logger the caller supplies takes every record', () async {
+      final taken = <dynamic>[];
+      final hooks = await printed(() => logging({
+            'level': 'silent',
+            'logger': (dynamic record) => taken.add(record['hook'])
+          }).call({}));
+      deepEqual(taken.where(stages.contains).toList(), stages);
+      deepEqual(hooks, []);
+    });
+
+    leveled('setting and reading the match are printed', () async {
+      final hooks = await printed(() async => logging({}).entity.match({'id': 'm1'}));
+      deepEqual(hooks, ['PostConstruct', 'PostConstructEntity', 'SetMatch', 'GetMatch']);
+    });
   });
 }

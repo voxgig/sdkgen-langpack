@@ -25,7 +25,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Numeric (showHex)
 import System.Environment (lookupEnv)
-import System.IO (IOMode (ReadMode), hGetChar, withBinaryFile)
+import System.IO (IOMode (ReadMode), hGetChar, hPutStrLn, stderr, withBinaryFile)
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), emptyList, emptyMap, mkList
@@ -140,27 +140,44 @@ baseFeature = do
   pure Feature { fName = "base", fVersion = "0.0.1", fActive = active, fOptions = fopts
                , fInit = \_ _ -> pure (), fHook = \_ _ -> pure () }
 
--- A log line leaves the pipeline, so it carries the cleaned record: the spec
--- after auth holds the credential, and a logger prints what it is handed.
--- The record goes to the `logger` option (a struct function); with none
--- set the feature records nothing.
+-- An unknown name is read as info.
+logLevel :: String -> Int
+logLevel name = case name of
+  "trace" -> 10
+  "debug" -> 20
+  "warn" -> 40
+  "error" -> 50
+  "fatal" -> 60
+  "silent" -> 70
+  _ -> 30
+
+-- A log line leaves the pipeline, so it is cleaned: the spec after auth holds
+-- the credential, and a logger prints what it is handed. Every hook logs at
+-- info: a supplied `logger` (a struct function) takes each record whatever the
+-- level, and without one a line goes to stderr where `level` lets it through.
 logFeature :: IO Feature
 logFeature = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
-  let logHooks = [ "PostConstruct", "PostConstructEntity", "SetData", "GetData", "GetMatch"
-                 , "PrePoint", "PreSpec", "PreRequest", "PreResponse", "PreResult" ]
+  let logHooks = [ "PostConstruct", "PostConstructEntity", "SetData", "GetData", "SetMatch"
+                 , "GetMatch", "PrePoint", "PreSpec", "PreRequest", "PreResponse", "PreResult" ]
       hookFn name ctx = do
         a <- readIORef active
         opts <- readIORef options
         logger <- getp opts "logger"
-        when (a && isCallable logger && name `elem` logHooks) $ do
-          op <- readIORef (cOp ctx)
-          spec <- readIORef (cSpec ctx)
-          cv <- contextToValue ctx
-          record <- jo [("hook", Str name), ("op", Str (opName op)), ("spec", spec), ("ctx", cv)]
-          cleaned <- cleanUtil ctx record
-          () <$ callVfn logger cleaned
+        level <- optStr opts "level" "info"
+        op <- opName <$> readIORef (cOp ctx)
+        spec <- readIORef (cSpec ctx)
+        when (a && name `elem` logHooks) $
+          if isCallable logger
+            then do
+              cv <- contextToValue ctx
+              record <- jo [("hook", Str name), ("op", Str op), ("spec", spec), ("ctx", cv)]
+              () <$ (callVfn logger =<< cleanUtil ctx record)
+            else when (logLevel level <= logLevel "info") $ do
+              route <- unwords . filter (not . null) <$> mapM (\k -> getStrD spec k "") ["method", "path"]
+              line <- cleanUtil ctx (Str ("name=log hook=" ++ name ++ " op=" ++ op ++ " spec=" ++ route))
+              quietly (hPutStrLn stderr (vstring line))
       initFn _ opts = do om <- toOptsMap opts; writeIORef options om; a <- optActive opts; writeIORef active a
   pure Feature { fName = "log", fVersion = "0.0.1", fActive = active, fOptions = fopts
                , fInit = initFn, fHook = hookFn }

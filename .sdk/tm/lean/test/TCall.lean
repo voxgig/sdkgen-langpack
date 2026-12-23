@@ -109,6 +109,44 @@ def followedLinkCases : SIO Unit := do
     let sent ← walk base links
     check (sent == want) s!"a followed link {msg} ({sent})"
 
+def logLevelCases : SIO Unit := do
+  let stages := ["PrePoint", "PreSpec", "PreRequest", "PreResponse", "PreResult"]
+  let logging (opts : Array (String × Value)) : SIO Value := do
+    let log ← newMap (#[("active", .bool true)] ++ opts)
+    let (client, _) ← calls "list" moonPoint #[("feature", ← newMap #[("log", log)])]
+    pure client
+  -- The hooks of the lines a call writes to stderr.
+  let written (client : Value) : SIO (List String) := do
+    let (out, _) ← IO.FS.withIsolatedStreams do
+      SdkRuntime.opList client "zzmoon" (← emptyMap) (← emptyMap)
+    pure ((out.splitOn "\n").filter (· != "") |>.map fun line =>
+      match line.splitOn "name=log hook=" with
+      | ["", rest] => (rest.splitOn " ").headD ""
+      | _ => line)
+  for level in ["", "trace", "debug", "info", "verbose"] do
+    let hooks ← written (← logging (if level == "" then #[] else #[("level", .str level)]))
+    check (hooks == stages) s!"log level '{level}' writes a line per hook ({hooks})"
+  for level in ["warn", "error", "fatal", "silent"] do
+    let client ← logging #[("level", .str level)]
+    let hooks ← written client
+    let bucket ← SdkUtility.gp (← SdkUtility.gp client "track") "log"
+    let hook ← SdkUtility.gpS (← SdkUtility.gp bucket "last") "hook"
+    check (hooks == [] && hook == "PreRequest")
+      s!"log level '{level}' writes none and keeps the record ({hooks}, {hook})"
+  let first ← logging #[("level", .str "info")]
+  let _ ← logging #[("level", .str "silent")]
+  let hooks ← written first
+  check (hooks == stages) s!"a client keeps its log level when another is made ({hooks})"
+  TestUtility.whenGenerated #["paging"] "a log line masks a credential" do
+    let key := "k0123456789abcdef"
+    let (client, _) ← calls "list" moonPoint #[("feature.log.active", .bool true),
+      ("feature.paging.active", .bool true), ("clean.values", ← newList #[.str key])]
+    let next ← newMap #[("paging", ← newMap #[("next", .str s!"/{key}/page")])]
+    let (out, _) ← IO.FS.withIsolatedStreams do
+      SdkRuntime.opList client "zzmoon" (← emptyMap) next
+    check ((out.splitOn "/page").length > 1 && (out.splitOn key).length == 1)
+      s!"a log line masks a credential ({out})"
+
 /-- Sends one live request to port 1 of this machine under these proxy options,
     given as JSON, in the environment this process was started with. Nothing
     listens on the ports used, so curl's error names the one it went to. -/
@@ -164,6 +202,7 @@ def main (args : List String) : IO UInt32 := do
     return 0
   pathArgumentCases.run sctx
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
+  (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx
   (TestUtility.whenGenerated #["proxy"] "the proxy" proxyCases).run sctx
   let p ← npass.get
   let f ← nfail.get

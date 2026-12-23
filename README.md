@@ -262,6 +262,20 @@ code and a test run can see these changes, each in the targets it names:
   the body declares, a parameter that is also a field of the record is still
   sent. A test that compares the whole body of such a call expects those
   properties gone.
+- **`dart`, `haskell` and `lean`: the `log` feature honours its `level`.** Every
+  hook logs at `info`, so `trace`, `debug` and `info` write one line per hook,
+  and `warn`, `error`, `fatal` and `silent` write none. Any other name reads as
+  `info`. The level was a label in `dart`, whose lines now all start with
+  `[info]`, and the other two did not read it. It is the built-in logger's: a
+  `logger` the caller supplies takes every record, whatever the level.
+- **`haskell` and `lean`: the `log` feature has a built-in logger.** With the
+  feature on and no `logger` supplied, `haskell` recorded nothing, and `lean`,
+  whose options cannot carry one, kept the last record in `track.log`, as it
+  still does. Both now write
+  `name=log hook=<hook> op=<operation> spec=<method and path>` to stderr. Set
+  `level` to `silent` where those lines are not wanted.
+- **`dart` and `haskell`: `log` reports `SetMatch`.** It reported every other
+  hook of an entity.
 - **`dart`, `haskell` and `lean`: a followed link's path is sent as the server
   wrote it.** In the path of a next link that the `paging` feature follows, a
   double slash was sent as a single one, so `/v1//items?page=2` was asked for as
