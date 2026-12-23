@@ -213,10 +213,16 @@ def pipeFeatured : SIO String := do
   jsonEncode config
 
 /-- The pipeline model with this SDK's first scheme, placed as given; none
-    where that scheme places no credential. -/
+    where that scheme cannot place a credential there: it has none, it signs,
+    or it is HTTP Basic, which only a header carries. -/
 def pipeKeyed (auth : Array (String × Value)) : SIO (Option String) := do
   let first ← TestUtility.firstScheme
-  if isNoval first || (← gpS first "kind") == "hmac" || (← TestUtility.slotIds first).isEmpty then
+  let kind ← gpS first "kind"
+  let offHeader := match (auth.find? (·.1 == "in")).map (·.2) with
+    | some (.str "header") | none => false
+    | some _ => true
+  if isNoval first || kind == "hmac" || (kind == "basic" && offHeader)
+      || (← TestUtility.slotIds first).isEmpty then
     return none
   let scheme ← clone first
   SdkUtility.sp scheme "auth" (← newMap auth)
@@ -273,23 +279,12 @@ def liveOpts (feats : Array (String × Value)) : SIO Value := do
     SdkUtility.sp fmap n o
   newMap #[("feature", fmap)]
 
-/-- The probe switched on, and named in `extend`, without which a client
-    refuses a feature the SDK does not generate. -/
-def probeOpts : SIO Value := do
-  let opts ← liveOpts #[("probe", ← onOpts #[])]
-  SdkUtility.sp opts "extend" (← newList #[← newMap #[("name", .str "probe")]])
-  pure opts
-
-/-- Append a feature to a live client's chain: `dispatch` runs the hook of each
-    feature on `client.features` whose options say active, so a feature the
-    catalog does not carry still sees the stages. The client's options must name
-    it (`probeOpts`), because that is where `isActive` looks. -/
+/-- Append a feature to a live client's chain, active, as the constructor would
+    have added it: `dispatch` runs the hook of each feature on `client.features`
+    that the client's `featureopts` mark active, so a feature the catalog does
+    not carry still sees the stages, and no option has to name it. -/
 def addProbe (client : Value) (hook : String → Value → SIO Unit) : SIO Unit := do
-  let id ← SdkFeature.registerFeature { name := "probe", hook := hook }
-  let items ← (match (← gp client "features") with
-    | .list i => listItems i
-    | _ => pure #[])
-  SdkUtility.sp client "features" (← newList (items.push (.num id.toFloat)))
+  let _ ← TestUtility.extendClient client #[{ name := "probe", hook := hook }]
 
 /-- Record every stage the pipeline dispatches. -/
 def probeStages (client : Value) : SIO (IO.Ref (Array String)) := do
@@ -422,30 +417,42 @@ def allowResolved (config opts : Value) : SIO (String × String) := do
 def allowDefaultLists : String × String :=
   ("GET,PUT,POST,PATCH,DELETE,OPTIONS", "create,update,patch,load,list,remove,command,direct,graphql")
 
+/-- Where the model puts the map that holds allow.method and allow.op. -/
+def allowParent : String :=
+  ".".intercalate (((SdkOption.entry "allow.method").path.splitOn ".").dropLast)
+
+/-- Options holding `v` where the allow map goes. -/
+def allowAs (v : Value) : SIO Value := TestUtility.nested #[(allowParent, v)]
+
+/-- `v`, as JSON, where the allow map goes, as a member of an object. -/
+def allowMember (v : String) : String :=
+  (allowParent.splitOn ".").foldr
+    (fun k inner => "\"" ++ k ++ "\": " ++ (if inner == "" then v else "{" ++ inner ++ "}")) ""
+
 /-- A null allow takes the defaults. A null list is read as the spec reads
     it, an empty list, and permits nothing. -/
 def allowNullCases : SIO Unit := do
-  let sentBy (json : String) (act : Value → SIO Value) : SIO (String × Nat) := do
+  let sentBy (opts : Value) (act : Value → SIO Value) : SIO (String × Nat) := do
     let w ← mkWire
-    let c ← TestUtility.mkClientWith (← SdkJson.jsonRead json) (← pipeFeatured)
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
     pure (← thrown (act c), ← w.calls.get)
+  let json (text : String) : SIO Value := SdkJson.jsonRead text
   let create := fun (c : Value) => do
     SdkRuntime.opCreate c "widget" (← newMap #[("title", .str "T")]) (← emptyMap)
   let load := fun (c : Value) => do
     SdkRuntime.opLoad c "widget" (← newMap #[("id", .str "i1")]) (← emptyMap)
-  let (mmsg, mcalls) ← sentBy "{\"allow\":{\"method\":null}}" create
+  let (mmsg, mcalls) ← sentBy (← json "{\"allow\":{\"method\":null}}") create
   check (hasSub mmsg (allowNamed "allow.method") && mcalls == 0)
     s!"pipeline: a null allow.method refuses a create ({mmsg})"
-  let (omsg, ocalls) ← sentBy "{\"allow\":{\"op\":null}}" load
+  let (omsg, ocalls) ← sentBy (← json "{\"allow\":{\"op\":null}}") load
   check (hasSub omsg (allowNamed "allow.op") && ocalls == 0)
     s!"pipeline: a null allow.op refuses a load ({omsg})"
-  let (amsg, acalls) ← sentBy "{\"allow\":null}" create
+  let (amsg, acalls) ← sentBy (← allowAs .null) create
   check (amsg == "" && acalls == 1) s!"pipeline: a null allow sends a create ({amsg})"
-  let resolved (json : String) : SIO (String × String) := do
-    allowResolved (← emptyMap) (← SdkJson.jsonRead json)
-  check ((← resolved "{\"allow\":{\"method\":null,\"op\":null}}") == ("", "")
-      && (← resolved "{\"allow\":null}") == allowDefaultLists)
+  let resolved (opts : Value) : SIO (String × String) := do allowResolved (← emptyMap) opts
+  check ((← resolved (← json "{\"allow\":{\"method\":null,\"op\":null}}")) == ("", "")
+      && (← resolved (← allowAs .null)) == allowDefaultLists)
     "makeOptions: a null allow takes the defaults, a null allow.op or allow.method none"
 
 /-- An undefined allow list takes the default as a null one does, so a client
@@ -456,24 +463,24 @@ def allowNovalCases : SIO Unit := do
     s!"pipeline: an allow.method naming HEAD sends it ({named.1})"
   let m ← headLoad (← newMap #[("allow", ← newMap #[("method", .noval)])]) ""
   check (headRefused m) s!"pipeline: an undefined allow.method refuses a HEAD ({m.1})"
-  let a ← headLoad (← newMap #[("allow", .noval)]) ""
+  let a ← headLoad (← allowAs .noval) ""
   check (headRefused a) s!"pipeline: an undefined allow refuses a HEAD ({a.1})"
   let keys ← newMap #[("method", .noval), ("op", .noval)]
   check ((← allowResolved (← emptyMap) (← newMap #[("allow", keys)])) == allowDefaultLists
-      && (← allowResolved (← emptyMap) (← newMap #[("allow", .noval)])) == allowDefaultLists)
+      && (← allowResolved (← emptyMap) (← allowAs .noval)) == allowDefaultLists)
     "makeOptions: an undefined allow, allow.op or allow.method takes the default"
 
 /-- Over a config.options `allow` that is null or not a map, the caller's `allow`
     map is taken whole, and a key it omits still takes the default. -/
 def allowOmittedKeyCases : SIO Unit := do
   let opOnly ← newMap #[("allow", ← newMap #[("op", ← newList #[.str "load"])])]
-  let s ← headLoad opOnly r#", "allow": "x""#
+  let s ← headLoad opOnly (", " ++ allowMember "\"x\"")
   check (headRefused s)
     s!"pipeline: a caller's allow without method refuses a HEAD over a config allow \"x\" ({s.1})"
-  let n ← headLoad opOnly r#", "allow": null"#
+  let n ← headLoad opOnly (", " ++ allowMember "null")
   check (headRefused n)
     s!"pipeline: a caller's allow without method refuses a HEAD over a null config allow ({n.1})"
-  let config ← newMap #[("options", ← newMap #[("allow", .str "x")])]
+  let config ← newMap #[("options", ← allowAs (.str "x"))]
   let got ← allowResolved config (← newMap #[("allow", ← newMap #[("method", ← newList #[.str "GET"])])])
   check (got == ("GET", allowDefaultLists.2))
     s!"makeOptions: an allow.op the caller's allow omits takes the default ({got.2})"
@@ -582,7 +589,8 @@ def optionCases : SIO Unit := do
       && (← listItemsOf (← gp fo "statuses")).size == 1)
     "options: the model's feature options are the defaults, the feature reads each by its own key, and a caller's list replaces one whole"
   let moved ← thrown (build #[("retry", ← onOpts #[("retries", .num 5.0)])])
-  check (hasSub moved "the feature.retry.retries option has moved: set feature.retry.count instead")
+  check (hasSub moved ("the feature.retry.retries option has moved: set " ++
+      (SdkOption.entry "feature.retry.count").path ++ " instead"))
     s!"options: a feature option at the key its source reads has moved ({moved})"
   let given ← emptyMap
   secretHeader given "REG-SECRET-7"
@@ -808,7 +816,7 @@ def pagingCases : SIO Unit := do
 /-- pipeline: PreDone on every exit, after PreUnexpected when the call leaves
     early, and what a late PreDone throws. -/
 def exitCases : SIO Unit := do
-  let c ← TestUtility.mkClientWith (← probeOpts) (← pipeFeatured)
+  let c ← TestUtility.mkClientWith (← emptyMap) (← pipeFeatured)
     (recording (← mkWire) okReply)
   let seen ← probeStages c
   addProbe c (fun s _ => do if s == "PreRequest" then throw (IO.userError "hook boom"))
@@ -816,7 +824,7 @@ def exitCases : SIO Unit := do
   let tail := (← seen.get).filter (fun s => s == "PreDone" || s == "PreUnexpected")
   check (tail == #["PreUnexpected", "PreDone"])
     s!"pipeline: a hook's throw fires PreUnexpected once, then PreDone ({tail})"
-  let c2 ← TestUtility.mkClientWith (← probeOpts) (← pipeFeatured)
+  let c2 ← TestUtility.mkClientWith (← emptyMap) (← pipeFeatured)
     (recording (← mkWire) okReply)
   addProbe c2 (fun s _ => do if s == "PreDone" then throw (IO.userError "late boom"))
   let m ← newMap #[("id", .str "g1"), ("$action", .str "nope")]
@@ -884,7 +892,7 @@ def guardCases : SIO Unit := do
   check (hasSub msg "[GET-ONLY GUARD] blocked POST /widget")
     s!"transport: the refusal is the operation's error, before anything is sent ({msg})"
   let some keyed ← pipeKeyed #[("prefix", .str ""), ("in", .str "query"), ("name", .str "api_key")]
-    | IO.println "skip - pipeline: a query credential: this SDK declares no scheme that places a credential"
+    | IO.println "skip - pipeline: a query credential: this SDK's first scheme places none in a query"
   let w ← mkWire
   let n ← IO.mkRef 0
   let opts ← TestUtility.nested ((← TestUtility.credentialPairs none (.str "QK1") .noval) ++
@@ -1435,7 +1443,7 @@ def explainCases : SIO Unit := do
   -- pipeline: an error a hook throws never passed through makeError, so
   -- runOp cleans it on the way out.
   (do
-    let opts ← probeOpts
+    let opts ← emptyMap
     secretHeader opts "HOOKED-SECRET-4"
     let w ← mkWire
     let c ← TestUtility.mkClientWith opts (← pipeFeatured)
@@ -1450,7 +1458,7 @@ def explainCases : SIO Unit := do
   -- pipeline: an exit before done cleans the explain record, which holds
   -- the live spec: a stage error through failOp, and a hook's throw.
   (do
-    let opts ← probeOpts
+    let opts ← emptyMap
     secretHeader opts "EXPLAIN-SECRET-5"
     let w ← mkWire
     let c ← TestUtility.mkClientWith opts (← pipeFeatured)
@@ -1465,7 +1473,7 @@ def explainCases : SIO Unit := do
       s!"pipeline: a stage error leaves its explain record cleaned ({ex})")
 
   (do
-    let opts ← probeOpts
+    let opts ← emptyMap
     secretHeader opts "EXPLAIN-SECRET-6"
     let w ← mkWire
     let c ← TestUtility.mkClientWith opts (← pipeFeatured)
@@ -1581,7 +1589,7 @@ def stageCases : SIO Unit := do
   -- ctx.out. runOp honoured only out.point, so a feature that replaced a
   -- stage had its work overwritten by the stage it replaced.
   (do
-    let opts ← probeOpts
+    let opts ← emptyMap
     -- out.spec: the url comes from the spec the hook supplied
     let w ← mkWire
     let c ← TestUtility.mkClientWith opts (← pipeFeatured)
@@ -1639,7 +1647,7 @@ def stageCases : SIO Unit := do
   -- request, and last, after it, when the call leaves before the transport.
   (do
     let w ← mkWire
-    let opts ← probeOpts
+    let opts ← emptyMap
     let c ← TestUtility.mkClientWith opts (← pipeFeatured) (recording w refused)
     let seen ← probeStages c
     let _ ← thrown (SdkRuntime.opList c "widget" (← emptyMap) (← emptyMap))
