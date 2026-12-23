@@ -1,6 +1,6 @@
 import { cmp, Content } from '@voxgig/sdkgen'
 
-import { leanCredentialOptions, leanOptionRows } from './utility_lean'
+import { leanCredentialOptions, leanDottedNote, leanOptionRows } from './utility_lean'
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const { ctx$: { model } } = props
@@ -27,7 +27,9 @@ and render them with \`stringify\` (debug) or \`jsonify\` (strict JSON).
 
 | Option | Type | Description |
 | --- | --- | --- |
-${leanOptionRows(model)}
+${leanOptionRows(model)}${leanDottedNote(model)}
+\`Sdk.options client\` returns a copy of the options the client resolved: a
+write to the copy changes nothing.
 `)
 })
 

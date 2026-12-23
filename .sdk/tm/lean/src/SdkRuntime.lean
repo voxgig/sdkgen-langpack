@@ -725,25 +725,16 @@ def sharedConfig (configJson : String) : SIO Value := do
     (kept.extract (kept.size + 1 - 8) kept.size).push (key, configJson, config)
   pure config
 
-/-- The client value: options resolved through makeOptions (defaults, then
-    the model's config.options, then the caller's), as every other target
-    does before its first operation, then read once into the table every
-    later read takes them from. The checks that need test mode sit here, as
-    a test client is also one `testSdk` builds. -/
+/-- The client value: options resolved through makeOptions, then read once
+    into the table every later read takes them from. A test client is one
+    `testSdk` builds, in test mode whatever its options say. -/
 def mkClientBase (options config : Value) (mode : String) : SIO Value := do
-  let (opts, cleancfg, listed) ← SdkUtility.resolveOptions config options
-  let on (id : String) : SIO Bool := do pure ((← SdkOption.readIn opts id) == .bool true)
-  let testmode := mode == "test" || (← on "test.active") || (← on "feature.test.active")
-  SdkUtility.refuseRequired config opts cleancfg testmode
-  SdkUtility.resolveServer config opts testmode
-  SdkUtility.refuseKeyless config opts cleancfg testmode
-  let table ← SdkOption.makeOptionTable opts (← SdkUtility.featureOrder config opts listed)
-    testmode .noval (← SdkOption.allowAt opts (SdkOption.entry "allow.method").keys)
-    (← SdkOption.allowAt opts (SdkOption.entry "allow.op").keys)
+  let r ← SdkUtility.resolveOptions config options mode
   -- The registry and the table sit beside the options, which are a copy:
   -- a caller holds the client, and a write to its options changes nothing.
-  newMap #[("options", ← clone opts), ("optable", table), ("cleancfg", cleancfg),
-           ("config", config), ("mode", .str mode)]
+  -- `held` is the copy `Sdk.options` serves.
+  newMap #[("options", ← clone r.opts), ("held", ← clone r.opts), ("optable", r.table),
+           ("cleancfg", r.cleancfg), ("config", config), ("mode", .str mode)]
 
 /-- Build a client Value from options + config JSON strings. -/
 def mkClient (optionsJson configJson : String) : SIO Value := do

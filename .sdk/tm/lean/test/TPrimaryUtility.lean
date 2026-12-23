@@ -65,14 +65,19 @@ def unwrap (pair : Value × Option Value) : SIO Value := do
   | some e => throw (IO.userError (← SdkUtility.gpS e "message"))
   | none => pure pair.1
 
-/-- Where prepareAuth places a credential under these options: the first key
-    it writes in the headers, else in the query. -/
-def credentialSlot (options config : Value) : SIO (Option (String × String)) := do
-  let probe ← clone options
-  SdkOption.place probe (TestUtility.keysOf (TestUtility.pathOf "apikey")) (.str "PROBE")
-  SdkOption.place probe (TestUtility.keysOf (TestUtility.pathOf "auth.prefix")) (.str "")
+/-- A context reading its options from a client's table, as the runtime's do,
+    so the scheme the client chose is the one prepareAuth places. -/
+def tabled (ctx client config : Value) : SIO Value := do
+  SdkUtility.sp ctx "optable" (← SdkUtility.gp client "optable")
+  SdkUtility.sp ctx "cleancfg" (← SdkUtility.gp client "cleancfg")
+  SdkUtility.sp ctx "config" config
+  pure ctx
+
+/-- Where a client's credential goes, as prepareAuth places it on a blank spec:
+    the first header it writes, else the first query parameter. -/
+def credentialSlot (client config : Value) : SIO (Option (String × String)) := do
   let spec ← newMap #[("headers", ← emptyMap), ("query", ← emptyMap)]
-  let ctx ← newMap #[("options", probe), ("config", config), ("spec", spec), ("out", ← emptyMap)]
+  let ctx ← tabled (← newMap #[("spec", spec), ("out", ← emptyMap)]) client config
   if (← SdkUtility.prepareAuth ctx).2.isSome then return none
   for place in #["headers", "query"] do
     if let some name := (← keysof (← SdkUtility.gp spec place))[0]? then
@@ -93,17 +98,72 @@ partial def retarget (place name : String) (node : Lean.Json) : Lean.Json :=
   | other => other
 
 -- ---------------------------------------------------------------------------
+-- the corpus in today's option names and forms
+-- ---------------------------------------------------------------------------
+
+def translatedJson (j : Lean.Json) : SIO Lean.Json := do
+  pure ((← toomni (← TestUtility.translated (← tostruct (some j)))).getD (Omni.jmap []))
+
+/-- `node` with the map at `keys` replaced by `f` of it, where there is one. -/
+partial def atKeys (node : Lean.Json) (keys : List String) (f : Lean.Json → SIO Lean.Json) :
+    SIO Lean.Json := do
+  match keys with
+  | [] => if Omni.ismap (some node) then f node else pure node
+  | k :: rest =>
+    match Omni.jget (some node) k with
+    | some child => pure (Omni.jset node k (← atKeys child rest f))
+    | none => pure node
+
+/-- The options a case gives, by id or by a former path, where this SDK sets
+    them, with what makeOptions returns; an error naming an option by a former
+    name names it by today's. -/
+def translateCorpus (primary : Lean.Json) : SIO Lean.Json := do
+  let some sections := Omni.asmap (some primary) | return primary
+  let mut done : List (String × Lean.Json) := []
+  for (name, sect) in sections do
+    let mut sec ← atKeys sect ["DEF", "setup"] fun setup => do
+      let mut each : List (String × Lean.Json) := []
+      for (k, v) in (Omni.asmap (some setup)).getD [] do
+        each := each ++ [(k, ← if Omni.ismap (some v) then translatedJson v else pure v)]
+      pure (Omni.jmap each)
+    let mut groups : List (String × Lean.Json) := []
+    for (g, group) in (Omni.asmap (some sec)).getD [] do
+      match Omni.aslist (Omni.jget (some group) "set") with
+      | none => groups := groups ++ [(g, group)]
+      | some kases =>
+        let mut set : Array Lean.Json := #[]
+        for kase in kases do
+          let mut c := kase
+          for keys in [["ctx"], ["in"], ["in", "config"]] do
+            c ← atKeys c (keys ++ ["options"]) translatedJson
+          if name == "makeOptions" then c ← atKeys c ["match", "out"] translatedJson
+          if let some (.str text) := Omni.jget (some c) "err" then
+            c := Omni.jset c "err" (.str (TestUtility.renamedText text))
+          set := set.push c
+        groups := groups ++ [(g, Omni.jset group "set" (.arr set))]
+    if Omni.ismap (some sec) then sec := Omni.jmap groups
+    done := done ++ [(name, sec)]
+  pure (Omni.jmap done)
+
+-- ---------------------------------------------------------------------------
 -- main
 -- ---------------------------------------------------------------------------
 
 def main (argv : List String) : IO UInt32 := do
   let testfile ← resolveSpecPath argv
-  let r ← makeRun testfile "primary"
   let sctx ← mkCtx
+  let alltests ← Omni.loadspec testfile
+  let primary ← match Omni.jget (some alltests) "primary" with
+    | some found => (translateCorpus found).run sctx
+    | none => pure Lean.Json.null
+  let r ← makeRunSpec (if primary.isNull then alltests else Omni.jset alltests "primary" primary)
+    "primary"
 
   let go : SIO Unit := do
     let config ← SdkJson.jsonRead SdkConfig.configJson
-    let opts ← SdkUtility.makeOptions config (← emptyMap)
+    -- The suite's clients are not what a refusal is about: they run in test
+    -- mode, as the reference harness's do.
+    let opts := (← SdkUtility.resolveOptions config (← emptyMap) "test").opts
 
     runsetArgs r "done" (getset r ["done", "basic"]) (fun vals => do
       unwrap (← SdkUtility.done (← ctxOf vals opts config)))
@@ -119,11 +179,10 @@ def main (argv : List String) : IO UInt32 := do
       let e ← SdkUtility.makeError ctx (arg vals 1)
       throw (IO.userError (← SdkUtility.gpS e "message")))
 
-    -- Each case's options, and its config's, are written where the generator
-    -- sets them, and the resolved options are read back there.
     runsetArgs r "makeOptions" (getset r ["makeOptions", "basic"]) (fun vals => do
       let inv := arg vals 0
-      TestUtility.makeOptions (← getp inv "config") (← getp inv "options"))
+      SdkUtility.makeOptions (← getp inv "config")
+        (← TestUtility.withRequired (← getp inv "options")))
 
     runsetArgs r "makeRequest" (getset r ["makeRequest", "basic"]) (fun vals => do
       unwrap (← SdkUtility.makeRequest (← ctxOf vals opts config)))
@@ -135,8 +194,8 @@ def main (argv : List String) : IO UInt32 := do
     -- options: prepareAuth reads the CLIENT's options, as the ts reference
     -- does via client.options(), so a section's setup cannot reach it
     -- through ctx.options.
-    let specOpts ← SdkUtility.makeOptions config
-      (← TestUtility.atPath (← tostruct (getset r ["makeSpec", "DEF", "setup", "a"])))
+    let specOpts := (← SdkUtility.resolveOptions config
+      (← TestUtility.withRequired (← tostruct (getset r ["makeSpec", "DEF", "setup", "a"]))) "test").opts
     runsetArgs r "makeSpec" (getset r ["makeSpec", "basic"]) (fun vals => do
       unwrap (← SdkUtility.makeSpec (← ctxOf vals specOpts config)))
 
@@ -150,20 +209,30 @@ def main (argv : List String) : IO UInt32 := do
       SdkUtility.param (← ctxOf vals opts config) (arg vals 1))
 
     -- Read from the config, never from a probe: a probe that finds no
-    -- credential is the regression this section exists to catch.
-    let authOpts ← SdkUtility.makeOptions config
-      (← TestUtility.atPath (← tostruct (getset r ["prepareAuth", "DEF", "setup", "a"])))
-    if (← SdkUtility.authDeclared (← newMap #[("config", config)])) then
-      match (← credentialSlot authOpts config) with
+    -- credential is the regression this section exists to catch. The case
+    -- sends its key as given: a scheme that encodes or signs it cannot.
+    let setup ← tostruct (getset r ["prepareAuth", "DEF", "setup", "a"])
+    let given ← if SdkUtility.isMapV setup then pure setup else emptyMap
+    let raw ← TestUtility.keyed given #["apikey", "bearer"]
+    let placing ← TestUtility.keyed given TestUtility.placingKinds
+    if !(← SdkUtility.authDeclared (← newMap #[("config", config)])) then
+      IO.println "skip: prepareAuth (this SDK's config declares no auth, so it places no credential)"
+    else match raw with
+    | none => IO.println s!"skip: prepareAuth ({if placing.isNone then TestUtility.unkeyedReason
+        else "this SDK declares no scheme sending a key as given where its primary places one"})"
+    | some sdkopts =>
+      let clAuth ← Sdk.testSdk (← emptyMap) (← TestUtility.withRequired sdkopts)
+      match (← credentialSlot clAuth config) with
       | none => r.failures.modify (·.push "prepareAuth: placed no credential in headers or query")
       | some (place, name) =>
         let basic := getset r ["prepareAuth", "basic"]
         let basic := if place == "headers" && name == "authorization" then basic
           else basic.map (retarget place name)
         runsetArgs r "prepareAuth" basic (fun vals => do
-          unwrap (← SdkUtility.prepareAuth (← ctxOf vals authOpts config)))
-    else
-      IO.println "skip: prepareAuth (this SDK's config declares no auth, so it places no credential)"
+          let ctx ← match arg vals 0 with
+            | .map i => pure (Value.map i)
+            | _ => emptyMap
+          unwrap (← SdkUtility.prepareAuth (← tabled ctx clAuth config)))
 
     runsetArgs r "prepareBody" (getset r ["prepareBody", "basic"]) (fun vals => do
       SdkUtility.prepareBody (← ctxOf vals opts config))
@@ -256,8 +325,6 @@ def main (argv : List String) : IO UInt32 := do
       let ctx ← match arg vals 0 with
         | .map i => pure (Value.map i)
         | _ => emptyMap
-      if let o@(.map _) := (← getpropRaw ctx "options") then
-        SdkUtility.sp ctx "options" (← TestUtility.atPath o)
       let entname ← SdkUtility.gpS (← getp ctx "entity") "name"
       let opname ← SdkUtility.gpS ctx "opname"
       let points ← getp (← getp (← getp (← getp (← getp (← getp ctx "config") "entity")

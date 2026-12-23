@@ -34,20 +34,6 @@ def check (cond : Bool) (msg : String) : SIO Unit := do
 def gp := SdkUtility.gp
 def gpS := SdkUtility.gpS
 
-/-- `opts` plus each option the config's credential list names that it leaves
-    out, set to `value`, where the generator sets it. -/
-def withCredential (value : String) (opts : Array (String × Value)) :
-    SIO (Array (String × Value)) := do
-  let mut all := opts
-  match (← gp (← SdkJson.jsonRead SdkConfig.configJson) "credential") with
-  | .list i =>
-    for n in (← listItems i) do
-      if let .str s := n then
-        let home := TestUtility.homeOf s
-        if !(all.any (·.1 == home)) then all := all.push (home, .str value)
-  | _ => pure ()
-  pure all
-
 /-- What a refusal by an allow option says, naming it where this SDK sets it. -/
 def allowNamed (id : String) : String := "not allowed by SDK option " ++ TestUtility.pathOf id
 
@@ -147,16 +133,16 @@ def slotValue (place name url : String) (f : Value) : SIO (Option String) := do
     | .str a => pure (some a)
     | _ => pure none
 
-/-- Is `h` the credential `token` in the form prepareAuth writes in `place`,
-    from the default client's `auth`: in a header, behind the prefix and, under
-    Basic, as the encoded `token:secret` pair. -/
+/-- Is `h` the credential `token` in the form prepareAuth writes in `place`:
+    in a header, behind the prefix a default client resolves and, under the
+    first scheme's HTTP Basic, as the encoded `token:secret` pair. -/
 def credentialIs (place : String) (h : Option String) (token : String) (secret : String := "") :
     SIO Bool := do
   if place != "header" then return h == some token
-  let options ← TestUtility.makeOptions (← SdkJson.jsonRead SdkConfig.configJson) (← emptyMap)
-  let auth ← gp options "auth"
-  let pfx ← gpS auth "prefix"
-  let value := if (← gp auth "basic") == .bool true then
+  let held ← Sdk.options (← TestUtility.testSdk (← emptyMap) (← emptyMap))
+  let pfx := SdkUtility.vs (← SdkOption.walkKeys held
+    (TestUtility.keysOf (TestUtility.pathOf "auth.prefix")))
+  let value := if (← gpS (← TestUtility.firstScheme) "kind") == "basic" then
     SdkUtility.base64Encode (token ++ ":" ++ secret) else token
   pure (h == some (if pfx == "" then value else pfx ++ " " ++ value))
 
@@ -171,13 +157,12 @@ def findListEntity : SIO (Option String) := do
 -- ---------------------------------------------------------------------------
 -- The live pipeline, pinned on a FIXED API rather than this project's model
 -- so the checks run in every generated SDK, over a recording transport. The
--- API declares a credential, so prepareAuth places the one a client passes.
+-- API declares no credential: a check of one gives it this SDK's scheme.
 -- ---------------------------------------------------------------------------
 
 def pipeConfig : String := r#"{
   "main": {"name": "Pipe"},
-  "options": {"base": "http://api.test", "headers": {"content-type": "application/json"},
-    "auth": {"prefix": ""}},
+  "options": {"base": "http://api.test", "headers": {"content-type": "application/json"}},
   "entity": {
     "widget": {"name": "widget", "op": {
       "list": {"name": "list", "points": [{"kind": "http", "method": "GET",
@@ -219,6 +204,30 @@ def pipeConfig : String := r#"{
     }}
   }
 }"#
+
+/-- The pipeline model with this SDK's features, for a client that switches
+    one on. -/
+def pipeFeatured : SIO String := do
+  let config ← SdkJson.jsonRead pipeConfig
+  SdkUtility.sp config "feature" (← gp (← SdkJson.jsonRead SdkConfig.configJson) "feature")
+  jsonEncode config
+
+/-- The pipeline model with this SDK's first scheme, placed as given; none
+    where that scheme places no credential. -/
+def pipeKeyed (auth : Array (String × Value)) : SIO (Option String) := do
+  let first ← TestUtility.firstScheme
+  if isNoval first || (← gpS first "kind") == "hmac" || (← TestUtility.slotIds first).isEmpty then
+    return none
+  let scheme ← clone first
+  SdkUtility.sp scheme "auth" (← newMap auth)
+  let config ← SdkJson.jsonRead (← pipeFeatured)
+  SdkUtility.sp config "schemes" (← newList #[scheme])
+  pure (some (← jsonEncode config))
+
+/-- A secret in a client's options that every request carries: a header
+    whose name makes it sensitive. -/
+def secretHeader (opts : Value) (secret : String) : SIO Unit := do
+  SdkUtility.sp opts "headers" (← newMap #[("authorization", .str secret)])
 
 /-- A recording transport: counts calls and keeps the last url and fetchdef.
     The fetchdef is kept frozen: the operation's scope releases its node. -/
@@ -264,10 +273,17 @@ def liveOpts (feats : Array (String × Value)) : SIO Value := do
     SdkUtility.sp fmap n o
   newMap #[("feature", fmap)]
 
+/-- The probe switched on, and named in `extend`, without which a client
+    refuses a feature the SDK does not generate. -/
+def probeOpts : SIO Value := do
+  let opts ← liveOpts #[("probe", ← onOpts #[])]
+  SdkUtility.sp opts "extend" (← newList #[← newMap #[("name", .str "probe")]])
+  pure opts
+
 /-- Append a feature to a live client's chain: `dispatch` runs the hook of each
     feature on `client.features` whose options say active, so a feature the
     catalog does not carry still sees the stages. The client's options must name
-    it (`liveOpts #[("probe", ...)]`), because that is where `isActive` looks. -/
+    it (`probeOpts`), because that is where `isActive` looks. -/
 def addProbe (client : Value) (hook : String → Value → SIO Unit) : SIO Unit := do
   let id ← SdkFeature.registerFeature { name := "probe", hook := hook }
   let items ← (match (← gp client "features") with
@@ -288,8 +304,9 @@ def shortCircuit (client : Value) (stage key : String) (make : Value → SIO Val
   addProbe client (fun s ctx => do
     if s == stage then SdkUtility.sp (← SdkUtility.gpMap ctx "out") key (← make ctx))
 
-/-- clean: an entity block, of per-entity settings or seeded records, is not
-    read, whichever form `feature` takes. A definition of its own: inline, it
+/-- clean: a feature's entity block, of seeded records, is not read, whichever
+    form `feature` takes; the client's own entity options are retired, and
+    refused without echoing the block. A definition of its own: inline, it
     takes `main`'s `do` block past the compiler's heartbeat limit. -/
 def cleanEntityBlocks : SIO Unit := do
   let seeded (kvs : Array (String × Value)) : SIO Value := do
@@ -304,18 +321,24 @@ def cleanEntityBlocks : SIO Unit := do
   let listForm ← newList #[named, (← seeded #[("name", .str "test"), ("active", .bool false)])]
   let mut ok := true
   for feature in #[mapForm, listForm] do
-    let alias ← newMap #[("zzkey", .str "PLAINALIAS-m2n4b6v8")]
-    let ent ← newMap #[("zztoken", (← newMap #[("alias", alias)]))]
-    let ctx ← cleanCtx (← emptyMap)
-      (← newMap #[("feature", feature), ("test", (← seeded #[])), ("entity", ent)])
+    let ctx ← cleanCtx (← emptyMap) (← newMap #[("feature", feature)])
     let values ← SdkUtility.cfgStrings (← SdkUtility.cleanConfig ctx) "values"
     let record ← SdkUtility.clean ctx (.str "record PLAINRECORD-t5r3e1w9")
-    let aliased ← SdkUtility.clean ctx (.str "alias PLAINALIAS-m2n4b6v8")
     ok := ok && values.contains "FEATTOKEN-z9y8x7w6"
-      && !(#["ZZTOKEN01", "PLAINRECORD-t5r3e1w9", "PLAINALIAS-m2n4b6v8"].any values.contains)
+      && !(#["ZZTOKEN01", "PLAINRECORD-t5r3e1w9"].any values.contains)
       && SdkUtility.vs record == "record PLAINRECORD-t5r3e1w9"
-      && SdkUtility.vs aliased == "alias PLAINALIAS-m2n4b6v8"
-  check ok "clean: an entity block is not read, whichever form feature takes"
+  check ok "clean: a feature's entity block is not read, whichever form feature takes"
+  let mut retired := true
+  for id in #["entity", "test.entity"] do
+    let given ← emptyMap
+    SdkOption.place given (TestUtility.keysOf id)
+      (← newMap #[("zztoken", ← newMap #[("alias", ← newMap #[("zzkey", .str "PLAINALIAS-m2n4b6v8")])])])
+    let msg ← thrown (do let _ ← cleanCtx (← emptyMap) given; pure .noval)
+    retired := retired && match (SdkOption.entry id).retired with
+      | some why => hasSub msg ("the " ++ id ++ " option is retired: " ++ why)
+          && !hasSub msg "PLAINALIAS"
+      | none => msg == ""
+  check retired "options: the client's entity options are retired, refused without echoing the block"
 
 /-- options.allow.method by whole names, in any case; one that is not a string
     allows nothing. A definition of its own, as `main` is near the compiler's
@@ -323,8 +346,8 @@ def cleanEntityBlocks : SIO Unit := do
 def allowMethodCases : SIO Unit := do
   (do
     let w ← mkWire
-    let opts ← newMap #[("allow", ← newMap #[("method", .str "put,\n get")])]
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let opts ← newMap #[("allow", ← newMap #[("method", ← newList #[.str "put", .str "\n get"])])]
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
     let msg ← thrown (SdkRuntime.opCreate c "widget" (← newMap #[("title", .str "T")]) (← emptyMap))
     check (hasSub msg (allowNamed "allow.method"))
@@ -335,18 +358,17 @@ def allowMethodCases : SIO Unit := do
   (do
     let w ← mkWire
     let opts ← newMap #[("allow", ← newMap #[("method", .num 5.0)])]
-    let c ← TestUtility.mkClientWith opts pipeConfig
-      (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
-    let msg ← thrown (SdkRuntime.opLoad c "widget" (← newMap #[("id", .str "i1")]) (← emptyMap))
-    check (hasSub msg (allowNamed "allow.method") && (← w.calls.get) == 0)
-      s!"pipeline: an allow.method that is not a string allows nothing ({msg})")
+    let msg ← thrown (TestUtility.mkClientWith opts (← pipeFeatured)
+      (recording w (do answer 200.0 "OK" (← emptyMap) #[])))
+    check (hasSub msg (TestUtility.pathOf "allow.method") && (← w.calls.get) == 0)
+      s!"options: an allow.method that is not a list refuses the client ({msg})")
 
-/-- An empty allow list names nothing and an `allow` that is not a map names
-    nothing either, so a client built with either sends no request. -/
+/-- An empty allow list names nothing, so a client built with one sends no
+    request; an `allow` that is not a map gives way to the default lists. -/
 def allowEmptyCases : SIO Unit := do
   let refusedIn (opts : Value) (act : Value → SIO Value) : SIO (String × Nat) := do
     let w ← mkWire
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
     pure (← thrown (act c), ← w.calls.get)
   let refusedBy (allow : Value) (act : Value → SIO Value) : SIO (String × Nat) := do
@@ -355,19 +377,20 @@ def allowEmptyCases : SIO Unit := do
     SdkRuntime.opCreate c "widget" (← newMap #[("title", .str "T")]) (← emptyMap)
   let load := fun (c : Value) => do
     SdkRuntime.opLoad c "widget" (← newMap #[("id", .str "i1")]) (← emptyMap)
-  let (mmsg, mcalls) ← refusedBy (← newMap #[("method", .str "")]) create
+  let (mmsg, mcalls) ← refusedBy (← newMap #[("method", ← newList #[])]) create
   check (hasSub mmsg (allowNamed "allow.method") && mcalls == 0)
     s!"pipeline: an empty allow.method refuses a create ({mmsg})"
-  let (omsg, ocalls) ← refusedBy (← newMap #[("op", .str "")]) load
+  let (omsg, ocalls) ← refusedBy (← newMap #[("op", ← newList #[])]) load
   check (hasSub omsg (allowNamed "allow.op") && ocalls == 0)
     s!"pipeline: an empty allow.op refuses a load ({omsg})"
-  -- Not a map where this SDK's model holds allow.op.
+  -- Not a map where this SDK's model holds allow.op: each list takes its
+  -- default in its place, which names a load.
   let outer := (TestUtility.keysOf (TestUtility.pathOf "allow.op")).pop
   let scalar ← emptyMap
-  SdkOption.place scalar outer (.str "load,GET")
+  SdkOption.place scalar outer (.str "reload,HEAD")
   let (smsg, scalls) ← refusedIn scalar load
-  check (hasSub smsg (allowNamed "allow.op") && scalls == 0)
-    s!"pipeline: an allow that is not a map refuses a load ({smsg})"
+  check (smsg == "" && scalls == 1)
+    s!"options: an allow that is not a map takes the default lists ({smsg})"
 
 /-- A model whose one point is a HEAD, which the default allow.method list does
     not name, with `cfgOpts` spliced into its config.options. -/
@@ -387,20 +410,24 @@ def headLoad (opts : Value) (cfgOpts : String) : SIO (String × Nat) := do
 def headRefused (r : String × Nat) : Bool :=
   hasSub r.1 ("Method \"HEAD\" " ++ allowNamed "allow.method") && r.2 == 0
 
-/-- The allow.method and allow.op lists makeOptions resolves. -/
+/-- The allow.method and allow.op lists makeOptions resolves, each joined. -/
 def allowResolved (config opts : Value) : SIO (String × String) := do
   let allow ← gp (← TestUtility.makeOptions config opts) "allow"
-  pure (← gpS allow "method", ← gpS allow "op")
+  let joined (k : String) : SIO String := do
+    match (← gp allow k) with
+    | l@(.list _) => SdkOption.allowText l
+    | _ => pure "-"
+  pure (← joined "method", ← joined "op")
 
 def allowDefaultLists : String × String :=
   ("GET,PUT,POST,PATCH,DELETE,OPTIONS", "create,update,patch,load,list,remove,command,direct,graphql")
 
-/-- A null allow list takes the default, as validate refills one in the other
-    targets, so a client built with one sends its request. -/
+/-- A null allow takes the defaults. A null list is read as the spec reads
+    it, an empty list, and permits nothing. -/
 def allowNullCases : SIO Unit := do
   let sentBy (json : String) (act : Value → SIO Value) : SIO (String × Nat) := do
     let w ← mkWire
-    let c ← TestUtility.mkClientWith (← SdkJson.jsonRead json) pipeConfig
+    let c ← TestUtility.mkClientWith (← SdkJson.jsonRead json) (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
     pure (← thrown (act c), ← w.calls.get)
   let create := fun (c : Value) => do
@@ -408,21 +435,23 @@ def allowNullCases : SIO Unit := do
   let load := fun (c : Value) => do
     SdkRuntime.opLoad c "widget" (← newMap #[("id", .str "i1")]) (← emptyMap)
   let (mmsg, mcalls) ← sentBy "{\"allow\":{\"method\":null}}" create
-  check (mmsg == "" && mcalls == 1) s!"pipeline: a null allow.method sends a create ({mmsg})"
+  check (hasSub mmsg (allowNamed "allow.method") && mcalls == 0)
+    s!"pipeline: a null allow.method refuses a create ({mmsg})"
   let (omsg, ocalls) ← sentBy "{\"allow\":{\"op\":null}}" load
-  check (omsg == "" && ocalls == 1) s!"pipeline: a null allow.op sends a load ({omsg})"
+  check (hasSub omsg (allowNamed "allow.op") && ocalls == 0)
+    s!"pipeline: a null allow.op refuses a load ({omsg})"
   let (amsg, acalls) ← sentBy "{\"allow\":null}" create
   check (amsg == "" && acalls == 1) s!"pipeline: a null allow sends a create ({amsg})"
   let resolved (json : String) : SIO (String × String) := do
     allowResolved (← emptyMap) (← SdkJson.jsonRead json)
-  check ((← resolved "{\"allow\":{\"method\":null,\"op\":null}}") == allowDefaultLists
+  check ((← resolved "{\"allow\":{\"method\":null,\"op\":null}}") == ("", "")
       && (← resolved "{\"allow\":null}") == allowDefaultLists)
-    "makeOptions: a null allow, allow.op or allow.method takes the default"
+    "makeOptions: a null allow takes the defaults, a null allow.op or allow.method none"
 
 /-- An undefined allow list takes the default as a null one does, so a client
     built with one still refuses a method the default list does not name. -/
 def allowNovalCases : SIO Unit := do
-  let named ← headLoad (← newMap #[("allow", ← newMap #[("method", .str "head")])]) ""
+  let named ← headLoad (← newMap #[("allow", ← newMap #[("method", ← newList #[.str "head"])])]) ""
   check (named.1 == "" && named.2 == 1)
     s!"pipeline: an allow.method naming HEAD sends it ({named.1})"
   let m ← headLoad (← newMap #[("allow", ← newMap #[("method", .noval)])]) ""
@@ -437,7 +466,7 @@ def allowNovalCases : SIO Unit := do
 /-- Over a config.options `allow` that is null or not a map, the caller's `allow`
     map is taken whole, and a key it omits still takes the default. -/
 def allowOmittedKeyCases : SIO Unit := do
-  let opOnly ← newMap #[("allow", ← newMap #[("op", .str "load")])]
+  let opOnly ← newMap #[("allow", ← newMap #[("op", ← newList #[.str "load"])])]
   let s ← headLoad opOnly r#", "allow": "x""#
   check (headRefused s)
     s!"pipeline: a caller's allow without method refuses a HEAD over a config allow \"x\" ({s.1})"
@@ -445,27 +474,27 @@ def allowOmittedKeyCases : SIO Unit := do
   check (headRefused n)
     s!"pipeline: a caller's allow without method refuses a HEAD over a null config allow ({n.1})"
   let config ← newMap #[("options", ← newMap #[("allow", .str "x")])]
-  let got ← allowResolved config (← newMap #[("allow", ← newMap #[("method", .str "GET")])])
+  let got ← allowResolved config (← newMap #[("allow", ← newMap #[("method", ← newList #[.str "GET"])])])
   check (got == ("GET", allowDefaultLists.2))
     s!"makeOptions: an allow.op the caller's allow omits takes the default ({got.2})"
 
 /-- The pipeline model with its allow.method narrowed to GET. -/
 def getOnlyConfig : SIO String := do
   let config ← SdkJson.jsonRead pipeConfig
-  SdkUtility.sp (← gp config "options") "allow" (← newMap #[("method", .str "GET")])
+  SdkUtility.sp (← gp config "options") "allow" (← newMap #[("method", ← newList #[.str "GET"])])
   jsonEncode config
 
 /-- One options map builds two clients, the second over a model that allows
-    only GET. Building the first leaves the map as it was, down to its entity
+    only GET. Building the first leaves the map as it was, down to its params
     block, so the second resolves what a fresh map gives it and refuses a
     POST; makeOptions leaves the model as it was too. -/
 def optionsReuseCases : SIO Unit := do
-  let literal := r#"{"base": "http://api.test", "allow": {"op": "create,load,list"},
-    "headers": {"x-caller": "c1"}, "entity": {"widget": {"note": "c1"}}}"#
+  let literal := r#"{"base": "http://api.test", "allow": {"op": ["create", "load", "list"]},
+    "headers": {"x-caller": "c1"}, "params": {"widget_id": "c1"}}"#
   let reply : SIO (Value × Option Value) := do answer 200.0 "OK" (← emptyMap) #[]
   let shared ← SdkJson.jsonRead literal
   let before ← jsonEncode shared (sort := true)
-  let _ ← TestUtility.mkClientWith shared pipeConfig (recording (← mkWire) reply)
+  let _ ← TestUtility.mkClientWith shared (← pipeFeatured) (recording (← mkWire) reply)
   let after ← jsonEncode shared (sort := true)
   check (after == before)
     s!"makeOptions: building a client leaves the caller's options map as it was ({after})"
@@ -503,7 +532,7 @@ def mockEnvelopeCases : SIO Unit := do
     let badge (id title : String) : SIO Value := newMap #[("id", .str id), ("title", .str title)]
     let badges ← newMap #[("b1", ← badge "b1" "one"), ("b2", ← badge "b2" "two")]
     let seed ← newMap #[("existing", ← newMap #[("badge", badges)])]
-    let c ← TestUtility.mkTestClientV (← emptyMap) pipeConfig seed
+    let c ← TestUtility.mkTestClientV (← emptyMap) (← pipeFeatured) seed
     let got ← SdkRuntime.opList c "badge" (← emptyMap) (← emptyMap)
     let titles ← (← listItemsOf got).mapM fun r => gpS r "title"
     check (titles.qsort (· < ·) == #["one", "two"])
@@ -514,7 +543,7 @@ def mockEnvelopeCases : SIO Unit := do
   (do
     let gem ← newMap #[("id", .str "g1"), ("title", .str "one")]
     let seed ← newMap #[("existing", ← newMap #[("thing", ← newMap #[("g1", gem)])])]
-    let c ← TestUtility.mkTestClientV (← emptyMap) pipeConfig seed
+    let c ← TestUtility.mkTestClientV (← emptyMap) (← pipeFeatured) seed
     let got ← SdkRuntime.opLoad c "thing" (← newMap #[("id", .str "g1")]) (← emptyMap)
     check ((← gpS got "title") == "one")
       "pipeline: a test-mode load reads the record under body.data.thing"
@@ -540,20 +569,24 @@ def optionCases : SIO Unit := do
     return
   let build (feats : Array (String × Value)) : SIO Value := do
     let opts ← liveOpts feats
-    SdkUtility.sp opts "auth" .null
+    SdkUtility.sp opts "auth" (← newMap #[("active", .bool false)])
     TestUtility.mkClientWith opts SdkConfig.configJson (recording (← mkWire) okReply)
   let stray ← thrown (build #[("retry", ← onOpts #[("retires", .num 3.0)])])
-  check (hasSub stray "Unexpected keys at field feature.retry: retires")
+  check (hasSub stray "feature.retry" && hasSub stray "retires")
     s!"options: a key the feature's model does not declare refuses the client ({stray})"
   let declared ← thrown (build #[("retry", ← onOpts #[("jitter", .bool false)])])
   check (declared == "") s!"options: a key the model's optspec declares is accepted ({declared})"
-  let c ← build #[("retry", ← onOpts #[("retries", .num 5.0), ("statuses", ← newList #[.num 503.0])])]
+  let c ← build #[("retry", ← onOpts #[("count", .num 5.0), ("statuses", ← newList #[.num 503.0])])]
   let fo ← gp (← gp c "featureopts") "retry"
   check ((← numAt fo "retries") == 5.0 && (← numAt fo "maxDelay") == 2000.0
       && (← listItemsOf (← gp fo "statuses")).size == 1)
-    "options: the model's feature options are the defaults, and a caller's list replaces one whole"
-  let k ← TestUtility.mkClientWith (← newMap #[("apikey", .str "REG-SECRET-7")]) pipeConfig
-    (recording (← mkWire) okReply)
+    "options: the model's feature options are the defaults, the feature reads each by its own key, and a caller's list replaces one whole"
+  let moved ← thrown (build #[("retry", ← onOpts #[("retries", .num 5.0)])])
+  check (hasSub moved "the feature.retry.retries option has moved: set feature.retry.count instead")
+    s!"options: a feature option at the key its source reads has moved ({moved})"
+  let given ← emptyMap
+  secretHeader given "REG-SECRET-7"
+  let k ← TestUtility.mkClientWith given (← pipeFeatured) (recording (← mkWire) okReply)
   let masked ← SdkUtility.clean (← newMap #[("client", k)]) (.str "k REG-SECRET-7")
   check (SdkRuntime.isNv (← gp (← gp k "options") "__derived__") &&
       SdkUtility.isMapV (← gp k "cleancfg") && SdkUtility.vs masked == "k [redacted]")
@@ -569,8 +602,9 @@ def retryCases : SIO Unit := do
   let calls (status : Float) : SIO Nat := do
     let w ← mkWire
     let n ← IO.mkRef 0
-    let o ← liveOpts #[("retry", ← onOpts #[("retries", .num 2.0), ("minDelay", .num 1.0)])]
-    let c ← TestUtility.mkClientWith o pipeConfig (recording w (do
+    let o ← liveOpts #[("retry", ← onOpts #[("count", .num 2.0),
+      ("delay", ← newMap #[("min", .num 1.0)])])]
+    let c ← TestUtility.mkClientWith o (← pipeFeatured) (recording w (do
       let k ← n.modifyGet (fun k => (k + 1, k + 1))
       if k == 1 then answer status "Failed" (← emptyMap) #[("Retry-After", .str "0")]
       else okReply))
@@ -603,7 +637,7 @@ def cacheCases : SIO Unit := do
   let widget : SIO (Value × Option Value) := do
     answer 200.0 "OK" (← newMap #[("widget", ← newMap #[("id", .str "i1")])]) #[]
   let w ← mkWire
-  let c ← TestUtility.mkClientWith o pipeConfig (recording w widget)
+  let c ← TestUtility.mkClientWith o (← pipeFeatured) (recording w widget)
   let load (cl : Value) : SIO Value := do
     SdkRuntime.opLoad cl "widget" (← newMap #[("id", .str "i1")]) (← emptyMap)
   let _ ← load c
@@ -612,7 +646,7 @@ def cacheCases : SIO Unit := do
   let _ ← load c
   check ((← w.calls.get) == 3) s!"cache: a write drops the reads cached under its path ({← w.calls.get})"
   let w2 ← mkWire
-  let c2 ← TestUtility.mkClientWith o pipeConfig (recording w2 (do
+  let c2 ← TestUtility.mkClientWith o (← pipeFeatured) (recording w2 (do
     answer 200.0 "OK" (← newMap #[("widget", ← newMap #[("id", .str "i1")])])
       #[("Cache-Control", .str "no-store")]))
   let _ ← load c2
@@ -622,7 +656,7 @@ def cacheCases : SIO Unit := do
   -- Each operation runs in a scope that releases the nodes it made, so a
   -- stored response must outlive the operation that stored it.
   let w3 ← mkWire
-  let c3 ← TestUtility.mkClientWith o pipeConfig (recording w3 (do
+  let c3 ← TestUtility.mkClientWith o (← pipeFeatured) (recording w3 (do
     let id := if hasSub (← w3.url.get) "i2" then "i2" else "i1"
     answer 200.0 "OK" (← newMap #[("widget", ← newMap #[("id", .str id),
       ("title", .str s!"title {id}"), ("size", .num 3.0),
@@ -643,7 +677,7 @@ def cacheCases : SIO Unit := do
 /-- rbac: the rule lookup, the '*' permission and deny. -/
 def rbacCases : SIO Unit := do
   let run (opts : Array (String × Value)) : SIO (String × Value) := do
-    let c ← TestUtility.mkClientWith (← liveOpts #[("rbac", ← onOpts opts)]) pipeConfig
+    let c ← TestUtility.mkClientWith (← liveOpts #[("rbac", ← onOpts opts)]) (← pipeFeatured)
       (recording (← mkWire) okReply)
     pure (← thrown (SdkRuntime.opList c "widget" (← emptyMap) (← emptyMap)), ← bucketOf c "rbac")
   let rules ← newMap #[("widget.list", .str "widget:read"), ("list", .str "read")]
@@ -662,7 +696,7 @@ def rbacCases : SIO Unit := do
     `<entity>.<op>:<action>` first, and record the action. -/
 def actionKeyCases : SIO Unit := do
   let call (feats : Array (String × Value)) (action : Bool) : SIO (String × Value) := do
-    let c ← TestUtility.mkClientWith (← liveOpts feats) pipeConfig (recording (← mkWire) okReply)
+    let c ← TestUtility.mkClientWith (← liveOpts feats) (← pipeFeatured) (recording (← mkWire) okReply)
     let m ← newMap (#[("id", .str "g1")] ++ (if action then #[("$action", .str "archive")] else #[]))
     pure (← thrown (SdkRuntime.opLoad c "gadget" m (← emptyMap)), c)
   let rules ← newMap #[("gadget.load:archive", .str "gadget:archive"), ("gadget.load", .str "gadget:read")]
@@ -694,7 +728,7 @@ def actionKeyCases : SIO Unit := do
 /-- telemetry: random W3C ids, carried on the request. -/
 def telemetryCases : SIO Unit := do
   let w ← mkWire
-  let c ← TestUtility.mkClientWith (← liveOpts #[("telemetry", ← onOpts #[])]) pipeConfig
+  let c ← TestUtility.mkClientWith (← liveOpts #[("telemetry", ← onOpts #[])]) (← pipeFeatured)
     (recording w okReply)
   let _ ← SdkRuntime.opList c "widget" (← emptyMap) (← emptyMap)
   let hdrs ← gp (← w.fetchdef) "headers"
@@ -715,7 +749,7 @@ def pagingWalk (opts : Array (String × Value)) (answers : Array (SIO (Value × 
     : SIO (Array String × Value) := do
   let w ← mkWire
   let i ← IO.mkRef 0
-  let c ← TestUtility.mkClientWith (← liveOpts #[("paging", ← onOpts opts)]) pipeConfig
+  let c ← TestUtility.mkClientWith (← liveOpts #[("paging", ← onOpts opts)]) (← pipeFeatured)
     (recording w (do
       let k ← i.modifyGet (fun k => (k, k + 1))
       match answers[k]? with
@@ -774,7 +808,7 @@ def pagingCases : SIO Unit := do
 /-- pipeline: PreDone on every exit, after PreUnexpected when the call leaves
     early, and what a late PreDone throws. -/
 def exitCases : SIO Unit := do
-  let c ← TestUtility.mkClientWith (← liveOpts #[("probe", ← onOpts #[])]) pipeConfig
+  let c ← TestUtility.mkClientWith (← probeOpts) (← pipeFeatured)
     (recording (← mkWire) okReply)
   let seen ← probeStages c
   addProbe c (fun s _ => do if s == "PreRequest" then throw (IO.userError "hook boom"))
@@ -782,7 +816,7 @@ def exitCases : SIO Unit := do
   let tail := (← seen.get).filter (fun s => s == "PreDone" || s == "PreUnexpected")
   check (tail == #["PreUnexpected", "PreDone"])
     s!"pipeline: a hook's throw fires PreUnexpected once, then PreDone ({tail})"
-  let c2 ← TestUtility.mkClientWith (← liveOpts #[("probe", ← onOpts #[])]) pipeConfig
+  let c2 ← TestUtility.mkClientWith (← probeOpts) (← pipeFeatured)
     (recording (← mkWire) okReply)
   addProbe c2 (fun s _ => do if s == "PreDone" then throw (IO.userError "late boom"))
   let m ← newMap #[("id", .str "g1"), ("$action", .str "nope")]
@@ -839,7 +873,7 @@ def guardCases : SIO Unit := do
   SdkUtility.getOnlyOverride.set (some "TRUE")
   let refusal ← SdkUtility.getOnlyRefusal "http://api.test/x/y?api_key=K1#f" "delete"
   let get ← SdkUtility.getOnlyRefusal "http://api.test/x" "get"
-  let c ← TestUtility.mkClientV (← emptyMap) pipeConfig
+  let c ← TestUtility.mkClientV (← emptyMap) (← pipeFeatured)
   let msg ← thrown (SdkRuntime.opCreate c "widget" (← newMap #[("title", .str "T")]) (← emptyMap))
   SdkUtility.getOnlyOverride.set none
   let said ← match refusal with
@@ -849,12 +883,13 @@ def guardCases : SIO Unit := do
     s!"transport: a GET-only run refuses any other method, naming the path alone ({said})"
   check (hasSub msg "[GET-ONLY GUARD] blocked POST /widget")
     s!"transport: the refusal is the operation's error, before anything is sent ({msg})"
+  let some keyed ← pipeKeyed #[("prefix", .str ""), ("in", .str "query"), ("name", .str "api_key")]
+    | IO.println "skip - pipeline: a query credential: this SDK declares no scheme that places a credential"
   let w ← mkWire
   let n ← IO.mkRef 0
-  let opts ← newMap #[("apikey", .str "QK1"),
-    ("auth", ← newMap #[("in", .str "query"), ("name", .str "api_key")]),
-    ("feature", ← newMap #[("paging", ← onOpts #[])])]
-  let k ← TestUtility.mkClientWith opts pipeConfig (recording w (do
+  let opts ← TestUtility.nested ((← TestUtility.credentialPairs none (.str "QK1") .noval) ++
+    #[("feature.paging", ← onOpts #[])])
+  let k ← TestUtility.mkClientWith opts keyed (recording w (do
     let i ← n.modifyGet (fun i => (i + 1, i + 1))
     if i == 1 then answer 200.0 "OK" (← emptyMap) #[("Link", .str "</widget?page=2>; rel=\"next\"")]
     else answer 200.0 "OK" (← emptyMap) #[]))
@@ -871,19 +906,23 @@ def guardCases : SIO Unit := do
   check (hasSub second "page=2" && hasSub second "api_key=QK1")
     s!"paging: a followed link keeps the credential's query parameter ({second})"
 
-/-- The apikey option reaches the wire where the config declares auth, and
+/-- The credential reaches the wire where the config declares a scheme, and
     nowhere else. REGRESSION PIN: runOp built its headers with
     prepareHeaders and never called prepareAuth, and curlFetch sent no
-    header but Content-Type, so a live lean SDK with an apikey set sent no
+    header but Content-Type, so a live lean SDK with a credential set sent no
     credential at all. Driven through a LIVE client over a counting
     transport (SdkRuntime.mkClientWith), so the header asserted on is the
     one the wire would carry - and needs no seed data, so it runs in every
     project. -/
 def apikeyWireCases : SIO Unit := do
   match (← findListEntity) with
-  | none => IO.println "skip - pipeline apikey: no entity with a parameterless list op"
+  | none => IO.println "skip - pipeline credential: no entity with a parameterless list op"
   | some ent =>
-    let (place, name) ← SdkUtility.authPlace (← gp (← SdkJson.jsonRead SdkConfig.configJson) "options")
+    if (← gpS (← TestUtility.firstScheme) "kind") == "hmac" then
+      IO.println "skip - pipeline credential: the first scheme signs, which the hmac feature does"
+      return
+    let holder ← newMap #[("config", ← SdkJson.jsonRead SdkConfig.configJson)]
+    let (place, name) ← SdkUtility.declaredPlace holder
     let sent ← IO.mkRef 0
     let seen ← IO.mkRef (none : Option String)
     let stub : SdkFeature.Fetcher := fun _ u f => do
@@ -892,21 +931,19 @@ def apikeyWireCases : SIO Unit := do
       let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
                           ("body", ← emptyMap), ("headers", ← emptyMap)]
       pure (resp, none)
-    let given ← withCredential "WIREKEY01" #[("apikey", .str "WIREKEY01")]
-    let secret := match given.find? (·.1 == "secret") with
-      | some (_, .str v) => v
-      | _ => ""
+    let given ← TestUtility.credentialPairs none (.str "WIREKEY01") (.str "WIRESECRET02")
+    let secret := if 1 < given.size then "WIRESECRET02" else ""
     let opts ← TestUtility.nested given
     let c ← TestUtility.mkClientWith opts SdkConfig.configJson stub
     let _ ← listAll c ent
     check ((← sent.get) == 1) "pipeline: the live client reached the transport exactly once"
     if (← SdkUtility.authDeclared c) then
       check (← credentialIs place (← seen.get) "WIREKEY01" secret)
-        "pipeline: apikey reaches the wire in the slot its scheme names"
+        "pipeline: the credential reaches the wire in the slot its scheme names"
     else
       check ((← seen.get).isNone)
-        "pipeline: a config that declares no auth sends no credential, apikey or not"
-    -- and `auth: null` keeps it off, chain or no chain
+        "pipeline: a config that declares no scheme sends no credential"
+    -- and auth switched off keeps it off, chain or no chain
     let sent2 ← IO.mkRef 0
     let seen2 ← IO.mkRef (none : Option String)
     let stub2 : SdkFeature.Fetcher := fun _ u f => do
@@ -915,11 +952,11 @@ def apikeyWireCases : SIO Unit := do
       let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
                           ("body", ← emptyMap), ("headers", ← emptyMap)]
       pure (resp, none)
-    let opts2 ← newMap #[("apikey", .str "WIREKEY01"), ("auth", .null)]
+    let opts2 ← TestUtility.nested (given.push TestUtility.authOff)
     let c2 ← TestUtility.mkClientWith opts2 SdkConfig.configJson stub2
     let _ ← listAll c2 ent
     check ((← sent2.get) == 1 && (← seen2.get).isNone)
-      "pipeline: auth null suppresses the credential on the wire"
+      "pipeline: auth switched off keeps the credential off the wire"
 
 -- ---------------------------------------------------------------------------
 -- What curl is given for a request, recorded by a stub `curl` first on PATH.
@@ -958,7 +995,7 @@ printf 'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\r\n{"id":"w1"
 def requestProbe (note : String) : SIO Unit := do
   let opts ← liveOpts #[("proxy", ← onOpts #[("url", .str probeProxy)])]
   SdkUtility.sp opts "headers" (← newMap #[("x-probe", .str probeHeaderValue)])
-  let c ← TestUtility.mkClientV opts pipeConfig
+  let c ← TestUtility.mkClientV opts (← pipeFeatured)
   try
     let out ← SdkRuntime.opCreate c "widget"
       (← newMap #[("note", .str note), ("tag", .str probeQueryValue)]) (← emptyMap)
@@ -1230,7 +1267,7 @@ def routeCases : SIO Unit := do
   -- pipeline: the match becomes the query string, the point's method is sent
   (do
     let w ← mkWire
-    let c ← TestUtility.mkClientWith (← emptyMap) pipeConfig
+    let c ← TestUtility.mkClientWith (← emptyMap) (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyList) #[]))
     let m ← newMap #[("q", .str "x y")]
     let _ ← SdkRuntime.opList c "widget" m (← emptyMap)
@@ -1246,7 +1283,7 @@ def routeCases : SIO Unit := do
   -- nothing. ts and go return point_action_invalid.
   (do
     let w ← mkWire
-    let c ← TestUtility.mkClientWith (← emptyMap) pipeConfig
+    let c ← TestUtility.mkClientWith (← emptyMap) (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
     let m ← newMap #[("id", .str "g1"), ("$action", .str "nope")]
     let msg ← thrown (SdkRuntime.opLoad c "gadget" m (← emptyMap))
@@ -1262,8 +1299,8 @@ def routeCases : SIO Unit := do
   -- resolved, as ts and go do
   (do
     let w ← mkWire
-    let opts ← newMap #[("allow", ← newMap #[("op", .str "load")])]
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let opts ← newMap #[("allow", ← newMap #[("op", ← newList #[.str "load"])])]
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyList) #[]))
     let msg ← thrown (SdkRuntime.opList c "widget" (← emptyMap) (← emptyMap))
     check (hasSub msg (allowNamed "allow.op"))
@@ -1281,7 +1318,7 @@ def routeCases : SIO Unit := do
   (do
     let w ← mkWire
     let opts ← liveOpts #[("paging", ← onOpts #[("limit", .num 2.0)])]
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyList) #[]))
     let _ ← SdkRuntime.opList c "widget" (← emptyMap) (← emptyMap)
     let u ← w.url.get
@@ -1290,7 +1327,7 @@ def routeCases : SIO Unit := do
   -- pipeline: path params and the response transform
   (do
     let w ← mkWire
-    let c ← TestUtility.mkClientWith (← emptyMap) pipeConfig
+    let c ← TestUtility.mkClientWith (← emptyMap) (← pipeFeatured)
       (recording w (do
         let ent ← newMap #[("id", .str "i1"), ("title", .str "T")]
         answer 200.0 "OK" (← newMap #[("widget", ent)]) #[]))
@@ -1317,7 +1354,7 @@ def requestCases : SIO Unit := do
   -- pipeline: a data op carries the request body
   (do
     let w ← mkWire
-    let c ← TestUtility.mkClientWith (← emptyMap) pipeConfig
+    let c ← TestUtility.mkClientWith (← emptyMap) (← pipeFeatured)
       (recording w (do answer 201.0 "Created" (← newMap #[("id", .str "n1")]) #[]))
     let d ← newMap #[("title", .str "new")]
     let _ ← SdkRuntime.opCreate c "widget" d (← emptyMap)
@@ -1328,7 +1365,7 @@ def requestCases : SIO Unit := do
   -- pipeline: graphql posts {query, variables} to the single endpoint
   (do
     let w ← mkWire
-    let c ← TestUtility.mkClientWith (← emptyMap) pipeConfig
+    let c ← TestUtility.mkClientWith (← emptyMap) (← pipeFeatured)
       (recording w (do
         let thing ← newMap #[("id", .str "g1")]
         answer 200.0 "OK" (← newMap #[("data", ← newMap #[("thing", thing)])]) #[]))
@@ -1346,7 +1383,7 @@ def requestCases : SIO Unit := do
   -- pipeline: a 4xx is an error; ctrl.throw false returns it on ctrl.err
   (do
     let w ← mkWire
-    let c ← TestUtility.mkClientWith (← emptyMap) pipeConfig
+    let c ← TestUtility.mkClientWith (← emptyMap) (← pipeFeatured)
       (recording w (do answer 404.0 "Not Found" (← emptyMap) #[]))
     let m ← newMap #[("id", .str "nope")]
     let msg ← thrown (SdkRuntime.opLoad c "widget" m (← emptyMap))
@@ -1366,8 +1403,8 @@ def explainCases : SIO Unit := do
   -- twice - once on the record, once inside the result it carries.
   (do
     let w ← mkWire
-    let opts ← newMap #[("clean", ← newMap #[("keys", .str "fetchdef")])]
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let opts ← newMap #[("clean", ← newMap #[("keys", ← newList #[.str "fetchdef"])])]
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 404.0 "Not Found" (← emptyMap) #[]))
     let ctrl ← newMap #[("explain", ← emptyMap), ("throw", .bool false)]
     let _ ← SdkRuntime.opLoad c "widget" (← newMap #[("id", .str "nope")]) ctrl
@@ -1386,7 +1423,7 @@ def explainCases : SIO Unit := do
   (do
     let w ← mkWire
     let opts ← newMap #[("clean", ← newMap #[("active", .bool false)])]
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 404.0 "Not Found" (← emptyMap) #[]))
     let ctrl ← newMap #[("explain", ← emptyMap), ("throw", .bool false)]
     let _ ← SdkRuntime.opLoad c "widget" (← newMap #[("id", .str "nope")]) ctrl
@@ -1398,10 +1435,10 @@ def explainCases : SIO Unit := do
   -- pipeline: an error a hook throws never passed through makeError, so
   -- runOp cleans it on the way out.
   (do
-    let opts ← liveOpts #[("probe", ← onOpts #[])]
-    SdkUtility.sp opts "apikey" (.str "HOOKED-SECRET-4")
+    let opts ← probeOpts
+    secretHeader opts "HOOKED-SECRET-4"
     let w ← mkWire
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
     addProbe c (fun s ctx => do
       if s == "PreResponse" then
@@ -1413,10 +1450,10 @@ def explainCases : SIO Unit := do
   -- pipeline: an exit before done cleans the explain record, which holds
   -- the live spec: a stage error through failOp, and a hook's throw.
   (do
-    let opts ← liveOpts #[("probe", ← onOpts #[])]
-    SdkUtility.sp opts "apikey" (.str "EXPLAIN-SECRET-5")
+    let opts ← probeOpts
+    secretHeader opts "EXPLAIN-SECRET-5"
     let w ← mkWire
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
     addProbe c (fun s ctx => do
       if s == "PreRequest" then SdkUtility.sp ctx "spec" .noval)
@@ -1428,10 +1465,10 @@ def explainCases : SIO Unit := do
       s!"pipeline: a stage error leaves its explain record cleaned ({ex})")
 
   (do
-    let opts ← liveOpts #[("probe", ← onOpts #[])]
-    SdkUtility.sp opts "apikey" (.str "EXPLAIN-SECRET-6")
+    let opts ← probeOpts
+    secretHeader opts "EXPLAIN-SECRET-6"
     let w ← mkWire
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
     addProbe c (fun s _ => do
       if s == "PreResponse" then throw (IO.userError "hook failed"))
@@ -1444,9 +1481,9 @@ def explainCases : SIO Unit := do
   -- pipeline: the error's code is cleaned like its message.
   (do
     let opts ← liveOpts #[]
-    SdkUtility.sp opts "apikey" (.str "CODE-SECRET-12")
+    secretHeader opts "CODE-SECRET-12"
     let w ← mkWire
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do pure (.noval, some (← SdkUtility.mkErr "refused_CODE-SECRET-12" "refused"))))
     let ctrl ← newMap #[("throw", .bool false)]
     let _ ← SdkRuntime.opList c "widget" (← emptyMap) ctrl
@@ -1456,9 +1493,9 @@ def explainCases : SIO Unit := do
 def cleanCases : SIO Unit := do
   -- clean: a hint beyond any value's length leaves nothing of it visible.
   (do
-    let ctx ← cleanCtx (← emptyMap) (← newMap #[
-      ("apikey", .str "HINT-SECRET-abcdef"),
-      ("clean", ← newMap #[("hint", .str "5000000000000000000")])])
+    let given ← newMap #[("clean", ← newMap #[("hint", .num 5000000000000000000.0)])]
+    secretHeader given "HINT-SECRET-abcdef"
+    let ctx ← cleanCtx (← emptyMap) given
     let s ← SdkUtility.clean ctx (.str "k HINT-SECRET-abcdef")
     check (SdkUtility.vs s == "k [redacted]")
       s!"clean: a huge hint still masks the whole value ({SdkUtility.vs s})")
@@ -1493,23 +1530,25 @@ def cleanCases : SIO Unit := do
   -- clean: the config's own clean block reaches the registry, between the
   -- defaults and the caller's block, and is not changed by it.
   (do
-    let cfgclean ← newMap #[("keys", .str "zzsens"), ("values", .str "CONFIG-SEEDED-1")]
+    let cfgclean ← newMap #[("keys", ← newList #[.str "zzsens"]),
+      ("values", ← newList #[.str "CONFIG-SEEDED-1"])]
     let config ← newMap #[("options", ← newMap #[("clean", cfgclean)])]
     let ctx ← cleanCtx config
-      (← newMap #[("clean", ← newMap #[("values", .str "CALLER-SEEDED-2")])])
+      (← newMap #[("clean", ← newMap #[("values", ← newList #[.str "CALLER-SEEDED-2"])])])
     let s ← SdkUtility.clean ctx (.str "a CONFIG-SEEDED-1 b CALLER-SEEDED-2")
     let m ← SdkUtility.clean ctx (← newMap #[("my_zzsens", .str "x"), ("other", .str "y")])
     check (SdkUtility.vs s == "a [redacted] b [redacted]" && (← gpS m "my_zzsens") == "[redacted]"
-           && (← gpS m "other") == "y" && (← gpS cfgclean "values") == "CONFIG-SEEDED-1")
+           && (← gpS m "other") == "y"
+           && (← SdkOption.allowText (← gp cfgclean "values")) == "CONFIG-SEEDED-1")
       "clean: the config's own clean block is honoured")
 
   -- clean: the keys under `feature` name features, so a feature called
   -- secrets does not make its settings secret; a sensitive field inside
   -- them still counts.
   (do
+    let provider ← newMap #[("kind", .str "vaultish"), ("token", .str "REAL-TOKEN-1")]
     let ctx ← cleanCtx (← emptyMap) (← newMap #[("feature", ← newMap #[
-      ("secrets", ← newMap #[("active", .bool false), ("kind", .str "vaultish"),
-                             ("token", .str "REAL-TOKEN-1")])])])
+      ("secrets", ← newMap #[("active", .bool false), ("providers", ← newList #[provider])])])])
     let values ← SdkUtility.cfgStrings (← SdkUtility.cleanConfig ctx) "values"
     check (values.contains "REAL-TOKEN-1" && !values.contains "vaultish")
       "clean: a feature's name does not make its settings sensitive")
@@ -1521,7 +1560,7 @@ def cleanCases : SIO Unit := do
   (do
     let w ← mkWire
     let opts ← liveOpts #[("proxy", ← onOpts #[("url", .str "http://user:abc:def@proxy.local:8080")])]
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
     let s ← SdkUtility.clean (← newMap #[("client", c)]) (.str "pw abc:def")
     check (SdkUtility.vs s == "pw [redacted]")
@@ -1530,7 +1569,7 @@ def cleanCases : SIO Unit := do
   (do
     let w ← mkWire
     let opts ← liveOpts #[("proxy", ← onOpts #[("url", .str "http://user:p%C3%A4ss@proxy.local:8080")])]
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
     let s ← SdkUtility.clean (← newMap #[("client", c)]) (.str "pw päss")
     check (SdkUtility.vs s == "pw [redacted]")
@@ -1542,10 +1581,10 @@ def stageCases : SIO Unit := do
   -- ctx.out. runOp honoured only out.point, so a feature that replaced a
   -- stage had its work overwritten by the stage it replaced.
   (do
-    let opts ← liveOpts #[("probe", ← onOpts #[])]
+    let opts ← probeOpts
     -- out.spec: the url comes from the spec the hook supplied
     let w ← mkWire
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
     shortCircuit c "PreSpec" "spec" (fun _ => do
       newMap #[("base", .str "http://hooked.test"), ("prefix", .str ""),
@@ -1558,7 +1597,7 @@ def stageCases : SIO Unit := do
 
     -- out.request: the response is the hook's, and the transport is not called
     let w2 ← mkWire
-    let c2 ← TestUtility.mkClientWith opts pipeConfig
+    let c2 ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w2 (do answer 200.0 "OK" (← newMap #[("id", .str "wire")]) #[]))
     shortCircuit c2 "PreRequest" "request" (fun _ => do
       newMap #[("status", .num 200.0), ("statusText", .str "OK"),
@@ -1571,7 +1610,7 @@ def stageCases : SIO Unit := do
     -- out.response: the reply is not folded into the result, so the result
     -- keeps the status makeResult gave it rather than the transport's 404
     let w3 ← mkWire
-    let c3 ← TestUtility.mkClientWith opts pipeConfig
+    let c3 ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w3 (do answer 404.0 "Not Found" (← emptyMap) #[]))
     shortCircuit c3 "PreResponse" "response" (fun ctx => do
       SdkUtility.sp (← gp ctx "result") "ok" (.bool true)
@@ -1584,7 +1623,7 @@ def stageCases : SIO Unit := do
 
     -- out.result: the response transform does not run again over it
     let w4 ← mkWire
-    let c4 ← TestUtility.mkClientWith opts pipeConfig
+    let c4 ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w4 (do
         answer 200.0 "OK" (← newMap #[("widget", ← newMap #[("id", .str "wire")])]) #[]))
     shortCircuit c4 "PreResult" "result" (fun ctx => do
@@ -1600,8 +1639,8 @@ def stageCases : SIO Unit := do
   -- request, and last, after it, when the call leaves before the transport.
   (do
     let w ← mkWire
-    let opts ← liveOpts #[("probe", ← onOpts #[])]
-    let c ← TestUtility.mkClientWith opts pipeConfig (recording w refused)
+    let opts ← probeOpts
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured) (recording w refused)
     let seen ← probeStages c
     let _ ← thrown (SdkRuntime.opList c "widget" (← emptyMap) (← emptyMap))
     let late := (← seen.get).filter (fun s => s == "PreDone" || s == "PreUnexpected")
@@ -1619,7 +1658,7 @@ def stageCases : SIO Unit := do
     let w ← mkWire
     let failNext ← IO.mkRef true
     let opts ← liveOpts #[("cost", ← onOpts #[("unit", .num 1.0)])]
-    let c ← TestUtility.mkClientWith opts pipeConfig (recording w (do
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured) (recording w (do
       if (← failNext.get) then refused else answer 200.0 "OK" (← emptyList) #[]))
     let msg ← thrown (SdkRuntime.opList c "widget" (← emptyMap) (← emptyMap))
     check (hasSub msg "connection refused")
@@ -1638,8 +1677,8 @@ def stageCases : SIO Unit := do
   -- pipeline: response headers and the per-call ctrl reach the hooks
   (do
     let w ← mkWire
-    let opts ← liveOpts #[("cost", ← onOpts #[("header", .str "X-Cost"), ("perUnit", .num 2.0)])]
-    let c ← TestUtility.mkClientWith opts pipeConfig
+    let opts ← liveOpts #[("cost", ← onOpts #[("header", .str "X-Cost"), ("price", .num 2.0)])]
+    let c ← TestUtility.mkClientWith opts (← pipeFeatured)
       (recording w (do answer 200.0 "OK" (← emptyList) #[("X-Cost", .str "3")]))
     let ctrl ← newMap #[("actor", .str "alice")]
     let _ ← SdkRuntime.opList c "widget" (← emptyMap) ctrl
@@ -1776,7 +1815,7 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
 
   -- netsim: failStatus is surfaced as the response status
   (do
-    let c ← clientWith seed #[("netsim", ← onOpts #[("failStatus", .num 503.0)])]
+    let c ← clientWith seed #[("netsim", ← onOpts #[("fail", ← newMap #[("status", .num 503.0)])])]
     let _ ← (try
         let _ ← listAll c ent
         pure ()
@@ -1836,8 +1875,8 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
 def configCases : SIO Unit := do
   let mk : SIO Value := do
     let opts ← liveOpts #[]
-    SdkUtility.sp opts "auth" .null
-    TestUtility.mkClientWith opts pipeConfig (recording (← mkWire) okReply)
+    SdkUtility.sp opts "auth" (← newMap #[("active", .bool false)])
+    TestUtility.mkClientWith opts (← pipeFeatured) (recording (← mkWire) okReply)
   let a ← gp (← mk) "config"
   let b ← gp (← mk) "config"
   check (SdkUtility.isMapV a && a == b) "config: two clients made in one context read one parsed config"
