@@ -662,38 +662,42 @@ def runOpStages (client ctx : Value) (predone : IO.Ref Bool) : SIO Value := do
   if SdkUtility.truthy (← gp result "ok") then gp result "resdata"
   else failOp client ctx .noval
 
-/-- An error a hook threw never passed through makeError, so its message and
-    the explain record are cleaned on the way out, and it fires
-    PreUnexpected; failOp's are clean already and have fired it. PreDone runs
-    on every exit, as a `finally` does: a refusal, a failed step or a throw
-    leaves before it, so it runs late, after PreUnexpected. What a late
-    PreDone throws replaces the error on its way out, cleaned, and is dropped
-    under `throw: false`. -/
+/-- What an operation raises of an error that escaped its stages. One a hook
+    threw never passed through makeError: it is cleaned, with the explain
+    record, and left on `ctrl.err`, where failOp left its own. Under
+    `throw: false` nothing is raised. -/
+def raised (ctx : Value) (e : IO.Error) : SIO (Option IO.Error) := do
+  let ctrl ← gp ctx "ctrl"
+  SdkUtility.doneExplain ctx
+  let message := SdkUtility.vs (← SdkUtility.clean ctx (.str (toString e)))
+  if (← gpS (← gp ctrl "err") "message") != message then
+    SdkUtility.sp ctrl "err" (← SdkUtility.mkErr "unexpected" message)
+  match (← getpropRaw ctrl "throw") with
+  | .bool false => pure none
+  | _ => pure (some (IO.userError message))
+
+/-- PreUnexpected fires once for an error that escaped the stages, unless
+    failOp has fired it, and what its hook throws replaces the error. PreDone
+    runs on every exit, as a `finally` does: a refusal, a failed step or a
+    throw leaves before it, so it runs late, and what it throws replaces the
+    error too. -/
 def runOpBody (client : Value) (entityName opName : String)
     (matchV dataV callopts : Value) : SIO Value := do
   let ctx ← opContext client entityName opName matchV dataV callopts
-  let ctrl ← gp ctx "ctrl"
   let predone ← IO.mkRef false
-  let cleaned (e : IO.Error) : SIO IO.Error := do
-    SdkUtility.doneExplain ctx
-    pure (IO.userError (SdkUtility.vs (← SdkUtility.clean ctx (.str (toString e)))))
-  let outcome ← try (do pure (Except.ok (← runOpStages client ctx predone)))
+  let (out, failed) ← try (do pure (← runOpStages client ctx predone, none))
     catch e => do
-      let err ← cleaned e
+      let mut err ← raised ctx e
       if !(SdkUtility.truthy (← gp ctx "unexpected")) then
         SdkUtility.sp ctx "unexpected" (.bool true)
-        SdkUtility.sp ctrl "err" (← SdkUtility.mkErr "unexpected" (toString err))
-        try SdkFeature.dispatch client "PreUnexpected" ctx catch _ => pure ()
-      pure (Except.error err)
+        try SdkFeature.dispatch client "PreUnexpected" ctx
+        catch e => err ← raised ctx e
+      pure (.noval, err)
   if !(← predone.get) then
     try SdkFeature.dispatch client "PreDone" ctx
-    catch e =>
-      match (← getpropRaw ctrl "throw") with
-      | .bool false => pure ()
-      | _ => throw (← cleaned e)
-  match outcome with
-  | .ok v => pure v
-  | .error e => throw e
+    catch e => if let some err ← raised ctx e then throw err
+  if let some err := failed then throw err
+  pure out
 
 /-- One operation, in a `scope`: the nodes it made are released when it
     returns, except those its result holds and those it wrote into older

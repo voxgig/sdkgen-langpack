@@ -75,6 +75,25 @@ class _Calls {
   }
 }
 
+// Throws at the hooks named, and keeps the last context it was handed.
+class _Boom extends BaseFeature {
+  final List<String> at;
+  dynamic ctx;
+
+  _Boom(this.at) {
+    name = 'boom';
+  }
+
+  @override
+  dynamic invokeHook(String hook, dynamic ctx) {
+    this.ctx = ctx;
+    if (at.contains(hook)) {
+      throw StateError('boom at $hook');
+    }
+    return null;
+  }
+}
+
 void tests() {
   describe('call:path-arguments', () {
     Map<String, dynamic> update(
@@ -328,6 +347,35 @@ void tests() {
       }
       deepEqual(await list(3), ['ProjectNameSDK: list: no route to host', 3]);
       deepEqual(await list(2), [null, 3]);
+    });
+  });
+
+  describe('call:no-throw', () {
+    test('what a hook throws is raised, and under throw false left on ctrl.err', (t) async {
+      for (final at in [
+        ['PreSpec'],
+        ['PreDone'],
+        ['PreSpec', 'PreUnexpected']
+      ]) {
+        final calls = _Calls('list', {
+          'orig': '/moon',
+          'parts': ['moon'],
+        });
+        final boom = _Boom(at);
+        calls.client.utility().featureAdd(calls.client.rootctx, boom);
+        dynamic raised;
+        try {
+          await calls.entity.stream('list', {}).toList();
+        } catch (err) {
+          raised = err;
+        }
+        equal(raised?.message, 'boom at ${at.last}');
+        final quiet = calls.entity.stream('list', {}, {
+          'ctrl': {'throw': false}
+        });
+        deepEqual(await quiet.toList(), []);
+        equal(boom.ctx.ctrl['err'].message, 'boom at ${at.last}');
+      }
     });
   });
 }

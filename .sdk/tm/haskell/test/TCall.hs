@@ -7,7 +7,7 @@ module TCall (tests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (finally, try)
-import Control.Monad (forM, forM_)
+import Control.Monad (forM, forM_, when)
 import Data.IORef
 import Data.List (isInfixOf, stripPrefix)
 import Data.Maybe (isNothing)
@@ -68,6 +68,19 @@ moonPoint = do
   parts <- ja [Str "moon"]
   pure [("orig", Str "/moon"), ("parts", parts)]
 
+-- An entity over a transport that answers `status`, whose client has a feature
+-- that runs `hook`.
+hooked :: String -> [(String, Value)] -> Double -> (String -> Context -> IO ()) -> IO Entity
+hooked action options status hook = do
+  point <- moonPoint
+  entityOf action point options $ \sdk -> do
+    writeIORef (uFetcher (clUtility sdk)) $ \_ _ _ -> answer status
+    active <- newIORef True
+    opts <- newIORef VNoval
+    let probe = Feature { fName = "probe", fVersion = "0.0.1", fActive = active, fOptions = opts
+                        , fInit = \_ _ -> pure (), fHook = hook }
+    modifyIORef' (clFeatures sdk) (++ [probe])
+
 -- An operation's error, as its code and message.
 failure :: IO a -> IO (Maybe (String, String))
 failure act = do
@@ -108,7 +121,8 @@ stderrLines act = do
 tests :: Counters -> IO ()
 tests c = do
   pathArguments c >> trailingSlash c >> followedLinks c
-  logLevels c >> thrownErrors c >> proxies c
+  logLevels c >> thrownErrors c >> quietErrors c
+  proxies c
 
 pathArguments :: Counters -> IO ()
 pathArguments c = do
@@ -324,6 +338,58 @@ thrownErrors c = do
     ended <- timeout 50000 (list ent)
     n <- readIORef handed
     pure (n == 1 && isNothing ended)
+
+quietErrors :: Counters -> IO ()
+quietErrors c = do
+  let boomAt stages name _ = when (name `elem` stages) (ioError (userError ("boom at " ++ name)))
+      -- What a call returns, as a count of items, with its control map.
+      quiet call ent = do
+        match <- emptyMap
+        ctrl <- jo [("throw", VBool False)]
+        n <- call ent match ctrl
+        err <- getp ctrl "err"
+        found <- isErr err
+        left <- if found then Just <$> ((,) <$> errCode err <*> errMsg err) else pure Nothing
+        gone <- readIORef (eDeleted ent)
+        pure (n, left, gone)
+      list ent match ctrl = length <$> eList ent match ctrl
+      load ent match ctrl = 0 <$ eLoad ent match ctrl
+      remove ent match ctrl = 0 <$ eRemove ent match ctrl
+      stream ent match ctrl = do { opts <- jo [("ctrl", ctrl)]; length <$> eStream ent "list" match opts }
+      ops = [("list", list), ("load", load), ("remove", remove), ("list", stream)]
+
+  forM_ ["PreSpec", "PreDone"] $ \stage ->
+    runTest c ("call.no_throw_returns_past_a_throw_at_" ++ stage) $
+      fmap and $ forM ops $ \(action, call) -> do
+        got <- quiet call =<< hooked action [] 200 (boomAt [stage])
+        pure (got == (0, Just ("unexpected", "user error (boom at " ++ stage ++ ")"), False))
+
+  runTest c "call.no_throw_leaves_the_last_error_a_hook_threw" $ do
+    let refuse name ctx = when (name == "PrePoint") $ do
+          e <- mkErr "probe_refused" "refused by the probe"
+          out <- readIORef (cOut ctx)
+          setp out "point" e
+    unexpected <- quiet list =<< hooked "list" [] 200 (boomAt ["PreSpec", "PreUnexpected"])
+    late <- quiet list =<< hooked "list" [] 200 (\name ctx -> refuse name ctx >> boomAt ["PreDone"] name ctx)
+    pure ( unexpected == (0, Just ("unexpected", "user error (boom at PreUnexpected)"), False)
+        && late == (0, Just ("unexpected", "user error (boom at PreDone)"), False) )
+
+  runTest c "call.a_hook_s_throw_is_raised_unless_switched_off" $ do
+    ent <- hooked "list" [] 200 (boomAt ["PreSpec"])
+    match <- emptyMap
+    ctrl <- emptyMap
+    failed <- failure (eList ent match ctrl)
+    pure (failed == Just ("unexpected", "user error (boom at PreSpec)"))
+
+  runTest c "call.no_throw_marks_an_entity_removed_only_when_it_was" $ do
+    failed <- quiet remove =<< hooked "remove" [] 500 (boomAt [])
+    removed <- quiet remove =<< hooked "remove" [] 200 (boomAt [])
+    pure ( failed == (0, Just ("request_status", "ProjectNameSDK: remove: request: 500: OK"), False)
+        && removed == (0, Nothing, True) )
+
+  runTest c "call.no_throw_lets_a_timeout_end_the_call" $ do
+    ent <- hooked "list" [] 200 (\name _ -> when (name == "PreSpec") (threadDelay 5000000))
+    isNothing <$> timeout 50000 (quiet list ent)
 
 proxies :: Counters -> IO ()
 proxies c = do

@@ -297,6 +297,14 @@ code and a test run can see these changes, each in the targets it names:
 - **`lean`: `retry` tries again what a transport throws.** An error that the
   transport given to `SdkRuntime.mkClientWith` throws was caught outside the
   features, so `retry` did not see it.
+- **`haskell` and `lean`: `throw: false` holds for every error.** With `throw`
+  set to `false` in its control map, a call returns after an error that a hook
+  threw, as it does after the SDK's own, and the map's `err` holds the error.
+  Such an error was raised whatever the map said.
+- **`haskell`: the caller can read that `err`.** It was left on a copy of the
+  control map, so a call that failed under `throw: false` looked like one that
+  found nothing. A `remove` that failed so marked its entity as deleted, and no
+  longer does.
 - **`haskell` and `lean`: the `proxy` feature follows its options.** With
   `env` on, a `url` or a `bypass` left empty is read from `HTTPS_PROXY`,
   `HTTP_PROXY` and `NO_PROXY`, or from their lower-case spellings. `lean` read

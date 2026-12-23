@@ -194,6 +194,36 @@ def thrownErrorCases : SIO Unit := do
   let answered ← throwing 2
   check (answered == ("", "", 3)) s!"retry tries again what a transport throws ({answered})"
 
+def quietErrorCases : SIO Unit := do
+  -- A list whose client has a feature that runs `hook`: what it returned or
+  -- raised, and the code and message on its control map.
+  let list (hook : String → Value → SIO Unit) (options : Array (String × Value)) :
+      SIO (String × String × String) := do
+    let client ← TestUtility.extendClient
+      (← clientOver (action := "list") (point := moonPoint) (options := #[]) fun _ _ _ => emptyList200)
+      #[{ name := "probe", hook := hook }]
+    let ctrl ← newMap options
+    let out ← try (do stringify (← SdkRuntime.opList client "zzmoon" (← emptyMap) ctrl))
+      catch e => pure (toString e)
+    let err ← SdkUtility.gp ctrl "err"
+    pure (out, ← SdkUtility.gpS err "code", ← SdkUtility.gpS err "message")
+  let boomAt (stages : List String) (stage : String) (_ : Value) : SIO Unit := do
+    if stages.contains stage then throw (IO.userError s!"boom at {stage}")
+  let refuse (stage : String) (ctx : Value) : SIO Unit := do
+    if stage == "PrePoint" then
+      SdkUtility.sp (← SdkUtility.gp ctx "out") "point"
+        (← SdkUtility.mkErr "probe_refused" "refused by the probe")
+    boomAt ["PreDone"] stage ctx
+  let quiet := #[("throw", Value.bool false)]
+  for (hook, stage) in [(boomAt ["PreSpec"], "PreSpec"), (boomAt ["PreDone"], "PreDone"),
+      (boomAt ["PreSpec", "PreUnexpected"], "PreUnexpected"), (refuse, "PreDone")] do
+    let left := ("unexpected", s!"boom at {stage}")
+    let kept ← list hook quiet
+    check (kept == (← stringify .noval, left))
+      s!"under throw false a throw at {stage} is left on ctrl.err ({kept})"
+    let thrown ← list hook #[]
+    check (thrown == (s!"boom at {stage}", left)) s!"a throw at {stage} is raised ({thrown})"
+
 /-- Sends one live request to port 1 of this machine under these proxy options,
     given as JSON, in the environment this process was started with. Nothing
     listens on the ports used, so curl's error names the one it went to. -/
@@ -252,6 +282,7 @@ def main (args : List String) : IO UInt32 := do
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx
   (TestUtility.whenGenerated #["retry"] "what a transport throws" thrownErrorCases).run sctx
+  quietErrorCases.run sctx
   (TestUtility.whenGenerated #["proxy"] "the proxy" proxyCases).run sctx
   let p ← npass.get
   let f ← nfail.get

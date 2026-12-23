@@ -2002,18 +2002,18 @@ sdkTest config makeFeature testopts sdkopts = do
 -- ------------------------------------------------------------------
 
 runOpPipeline :: Context -> IO () -> IO Value
-runOpPipeline ctx postDone = withLateDone ctx (\predone -> runOpStages ctx predone postDone)
+runOpPipeline ctx postDone = withLateDone ctx VNoval (\predone -> runOpStages ctx predone postDone)
 
 -- An operation's stages, with PreDone on every exit, as a `finally` runs: a
 -- refusal, a failed step or a throw leaves before it, so it runs late, after
--- PreUnexpected.
-withLateDone :: Context -> (IORef Bool -> IO a) -> IO a
-withLateDone ctx body = do
+-- PreUnexpected. Under `throw: false` a throw resolves to `nothing`.
+withLateDone :: Context -> a -> (IORef Bool -> IO a) -> IO a
+withLateDone ctx nothing body = do
   predone <- newIORef False
   r <- try (body predone)
   out <- case r of
     Right v -> pure (Right v)
-    Left e -> Left <$> unexpectedOnce ctx e
+    Left e -> maybe (Right nothing) Left <$> (raised ctx =<< unexpectedOnce ctx e)
   pd <- readIORef predone
   unless pd (lateDone ctx)
   either throwIO pure out
@@ -2039,19 +2039,22 @@ unexpectedOnce ctx e
             Left he -> cleanUnexpected ctx he
 
 -- PreDone on an exit that left before it. What the hook throws leaves
--- cleaned, in place of the error already on its way out; under
--- `throw: false` it is dropped.
+-- cleaned, in place of the error already on its way out.
 lateDone :: Context -> IO ()
 lateDone ctx = do
   r <- try (featureHookUtil ctx "PreDone")
-  case r of
-    Right () -> pure ()
-    Left e
-      | isAsyncException e -> throwIO e
-      | otherwise -> do
-          ce <- cleanUnexpected ctx e
-          ctrl <- readIORef (cCtrl ctx); thr <- getp ctrl "throw"
-          case thr of VBool False -> pure (); _ -> throwIO ce
+  either (\e -> mapM_ throwIO =<< raised ctx =<< cleanUnexpected ctx e) pure r
+
+-- What an operation raises of a cleaned error that escaped it: the error is
+-- left on `ctrl.err`, and `throw: false` raises nothing.
+raised :: Context -> SomeException -> IO (Maybe SomeException)
+raised ctx e
+  | isAsyncException e = pure (Just e)
+  | otherwise = do
+      ctrl <- readIORef (cCtrl ctx)
+      forM_ (fromException e) $ \(SdkException ev) -> setp ctrl "err" ev
+      thr <- getp ctrl "throw"
+      pure (case thr of VBool False -> Nothing; _ -> Just e)
 
 -- An error a hook, the fetcher or a parser threw never passed through
 -- makeError, whose own error and explain record are already clean.
@@ -2142,12 +2145,23 @@ makeEntity client name entopts = do
         let base = defaultCtxSpec { csOpname = Just opname, csCtrl = Just ctrlM, csMatch = Just mC, csData = Just dC }
             cspec = if inputKind == "data" then base { csReqdata = Just reqval } else base { csReqmatch = Just reqval }
         ctx <- makeContextImpl cspec (Just ec)
-        runOpPipeline ctx (postDone ctx)
+        out <- runOpPipeline ctx (postDone ctx)
+        leaveErr ctx ctrlM
+        pure out
+      -- A context copies its control, and a call under `throw: false` returns:
+      -- the caller reads the error on the map it passed.
+      leaveErr ctx ctrl = do
+        err <- (`getp` "err") =<< readIORef (cCtrl ctx)
+        unless (isNoval err) (setp ctrl "err" err)
       postLoad ctx = do rv <- readIORef (cResult ctx); case rv of VMap _ -> do { setMatchFrom rv; setDataFrom rv }; _ -> pure ()
       postList ctx = do rv <- readIORef (cResult ctx); case rv of VMap _ -> setMatchFrom rv; _ -> pure ()
       postCreate ctx = do rv <- readIORef (cResult ctx); case rv of VMap _ -> setDataFrom rv; _ -> pure ()
       postUpdate = postLoad
-      postRemove = postLoad
+      -- A removed entity keeps its data but is no longer a live record.
+      postRemove ctx = do
+        postLoad ctx
+        ok <- (`getp` "ok") =<< readIORef (cResult ctx)
+        when (isTrueV ok) (writeIORef deletedR True)
   let ent = Entity
         { eName = name, eClient = client, eUtility = utility, eEntopts = entopts'
         , eData = dataR, eMatch = matchR, eEntctx = entctxR
@@ -2175,11 +2189,7 @@ makeEntity client name entopts = do
         , eCreate = \rd ctrl -> mkOp "create" "data" rd ctrl postCreate >> pure ent
         , eUpdate = \rd ctrl -> mkOp "update" "data" rd ctrl postUpdate >> pure ent
         , ePatch = \rd ctrl -> mkOp "patch" "data" rd ctrl postUpdate >> pure ent
-        , eRemove = \rm ctrl -> do
-            _ <- mkOp "remove" "match" rm ctrl postRemove
-            -- A removed entity keeps its data but is no longer a live record.
-            writeIORef deletedR True
-            pure ent
+        , eRemove = \rm ctrl -> mkOp "remove" "match" rm ctrl postRemove >> pure ent
         , eDeleted = deletedR
         , eMarkDeleted = writeIORef deletedR True
         -- Streaming operation. Runs `action` through the full pipeline and
@@ -2203,7 +2213,7 @@ makeEntity client name entopts = do
             ctx <- makeContextImpl cspec (Just ec)
             -- The stream is read inside the operation's catch path: a feature's
             -- stream that fails leaves cleaned, like any other failure.
-            withLateDone ctx $ \predone -> do
+            items <- withLateDone ctx [] $ \predone -> do
               _ <- runOpStages ctx predone (pure ())
               rv <- readIORef (cResult ctx)
               raw <- case rv of
@@ -2217,6 +2227,8 @@ makeEntity client name entopts = do
               case sig of
                 VFunc _ -> streamTakeUntil sig raw
                 _ -> pure raw
+            leaveErr ctx ctrl
+            pure items
         }
   root <- readIORef (clRootctx client)
   entctx <- makeContextImpl (defaultCtxSpec { csEntity = Just ent, csEntopts = Just entopts' }) root
