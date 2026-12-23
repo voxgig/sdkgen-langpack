@@ -96,8 +96,8 @@ stderrLines act = do
 
 tests :: Counters -> IO ()
 tests c = do
-  pathArguments c >> followedLinks c >> logLevels c
-  proxies c
+  pathArguments c >> trailingSlash c >> followedLinks c
+  logLevels c >> proxies c
 
 pathArguments :: Counters -> IO ()
 pathArguments c = do
@@ -126,6 +126,50 @@ pathArguments c = do
   runTest c "call.a_config_naming_no_path_arguments_leaves_the_record_whole" $ do
     (reqs, _) <- update Nothing (Str "`reqdata`")
     pure (reqs == [(line, whole)])
+
+trailingSlash :: Counters -> IO ()
+trailingSlash c = do
+  let host = "GET http://api.test"
+      point orig = do
+        parts <- ja [Str "planet", Str "{planet_id}", Str "moon"]
+        params <- ja [Str "planet_id"]
+        planet <- jo [("name", Str "planet_id"), ("orig", Str "planetId")]
+        defs <- ja [planet]
+        args <- jo [("params", defs)]
+        pure [("orig", Str orig), ("parts", parts), ("params", params), ("args", args)]
+      slashed = "/planet/{planetId}/moon/"
+      list orig options paging = do
+        pt <- point orig
+        (ent, sent) <- calls "list" pt options
+        match <- jo [("planet_id", Str "p1"), ("q", Str "x y")]
+        ctrl <- jo [("paging", paging)]
+        _ <- eList ent match ctrl
+        map fst <$> readIORef sent
+
+  runTest c "call.a_route_that_ends_in_a_slash_keeps_it_and_no_other_gets_one" $ do
+    with <- list slashed [] VNoval
+    without <- list "/planet/{planetId}/moon" [] VNoval
+    pure (with == [host ++ "/planet/p1/moon/?q=x%20y"] && without == [host ++ "/planet/p1/moon?q=x%20y"])
+
+  runTest c "call.a_suffix_ends_the_path_in_place_of_the_slash" $ do
+    path <- jo [("suffix", Str "v1")]
+    lines' <- list slashed [("path", path)] VNoval
+    pure (lines' == [host ++ "/planet/p1/moon/v1?q=x%20y"])
+
+  runTest c "call.a_path_given_to_direct_keeps_its_own_ending" $ do
+    (ent, sent) <- (\p -> calls "list" p []) =<< point slashed
+    let paths = ["/a/b/", "/a/b"]
+    forM_ paths $ \path -> F.direct (eClient ent) =<< jo [("path", Str path)]
+    reqs <- readIORef sent
+    pure (map fst reqs == map (host ++) paths)
+
+  runWith c ["paging"] "call.a_followed_link_keeps_the_ending_the_server_gave_it" $ do
+    let links = ["/c1/page?cursor=n2", "/c2/page/?cursor=n3"]
+    lines' <- forM links $ \link -> do
+      on <- jo [("active", VBool True)]
+      feature <- jo [("paging", on)]
+      list slashed [("feature", feature)] =<< jo [("next", Str link)]
+    pure (concat lines' == map (host ++) links)
 
 followedLinks :: Counters -> IO ()
 followedLinks c = do

@@ -2006,8 +2006,15 @@ makeUrlUtil ctx = do
         -- no origin, a path that starts with // names a host.
         let (lead, rest) = span (== '/') path
             linked = base ++ "/" ++ (if null base then "" else drop 1 lead) ++ rest
-        url0 <- if followed then pure linked
-                else join_ =<< ja [Str base, Str prefix, Str path, Str suffix]
+        joined <- if followed then pure linked
+                  else join_ =<< ja [Str base, Str prefix, Str path, Str suffix]
+        -- A route that ends in a slash keeps it, and so does a path given to
+        -- direct. A followed link keeps its own ending, whatever the route's.
+        point <- readIORef (cPoint ctx)
+        orig <- if followed then pure "" else getStrD point "orig" ""
+        let slashed = ("/" `isSuffixOf`)
+            url0 | any slashed [orig, path] && null suffix && not (slashed joined) = joined ++ "/"
+                 | otherwise = joined
         resmatch <- emptyMap
         params <- getp specV "params"
         pks <- keysof params
@@ -2028,7 +2035,6 @@ makeUrlUtil ctx = do
             -- Sent with the request, never recorded as the entity's match.
             aqV <- getp specV "authquery"
             authq <- case aqV of { VList _ -> do { its <- listItems aqV; pure [x | Str x <- its] }; _ -> pure [] }
-            point <- readIORef (cPoint ctx)
             (url2, _) <- foldMS2 (url1, "?") qks $ \(u, qsep) k -> do
               v <- getp query k
               if isNoval v then pure (u, qsep)

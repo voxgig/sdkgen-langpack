@@ -80,6 +80,31 @@ def pathArgumentCases : SIO Unit := do
   let (unnamed, _) ← update "" "\"`reqdata`\""
   check (unnamed == #[(line, whole)]) s!"a config that names none leaves the record whole ({unnamed})"
 
+def trailingSlashCases : SIO Unit := do
+  let line (orig : String) (options : Array (String × Value)) (ctrl : Value) : SIO (Array String) := do
+    let (client, sent) ← calls "list" ("{\"method\": \"GET\", \"orig\": \"" ++ orig ++
+      "\", \"parts\": [\"planet\", \"{planet_id}\", \"moon\"], \"params\": [\"planet_id\"], " ++
+      "\"args\": {\"params\": [{\"name\": \"planet_id\", \"orig\": \"planetId\"}]}}") options
+    let given ← newMap #[("planet_id", .str "p1"), ("q", .str "x y")]
+    let _ ← SdkRuntime.opList client "zzmoon" given ctrl
+    pure ((← sent.get).map (·.1))
+  let slashed := "/planet/{planetId}/moon/"
+  let kept ← line slashed #[] (← emptyMap)
+  check (kept == #["GET http://api.test/planet/p1/moon/?q=x%20y"])
+    s!"a route that ends in a slash keeps it ({kept})"
+  let bare ← line "/planet/{planetId}/moon" #[] (← emptyMap)
+  check (bare == #["GET http://api.test/planet/p1/moon?q=x%20y"])
+    s!"a route that ends in none gets none ({bare})"
+  let suffixed ← line slashed #[("path.suffix", .str "v1")] (← emptyMap)
+  check (suffixed == #["GET http://api.test/planet/p1/moon/v1?q=x%20y"])
+    s!"a suffix ends the path in the slash's place ({suffixed})"
+  TestUtility.whenGenerated #["paging"] "a followed link keeps its ending" do
+    for link in ["/c1/page?cursor=n2", "/c2/page/?cursor=n3"] do
+      let next ← newMap #[("paging", ← newMap #[("next", .str link)])]
+      let followed ← line slashed #[("feature.paging.active", .bool true)] next
+      check (followed == #["GET http://api.test" ++ link])
+        s!"a followed link keeps the ending the server gave it ({followed})"
+
 def followedLinkCases : SIO Unit := do
   -- The requests of a walk after its first, where the server answers with
   -- these links in turn.
@@ -201,6 +226,7 @@ def main (args : List String) : IO UInt32 := do
     (proxyProbe options).run sctx
     return 0
   pathArgumentCases.run sctx
+  trailingSlashCases.run sctx
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx
   (TestUtility.whenGenerated #["proxy"] "the proxy" proxyCases).run sctx

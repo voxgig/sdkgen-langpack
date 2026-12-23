@@ -127,6 +127,67 @@ void tests() {
     });
   });
 
+  describe('call:trailing-slash', () {
+    Map<String, dynamic> list(String orig) => {
+          'orig': orig,
+          'parts': ['planet', '{planet_id}', 'moon'],
+          'params': ['planet_id'],
+          'args': {
+            'params': [
+              {'name': 'planet_id', 'orig': 'planetId'}
+            ]
+          },
+        };
+    final slashed = list('/planet/{planetId}/moon/');
+
+    Future<String> line(Map<String, dynamic> point,
+        {Map<String, dynamic> options = const {}, Map<String, dynamic>? ctrl}) async {
+      final given = {
+        'reqmatch': {'planet_id': 'p1', 'q': 'x y'}
+      };
+      return (await _Calls('list', point, options).call(given, ctrl))['line'];
+    }
+
+    test('a route that ends in one keeps it, and no other route gets one', (t) async {
+      equal(await line(slashed), 'GET http://api.test/planet/p1/moon/?q=x%20y');
+      equal(await line(list('/planet/{planetId}/moon')),
+          'GET http://api.test/planet/p1/moon?q=x%20y');
+    });
+
+    test('a suffix ends the path in its place', (t) async {
+      equal(await line(slashed, options: {
+            'path': {'suffix': 'v1'}
+          }),
+          'GET http://api.test/planet/p1/moon/v1?q=x%20y');
+    });
+
+    test('a path given to direct keeps its own', (t) async {
+      final calls = _Calls('list', slashed);
+      for (final path in ['/a/b/', '/a/b']) {
+        await calls.client.direct({'path': path});
+        equal(calls.sent.last['line'], 'GET http://api.test' + path);
+      }
+    });
+
+    test('a followed link keeps the ending the server gave it', (t) async {
+      if (!config.hasFeature('paging')) {
+        t.skip('no paging feature');
+        return;
+      }
+      for (final link in ['/c1/page?cursor=n2', '/c2/page/?cursor=n3']) {
+        equal(
+            await line(slashed, options: {
+              'feature': {
+                'paging': {'active': true}
+              }
+            }, ctrl: {
+              'paging': {'next': link}
+            }),
+            'GET http://api.test' + link);
+      }
+    });
+  });
+
   describe('call:followed-link', () {
     // `lines` are the requests of a walk after its first, where the server
     // answers with `links` in turn.

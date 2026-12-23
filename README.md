@@ -276,6 +276,11 @@ code and a test run can see these changes, each in the targets it names:
   `level` to `silent` where those lines are not wanted.
 - **`dart` and `haskell`: `log` reports `SetMatch`.** It reported every other
   hook of an entity.
+- **`dart`, `haskell` and `lean`: a route's trailing slash reaches the server.**
+  Where an operation's route ends in a slash, as the routes of a Django API do,
+  the path of its request ends in one too, unless the client sets
+  `path.suffix`. The slash was dropped. A path given to `direct`, which `dart`
+  and `haskell` have, keeps its own in the same way.
 - **`dart`, `haskell` and `lean`: a followed link's path is sent as the server
   wrote it.** In the path of a next link that the `paging` feature follows, a
   double slash was sent as a single one, so `/v1//items?page=2` was asked for as

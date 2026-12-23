@@ -1875,6 +1875,12 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
         let lead := (path.toList.takeWhile (· == '/')).length
         pure (base ++ "/" ++ String.ofList (path.toList.drop (if base == "" then lead else min 1 lead)))
       else joinurl (← newList #[.str base, .str pfx, .str path, .str suffix])
+    -- A route that ends in a slash keeps it. A followed link keeps its own
+    -- ending, whatever the route's.
+    let point ← gp ctx "point"
+    let orig ← if followed then pure "" else gpS point "orig"
+    if (orig.endsWith "/" || path.endsWith "/") && suffix == "" && !url.endsWith "/" then
+      url := url ++ "/"
     let resmatch ← emptyMap
     let params ← gp specV "params"
     for k in (← keysof params) do
@@ -1896,7 +1902,6 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     let query ← gp specV "query"
     -- Sent with the request, never recorded as the entity's match.
     let authq := (← listItemsOf (← gp specV "authquery")).map vs
-    let point ← gp ctx "point"
     let mut qsep := "?"
     for k in (← keysof query) do
       let v ← gp query k
