@@ -695,10 +695,17 @@ describe('sdkgen-langpack', () => {
 
   // The corpus comes from the scaffold, not the port's tag, so a case the
   // vendored port cannot settle can allocate without bound.
-  test('the haskell test runner caps its heap', () => {
+  test('the haskell test runner and the compiler that builds it cap their heaps', () => {
     const make = String(generated.files['haskell/Makefile'])
-    ok(/^\tghc [^\n]*-with-rtsopts=-M\d+[gm]\b[^\n]*-o \$\(BUILDDIR\)\/runner /m.test(make),
-      'haskell: make test links the runner with no heap cap:\n' + make)
+    const ghc = /^GHC := (.*)$/m.exec(make)?.[1]
+    const build = make.split('\n').map((l) => null == ghc ? l : l.replace('$(GHC)', ghc))
+      .find((l) => /^\tghc .*-o \$\(BUILDDIR\)\/runner /.test(l))
+    ok(null != build, 'haskell: make test builds no runner:\n' + make)
+    const runner = /-with-rtsopts=-M(\d+)([gm])\b/.exec(build)
+    ok(null != runner && Number(runner[1]) * ('g' === runner[2] ? 1024 : 1) <= 512,
+      'haskell: make test links the runner with no heap cap of 512 MB or less:\n' + build)
+    ok(/^\tghc \+RTS -M\S+ -RTS /.test(build),
+      'haskell: make test runs ghc with no heap cap of its own:\n' + build)
   })
 
 
