@@ -256,6 +256,9 @@ code and a test run can see these changes, each in the targets it names:
 - **`lean`: a project's own `clean` defaults apply.** A default its model gives
   one of the `clean` options, such as `clean.mask`, reaches the SDK, which held
   a copy of sdkgen's own.
+- **`lean`: a character JSON writes as two `\u` escapes is read whole.** An
+  emoji the server escaped, as Python's `json.dumps` does by default, reached
+  the caller as two NUL characters. Half of a pair on its own reads as U+FFFD.
 - **`dart`: a request type names every route's parameters.** The classes
   such as `PlanetListMatch` in `<Name>Types.dart` follow the rule of the
   bundled targets' types: the members they had, in their order, then each

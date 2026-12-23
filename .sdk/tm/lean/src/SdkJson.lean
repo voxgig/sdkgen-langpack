@@ -34,6 +34,35 @@ partial def jSkipWs (s : JState) : JState := Id.run do
     p := p.next s.src
   return { s with pos := p }
 
+/-- The four hex digits at `p0` as one UTF-16 code unit, and the position
+    after them. -/
+def jHex4 (src : String) (p0 : String.Pos.Raw) : Nat × String.Pos.Raw := Id.run do
+  let mut p := p0
+  let mut code := 0
+  for _ in [0:4] do
+    let h := p.get src
+    p := p.next src
+    let d :=
+      if h >= '0' && h <= '9' then h.toNat - '0'.toNat
+      else if h >= 'a' && h <= 'f' then 10 + h.toNat - 'a'.toNat
+      else if h >= 'A' && h <= 'F' then 10 + h.toNat - 'A'.toNat
+      else 0
+    code := code * 16 + d
+  return (code, p)
+
+/-- The character a `\u` escape names, its digits at `p0`: a high surrogate
+    joins the low one escaped after it, and any other surrogate stands alone
+    and reads as U+FFFD. -/
+def jUnicode (src : String) (p0 : String.Pos.Raw) : Char × String.Pos.Raw :=
+  let (hi, p) := jHex4 src p0
+  if hi < 0xD800 || hi > 0xDFFF then (Char.ofNat hi, p)
+  else if hi < 0xDC00 && p.get src == '\\' && (p.next src).get src == 'u' then
+    let (lo, q) := jHex4 src ((p.next src).next src)
+    if lo >= 0xDC00 && lo <= 0xDFFF then
+      (Char.ofNat (0x10000 + (hi - 0xD800) * 0x400 + (lo - 0xDC00)), q)
+    else ('\uFFFD', p)
+  else ('\uFFFD', p)
+
 partial def jStr (s0 : JState) : SIO (String × JState) := do
   let src := s0.src
   let mut p := s0.pos.next src
@@ -59,18 +88,10 @@ partial def jStr (s0 : JState) : SIO (String × JState) := do
     | 'r' => b := b.push '\r'
     | 'b' => b := b.push '\x08'
     | 'f' => b := b.push '\x0c'
-    | 'u' => do
-      let mut code : Nat := 0
-      for _ in [0:4] do
-        let h := p.get src
-        p := p.next src
-        let d :=
-          if h >= '0' && h <= '9' then h.toNat - '0'.toNat
-          else if h >= 'a' && h <= 'f' then 10 + h.toNat - 'a'.toNat
-          else if h >= 'A' && h <= 'F' then 10 + h.toNat - 'A'.toNat
-          else 0
-        code := code * 16 + d
-      b := b.push (Char.ofNat code)
+    | 'u' =>
+      let (c, after) := jUnicode src p
+      b := b.push c
+      p := after
     | c => b := b.push c
   return (b, { s0 with pos := p })
 

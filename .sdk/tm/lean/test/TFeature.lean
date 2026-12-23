@@ -1253,6 +1253,9 @@ def transportCases : SIO Unit := do
     let v ← SdkJson.jsonRead " {\"a\": \"é\\u00e9\\n\\\"x\\\"\", \"b\": [1, -2.5e1, true, null], \"c\": {}} "
     check ((← gpS v "a") == "éé\n\"x\"" && (← jsonify (← gp v "b") (← newMap #[("indent", .num 0.0)])) == "[1,-25,true,null]")
       "transport: the JSON reader reads escapes, characters past ASCII, numbers and literals"
+    let w ← gpS (← SdkJson.jsonRead "{\"a\": \"\\ud83d\\ude00 \\ud83d \\ude00 \\ud83d\\u0041\"}") "a"
+    check (w == "😀 \uFFFD \uFFFD \uFFFDA")
+      s!"transport: the JSON reader joins an escaped surrogate pair and reads a lone surrogate as U+FFFD ({w})"
     check ((["[1, \"é\"]", " {} ", "\"\\u00e9\"", "-0.5e+3"].all SdkJson.jsonValid) &&
         !(["{\"a\":\"x\ty\"}", "[1,]", "\"\\u00g9\"", "{} x", "\"é", "nul"].any SdkJson.jsonValid))
       "transport: the strict JSON check takes a value and refuses a control character, a stray comma, a bad escape and trailing text")
