@@ -432,3 +432,38 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     ok(!Fs.existsSync(out))
   })
 })
+
+
+describe('sdks.js reads the line each primary corpus section prints', () => {
+
+  function haskellSdk(name, lines) {
+    const out = Path.join(tmp, name)
+    const dir = Path.join(out, 'haskell')
+    Fs.mkdirSync(dir, { recursive: true })
+    Fs.writeFileSync(Path.join(dir, 'suite.sh'),
+      [...lines, 'TOTAL  PASS 3  FAIL 0'].map((line) => "echo '" + line + "'\n").join(''))
+    Fs.writeFileSync(Path.join(dir, 'Makefile'), 'test:\n\t@sh suite.sh\n')
+    return out
+  }
+
+  test('a suite whose sections ran every case they declare passes', async () => {
+    const out = haskellSdk('corpus-ran', ['primary.makeUrl: ran 6 of 6 case(s)',
+      'primary.makePoint: ran 22 of 22 case(s)'])
+    strictEqual((await run('haskell', out, env())).tallies.length, 1)
+  })
+
+  test('a section that ran other than the cases it declares fails the run', async () => {
+    await rejects(run('haskell', haskellSdk('corpus-short',
+      ['primary.makeUrl: ran 6 of 6 case(s)', 'primary.makePoint: ran 20 of 22 case(s)']), env()),
+    /a primary corpus section ran other than the cases it declares: "primary\.makePoint: ran 20 of 22 case\(s\)"$/)
+    await rejects(run('haskell', haskellSdk('corpus-none', ['primary.makeUrl: ran 0 of 0 case(s)']), env()),
+      /ran other than the cases it declares: "primary\.makeUrl: ran 0 of 0 case\(s\)"$/)
+  })
+
+  test('a suite that prints no section line fails, unless it is a base branch\'s', async () => {
+    const out = haskellSdk('corpus-silent', [])
+    await rejects(run('haskell', out, env()),
+      /haskell: the suite printed no "primary\.<section>: ran N of M case\(s\)" line$/)
+    strictEqual((await run('haskell', out, env(), false)).tallies.length, 1)
+  })
+})

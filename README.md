@@ -251,6 +251,10 @@ produces any more.
   bundled targets' types: the members they had, in their order, then each
   parameter only another route of the operation declares. A class can gain
   members, and a member whose routes declare different types is `dynamic`.
+- **`dart`, `haskell`: a primary corpus section says what it ran.** Each
+  section the suites run prints `primary.<section>: ran N of M case(s)`.
+  `haskell` fails a section that declares no cases, or whose cases did not
+  each run once, where it counted that section as a pass.
 
 ## Moving a project from 0.12.0 to 0.12.1
 
