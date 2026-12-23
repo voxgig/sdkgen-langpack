@@ -291,6 +291,7 @@ tests c = do
   runAction c "construction.names_a_server" namesServer
   runAction c "construction.server_variable" serverVariable
   runAction c "construction.invalid_option" invalidOption
+  runAction c "construction.beside_unset" besideUnset
   runAction c "construction.feature_unknown" featureUnknown
   keylessly "construction.keyless" (keyless auth required)
   if configured
@@ -419,6 +420,22 @@ invalidOption = do
     Just (code, msg) -> do
       ensure ("options_invalid" == code) (code ++ ": " ++ msg)
       ensure (not ("ZZSECRET1" `isInfixOf` msg)) msg
+
+-- An option is checked beside the ones left unset, whose slots are left open.
+besideUnset :: IO ()
+besideUnset = do
+  let keys = oeKeys (optionEntry "limit.buffer")
+      outcome at v = do
+        opts <- off
+        placeAt opts at v
+        thrown (made opts)
+  forM_ [VNull, VNum 5] $ \v -> do
+    r <- outcome keys v
+    ensure (isNothing r) (show r)
+  forM_ [(keys, [optionPath "limit.buffer"]), (init keys ++ ["stray"], ["Unexpected keys", "stray"])] $
+    \(at, wording) -> do
+      r <- outcome at (Str "x")
+      ensure (maybe False (\(code, msg) -> "options_invalid" == code && all (`isInfixOf` msg) wording) r) (show r)
 
 featureUnknown :: IO ()
 featureUnknown = do

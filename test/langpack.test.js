@@ -1622,7 +1622,8 @@ describe('sdkgen-langpack', () => {
       String(files['dart/lib/utility/MakeOptionsUtility.dart'])
         .includes('opts = vs.validate(opts, _givenOptspec(OPTSPEC, opts));'),
     'dart: makeOptions does not validate against the generated spec')
-    ok(String(files['haskell/src/SdkRuntime.hs']).includes('optspec <- optSpec\n') &&
+    ok(String(files['haskell/src/SdkRuntime.hs']).includes('validate INone merged =<< givenOptspec inner merged\n') &&
+      String(files['haskell/src/SdkRuntime.hs']).includes('givenOptspec inner opts = do\n  whole <- optSpec\n') &&
       !/^optSpecValue\b/m.test(String(files['haskell/src/SdkRuntime.hs'])),
     'haskell: makeOptions does not validate against the generated spec')
 

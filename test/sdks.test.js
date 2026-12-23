@@ -9,7 +9,7 @@ const Os = require('node:os')
 const Path = require('node:path')
 
 const {
-  run, install, toolchain, compare, leanRelease, generate, libcurl, FEATURES, MODELS, RECORD,
+  run, install, toolchain, compare, leanRelease, generate, libcurl, FEATURES, MODELS, RECORD, SUITES,
 } = require('./sdks')
 
 
@@ -94,14 +94,14 @@ function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, PRIMARY_LINE])
 }
 
 // An SDK root whose <target> suite prints the given lines, after what sdks.js
-// requires of lean alone, then a tally that passes.
-function suiteSdk(name, target, lines) {
+// requires of lean or haskell alone, then a tally that passes.
+function suiteSdk(name, target, lines, alloc = ['SDK    ALLOC 20 MB a test']) {
   const out = Path.join(tmp, name + '-' + target)
   const dir = Path.join(out, target)
   Fs.mkdirSync(dir, { recursive: true })
   Fs.writeFileSync(Path.join(dir, 'lean-toolchain'), 'leanprover/lean4:v4.32.1\n')
   Fs.writeFileSync(Path.join(dir, 'suite.sh'),
-    [...('lean' === target ? MEMORY_LINES : []), ...lines, 'PASS 3  FAIL 0']
+    [...('lean' === target ? MEMORY_LINES : []), ...('haskell' === target ? alloc : []), ...lines, 'PASS 3  FAIL 0']
       .map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join(''))
   Fs.writeFileSync(Path.join(dir, 'Makefile'), 'test:\n\t@sh suite.sh\n')
   return out
@@ -537,4 +537,26 @@ describe('sdks.js reads the line each primary corpus section prints', () => {
       }
     })
   }
+})
+
+
+describe('sdks.js bounds what a haskell test allocates', () => {
+
+  test('a run passes at the bound and fails over it, or with no figure', async () => {
+    const at = (name, alloc) => suiteSdk('alloc-' + name, 'haskell', [PRIMARY_LINE], alloc)
+    const max = SUITES.haskell.alloc
+    ok(0 < max)
+
+    strictEqual((await run('haskell', at('held', ['SDK    ALLOC ' + max + ' MB a test']), env())).tallies.length, 1)
+
+    const over = at('over', ['SDK    ALLOC ' + (max + 1) + ' MB a test'])
+    await rejects(run('haskell', over, env()), {
+      message: 'haskell: a test allocates ' + (max + 1) + ' MB on average, over the ' + max + ' MB it may',
+    })
+    strictEqual((await run('haskell', over, env(), false)).tallies.length, 1)
+
+    await rejects(run('haskell', at('silent', []), env()), {
+      message: 'haskell: the suite printed no "SDK ALLOC N MB a test" line',
+    })
+  })
 })

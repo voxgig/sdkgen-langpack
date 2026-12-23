@@ -8,6 +8,7 @@ module Main where
 import Control.Monad (forM_)
 import Data.IORef
 import System.Exit (exitFailure)
+import System.Mem (getAllocationCounter)
 
 import Testutil
 import StructCorpus (runStructCorpus)
@@ -31,6 +32,7 @@ main = do
 
   alltests <- readJson "../.sdk/test/test.json"
 
+  start <- getAllocationCounter
   TPipeline.tests c
   TFeature.tests c
   TNetsim.tests c
@@ -44,6 +46,8 @@ main = do
   SdkGenTests.genTests c
   TConfig.tests c config
 
+  end <- getAllocationCounter
+
   fs <- readIORef (failures c)
   forM_ fs putStrLn
   p <- readIORef (npass c)
@@ -52,6 +56,7 @@ main = do
   (sp, sf) <- runStructCorpus alltests
 
   putStrLn ("\nSDK    PASS " ++ show p ++ "  FAIL " ++ show f)
+  putStrLn ("SDK    ALLOC " ++ show ((start - end) `div` fromIntegral (1000000 * max 1 (p + f))) ++ " MB a test")
   putStrLn ("STRUCT PASS " ++ show sp ++ "  FAIL " ++ show sf)
   putStrLn ("TOTAL  PASS " ++ show (p + sp) ++ "  FAIL " ++ show (f + sf))
 

@@ -241,6 +241,15 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
+## Moving a project from 0.14 to 0.15
+
+0.15.0 needs sdkgen 5.0.0 or later, as 0.14 did. A caller, a project's own
+code and a test run can see these changes, each in the targets it names:
+
+- **`haskell`: a client takes less time to create.** Its options were checked
+  against every option a client can set, and are now checked against the ones
+  this client sets. What is accepted and what is refused stay as they were.
+
 ## Moving a project from 0.13 to 0.14
 
 sdkgen 5.0.0 refuses to generate a target that does not declare `provides: {
@@ -449,7 +458,10 @@ print the lines its model names, and when its clean sweep does not print
 to drive skips, and its suite passes. And it fails when a primary corpus
 section prints `primary.<section>: ran N of M case(s)` with N other than M, or
 with none to run, and when `makePoint` prints no such line, since `lean` skips
-by name a section its corpus lacks. It reports the toolchain it ran under.
+by name a section its corpus lacks. `run haskell` fails as well when its tests
+allocate more memory on average than the harness allows, because that figure
+rises first when a client takes longer to create. It reports the toolchain it
+ran under.
 
 `generate` turns every secrets plugin group on, and every feature unless the
 model names fewer, so each suite compiles the vendored sekreto and plugin

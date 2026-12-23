@@ -255,7 +255,9 @@ const SUITES = {
     version: ['dart', '--version'],
     steps: [['dart', 'pub', 'get'], ['dart', 'analyze'], ['dart', 'run', 'test/main.dart']],
   },
-  haskell: { version: ['ghc', '--version'], steps: [['make', 'test']] },
+  // What a test may allocate on average, in MB. Building a client is most of
+  // it, and a client that checks each option it leaves unset costs 2000.
+  haskell: { version: ['ghc', '--version'], steps: [['make', 'test']], alloc: 200 },
   lean: { version: ['lean', '--version'], steps: [['make', 'test']], printed: leanMemory },
 }
 
@@ -263,6 +265,9 @@ const SUITES = {
 // dart `pass: 141  fail: 0`, haskell `TOTAL  PASS 1420  FAIL 0`, lean one
 // `PASS n  FAIL m` per executable.
 const TALLY = /\bpass:?[ \t]+(\d+)[ \t]+fail:?[ \t]+(\d+)/gi
+
+// What haskell's runner prints of the memory its SDK tests allocate.
+const ALLOC_LINE = /^SDK[ \t]+ALLOC (\d+) MB a test$/
 
 // What a suite prints for each primary corpus section it runs.
 const CORPUS_LINE = /^primary\.(\w+): ran (\d+) of (\d+) case\(s\)$/
@@ -444,6 +449,12 @@ async function run(target, out, env = process.env, held = true) {
   if (0 < unmatched.length) {
     throw new Error(target + ': the suite printed no line matching ' +
       unmatched.map((re) => re.source).join(', '))
+  }
+
+  const alloc = held && null != suite.alloc ? lines.map((line) => ALLOC_LINE.exec(line)).find(Boolean) : null
+  if (held && null != suite.alloc && !(Number(alloc?.[1]) <= suite.alloc)) {
+    throw new Error(target + ': ' + (null == alloc ? 'the suite printed no "SDK ALLOC N MB a test" line' :
+      'a test allocates ' + alloc[1] + ' MB on average, over the ' + suite.alloc + ' MB it may'))
   }
 
   const unswept = (held ? record(out).swept || [] : []).filter((name) => !lines.some((line) =>

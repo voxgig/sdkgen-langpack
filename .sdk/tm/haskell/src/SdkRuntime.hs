@@ -2421,9 +2421,11 @@ makeOptionsUtil ctx = do
     set <- isSetAt merged (oeKeys e)
     unless set (placeAt merged (oeKeys e) =<< buildCV d)
   addSecrets cleancfg merged
-  optspec <- optSpec
-  attempt <- try (validate INone merged optspec) :: IO (Either StructError Value)
-  validated <- case attempt of
+  let check :: Bool -> IO (Either StructError Value)
+      check inner = try . validate INone merged =<< givenOptspec inner merged
+  -- A refusal lists the alternatives of its slot, so they stay whole for it.
+  checked <- either (const (check False)) (pure . Right) =<< check True
+  validated <- case checked of
     Right v -> pure v
     Left (StructError m) -> refuse "options_invalid" m
   opts <- case validated of VMap _ -> pure validated; _ -> emptyMap
@@ -2628,6 +2630,31 @@ chooseScheme refuse config given sdkname = do
               () <$ refuse "scheme_placement" (sdkname ++ ": the auth scheme '" ++ name ++
                 "' sends its credential in the " ++ here ++ ", and this client places one in the " ++ first)
             pure s
+
+-- The option spec, with a slot left open where the options leave it unset. An
+-- unset option passes its slot as it is, and the struct port runs every
+-- alternative of a slot as a validation of its own. `inner` opens the unset
+-- slots inside those alternatives too.
+givenOptspec :: Bool -> Value -> IO Value
+givenOptspec inner opts = do
+  whole <- optSpec
+  whole <$ open whole opts
+  where
+    open spec given = case spec of
+      VMap _ -> do
+        names <- filter (not . isPrefixOf "`$") <$> keysof spec
+        forM_ names $ \k -> do
+          slot <- getpropRaw spec k
+          value <- getpropRaw given k
+          parts <- valueList slot
+          case parts of
+            Str "`$NOF`" : count : alts
+              | not (isNoval value) -> when inner (forM_ alts (`open` value))
+              | not (null [() | Str "`$NIL`" <- alts]) -> do
+                  lo <- getpropRaw count "min"; n <- size count
+                  when (1 == n && vstring lo == "1") (setp spec k (Str "`$ANY`"))
+            _ -> open slot value
+      _ -> pure ()
 
 -- The model's options for a feature sit beneath the caller's.
 featureDefaults :: Value -> Value -> IO Value
