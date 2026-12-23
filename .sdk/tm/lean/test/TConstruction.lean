@@ -588,6 +588,23 @@ def testActiveTest : SIO Unit := do
   let held ← Sdk.options (← SdkRuntime.mkClientV (← testOn) SdkConfig.configJson)
   ensure (SdkUtility.truthy (← SdkOption.walkKeys held featureAt)) "the client's test feature is off"
 
+/-- `test.active` builds the client `testSdk` builds: its operations are
+    answered from its store, seeded with the test feature's own entity
+    records, and send no request; unless the caller switched the feature off. -/
+def testClientTest : SIO Unit := do
+  let seed ← newMap #[("keyless", ← newMap #[("k01", ← newMap #[("note", .str "seeded")])])]
+  let client ← Sdk.newSdk (← optionsWith #[("test.active", .bool true), ("feature.test.entity", seed)])
+  let result ← gp (← listCall client) "result"
+  ensure (SdkUtility.truthy (← gp result "ok"))
+    s!"the test client's list failed: {← gpS (← gp result "err") "message"}"
+  let listed ← match (← gp result "resdata") with
+    | .list i => (← listItems i).mapM (gpS · "id")
+    | _ => pure #[]
+  ensure (listed == #["k01"]) s!"the test client listed {listed}, not its seeded record"
+  let off ← Sdk.newSdk (← optionsWith #[("test.active", .bool true), ("feature.test.active", .bool false)])
+  ensure ((← gpS off "mode") == "live") "a client whose caller switched the test feature off is a test client"
+  IO.println "test: test.active built a test client, which answered from its store"
+
 def listTest : SIO Unit := do
   let e := SdkOption.entry "clean.keys"
   let dflt ← names (← SdkOption.dfltOf e)
@@ -756,6 +773,7 @@ def main : IO UInt32 := do
       skipped "construction.required" "this SDK requires no option its config leaves unset"
     else run "construction.required" (requiredTest config unset)
     run "construction.test_active" testActiveTest
+    run "construction.test_client" testClientTest
     run "construction.list_replaces" listTest
     let mut placing : Array Value := #[]
     for s in (← TestUtility.configSchemes) do

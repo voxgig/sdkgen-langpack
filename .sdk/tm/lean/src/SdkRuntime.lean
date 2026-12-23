@@ -736,17 +736,42 @@ def mkClientBase (options config : Value) (mode : String) : SIO Value := do
   newMap #[("options", ← clone r.opts), ("held", ← clone r.opts), ("optable", r.table),
            ("cleancfg", r.cleancfg), ("config", config), ("mode", .str mode)]
 
-/-- Build a client Value from options + config JSON strings. -/
-def mkClient (optionsJson configJson : String) : SIO Value := do
-  let c ← mkClientBase (← SdkJson.jsonRead optionsJson) (← sharedConfig configJson) "live"
+/-- The store a test client answers from, seeded with these records by
+    entity and key: each is found by its key, under `id` and its entity's own
+    id fields. -/
+def seedStore (c existing : Value) : SIO Unit := do
+  let store ← (match existing with
+    | .map _ => clone existing
+    | _ => emptyMap)
+  for entName in (← keysof store) do
+    let own ← ownIdFields (← gp c "config") entName
+    let recs ← gp store entName
+    for key in (← keysof recs) do
+      let r ← gp recs key
+      if SdkUtility.isMapV r then
+        for f in #["id"] ++ own do SdkUtility.sp r f (.str key)
+  SdkUtility.sp c "store" store
+
+/-- A client of these options over the SDK's own transport. Where they switch
+    the test feature on, as `test.active` does unless the caller switched the
+    feature off, it is the test client `testSdk` builds, its store seeded
+    with the feature's own entity records; otherwise it is live. -/
+def mkClientOf (options config : Value) : SIO Value := do
+  let c ← mkClientBase options config "live"
+  let opts ← gp c "options"
+  if (← SdkOption.readIn opts "feature.test.active") == .bool true then
+    SdkUtility.sp c "mode" (.str "test")
+    seedStore c (← SdkOption.readIn opts "feature.test.entity")
   initFeatures c
   pure c
 
+/-- Build a client Value from options + config JSON strings. -/
+def mkClient (optionsJson configJson : String) : SIO Value := do
+  mkClientOf (← SdkJson.jsonRead optionsJson) (← sharedConfig configJson)
+
 /-- Build a client from an options `Value` (the generated `newSdk` entry). -/
 def mkClientV (options : Value) (configJson : String) : SIO Value := do
-  let c ← mkClientBase options (← sharedConfig configJson) "live"
-  initFeatures c
-  pure c
+  mkClientOf options (← sharedConfig configJson)
 
 /-- A LIVE-mode client over a caller-supplied base transport.
 
@@ -754,7 +779,8 @@ def mkClientV (options : Value) (configJson : String) : SIO Value := do
     typed target honours: a struct `Value` cannot carry a closure, so the
     transport is a constructor argument instead of an option. Every feature
     wraps `base` exactly as it wraps curl, which is what lets a shipped test
-    drive a live client and count what reaches the wire. -/
+    drive a live client and count what reaches the wire. Options switching the
+    test feature on relax construction, and put no mock under `base`. -/
 def mkClientWith (options : Value) (configJson : String) (base : SdkFeature.Fetcher)
     : SIO Value := do
   let c ← mkClientBase options (← sharedConfig configJson) "live"
@@ -767,18 +793,7 @@ def mkClientWith (options : Value) (configJson : String) (base : SdkFeature.Fetc
     fields. -/
 def mkTestClientV (options : Value) (configJson : String) (seed : Value) : SIO Value := do
   let c ← mkClientBase options (← sharedConfig configJson) "test"
-  let existing ← gp seed "existing"
-  let store ← (match existing with
-    | .map _ => clone existing
-    | _ => emptyMap)
-  for entName in (← keysof store) do
-    let own ← ownIdFields (← gp c "config") entName
-    let recs ← gp store entName
-    for key in (← keysof recs) do
-      let r ← gp recs key
-      if SdkUtility.isMapV r then
-        for f in #["id"] ++ own do SdkUtility.sp r f (.str key)
-  SdkUtility.sp c "store" store
+  seedStore c (← gp seed "existing")
   initFeatures c
   pure c
 
