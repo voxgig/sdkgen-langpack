@@ -102,9 +102,10 @@ def isErrV (v : Value) : SIO Bool := do
     environment, so `some` stands in for it. -/
 initialize getOnlyOverride : IO.Ref (Option String) ← IO.mkRef none
 
-/-- A GET-only live run refuses any other method before it is sent. The
-    error names the path alone: the query can carry a credential. -/
-def getOnlyRefusal (url method : String) : SIO (Option Value) := do
+/-- The code and message a GET-only live run refuses any other method with,
+    before it is sent. The message names the path alone: the query can carry
+    a credential. -/
+def getOnlyBlock (url method : String) : IO (Option (String × String)) := do
   let override ← getOnlyOverride.get
   let env ← IO.getEnv "VOXGIG_GETONLY_GUARD"
   let guard := match override with
@@ -117,8 +118,13 @@ def getOnlyRefusal (url method : String) : SIO (Option Value) := do
         (fun c => c != '/' && c != '?' && c != '#'))
     | _ => url
   let path := String.ofList (rest.toList.takeWhile (fun c => c != '?' && c != '#'))
-  return some (← mkErr "fetch_getonly_block"
-    ("[GET-ONLY GUARD] blocked " ++ m ++ " " ++ (if path == "" then "/" else path)))
+  return some ("fetch_getonly_block",
+    "[GET-ONLY GUARD] blocked " ++ m ++ " " ++ (if path == "" then "/" else path))
+
+def getOnlyRefusal (url method : String) : SIO (Option Value) := do
+  match ← getOnlyBlock url method with
+  | some (code, msg) => return some (← mkErr code msg)
+  | none => return none
 
 -- ---------------------------------------------------------------------------
 -- media
