@@ -5,7 +5,7 @@ import type {
 
 import { cmp, each, Folder, File, Content, entityCollection, opParams, opReachable } from '@voxgig/sdkgen'
 
-import { hsString, hsVarName } from './utility_haskell'
+import { hsString, hsVarName, testGroups } from './utility_haskell'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_haskell'
 import { TestClean } from './TestClean_haskell'
 
@@ -14,6 +14,7 @@ import { TestClean } from './TestClean_haskell'
 // CRUD basic-flow test driven through the in-memory mock (test mode), and a
 // direct() call test against an injected system.fetch mock. Only ops the
 // entity defines, and that a call without an action reaches, are exercised.
+// Each group of entities has a module of its own, test/SdkGenTests/Part<n>.hs.
 const Test = cmp(function Test(props: any) {
   const { model } = props.ctx$
   const { target } = props
@@ -26,55 +27,109 @@ const Test = cmp(function Test(props: any) {
     ReadmeExamplesTest({ target })
     TestClean({ target })
 
+    const parts = testGroups<EntityTests>(entity.map((e: any) => entityTests(e)))
+
+    if (0 < parts.length) {
+      Folder({ name: 'SdkGenTests' }, () => {
+        parts.forEach((part, i) => {
+          File({ name: 'Part' + (i + 1) + '.' + target.ext }, () => {
+            Content(partModule(i + 1, part))
+          })
+        })
+      })
+    }
+
     File({ name: 'SdkGenTests.' + target.ext }, () => {
+      Content(`-- Generated model-driven entity + direct tests, a module for each group of
+-- entities.
 
-      let calls = ''
-      let defs = ''
+module SdkGenTests (genTests) where
 
-      each(entity, (e: any) => {
-        const fn = hsVarName(e.name)
+import qualified TReadmeExamples
+${parts.map((_, i) => `import qualified SdkGenTests.Part${i + 1}\n`).join('')}import Testutil (Counters)
 
-        // A child's route names its parents, so each call gives them with its id.
-        const parents = (op: string) => null == e.op?.[op] ? [] :
-          [...new Set<string>(opParams(e.op[op]).map((p: any) => p.n))].filter((n) => 'id' !== n)
-        const fill = (mv: string, from: string, op: string, indent: string) =>
-          parents(op).map((n) => `${indent}setp ${mv} ${hsString(n)} =<< getp ${from} ${hsString(n)}\n`).join('')
+genTests :: Counters -> IO ()
+genTests c = do
+  TReadmeExamples.tests c
+${parts.map((_, i) => `  SdkGenTests.Part${i + 1}.tests c\n`).join('')}`)
+    })
+  })
+})
 
-        // A child's create gives its parents too, from a seeded record as list
-        // does: the fixture's new records carry no parent ids.
-        const createFill = parents('create').length ? `    entmap <- getp existing "${e.name}"
+
+function partModule(n: number, part: EntityTests[]): string {
+  return `-- Generated model-driven entity + direct tests, for a group of entities.
+{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+
+module SdkGenTests.Part${n} (tests) where
+
+import Control.Exception (SomeException, try)
+import Data.IORef
+
+import VoxgigStruct (Value (..), pattern Str, emptyMap, keysof, ismap, islist, isNoval)
+import SdkTypes
+import SdkHelpers
+import qualified SdkFeatures as F
+import qualified SdkClient as C
+import Testutil
+
+tests :: Counters -> IO ()
+tests c = do
+${part.map((t) => t.calls).join('')}${part.map((t) => t.defs).join('')}`
+}
+
+
+// One entity's tests: the calls that run them, and their definitions.
+type EntityTests = { calls: string, defs: string }
+
+function entityTests(e: any): EntityTests {
+  let calls = ''
+  let defs = ''
+
+  const fn = hsVarName(e.name)
+
+  // A child's route names its parents, so each call gives them with its id.
+  const parents = (op: string) => null == e.op?.[op] ? [] :
+    [...new Set<string>(opParams(e.op[op]).map((p: any) => p.n))].filter((n) => 'id' !== n)
+  const fill = (mv: string, from: string, op: string, indent: string) =>
+    parents(op).map((n) => `${indent}setp ${mv} ${hsString(n)} =<< getp ${from} ${hsString(n)}\n`).join('')
+
+  // A child's create gives its parents too, from a seeded record as list
+  // does: the fixture's new records carry no parent ids.
+  const createFill = parents('create').length ? `    entmap <- getp existing "${e.name}"
     rec0 <- keysof entmap >>= \\ids -> case ids of { (i : _) -> getp entmap i; [] -> emptyMap }
 ` + fill('d', 'rec0', 'create', '    ') : ''
 
-        let updField = 'name'
-        try {
-          const nf = e.fields || {}
-          const routed = new Set([...parents('update'), ...parents('patch')])
-          const cand = Object.keys(nf).find((k) => k !== 'id' && !k.endsWith('$') && !routed.has(k))
-          if (cand) updField = cand
-        } catch (_e) { }
+  let updField = 'name'
+  try {
+    const nf = e.fields || {}
+    const routed = new Set([...parents('update'), ...parents('patch')])
+    const cand = Object.keys(nf).find((k) => k !== 'id' && !k.endsWith('$') && !routed.has(k))
+    if (cand) updField = cand
+  } catch (_e) { }
 
-        // What each call gives, as the flow guard reckons it: a create sends
-        // the record's fields, which the entity then holds.
-        const fields: string[] = Object.values(e.fields || {}).map((f: any) => f?.n).filter(Boolean)
-        const reaches = (op: string, given: string[]) =>
-          null != e.op?.[op] && opReachable(e.op[op], [...given, ...parents(op)])
-        const hasList = reaches('list', [])
-        const hasLoad = reaches('load', ['id'])
-        const hasCreate = reaches('create', fields.filter((f) => 'id' !== f))
-        const hasUpdate = reaches('update', ['id', updField, ...fields])
-        const hasPatch = reaches('patch', ['id', updField, ...fields])
-        const hasRemove = reaches('remove', ['id', ...fields])
+  // What each call gives, as the flow guard reckons it: a create sends
+  // the record's fields, which the entity then holds.
+  const fields: string[] = Object.values(e.fields || {}).map((f: any) => f?.n).filter(Boolean)
+  const reaches = (op: string, given: string[]) =>
+    null != e.op?.[op] && opReachable(e.op[op], [...given, ...parents(op)])
+  const hasList = reaches('list', [])
+  const hasLoad = reaches('load', ['id'])
+  const hasCreate = reaches('create', fields.filter((f) => 'id' !== f))
+  const hasUpdate = reaches('update', ['id', updField, ...fields])
+  const hasPatch = reaches('patch', ['id', updField, ...fields])
+  const hasRemove = reaches('remove', ['id', ...fields])
 
-        const instFn = `${fn}InstanceTest`
-        const basicFn = `${fn}BasicTest`
-        const directFn = `${fn}DirectTest`
+  const instFn = `${fn}InstanceTest`
+  const basicFn = `${fn}BasicTest`
+  const directFn = `${fn}DirectTest`
 
-        calls += `  ${instFn} c\n`
-        calls += `  ${basicFn} c\n`
-        calls += `  ${directFn} c\n`
+  calls += `  ${instFn} c\n`
+  calls += `  ${basicFn} c\n`
+  calls += `  ${directFn} c\n`
 
-        defs += `
+  defs += `
 ${instFn} :: Counters -> IO ()
 ${instFn} c = runTest c "${e.name}.instance" $ do
   sdk <- C.testSdk0
@@ -87,8 +142,8 @@ ${basicFn} c = do
   existing <- getp fixture "existing"
   opts <- jo [("entity", existing)]
 `
-        if (hasList) {
-          defs += `  runTest c "${e.name}.list" $ do
+  if (hasList) {
+    defs += `  runTest c "${e.name}.list" $ do
     sdk <- C.testSdk opts VNoval
     ent <- C.${fn} sdk VNoval
     em1 <- emptyMap; em2 <- emptyMap
@@ -100,9 +155,9 @@ ${parents('list').length ? `    entmap <- getp existing "${e.name}"
     ok <- mapM (\\en -> ismap <$> eDataGet en) lst
     pure (all id ok)
 `
-        }
-        if (hasLoad) {
-          defs += `  runTest c "${e.name}.load" $ do
+  }
+  if (hasLoad) {
+    defs += `  runTest c "${e.name}.load" $ do
     sdk <- C.testSdk opts VNoval
     ent <- C.${fn} sdk VNoval
     entmap <- getp existing "${e.name}"
@@ -116,9 +171,9 @@ ${parents('load').length ? '        rec0 <- getp entmap id0\n' + fill('m', 'rec0
         lid <- getp ld "id"
         pure (ismap ld && vstring lid == id0)
 `
-        }
-        if (hasCreate) {
-          defs += `  runTest c "${e.name}.create" $ do
+  }
+  if (hasCreate) {
+    defs += `  runTest c "${e.name}.create" $ do
     sdk <- C.testSdk opts VNoval
     ent <- C.${fn} sdk VNoval
     d <- newRefData fixture "${e.name}"
@@ -133,9 +188,9 @@ ${createFill}    ctrl <- emptyMap
     -- actually supports.
     pure (ismap cd)
 `
-        }
-        if (hasCreate && hasUpdate) {
-          defs += `  runTest c "${e.name}.update" $ do
+  }
+  if (hasCreate && hasUpdate) {
+    defs += `  runTest c "${e.name}.update" $ do
     sdk <- C.testSdk opts VNoval
     ent <- C.${fn} sdk VNoval
     d <- newRefData fixture "${e.name}"
@@ -151,9 +206,9 @@ ${fill('upd', 'cd', 'update', '    ')}    ctrl2 <- emptyMap
     udid <- getp ud "id"
     pure (ismap ud && vstring uv == "UpdatedMark" && vstring udid == vstring cid)
 `
-        }
-        if (hasCreate && hasPatch) {
-          defs += `  runTest c "${e.name}.patch" $ do
+  }
+  if (hasCreate && hasPatch) {
+    defs += `  runTest c "${e.name}.patch" $ do
     sdk <- C.testSdk opts VNoval
     ent <- C.${fn} sdk VNoval
     d <- newRefData fixture "${e.name}"
@@ -169,9 +224,9 @@ ${fill('pat', 'cd', 'patch', '    ')}    ctrl2 <- emptyMap
     pdid <- getp pd "id"
     pure (ismap pd && vstring pv == "PatchedMark" && vstring pdid == vstring cid)
 `
-        }
-        if (hasCreate && hasRemove) {
-          defs += `  runTest c "${e.name}.remove" $ do
+  }
+  if (hasCreate && hasRemove) {
+    defs += `  runTest c "${e.name}.remove" $ do
     sdk <- C.testSdk opts VNoval
     ent <- C.${fn} sdk VNoval
     d <- newRefData fixture "${e.name}"
@@ -187,15 +242,15 @@ ${fill('rm', 'cd', 'remove', '    ')}    -- \`remove\` resolves to the entity, m
     rid <- getp rd "id"
     pure (gone && vstring rid == vstring cid)
 `
-        }
-        // An op-less entity (no list/load/create — e.g. a bare path entity)
-        // appends no runTest, leaving the do-block ending on `opts <- jo [...]`
-        // (a bind), which is illegal as the final statement. Terminate it.
-        if (!hasList && !hasLoad && !hasCreate) {
-          defs += `  pure ()\n`
-        }
+  }
+  // An op-less entity (no list/load/create — e.g. a bare path entity)
+  // appends no runTest, leaving the do-block ending on `opts <- jo [...]`
+  // (a bind), which is illegal as the final statement. Terminate it.
+  if (!hasList && !hasLoad && !hasCreate) {
+    defs += `  pure ()\n`
+  }
 
-        defs += `
+  defs += `
 ${directFn} :: Counters -> IO ()
 ${directFn} c = runTest c "${e.name}.direct" $ do
   calls <- newIORef (0 :: Int)
@@ -219,10 +274,10 @@ ${directFn} c = runTest c "${e.name}.direct" $ do
     && (case text of Str t -> t == body; _ -> False) && n == 1)
 `
 
-        if (hasList) {
-          const streamFn = `${fn}StreamTest`
-          calls += `  ${streamFn} c\n`
-          defs += `
+  if (hasList) {
+    const streamFn = `${fn}StreamTest`
+    calls += `  ${streamFn} c\n`
+    defs += `
 ${streamFn} :: Counters -> IO ()
 ${streamFn} c = do
   let parentVals = [${parents('list').map((n) => `(${hsString(n)}, Str "P1")`).join(', ')}]
@@ -275,59 +330,10 @@ ${streamFn} c = do
       batches <- eStream ent "list" em1 VNoval
       pure (length batches == 2)
 `
-        }
-      })
+  }
 
-      Content(`-- Generated model-driven entity + direct tests.
-{-# LANGUAGE PatternSynonyms #-}
-{-# LANGUAGE ScopedTypeVariables #-}
-
-module SdkGenTests (genTests) where
-
-import Control.Exception (SomeException, try)
-import Data.IORef
-
-import VoxgigStruct (Value (..), pattern Str, emptyMap, keysof, ismap, islist, isNoval, clone)
-import SdkTypes
-import SdkHelpers
-import qualified SdkFeatures as F
-import qualified SdkClient as C
-import qualified TReadmeExamples
-import Testutil
-
--- Load an entity fixture (../.sdk/test/entity/<name>/<Name>TestData.json).
-loadFixture :: String -> IO Value
-loadFixture entName = do
-  -- The fixture DIRECTORY is the snake_case entity name (create_result), so a
-  -- plain lowercase of the CamelCase entName (createresult) misses the
-  -- underscores for multi-word entities. Convert CamelCase -> snake_case.
-  let lname = camelToSnake entName
-  readJson ("../.sdk/test/entity/" ++ lname ++ "/" ++ entName ++ "TestData.json")
-  where
-    toLowerCh ch = if ch >= 'A' && ch <= 'Z' then toEnum (fromEnum ch + 32) else ch
-    camelToSnake [] = []
-    camelToSnake (c0 : rest) = toLowerCh c0 : go rest
-    go [] = []
-    go (c : cs)
-      | c >= 'A' && c <= 'Z' = '_' : toLowerCh c : go cs
-      | otherwise = c : go cs
-
--- The first new-ref data map for an entity (fixture.new.<entity>.<ref0>).
-newRefData :: Value -> String -> IO Value
-newRefData fixture entName = do
-  newEnts <- getpathS fixture ("new." ++ entName)
-  refs <- keysof newEnts
-  case refs of
-    [] -> emptyMap
-    (r0 : _) -> do d <- getp newEnts r0; clone d
-
-genTests :: Counters -> IO ()
-genTests c = do
-  TReadmeExamples.tests c
-${calls}${defs}`)
-    })
-  })
-})
+  return { calls, defs }
+}
 
 
 export {

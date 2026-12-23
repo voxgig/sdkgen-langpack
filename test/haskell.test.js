@@ -139,6 +139,38 @@ describe('sdkgen-langpack: haskell', () => {
   }
 
 
+  // GHC compiles a module whole, so a module that grew with the model would
+  // set the test build's peak.
+  test('no generated test module holds the tests of more than 20 entities', async () => {
+    const names = Array.from({ length: 60 },
+      (_, i) => 'item' + String.fromCharCode(97 + Math.floor(i / 26), 97 + (i % 26)))
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, entitiesNamed(names)),
+    })
+    const modules = Object.keys(files).filter((f) => /^haskell\/test\/.*\.hs$/.test(f))
+    for (const file of modules) {
+      const held = names.filter((n) => new RegExp('\\bC\\.' + n + '\\b').test(String(files[file])))
+      ok(held.length <= 20, 'haskell: ' + file + ' holds the tests of ' + held.length + ' entities')
+    }
+
+    const parts = (dir) => modules.filter((f) => f.startsWith('haskell/test/' + dir + '/'))
+      .map((f) => dir + '.' + Path.basename(f, '.hs')).sort()
+    const text = (dir) => parts(dir).map((m) => String(files['haskell/test/' + m.replace('.', '/') + '.hs']))
+    const gen = String(files['haskell/test/SdkGenTests.hs'])
+    deepStrictEqual([...gen.matchAll(/^  (SdkGenTests\.Part\d+)\.tests c$/gm)].map((m) => m[1]).sort(),
+      parts('SdkGenTests'), 'haskell: SdkGenTests.hs does not run every part')
+    const clean = String(files['haskell/test/TClean.hs'])
+    deepStrictEqual([...(/<- concat \[(.*)\]\]$/m.exec(clean)?.[1] ?? '').matchAll(/(TClean\.Ops\d+)\.ops/g)]
+      .map((m) => m[1]).sort(), parts('TClean'), 'haskell: TClean.hs does not sweep every part')
+    for (const name of names) {
+      ok(text('SdkGenTests').some((src) => src.includes('"' + name + '.instance"')),
+        'haskell: no generated module tests ' + name)
+      ok(text('TClean').some((src) => src.includes('( "' + name + '.list", []')),
+        'haskell: no generated module offers the sweep ' + name + '.list')
+    }
+  })
+
+
   test('an accessor never takes a name the Prelude exports', (t) => {
     const res = spawnSync('ghc', ['-e', ':browse Prelude'], { encoding: 'utf8' })
     if (null != res.error) {

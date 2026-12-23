@@ -428,6 +428,17 @@ function hsSecrets(model: any, target: any): {
 }
 
 
+// The most entities one generated test module holds, so that no module's
+// compile grows with the model.
+const TEST_GROUP = 20
+
+function testGroups<T>(items: T[]): T[][] {
+  const groups: T[][] = []
+  for (let i = 0; i < items.length; i += TEST_GROUP) groups.push(items.slice(i, i + TEST_GROUP))
+  return groups
+}
+
+
 export {
   clean,
   formatHsValue,
@@ -443,4 +454,5 @@ export {
   hsVarName,
   pkgName,
   projectPath,
+  testGroups,
 }

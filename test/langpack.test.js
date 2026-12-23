@@ -780,7 +780,8 @@ describe('sdkgen-langpack', () => {
     const { files } = await generateInto(consumer, {
       model: consumerModel(consumer.sdk, CHILD),
     })
-    const hs = String(files['haskell/test/SdkGenTests.hs'])
+    const hs = Object.keys(files).filter((f) => f.startsWith('haskell/test/SdkGenTests'))
+      .map((f) => String(files[f])).join('\n')
     for (const line of [
       '    em1 <- emptyMap; em2 <- emptyMap\n    entmap <- getp existing "moon"',
       '    setp em1 "planet_id" =<< getp rec0 "planet_id"\n    lst <- eList ent em1 em2',
