@@ -1867,10 +1867,14 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     let pfx ← gpS specV "prefix"
     let path ← gpS specV "path"
     let suffix ← gpS specV "suffix"
-    let arr ← newList #[.str base, .str pfx, .str path, .str suffix]
-    let url0 ← joinurl arr
+    let followed := truthy (← gp specV "followed")
+    -- joinurl merges a // that a followed link holds, and where the base has no
+    -- origin, a path that starts with // names a host.
+    let mut url ← if followed then
+        let lead := (path.toList.takeWhile (· == '/')).length
+        pure (base ++ "/" ++ String.ofList (path.toList.drop (if base == "" then lead else min 1 lead)))
+      else joinurl (← newList #[.str base, .str pfx, .str path, .str suffix])
     let resmatch ← emptyMap
-    let mut url := url0
     let params ← gp specV "params"
     for k in (← keysof params) do
       let v ← gp params k

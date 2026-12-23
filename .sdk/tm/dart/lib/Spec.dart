@@ -18,6 +18,9 @@ class Spec {
   // The query keys prepareAuth set: the credential, never the entity's match.
   dynamic authquery;
 
+  // Whether the path is a followed link's, not the route's.
+  dynamic followed;
+
   Spec(dynamic specmap) {
     parts = vs.getprop(specmap, 'parts', []);
     headers = vs.getprop(specmap, 'headers', {});
@@ -33,6 +36,7 @@ class Spec {
     url = vs.getprop(specmap, 'url');
     path = vs.getprop(specmap, 'path');
     authquery = vs.getprop(specmap, 'authquery', []);
+    followed = vs.getprop(specmap, 'followed', false);
   }
 
   Map<String, dynamic> toJson() => toJSON();
@@ -52,5 +56,6 @@ class Spec {
         'url': url,
         'path': path,
         'authquery': authquery,
+        'followed': followed,
       };
 }

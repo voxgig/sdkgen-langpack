@@ -16,8 +16,14 @@ dynamic makeUrl(dynamic ctx) {
   }
 
   // TODO: use parts to avoid regexp?
-  var url =
-      vs.join([spec.base, spec.prefix, spec.path, spec.suffix], '/', true);
+  // join merges a // that a followed link holds, and where the base has no
+  // origin, a path that starts with // names a host.
+  final followed = true == spec.followed;
+  var url = followed
+      ? spec.base +
+          '/' +
+          (spec.path ?? '').replaceFirst(RegExp('' == spec.base ? r'^/+' : r'^/'), '')
+      : vs.join([spec.base, spec.prefix, spec.path, spec.suffix], '/', true);
   final resmatch = <String, dynamic>{};
 
   final params = spec.params;

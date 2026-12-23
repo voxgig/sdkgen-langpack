@@ -255,6 +255,13 @@ code and a test run can see these changes, each in the targets it names:
 - **`haskell`: a client takes less time to create.** Its options were checked
   against every option a client can set, and are now checked against the ones
   this client sets. What is accepted and what is refused stay as they were.
+- **`dart`, `haskell` and `lean`: a followed link's path is sent as the server
+  wrote it.** In the path of a next link that the `paging` feature follows, a
+  double slash was sent as a single one, so `/v1//items?page=2` was asked for as
+  `/v1/items?page=2`, and a slash at the end was dropped. Where the client's
+  `base` names no host, as `/api` names none, the path now starts with one
+  slash. In `lean` it could start with two, which reads as a URL on another
+  host, and in `dart` and `haskell` it started with none.
 - **`haskell` and `lean`: the `proxy` feature follows its options.** With
   `env` on, a `url` or a `bypass` left empty is read from `HTTPS_PROXY`,
   `HTTP_PROXY` and `NO_PROXY`, or from their lower-case spellings. `lean` read

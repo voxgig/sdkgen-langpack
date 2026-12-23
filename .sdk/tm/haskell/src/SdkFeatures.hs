@@ -1099,6 +1099,7 @@ followLink spec link = do
   setp spec "prefix" (Str "")
   setp spec "path" (Str lpath)
   setp spec "suffix" (Str "")
+  setp spec "followed" (VBool True)
   setp spec "query" query
 
 -- Relay pagination: the cursor is the `after` variable (or whatever the model

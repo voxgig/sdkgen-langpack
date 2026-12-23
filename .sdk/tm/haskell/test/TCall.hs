@@ -49,7 +49,41 @@ moonPoint = do
   pure [("orig", Str "/moon"), ("parts", parts)]
 
 tests :: Counters -> IO ()
-tests = proxies
+tests c = followedLinks c >> proxies c
+
+followedLinks :: Counters -> IO ()
+followedLinks c = do
+  -- The requests of a walk after its first, where the server answers with
+  -- these links in turn.
+  let walk base links = do
+        sent <- newIORef []
+        point <- moonPoint
+        on <- jo [("active", VBool True)]
+        feature <- jo [("paging", on)]
+        ent <- entityOf "list" point [("base", Str base), ("feature", feature)] $ \sdk ->
+          writeIORef (uFetcher (clUtility sdk)) $ \_ url _ -> do
+            n <- length <$> readIORef sent
+            modifyIORef' sent (++ [url])
+            (res, err) <- answer 200
+            headers <- jo [("link", Str ("<" ++ link ++ ">; rel=\"next\"")) | link <- take 1 (drop n links)]
+            (res, err) <$ setp res "headers" headers
+        match <- emptyMap
+        paging <- emptyMap
+        ctrl <- jo [("paging", paging)]
+        forM_ ("" : links) $ \_ -> eList ent match ctrl
+        drop 1 <$> readIORef sent
+
+  runWith c ["paging"] "call.a_followed_link_is_sent_as_the_server_wrote_it" $ do
+    urls <- walk "http://api.test" ["/v1//items?page=2", "more/?page=3"]
+    pure (urls == ["http://api.test/v1//items?page=2", "http://api.test/v1//more/?page=3"])
+
+  runWith c ["paging"] "call.a_followed_link_that_starts_with_two_slashes_stays_on_the_host" $ do
+    urls <- walk "http://api.test" ["/.//other.test/items?page=2"]
+    pure (urls == ["http://api.test//other.test/items?page=2"])
+
+  runWith c ["paging"] "call.a_followed_link_names_no_host_where_the_base_has_none" $ do
+    urls <- walk "/api" ["/.//other.test/items?page=2"]
+    pure (urls == ["/other.test/items?page=2"])
 
 proxies :: Counters -> IO ()
 proxies c = do

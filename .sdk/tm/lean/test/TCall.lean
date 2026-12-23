@@ -28,8 +28,41 @@ def clientOver (base : SdkFeature.Fetcher) (action point : String)
   SdkUtility.sp config "feature" (← SdkUtility.gp (← SdkJson.jsonRead SdkConfig.configJson) "feature")
   TestUtility.mkClientWith (← TestUtility.nested options) (← jsonEncode config) base
 
+def emptyList200 : SIO (Value × Option Value) := do
+  pure (← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
+    ("body", ← emptyList), ("headers", ← emptyMap)], none)
+
 def moonPoint : String :=
   "{\"method\": \"GET\", \"orig\": \"/moon\", \"parts\": [\"moon\"], \"args\": {}}"
+
+def followedLinkCases : SIO Unit := do
+  -- The requests of a walk after its first, where the server answers with
+  -- these links in turn.
+  let walk (base : String) (links : Array String) : SIO (Array String) := do
+    let sent ← IO.mkRef #[]
+    let client ← clientOver (action := "list") (point := moonPoint)
+      (options := #[("base", .str base), ("feature.paging.active", .bool true)]) fun _ url _ => do
+        let headers := match links[(← sent.get).size]? with
+          | some link => #[("link", Value.str s!"<{link}>; rel=\"next\"")]
+          | none => #[]
+        sent.modify (·.push url)
+        let (res, err) ← emptyList200
+        SdkUtility.sp res "headers" (← newMap headers)
+        pure (res, err)
+    let ctrl ← emptyMap
+    for _ in #[""] ++ links do
+      let _ ← SdkRuntime.opList client "zzmoon" (← emptyMap) ctrl
+    pure ((← sent.get).toList.drop 1).toArray
+  for (base, links, want, msg) in [
+      ("http://api.test", #["/v1//items?page=2", "more/?page=3"],
+        #["http://api.test/v1//items?page=2", "http://api.test/v1//more/?page=3"],
+        "is sent as the server wrote it"),
+      ("http://api.test", #["/.//other.test/items?page=2"],
+        #["http://api.test//other.test/items?page=2"], "that starts with two slashes stays on the host"),
+      ("/api", #["/.//other.test/items?page=2"], #["/other.test/items?page=2"],
+        "names no host where the base has none")] do
+    let sent ← walk base links
+    check (sent == want) s!"a followed link {msg} ({sent})"
 
 /-- Sends one live request to port 1 of this machine under these proxy options,
     given as JSON, in the environment this process was started with. Nothing
@@ -84,6 +117,7 @@ def main (args : List String) : IO UInt32 := do
   if let ["proxy-probe", options] := args then
     (proxyProbe options).run sctx
     return 0
+  (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["proxy"] "the proxy" proxyCases).run sctx
   let p ← npass.get
   let f ← nfail.get

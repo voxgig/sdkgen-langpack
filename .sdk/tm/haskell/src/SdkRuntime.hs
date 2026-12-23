@@ -2000,8 +2000,13 @@ makeUrlUtil ctx = do
         prefix <- getStrD specV "prefix" ""
         path <- getStrD specV "path" ""
         suffix <- getStrD specV "suffix" ""
-        arr <- ja [Str base, Str prefix, Str path, Str suffix]
-        url0 <- join_ arr
+        followed <- isTrueV <$> getp specV "followed"
+        -- join merges a // that a followed link holds, and where the base has
+        -- no origin, a path that starts with // names a host.
+        let (lead, rest) = span (== '/') path
+            linked = base ++ "/" ++ (if null base then "" else drop 1 lead) ++ rest
+        url0 <- if followed then pure linked
+                else join_ =<< ja [Str base, Str prefix, Str path, Str suffix]
         resmatch <- emptyMap
         params <- getp specV "params"
         pks <- keysof params

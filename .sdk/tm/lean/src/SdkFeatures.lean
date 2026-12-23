@@ -714,6 +714,7 @@ def pagingFollow (spec : Value) (next : String) : SIO Unit := do
   sp spec "prefix" (.str "")
   sp spec "path" (.str lpath)
   sp spec "suffix" (.str "")
+  sp spec "followed" (.bool true)
   sp spec "query" query
 
 /-- Relay pagination: the cursor is the `after` variable and the page size

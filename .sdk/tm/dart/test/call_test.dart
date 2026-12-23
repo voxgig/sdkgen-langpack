@@ -1,0 +1,115 @@
+// Whole calls, on a config and over a transport of this file's own, so every
+// SDK runs every case.
+
+import 'dart:convert';
+
+import 'harness.dart';
+import 'utility.dart' show live;
+
+import '../lib/ProjectNameSDK.dart';
+
+// A client whose config holds one entity with one operation, and whose
+// transport keeps each request and answers an empty list with the next of
+// `links`.
+class _Calls {
+  final String action;
+  final List<Map<String, dynamic>> sent = [];
+  final List<String> links = [];
+  late final ProjectNameSDK client;
+  late final ProjectNameEntityBase entity;
+
+  _Calls(this.action, Map<String, dynamic> point,
+      [Map<String, dynamic> options = const {}]) {
+    client = ProjectNameSDK(live(<String, dynamic>{
+      'base': 'http://api.test',
+      'auth': {'active': false},
+      ...options,
+    }));
+    client.utility().fetcher = (dynamic _ctx, dynamic url, dynamic fetchdef) async {
+      final body = fetchdef['body'];
+      sent.add({
+        'line': '${fetchdef['method']} $url',
+        'body': body is String ? jsonDecode(body) : body,
+      });
+      return <String, dynamic>{
+        'status': 200,
+        'statusText': 'OK',
+        'headers': <String, dynamic>{
+          if (links.isNotEmpty) 'link': '<${links.removeAt(0)}>; rel="next"',
+        },
+        'body': '[]',
+        'json': () => <dynamic>[],
+      };
+    };
+    client.rootctx.config = <String, dynamic>{
+      ...client.rootctx.config as Map,
+      'entity': {
+        'zzmoon': {
+          'op': {
+            action: {
+              'points': [
+                <String, dynamic>{
+                  'method': 'GET',
+                  'args': <String, dynamic>{},
+                  'transform': {'req': r'`reqdata`', 'res': r'`body`'},
+                  ...point,
+                }
+              ]
+            }
+          }
+        }
+      },
+    };
+    entity = ProjectNameEntityBase(client, null)..name = 'zzmoon';
+  }
+
+  // One call, and the request it sent.
+  Future<Map<String, dynamic>> call(Map<String, dynamic> args,
+      [Map<String, dynamic>? ctrl]) async {
+    await entity.stream(action, args, {'ctrl': ctrl}).toList();
+    return sent.last;
+  }
+}
+
+void tests() {
+  describe('call:followed-link', () {
+    // `lines` are the requests of a walk after its first, where the server
+    // answers with `links` in turn.
+    void walk(String name, String base, List<String> links, List<String> lines) =>
+        test(name, (t) async {
+          if (!config.hasFeature('paging')) {
+            t.skip('no paging feature');
+            return;
+          }
+          final calls = _Calls('list', {
+            'orig': '/moon',
+            'parts': ['moon'],
+          }, {
+            'base': base,
+            'feature': {
+              'paging': {'active': true}
+            },
+          });
+          calls.links.addAll(links);
+          final ctrl = <String, dynamic>{};
+          for (final _ in ['', ...links]) {
+            await calls.call({}, ctrl);
+          }
+          deepEqual([for (final req in calls.sent.skip(1)) req['line']], lines);
+        });
+
+    walk('is sent as the server wrote it', 'http://api.test', [
+      '/v1//items?page=2',
+      'more/?page=3',
+    ], [
+      'GET http://api.test/v1//items?page=2',
+      'GET http://api.test/v1//more/?page=3',
+    ]);
+
+    walk('that starts with two slashes stays on the host', 'http://api.test',
+        ['/.//other.test/items?page=2'], ['GET http://api.test//other.test/items?page=2']);
+
+    walk('names no host where the base has none', '/api',
+        ['/.//other.test/items?page=2'], ['GET /other.test/items?page=2']);
+  });
+}
