@@ -11,7 +11,7 @@ void tests() {
   describe('EntityNameDirect', () {
     test('direct-exists', (t) async {
       final sdk = ProjectNameSDK(live({
-        'auth': null,
+        'auth': {'active': false},
         'system': {
           'fetch': (dynamic url, dynamic init) async => <String, dynamic>{}
         }

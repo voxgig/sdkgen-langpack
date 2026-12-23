@@ -7,7 +7,7 @@ import 'utility.dart' show live;
 import '../lib/ProjectNameSDK.dart';
 
 Future<void> main(List<String> args) async {
-  final sdk = ProjectNameSDK(live(<String, dynamic>{'base': args[0], 'auth': null}));
+  final sdk = ProjectNameSDK(live(<String, dynamic>{'base': args[0], 'auth': {'active': false}}));
   for (final path in ['/one', '/two']) {
     final res = await sdk.direct(<String, dynamic>{'path': path});
     if (true != res['ok']) {

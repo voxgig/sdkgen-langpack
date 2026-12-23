@@ -821,7 +821,7 @@ void tests() {
         test('registers its userinfo, a password holding a colon whole',
             (t) async {
           final sdk = ProjectNameSDK(live({
-            'auth': null,
+            'auth': {'active': false},
             'feature': {
               'proxy': {
                 'active': true,
@@ -835,7 +835,7 @@ void tests() {
         test('registers a percent-encoded password decoded as UTF-8',
             (t) async {
           final sdk = ProjectNameSDK(live({
-            'auth': null,
+            'auth': {'active': false},
             'feature': {
               'proxy': {
                 'active': true,
@@ -1859,7 +1859,9 @@ void tests() {
         test('an action under a sensitive key name is filed and recorded under the mask',
             (t) async {
           final h = makeClient(options: {
-            'clean': {'keys': 'action'}
+            'clean': {
+              'keys': ['action']
+            }
           }, features: [
             {'name': 'metrics'},
             {

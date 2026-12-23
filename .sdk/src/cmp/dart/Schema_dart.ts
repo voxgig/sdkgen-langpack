@@ -10,16 +10,11 @@ import {
 import { dartString, dartValue } from './utility_dart'
 
 
-// The client option spec and the option table, from the option records. The
-// feature half of the spec is open here: makeOptions refuses a key a feature's
-// model does not declare, and checks each value the feature's `optspec` types.
+// The client option spec and the option table, from the option records.
 const Schema = cmp(function Schema(props: any) {
   const { target, ctx$: { model } } = props
 
-  const optspec = {
-    ...optionSpec(model, target.name),
-    feature: { '`$CHILD`': { '`$OPEN`': true, active: false } },
-  }
+  const optspec = optionSpec(model, target.name)
 
   const option = optionTable(model, target.name).map((entry: any) =>
     '  ' + dartString(entry.id) + ': ' + optionEntry(entry) + ',').join('\n')
@@ -32,10 +27,11 @@ const Schema = cmp(function Schema(props: any) {
 
 import 'OptionEntry.dart';
 
-Map<String, dynamic> makeOptspec() => ${dartValue(optspec)};
+final Map<String, dynamic> OPTSPEC = ${dartValue(optspec)};
 
 // Each option by id: its slot in the table make-options builds, the path a
-// caller sets it at, the earlier paths a caller is refused at, and its flags.
+// caller sets it at, the earlier paths and forms a caller is refused at, and
+// its flags.
 final Map<String, OptionEntry> OPTION = <String, OptionEntry>{
 ${option}
 };
@@ -54,11 +50,19 @@ function optionEntry(entry: any): string {
     'required: ' + entry.required,
     'secret: ' + entry.secret,
     ...(null == entry.retired ? [] : ['retired: ' + dartString(entry.retired)]),
+    ...(null == entry.earlier ? [] : ['earlier: ' + optionEarlier(entry.earlier)]),
+    ...(null == entry.unused ? [] : ['unused: ' + dartString(entry.unused)]),
     ...(undefined === entry.default ? [] : ['dflt: ' + dartValue(entry.default, 1)]),
     ...(null == entry.feature ? [] : [
       'feature: ' + dartString(entry.feature), 'key: ' + dartString(entry.key)]),
   ]
   return 'OptionEntry(' + named.join(', ') + ')'
+}
+
+
+function optionEarlier(earlier: any): string {
+  return 'OptionEarlier(' + ['at', 'from', 'code', 'text']
+    .map((key) => key + ': ' + dartString(earlier[key])).join(', ') + ')'
 }
 
 

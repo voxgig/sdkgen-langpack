@@ -164,7 +164,8 @@ bool skipIfMissingIds(T t, Map setup, List<String> requiredKeys) {
 // 'base' in this block would face no competing value and would silently
 // redirect the whole suite - credential included - to another host.
 const List<String> liveReserved = [
-  'base', 'prefix', 'suffix', 'server', 'apikey', 'secret'
+  'base', 'path', 'server', 'apikey', 'token', 'username', 'password', 'key',
+  'prefix', 'suffix', 'secret'
 ];
 
 Map<String, dynamic> liveClientOptions() {
@@ -222,10 +223,324 @@ dynamic atPath(dynamic opts) => _moved(opts, _TO_PATH);
 // Options this SDK hands back, where the generator sets them.
 dynamic atHome(dynamic opts) => _moved(opts, _TO_HOME);
 
-// Where this SDK's model sets what the generator sets at a path, and back.
-String pathOf(String home) => _renamed(home, _TO_PATH);
+// The option ids the first scheme binds, a key or user slot before a secret.
+const List<String> _SLOTS = ['key', 'token', 'user', 'id', 'pass', 'secret'];
+
+final List<String> _BOUND =
+    slotIds(config.schemes.isEmpty ? null : config.schemes[0]);
+
+// Each option by its id, and each active one by each path it was set at. A
+// former path several options list names the one the first scheme binds, else
+// the first.
+final Map<String, String> _BYNAME = () {
+  final out = <String, String>{for (final id in OPTION.keys) id: id};
+  int claims(String id) => _BOUND.contains(id) ? 0 : 1;
+  final ids = OPTION.keys.toList()
+    ..sort((a, b) => claims(a) != claims(b)
+        ? claims(a) - claims(b)
+        : OPTION[a]!.slot - OPTION[b]!.slot);
+  for (final id in ids) {
+    final entry = OPTION[id]!;
+    for (final was in entry.active ? entry.was : const <String>[]) {
+      if (true != OPTION[out[was]]?.active) {
+        out[was] = id;
+      }
+    }
+  }
+  return out;
+}();
+
+// Where this SDK sets an option a test names by its id or by a path it was
+// set at, and back. A name no option has, beneath one that has, follows it.
+String pathOf(String name) {
+  String? head;
+  for (final n in _BYNAME.keys) {
+    if ((name == n || name.startsWith(n + '.')) &&
+        (null == head || head.length < n.length)) {
+      head = n;
+    }
+  }
+  return null == head
+      ? _renamed(name, _TO_PATH)
+      : OPTION[_BYNAME[head]]!.path! + name.substring(head.length);
+}
 
 String homeOf(String path) => _renamed(path, _TO_HOME);
+
+// The earlier names a message can quote: camel-cased or dotted, never a word.
+final List<String> _QUOTED = _BYNAME.keys
+    .where((name) => name != _BYNAME[name] && RegExp(r'[A-Z.]').hasMatch(name))
+    .toList()
+  ..sort((a, b) => b.length - a.length);
+
+// A feature's option by the key its source reads, where no id or former path
+// names it.
+final Map<String, String> _BYKEY = {
+  for (final id in OPTION.keys)
+    if (OPTION[id]!.active &&
+        null != OPTION[id]!.feature &&
+        null != OPTION[id]!.key &&
+        null ==
+            _BYNAME['feature.${OPTION[id]!.feature}.${OPTION[id]!.key}'])
+      'feature.${OPTION[id]!.feature}.${OPTION[id]!.key}': id
+};
+
+String _kind(dynamic val) => null == val
+    ? 'null'
+    : val is List
+        ? 'list'
+        : val is Map
+            ? 'map'
+            : val is String
+                ? 'string'
+                : val is num
+                    ? 'number'
+                    : val is bool
+                        ? 'boolean'
+                        : 'other';
+
+// A corpus value in a former form, given to `into` in today's; true where it
+// was one. A map holding keys no option has replaced a scalar: a number sets
+// each leaf; a string sets a list of its comma-separated parts, or a number;
+// null switches it off.
+bool _former(
+    String name, dynamic value, void Function(String, dynamic) into) {
+  final kind = _kind(value);
+  if ('map' == kind &&
+      !(value as Map).keys.any((key) => !_BYNAME.keys.any(
+          (n) => n == '$name.$key' || n.startsWith('$name.$key.')))) {
+    return false;
+  }
+  final at = {name, pathOf(name)};
+  final id = OPTION.keys.where((id) {
+    final earlier = OPTION[id]!.earlier;
+    return null != earlier && at.contains(earlier.at) && kind == earlier.from;
+  }).firstOrNull;
+  if (null == id) {
+    return false;
+  }
+  final entry = OPTION[id]!;
+  if ('option_moved' == entry.earlier!.code) {
+    into(id, value);
+  } else if ('null' == kind) {
+    into(name + '.active', false);
+  } else if (id != name) {
+    for (final other in OPTION.keys) {
+      if (OPTION[other]!.active && other.startsWith(name + '.')) {
+        into(other, value);
+      }
+    }
+  } else {
+    into(
+        id,
+        entry.dflt is List
+            ? value
+                .toString()
+                .split(',')
+                .map((part) => part.trim())
+                .where((part) => '' != part)
+                .toList()
+            : num.tryParse(value.toString()) ?? double.nan);
+  }
+  return true;
+}
+
+// The options a corpus case writes, where this SDK sets them: by id or former
+// path, in today's form, less any it does not take, a retired one among them.
+// A feature's options in the list form of `feature` stay in its entry.
+Map<String, dynamic> translated(dynamic opts) {
+  final out = <String, dynamic>{};
+  void visit(Map node, String prefix, void Function(String, dynamic) into) {
+    for (final key in node.keys.toList()) {
+      final name = '' == prefix ? '$key' : '$prefix.$key';
+      final value = node[key];
+      if (_former(name, value, into)) {
+        continue;
+      }
+      if (value is Map &&
+          value.isNotEmpty &&
+          _BYNAME.keys.any((n) => n.startsWith(name + '.'))) {
+        visit(value, name, into);
+      } else if (false != OPTION[_BYNAME[name]]?.active) {
+        into(name, value);
+      }
+    }
+  }
+
+  String at(String name) => pathOf(_BYKEY[name] ?? name);
+  final feature =
+      opts is Map && opts['feature'] is List ? opts['feature'] as List : null;
+  final given = opts is Map
+      ? {
+          for (final key in opts.keys)
+            if (null == feature || 'feature' != key) '$key': opts[key]
+        }
+      : <String, dynamic>{};
+  visit(given, '', (name, value) => place(out, at(name), value));
+  if (null != feature) {
+    final block = pathOf('feature') + '.';
+    Map<String, dynamic> entryOf(Map item) {
+      final name = item['name'] as String;
+      final entry = <String, dynamic>{'name': name};
+      final own = block + name + '.';
+      visit({
+        for (final key in item.keys)
+          if ('name' != key) '$key': item[key]
+      }, 'feature.' + name, (key, value) {
+        final path = at(key);
+        if (path.startsWith(own)) {
+          place(entry, path.substring(own.length), value);
+        } else {
+          place(out, path, value);
+        }
+      });
+      return entry;
+    }
+
+    place(
+        out,
+        pathOf('feature'),
+        [
+          for (final item in feature)
+            item is Map && item['name'] is String ? entryOf(item) : item
+        ],
+        true);
+  }
+  return out;
+}
+
+// A message naming an option by a former name, renamed as this SDK sets it.
+String renamedText(String text) {
+  var out = text;
+  for (final name in _QUOTED) {
+    out = out.replaceAll(
+        RegExp(r'(?<![\w.$])' + RegExp.escape(name) + r'(?![\w$])'),
+        OPTION[_BYNAME[name]]!.path!);
+  }
+  return out;
+}
+
+// The value at a dotted path, or null where nothing is there.
+dynamic walk(dynamic node, String path) {
+  final at = _walk(node, path);
+  return identical(_ABSENT, at) ? null : at;
+}
+
+dynamic _walk(dynamic node, String path) {
+  dynamic at = node;
+  for (final key in path.split('.')) {
+    if (at is! Map || !at.containsKey(key)) {
+      return _ABSENT;
+    }
+    at = at[key];
+  }
+  return at;
+}
+
+// The scheme a client of these options (at their paths) uses.
+dynamic schemeOf([dynamic opts]) {
+  final scope = <String, dynamic>{};
+  for (final id in ['auth.active', 'auth.scheme', 'server.name', 'base']) {
+    final val = _walk(opts, pathOf(id));
+    if (!identical(_ABSENT, val)) {
+      place(scope, pathOf(id), val);
+    }
+  }
+  final name =
+      walk(ProjectNameSDK.test({}, scope).options(), pathOf('auth.scheme'));
+  return config.schemes
+      .where((s) => s is Map && name == s['name'])
+      .firstOrNull;
+}
+
+// The kinds of scheme that place a credential, and those that send it as given.
+const List<String> PLACING = ['apikey', 'bearer', 'basic'];
+const List<String> RAW = ['apikey', 'bearer'];
+
+// A test of where the credential goes needs a scheme of one of `kinds`:
+// options whose client would use another are pinned to the first such scheme
+// placing it where the primary does, each credential at the option of its
+// slot; null where none.
+dynamic keyed([dynamic opts, List<String> kinds = PLACING]) {
+  opts ??= <String, dynamic>{};
+  final schemes = config.schemes;
+  final chosen = schemeOf(opts);
+  if (null == chosen || kinds.contains(chosen['kind'])) {
+    return opts;
+  }
+  String where(dynamic s) => (vs.getpath(s, 'auth.in') ?? 'header').toString();
+  final scheme = schemes
+      .where((s) => kinds.contains(s['kind']) && where(s) == where(schemes[0]))
+      .firstOrNull;
+  if (null == scheme) {
+    return null;
+  }
+  final out = _copy(opts) as Map<String, dynamic>;
+  final from = slotIds(chosen);
+  final to = slotIds(scheme);
+  final values = [for (final id in from) _take(out, OPTION[id]!.path!.split('.'))];
+  place(out, pathOf('auth.scheme'), scheme['name']);
+  for (var i = 0; i < values.length; i++) {
+    if (!identical(_ABSENT, values[i]) && i < to.length) {
+      place(out, OPTION[to[i]]!.path!, values[i]);
+    }
+  }
+  return out;
+}
+
+// Why a test of where the credential goes skips: no scheme places one where
+// the client signs, or each that does encodes the key a raw case sends as given.
+const String UNKEYED = 'a client of these options signs, and this SDK declares '
+    'no scheme placing a credential where its primary does';
+const String UNRAW = 'this SDK declares no scheme sending a key as given where '
+    'its primary places one';
+
+// A scheme's options by slot, the credential's slot first.
+List<String> slotIds(dynamic scheme) {
+  final slot = scheme is Map ? scheme['slot'] : null;
+  if (slot is! Map) {
+    return <String>[];
+  }
+  final keys = slot.keys.map((key) => key.toString()).toList()
+    ..sort((a, b) => _SLOTS.indexOf(a) - _SLOTS.indexOf(b));
+  return [
+    for (final key in keys)
+      if (slot[key] is String) slot[key] as String
+  ];
+}
+
+// The options giving a scheme (the first by default) `value` and `second` by slot.
+Map<String, dynamic> credential(dynamic value, [dynamic second, dynamic scheme]) {
+  final opts = <String, dynamic>{};
+  final ids = null == scheme ? _BOUND : slotIds(scheme);
+  for (var i = 0; i < ids.length; i++) {
+    final val = 0 == i
+        ? value
+        : 1 == i
+            ? second
+            : null;
+    if (null != val) {
+      place(opts, ids[i], val);
+    }
+  }
+  return opts;
+}
+
+// A value at a dotted path, merged with a map already there unless it replaces it.
+void place(Map node, String path, dynamic value, [bool replace = false]) {
+  final keys = path.split('.');
+  var at = node;
+  for (final key in keys.sublist(0, keys.length - 1)) {
+    if (at[key] is! Map) {
+      at[key] = <String, dynamic>{};
+    }
+    at = at[key];
+  }
+  final here = at[keys.last];
+  at[keys.last] = !replace && here is Map && value is Map
+      ? <String, dynamic>{...here, ...value}
+      : value;
+}
 
 String _renamed(String path, List<List<String>> moves) {
   List<String>? move;

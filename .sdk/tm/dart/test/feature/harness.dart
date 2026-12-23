@@ -20,7 +20,7 @@ import '../../lib/Response.dart';
 import '../../lib/Result.dart';
 import '../../lib/Spec.dart';
 import '../../lib/utility/CleanUtility.dart'
-    show CLEAN_OPTSPEC, cleanSettings, makeCleanConfig;
+    show CLEAN_DEFAULTS, cleanSettings, makeCleanConfig;
 import '../../lib/utility/ErrUtility.dart';
 import '../../lib/utility/Utility.dart';
 import '../../lib/utility/voxgig_struct.dart' as vs;
@@ -144,11 +144,10 @@ Harness makeClient({
 
   // One clean registry per client, as makeOptions gives a real one, so a
   // value registered with cleanAdd is masked by every clean after it.
-  final cleancfg = makeCleanConfig(vs.merge([
-    {},
-    vs.clone(CLEAN_OPTSPEC),
-    vs.clone(cleanSettings(client.opts)),
-  ]));
+  final cleancfg = makeCleanConfig(<String, dynamic>{
+    ...vs.clone(CLEAN_DEFAULTS),
+    ...vs.clone(cleanSettings(client.opts)),
+  });
 
   var idseq = 0;
   final rootShared = {};

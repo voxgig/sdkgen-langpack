@@ -12,9 +12,9 @@ Future<void> main(List<String> args) async {
   for (final base in args) {
     final sdk = ProjectNameSDK(live(<String, dynamic>{
       'base': base,
-      'auth': null,
+      'auth': {'active': false},
       'feature': {
-        'proxy': {'active': true, 'fromEnv': true}
+        'proxy': {'active': true, 'env': true}
       },
     }));
     final res = await sdk.direct(<String, dynamic>{'path': '/env'});

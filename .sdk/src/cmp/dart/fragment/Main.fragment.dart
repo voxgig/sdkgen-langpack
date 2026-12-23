@@ -12,7 +12,15 @@ import 'utility/ErrUtility.dart';
 import 'utility/FetcherUtility.dart' show closeConnections;
 import 'utility/MediaUtility.dart' show headerValue, isBinaryResponse;
 import 'utility/OptionUtility.dart'
-    show DERIVED, OPTION, allows, featureOption, featurePath, option, optionPath;
+    show
+        DERIVED,
+        OPTION,
+        allowText,
+        allows,
+        featureOption,
+        featurePath,
+        option,
+        optionPath;
 import 'utility/ParamUtility.dart' show directParams;
 import 'utility/ResultBodyUtility.dart' show unreadableBody;
 // PREFIXED, and deliberately not re-exported. The runtime helper class is
@@ -156,7 +164,7 @@ class ProjectNameSDK {
           'spec_method_allow',
           'Method "$method" not allowed by SDK option ' +
               optionPath('allow.method') +
-              ' value: "${option(ctx, OPTION['allow.method']) ?? ''}"');
+              ' value: "${allowText(option(ctx, OPTION['allow.method']))}"');
     }
 
     // Build spec directly from SDK options + user-provided fetch args.
@@ -213,7 +221,7 @@ class ProjectNameSDK {
     return {
       'ok': false,
       'err': Exception('ProjectNameSDK: $op: operation not allowed by'
-          ' SDK option ' + optionPath('allow.op') + ' value: "${allow ?? ''}"'),
+          ' SDK option ' + optionPath('allow.op') + ' value: "${allowText(allow)}"'),
     };
   }
 

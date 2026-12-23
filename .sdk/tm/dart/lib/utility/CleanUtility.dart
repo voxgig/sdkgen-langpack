@@ -32,7 +32,15 @@ Map<String, dynamic> cleanSettings(dynamic map) => <String, dynamic>{
           key: vs.getpath(map, optionPath('clean.' + key)),
     };
 
-final Map<String, dynamic> CLEAN_OPTSPEC = cleanSettings(makeOptspec());
+// Each clean setting's default: the table's where the spec holds a type, else the spec's.
+Map<String, dynamic> cleanDefaults() => <String, dynamic>{
+      for (final key in CLEAN_SETTINGS)
+        key: null != OPTION['clean.' + key]?.dflt
+            ? vs.clone(OPTION['clean.' + key]!.dflt)
+            : vs.clone(vs.getpath(OPTSPEC, optionPath('clean.' + key))),
+    };
+
+final Map<String, dynamic> CLEAN_DEFAULTS = cleanDefaults();
 
 class _Drop {
   const _Drop();
@@ -56,35 +64,23 @@ class _BinaryBody {
 String _normkey(dynamic key) =>
     key.toString().toLowerCase().replaceAll(RegExp(r'[-_]'), '');
 
-List<String> _splitkeys(dynamic keys) => (null == keys ? '' : keys.toString())
-    .split(RegExp(r'\s*,\s*'))
-    .map(_normkey)
-    .where((k) => '' != k)
-    .toList();
+// The names a list of keys gives, each as a key is compared.
+List<String> _cleanKeys(dynamic keys) =>
+    cleanValues(keys).map(_normkey).where((k) => '' != k).toList();
 
-List<String> splitvalues(dynamic values) {
-  if (values is List) {
-    return values.whereType<String>().toList();
-  }
-  return (null == values ? '' : values.toString())
-      .split(RegExp(r'\s*,\s*'))
-      .where((v) => '' != v)
-      .toList();
-}
+List<String> cleanValues(dynamic values) =>
+    values is List ? values.whereType<String>().toList() : <String>[];
 
-int _count(dynamic val, int dflt) {
-  final n = val is num ? val : num.tryParse(val.toString());
-  if (null == n || !n.isFinite || n < 0) {
-    return dflt;
-  }
-  return n.floor();
-}
+int _count(dynamic val, int dflt) =>
+    val is num && val.isFinite && val == val.truncate() && 0 <= val
+        ? val.toInt()
+        : dflt;
 
 Map<String, dynamic> makeCleanConfig(dynamic cleanopts) {
   final opts = cleanopts is Map ? cleanopts : {};
   return {
     'active': false != opts['active'],
-    'keys': _splitkeys(opts['keys']),
+    'keys': _cleanKeys(opts['keys']),
     'values': <String>[],
     'mask': opts['mask'] is String ? opts['mask'] : '[redacted]',
     'hint': _count(opts['hint'], 0),
@@ -104,13 +100,13 @@ dynamic _registryOf(dynamic ctx) {
 }
 
 // A context without a registry (makeError accepts a bare one) still masks by
-// the schema defaults.
+// the defaults.
 Map _cleanConfig(dynamic ctx) {
   final cfg = _registryOf(ctx);
   if (cfg is Map) {
     return cfg;
   }
-  return makeCleanConfig(CLEAN_OPTSPEC);
+  return makeCleanConfig(CLEAN_DEFAULTS);
 }
 
 // The encoded forms a value travels in.

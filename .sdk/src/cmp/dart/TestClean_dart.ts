@@ -87,12 +87,14 @@ import 'dart:typed_data';
 
 import 'harness.dart';
 import 'feature/harness.dart' show hasFeature;
-import 'utility.dart' show extendedClient, homeOf, live;
+import 'utility.dart'
+    show credential, extendedClient, homeOf, live, schemeOf, slotIds;
 
 import '../lib/${Name}SDK.dart';
 import '../lib/${Name}Error.dart';
 import '../lib/feature/base/BaseFeature.dart';
 import '../lib/utility/ErrUtility.dart' show errmsg;
+import '../lib/utility/voxgig_struct.dart' as vs;
 
 // Generated: the credential's wire placement is fixed when the SDK is built.
 const AUTH = <String, dynamic>${JSON.stringify(auth)};
@@ -105,6 +107,20 @@ const CANARY = <String, String>{
 };
 
 const MASK = '[redacted]';
+
+// The options the client's scheme binds, its credential's first.
+final List<String> KEYS = slotIds(schemeOf());
+
+// The values a sweep's client registers. Where the client takes no
+// credential, nothing else registers the credential canary the scenarios quote.
+final List<String> VALUES = [
+  CANARY['value']!,
+  if (KEYS.isEmpty) CANARY['apikey']!,
+];
+
+// A signing scheme places no credential in the request: its signature is
+// written on the transport's own copy, which no diagnostic reads.
+final bool SIGNS = 'hmac' == vs.getprop(schemeOf(), 'kind');
 
 // Every form a canary can travel in.
 final List<String> FORMS = _forms();
@@ -338,7 +354,7 @@ ${Name}SDK makeSdk(Scenario scenario, List<Sink> sinks,
     feature['log'] = {'active': true, 'logger': capture('log')};
   }
   if (hasFeature('debug')) {
-    feature['debug'] = {'active': true, 'onEntry': capture('debug')};
+    feature['debug'] = {'active': true, 'sink': capture('debug')};
   }
   if (hasFeature('audit')) {
     feature['audit'] = {'active': true, 'sink': capture('audit')};
@@ -356,12 +372,11 @@ ${Name}SDK makeSdk(Scenario scenario, List<Sink> sinks,
     feature['clienttrack'] = {'active': true};
   }
 
-  final clean = <String, dynamic>{'values': CANARY['value']};
+  final clean = <String, dynamic>{'values': VALUES};
   cleanopts?.forEach((k, v) => clean[k] = v);
 
   return extendedClient(<String, dynamic>{
-    'apikey': CANARY['apikey'],
-    'secret': CANARY['secret'],
+    ...credential(CANARY['apikey'], CANARY['secret']),
     'headers': {'X-Custom-Token': CANARY['header']},
     if (!bare) 'clean': clean,
     'feature': feature,
@@ -401,7 +416,7 @@ Future<_Target?> usableOp() async {
       final plain = ${Name}SDK(live(<String, dynamic>{
         for (final name in config.credential)
           homeOf('$name'): CANARY[homeOf('$name')] ?? CANARY['apikey'],
-        'apikey': CANARY['apikey'],
+        ...credential(CANARY['apikey'], CANARY['secret']),
         'utility': {
           'fetcher': (dynamic ctx, dynamic url, dynamic fd) async =>
               response(200, {'id': 'i1'}),
@@ -609,16 +624,20 @@ void tests() {
 
       // A credential mistyped as a map is rejected by validation, whose
       // message quotes the value it rejected; with and without a clean block.
-      for (final cleanblock in [
-        <String, dynamic>{
-          'clean': {'values': CANARY['value']}
-        },
-        <String, dynamic>{},
-      ]) {
+      for (final cleanblock in KEYS.isEmpty
+          ? <Map<String, dynamic>>[]
+          : [
+              <String, dynamic>{
+                'clean': {
+                  'values': [CANARY['value']]
+                }
+              },
+              <String, dynamic>{},
+            ]) {
         dynamic rejected;
         try {
           ${Name}SDK(live(<String, dynamic>{
-            'apikey': {'value': CANARY['apikey']},
+            ...credential({'value': CANARY['apikey']}),
             ...cleanblock,
           }));
         } catch (e) {
@@ -704,7 +723,7 @@ void tests() {
       final notfound = errors['notfound/throw'];
       ok(null != notfound, 'the 404 scenario must throw');
       equal(404, notfound.status);
-      if (true != AUTH['suppressed']) {
+      if (true != AUTH['suppressed'] && !SIGNS) {
         final spec = notfound.spec ?? {};
         final String name = AUTH['name'];
         if ('query' == AUTH['where']) {
@@ -745,7 +764,7 @@ void tests() {
       final leaked = sinks.where((s) => leaks(s.text).isNotEmpty).toList();
       ok(leaked.isNotEmpty, 'with clean off, nothing showed the canary: the sweep is blind');
 
-      if (true != AUTH['suppressed']) {
+      if (true != AUTH['suppressed'] && !SIGNS) {
         final text = jsonText(err.spec) ?? '';
         ok(
             text.contains(CANARY['apikey']!) ||
@@ -763,7 +782,9 @@ void tests() {
         'utility': utility,
         'config': <String, dynamic>{'options': <String, dynamic>{}},
         'options': live(<String, dynamic>{
-          'clean': {'keys': 'key,pass'}
+          'clean': {
+            'keys': ['key', 'pass']
+          }
         }),
       });
       ctx.options = utility.makeOptions(ctx);

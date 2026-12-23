@@ -1,6 +1,6 @@
 // Behavioural tests for the secrets feature (vendored @voxgig/sekreto).
 //
-// The contract under test: the `apikey` OPTION keeps its exact old meaning
+// The contract under test: the credential OPTION keeps its exact old meaning
 // and always wins, because SecretsFeature places it FIRST in the provider
 // chain (a `memory` store named `options`) - explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic. With
@@ -43,12 +43,26 @@ import 'dart:convert';
 import 'dart:io' show ContentType, HttpServer, InternetAddress, Platform, Process;
 
 import '../../harness.dart';
-import '../../utility.dart' show atHome, atPath, live, resolveTestPath;
+import '../../utility.dart'
+    show
+        PLACING,
+        UNKEYED,
+        atHome,
+        atPath,
+        credential,
+        keyed,
+        live,
+        pathOf,
+        resolveTestPath,
+        schemeOf,
+        slotIds,
+        walk;
 import '../harness.dart' as fh;
 
 import '../../../lib/ProjectNameSDK.dart' show ProjectNameSDK;
 import '../../../lib/Config.dart' show FEATURE_PLUGINS, config;
 import '../../../lib/utility/ErrUtility.dart' show errcode, errmsg, iserr;
+import '../../../lib/utility/voxgig_struct.dart' as vs;
 import '../../../lib/feature/secrets/sekreto/src/provider.dart';
 import '../../../lib/feature/secrets/sekreto/src/sekreto.dart' show SekretoError;
 
@@ -58,35 +72,96 @@ const String EXBASE = 'http://exchange.test/api';
 const String REFRESH = 'REFRESH01';
 
 
-// The header the credential travels in: the config's auth.name, lower-cased
-// as prepareAuth sends it.
-final String CREDHEADER = () {
-  final auth = atHome(config.options)['auth'];
-  final name = auth is Map ? auth['name'] : null;
-  return name is String && '' != name ? name.toLowerCase() : 'authorization';
+// Where the API's scheme signs, each client is pinned to one placing a key.
+final String? _keyless = null == keyed(<String, dynamic>{}) ? UNKEYED : null;
+
+dynamic keyedLive(Map<String, dynamic> opts) => keyed(live(opts));
+
+
+// The scheme these clients use, the option it reads its credential from, and
+// the name a store finds it under.
+final dynamic SCHEME =
+    null != _keyless ? null : schemeOf(keyed(<String, dynamic>{}));
+final String CREDID = slotIds(SCHEME).firstOrNull ?? 'apikey';
+final String CREDKEY = CREDID.split('.').join('_').toUpperCase();
+
+// The credential at its option, for the scheme these clients use.
+Map<String, dynamic> cred(dynamic value, [dynamic second]) =>
+    credential(value, second, SCHEME);
+
+dynamic credOption(dynamic sdk) => walk(sdk.options(), pathOf(CREDID));
+
+
+// Where the credential travels, as the scheme places it, and under the
+// default client's auth.name, a header's lower-cased.
+final String CREDIN = '${vs.getpath(SCHEME, 'auth.in') ?? 'header'}';
+
+final Map<String, dynamic> _DEFAULTAUTH = () {
+  final auth = atHome(
+      ProjectNameSDK.test({}, keyed(<String, dynamic>{})).options())['auth'];
+  return auth is Map ? Map<String, dynamic>.from(auth) : <String, dynamic>{};
+}();
+
+final String CREDNAME = () {
+  final name = _DEFAULTAUTH['name'];
+  return name is! String || '' == name
+      ? 'authorization'
+      : 'header' == CREDIN
+          ? name.toLowerCase()
+          : name;
 }();
 
 
-// The form prepareAuth writes, from the config's auth: under Basic the token
-// is the key half of the encoded pair, and a prefix is space-joined.
+// The credential a request carries where the scheme places it. A request
+// carrying it more than once reads as every copy, joined, so one still
+// holding the refused credential fails.
+String? placed(dynamic url, dynamic headers) {
+  final found = <String>[];
+  if ('query' == CREDIN) {
+    final text = '$url';
+    final at = text.indexOf('?');
+    for (final pair in at < 0 ? const <String>[] : text.substring(at + 1).split('&')) {
+      final eq = pair.indexOf('=');
+      final key = Uri.decodeComponent(eq < 0 ? pair : pair.substring(0, eq));
+      if (CREDNAME == key) {
+        found.add(Uri.decodeComponent(eq < 0 ? '' : pair.substring(eq + 1)));
+      }
+    }
+  } else if ('cookie' == CREDIN) {
+    final cookie = headers is Map ? headers['cookie'] : null;
+    for (final piece in '${cookie ?? ''}'.split(';')) {
+      final kv = piece.trim();
+      final eq = kv.indexOf('=');
+      if (0 < eq && CREDNAME == kv.substring(0, eq)) {
+        found.add(kv.substring(eq + 1));
+      }
+    }
+  } else if (headers is Map && null != headers[CREDNAME]) {
+    found.add('${headers[CREDNAME]}');
+  }
+  return found.isEmpty ? null : found.join(', ');
+}
+
+
+// The form prepareAuth writes, from the default client's auth: under Basic
+// the token is the key half of the encoded pair, and a prefix is
+// space-joined. The query and the cookie take the key as it is.
 final Map<String, dynamic> CREDFORM = () {
-  final auth = atHome(config.options)['auth'];
-  final prefix = auth is Map ? auth['prefix'] : null;
+  final prefix = 'header' == CREDIN ? _DEFAULTAUTH['prefix'] : null;
   return <String, dynamic>{
     'prefix': prefix is String ? prefix : '',
-    'basic': auth is Map && true == auth['basic'],
+    'basic': 'basic' == vs.getprop(SCHEME, 'kind'),
   };
 }();
 
 
-void credentialIs(dynamic header, String token, [String? secret]) {
+void credentialIs(dynamic got, String token, [String? secret]) {
   final value = true == CREDFORM['basic']
       ? base64Encode(utf8.encode('$token:${secret ?? ''}'))
       : token;
   final want = '' == CREDFORM['prefix'] ? value : '${CREDFORM['prefix']} $value';
-  final got = null == header ? '' : '$header';
-  ok(want == header,
-      'expected the $CREDHEADER header to carry $token, got: "$got"');
+  ok(want == got,
+      'expected the $CREDIN $CREDNAME to carry $token, got: "${got ?? ''}"');
 }
 
 
@@ -102,7 +177,7 @@ class GoodProvider extends Provider {
   FutureOr<String?> lookup(String name) {
     asked++;
     names.add(name);
-    return 'apikey' == name ? value : null;
+    return CREDID == name ? value : null;
   }
 
   @override
@@ -235,7 +310,7 @@ class Wire {
       'headers': headers is Map
           ? Map<String, dynamic>.from(headers)
           : <String, dynamic>{},
-      'auth': headers is Map ? headers[CREDHEADER] : null,
+      'auth': placed(url, headers),
       'body': fetchdef is Map ? fetchdef['body'] : null,
     });
 
@@ -290,7 +365,8 @@ class Wire {
 // A LIVE client on the raw path. `allow.op` is named explicitly: a project
 // that narrows the default set would otherwise turn the control leg into a
 // false RED (refused before it reached the transport), and the rule under
-// test lives downstream of the allow gate either way.
+// test lives downstream of the allow gate either way. A client that would
+// sign is pinned to a scheme placing a key.
 ProjectNameSDK rawSdk(Wire wire, List<dynamic> providers,
     [Map<String, dynamic>? extra]) {
   final secrets = <String, dynamic>{'active': true, 'providers': providers};
@@ -300,12 +376,12 @@ ProjectNameSDK rawSdk(Wire wire, List<dynamic> providers,
 
   final opts = <String, dynamic>{
     'base': RAWBASE,
-    'allow': <String, dynamic>{'op': 'direct,graphql'},
+    'allow': _RAWOPS,
     'system': <String, dynamic>{'fetch': wire.fetch},
     'feature': <String, dynamic>{'secrets': secrets},
   };
 
-  return ProjectNameSDK(live(opts));
+  return ProjectNameSDK(keyedLive(opts));
 }
 
 
@@ -331,10 +407,7 @@ class Entity {
 
   int get sent => calls.length;
 
-  dynamic auth(int i) {
-    final headers = calls[i]['fetchdef']['headers'];
-    return headers is Map ? headers[CREDHEADER] : null;
-  }
+  dynamic auth(int i) => placed(calls[i]['url'], calls[i]['fetchdef']['headers']);
 
   String leak() =>
       calls.map((c) => '${c['url']} auth=${c['fetchdef']['headers']}').join(', ');
@@ -344,10 +417,9 @@ class Entity {
 Entity entitySdk(List<dynamic> providers, [Map<String, dynamic>? options]) {
   final out = Entity();
 
-  // The auth the config declares, as makeOptions gives a real client.
-  final auth = atHome(config.options)['auth'];
+  // The auth a real client of these options gets from its scheme.
   final clientopts = <String, dynamic>{
-    if (auth is Map) 'auth': Map<String, dynamic>.from(auth),
+    'auth': Map<String, dynamic>.from(_DEFAULTAUTH),
     ...?options,
   };
 
@@ -377,13 +449,20 @@ final String? _noauth = null == atHome(config.options)['auth']
     : null;
 
 
+// The operations the raw paths take, named so a narrowed default refuses neither.
+const Map<String, dynamic> _RAWOPS = {
+  'op': ['direct', 'graphql']
+};
+
+
 void tests() {
-  if (null == _noauth) {
+  final skip = _noauth ?? _keyless;
+  if (null == skip) {
     _authon();
   } else {
     describe('secrets', () {
       test('auth on', (t) {
-        t.skip(_noauth);
+        t.skip(skip);
       });
     });
   }
@@ -406,16 +485,16 @@ void _authon() {
 
     // --- the chain --------------------------------------------------------
 
-    test('an explicit apikey wins over the chain', (t) async {
+    test('an explicit credential option wins over the chain', (t) async {
       // The explicit option seats FIRST as a `memory` store named
       // 'options', so it wins by sekreto's own first-hit rule rather than
       // by any special case in this feature.
       final wire = Wire();
       final chain = GoodProvider('CHAINKEY01');
-      final sdk = ProjectNameSDK(live(<String, dynamic>{
+      final sdk = ProjectNameSDK(keyedLive(<String, dynamic>{
         'base': RAWBASE,
-        'apikey': 'OPTKEY01',
-        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        ...cred('OPTKEY01'),
+        'allow': _RAWOPS,
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{
@@ -435,11 +514,11 @@ void _authon() {
 
       // The explicit option is a real store, not a special case: a directed
       // read names it like any other.
-      equal('OPTKEY01', await sdk.secrets().getfrom('options', 'apikey'));
+      equal('OPTKEY01', await sdk.secrets().getfrom('options', CREDID));
     });
 
 
-    test('an omitted apikey defers to the chain', (t) async {
+    test('an omitted credential defers to the chain', (t) async {
       final wire = Wire();
       final sdk = rawSdk(wire, [GoodProvider('CHAINKEY01')]);
 
@@ -451,7 +530,7 @@ void _authon() {
       // The credential lives in FEATURE STATE, and the shared options map
       // is left exactly as makeOptions built it.
       equal('CHAINKEY01', secretsOf(sdk).credential);
-      equal('', atHome(sdk.options())['apikey'],
+      ok([null, ''].contains(credOption(sdk)),
           'the feature wrote the shared options map');
     });
 
@@ -466,7 +545,7 @@ void _authon() {
       final sdk = rawSdk(wire, [
         <String, dynamic>{
           'kind': 'memory',
-          'values': <String, String>{'APIKEY': 'MAPKEY01'},
+          'values': <String, String>{CREDKEY: 'MAPKEY01'},
         }
       ]);
 
@@ -485,7 +564,7 @@ void _authon() {
       await sdk.direct(<String, dynamic>{'path': '/thing'});
 
       credentialIs(wire.calls[0]['auth'], 'CUSTOM01');
-      deepEqual(['apikey'], provider.names,
+      deepEqual([CREDID], provider.names,
           'the chain asked for something other than the configured name');
     });
 
@@ -561,14 +640,14 @@ void _authon() {
 
     // --- auth suppression -------------------------------------------------
 
-    test('auth null places nothing, and asks the chain for nothing',
+    test('auth switched off places nothing, and asks the chain for nothing',
         (t) async {
       final wire = Wire();
       final chain = GoodProvider('CHAINKEY01');
-      final sdk = ProjectNameSDK(live(<String, dynamic>{
+      final sdk = ProjectNameSDK(keyedLive(<String, dynamic>{
         'base': RAWBASE,
-        'auth': null,
-        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        'auth': <String, dynamic>{'active': false},
+        'allow': _RAWOPS,
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{
@@ -582,11 +661,10 @@ void _authon() {
 
       equal(1, wire.sent);
       equal(null, wire.calls[0]['auth'],
-          'a credential went out despite auth: null');
+          'a credential went out with auth switched off');
 
-      // The suppression survives option validation rather than being
-      // replaced by the optspec's default auth map.
-      equal(null, atHome(sdk.options())['auth']);
+      // The switch survives option validation.
+      equal(false, walk(sdk.options(), pathOf('auth.active')));
 
       // A credential nothing will place is not looked up.
       equal(0, chain.asked, 'the chain was asked with auth off');
@@ -594,13 +672,13 @@ void _authon() {
     });
 
 
-    test('auth null suppresses an EXPLICIT apikey too', (t) async {
+    test('auth switched off suppresses an EXPLICIT credential too', (t) async {
       final wire = Wire();
-      final sdk = ProjectNameSDK(live(<String, dynamic>{
+      final sdk = ProjectNameSDK(keyedLive(<String, dynamic>{
         'base': RAWBASE,
-        'apikey': 'OPTKEY01',
-        'auth': null,
-        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        ...cred('OPTKEY01'),
+        'auth': <String, dynamic>{'active': false},
+        'allow': _RAWOPS,
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{
@@ -689,7 +767,7 @@ void _authon() {
         BrokenProvider(),
         <String, dynamic>{
           'kind': 'memory',
-          'values': <String, String>{'APIKEY': 'WEAKER01'},
+          'values': <String, String>{CREDKEY: 'WEAKER01'},
         }
       ]).direct(<String, dynamic>{'path': '/thing'});
 
@@ -737,16 +815,18 @@ void _authon() {
     });
 
 
-    test('auth null suppresses the credential on the entity path too',
+    test('auth switched off suppresses the credential on the entity path too',
         (t) async {
-      final ent = entitySdk([GoodProvider()], <String, dynamic>{'auth': null});
+      final ent = entitySdk([GoodProvider()], <String, dynamic>{
+        'auth': <String, dynamic>{'active': false}
+      });
 
       final res = await ent.harness.op(<String, dynamic>{'op': 'load'});
 
       equal(true, res['ok']);
       equal(1, ent.sent);
       equal(null, ent.auth(0),
-          'a credential went out on the entity path despite auth: null');
+          'a credential went out on the entity path with auth switched off');
     });
 
 
@@ -879,10 +959,10 @@ void _authon() {
         extra.forEach((k, v) => secrets[k] = v);
       }
 
-      return ProjectNameSDK(live(<String, dynamic>{
+      return ProjectNameSDK(keyedLive(<String, dynamic>{
         ...?sdkopts,
         'base': EXBASE,
-        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        'allow': _RAWOPS,
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{'secrets': secrets},
       }));
@@ -1011,11 +1091,10 @@ void _authon() {
     });
 
 
-    test('an explicit exchange.refresh wins over the chain', (t) async {
+    test('an explicit refresh option wins over the chain', (t) async {
       final wire = Wire();
-      final sdk = exchangeSdk(wire, <String, dynamic>{
-        'exchange': <String, dynamic>{'active': true, 'refresh': 'EXPLICIT01'}
-      });
+      final sdk = exchangeSdk(
+          wire, null, <String, dynamic>{'refresh': 'EXPLICIT01'});
 
       await sdk.direct(<String, dynamic>{'path': '/thing'});
 
@@ -1023,14 +1102,14 @@ void _authon() {
     });
 
 
-    test('an explicit apikey is spent before anything is bought', (t) async {
+    test('an explicit credential is spent before anything is bought', (t) async {
       // A caller who already holds an access token should use it; expiry is
       // what moves them onto the exchange, and the API says when.
       final wire = Wire();
-      final sdk = ProjectNameSDK(live(<String, dynamic>{
+      final sdk = ProjectNameSDK(keyedLive(<String, dynamic>{
         'base': EXBASE,
-        'apikey': 'HELDTOKEN01',
-        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        ...cred('HELDTOKEN01'),
+        'allow': _RAWOPS,
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{
@@ -1057,9 +1136,9 @@ void _authon() {
     test('no refresh token anywhere is an error, not an unauthenticated call',
         (t) async {
       final wire = Wire();
-      final sdk = ProjectNameSDK(live(<String, dynamic>{
+      final sdk = ProjectNameSDK(keyedLive(<String, dynamic>{
         'base': EXBASE,
-        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        'allow': _RAWOPS,
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{
@@ -1095,15 +1174,16 @@ void _authon() {
     });
 
 
-    test('auth null suppresses the credential, refusal or not', (t) async {
+    test('auth switched off suppresses the credential, refusal or not',
+        (t) async {
       // A refusal of a deliberately unauthenticated request is not an
       // expired token: buying one and retrying would transmit exactly the
       // credential the caller suppressed.
       final wire = Wire(apiStatus: [401]);
-      final sdk = ProjectNameSDK(live(<String, dynamic>{
+      final sdk = ProjectNameSDK(keyedLive(<String, dynamic>{
         'base': EXBASE,
-        'auth': null,
-        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        'auth': <String, dynamic>{'active': false},
+        'allow': _RAWOPS,
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{
@@ -1131,7 +1211,7 @@ void _authon() {
       // request body even here. Stopping the retry does not unsend it, and
       // only the token endpoint can see this.
       equal(0, wire.token().length,
-          'auth null suppressed the credential but the refresh token was '
+          'auth off suppressed the credential but the refresh token was '
           'still POSTed to the exchange endpoint');
     });
 
@@ -1215,28 +1295,56 @@ void _authon() {
     test('a token bought on a refusal is placed as prepareAuth places it, '
         'the secret kept', (t) async {
       final wire = Wire(apiStatus: [401, 200]);
-      final sdk = exchangeSdk(wire, null, <String, dynamic>{
-        'secret': 'PASS01',
-        'auth': <String, dynamic>{
-          'basic': true,
-          'prefix': 'Basic',
-          'name': 'X-Credential',
-        },
-      });
+      final sdk = exchangeSdk(wire, null, cred(null, 'PASS01'));
 
       await sdk.direct(<String, dynamic>{'path': '/thing'});
 
       equal(2, wire.api().length, 'expected the request to be retried');
-      for (final pair in [
-        [0, 'ACCESS01'],
-        [1, 'ACCESS02'],
-      ]) {
-        final headers = wire.api()[pair[0] as int]['headers'];
-        equal('Basic ' + base64Encode(utf8.encode('${pair[1]}:PASS01')),
-            headers['x-credential']);
-        equal(null, headers[CREDHEADER],
-            'the credential was placed under a name auth.name replaced');
+      credentialIs(wire.api()[0]['auth'], 'ACCESS01', 'PASS01');
+      credentialIs(wire.api()[1]['auth'], 'ACCESS02', 'PASS01');
+    });
+
+
+    // Whichever scheme the client chose, the re-placed token is what
+    // prepareAuth places with it as the credential.
+    test('a token bought on a refusal is re-placed as prepareAuth places it '
+        'for the same options', (t) async {
+      String where(dynamic s) => '${vs.getpath(s, 'auth.in') ?? 'header'}';
+      final schemes = config.schemes;
+      final auths = <Map<String, dynamic>>[
+        <String, dynamic>{},
+        for (final s in schemes)
+          if ('' != s['name'] &&
+              !identical(SCHEME, s) &&
+              PLACING.contains(s['kind']) &&
+              where(s) == where(schemes[0]))
+            <String, dynamic>{'scheme': s['name']},
+      ];
+      for (final auth in auths) {
+        final chosen =
+            schemes.where((s) => auth['scheme'] == s['name']).firstOrNull ??
+                SCHEME;
+        final sdkopts = <String, dynamic>{
+          ...credential(null, 'PASS01', chosen),
+          'auth': auth,
+        };
+        final wire = Wire(apiStatus: [401, 200]);
+        await exchangeSdk(wire, null, sdkopts)
+            .direct(<String, dynamic>{'path': '/thing'});
+
+        final fetchdef = await ProjectNameSDK.test(
+            {},
+            keyed(atPath(<String, dynamic>{
+              ...sdkopts,
+              ...credential('ACCESS02', 'PASS01', chosen),
+            }))).prepare(<String, dynamic>{'path': '/'});
+        ok(fetchdef is Map, '$fetchdef');
+        equal(placed(fetchdef['url'], fetchdef['headers']),
+            1 < wire.api().length ? wire.api()[1]['auth'] : null,
+            'auth $auth: the re-placed token differs from prepareAuth\'s');
       }
+      print('secrets: re-placed ${auths.length} bought token(s) in the '
+          '$CREDIN as prepareAuth places one');
     });
 
 
@@ -1265,9 +1373,9 @@ void _authon() {
 
     test('test mode buys nothing and needs no token endpoint', (t) async {
       final wire = Wire();
-      final sdk = ProjectNameSDK.test(<String, dynamic>{}, atPath(<String, dynamic>{
+      final sdk = ProjectNameSDK.test(<String, dynamic>{}, keyed(atPath(<String, dynamic>{
         'base': EXBASE,
-        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        'allow': _RAWOPS,
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{
@@ -1282,7 +1390,7 @@ void _authon() {
             'exchange': <String, dynamic>{'active': true},
           }
         },
-      }));
+      })));
 
       await sdk.direct(<String, dynamic>{'path': '/thing'});
 
@@ -1294,11 +1402,12 @@ void _authon() {
 
 
     ProjectNameSDK redirectSdk(Origins o, [Map<String, dynamic>? exchange]) {
-      final x = <String, dynamic>{'active': true, 'refresh': REFRESH};
+      final x = <String, dynamic>{'active': true};
       exchange?.forEach((k, v) => x[k] = v);
-      return ProjectNameSDK(live(<String, dynamic>{
+      return ProjectNameSDK(keyedLive(<String, dynamic>{
         'base': o.base,
-        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        'refresh': REFRESH,
+        'allow': _RAWOPS,
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{
             'active': true,
@@ -1422,16 +1531,16 @@ void _authon() {
         (t) async {
       await withOrigins((o) async {
         final url = '${o.base}/auth/token';
-        ProjectNameSDK sdk() => ProjectNameSDK(live(<String, dynamic>{
+        ProjectNameSDK sdk() => ProjectNameSDK(keyedLive(<String, dynamic>{
               'base': o.away.replaceFirst(RegExp(r'/auth/token$'), ''),
-              'allow': <String, dynamic>{'op': 'direct,graphql'},
+              'refresh': REFRESH,
+              'allow': _RAWOPS,
               'feature': <String, dynamic>{
                 'secrets': <String, dynamic>{
                   'active': true,
                   'name': 'refresh_token',
                   'exchange': <String, dynamic>{
                     'active': true,
-                    'refresh': REFRESH,
                     'url': url,
                     'redirect': 'same-origin',
                   },
@@ -1484,21 +1593,20 @@ void _authon() {
         });
 
     ProjectNameSDK grantSdk(Wire wire,
-        [Map<String, dynamic>? exchange, List<dynamic>? providers]) {
-      final x = <String, dynamic>{
-        'active': true,
-        'grant': 'client_credentials',
-      };
-      exchange?.forEach((k, v) => x[k] = v);
-      return ProjectNameSDK(live(<String, dynamic>{
+        [Map<String, dynamic>? sdkopts, List<dynamic>? providers]) {
+      return ProjectNameSDK(keyedLive(<String, dynamic>{
+        ...?sdkopts,
         'base': GRANTBASE,
-        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        'allow': _RAWOPS,
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{
             'active': true,
             'providers': providers ?? [clients()],
-            'exchange': x,
+            'exchange': <String, dynamic>{
+              'active': true,
+              'grant': 'client_credentials',
+            },
           }
         },
       }));
@@ -1522,8 +1630,9 @@ void _authon() {
     test('the grant posts a form body with Basic client authentication, and '
         'the request carries the token', (t) async {
       final wire = Wire();
-      await grantSdk(wire, <String, dynamic>{'scope': 'payments:read accounts'})
-          .direct(<String, dynamic>{'path': '/thing'});
+      await grantSdk(wire, <String, dynamic>{
+        'client': <String, dynamic>{'scope': 'payments:read accounts'}
+      }).direct(<String, dynamic>{'path': '/thing'});
 
       equal(1, wire.token().length);
       granted(wire, '$GRANT&scope=payments%3Aread+accounts');
@@ -1546,15 +1655,16 @@ void _authon() {
     });
 
 
-    test('an explicit clientid and clientsecret win over the chain',
-        (t) async {
+    test('an explicit client id and secret win over the chain', (t) async {
       final wire = Wire();
       final chain = clients();
       final sdk = grantSdk(
           wire,
           <String, dynamic>{
-            'clientid': 'EXPLICITID01',
-            'clientsecret': 'EXPLICITSECRET01',
+            'client': <String, dynamic>{
+              'id': 'EXPLICITID01',
+              'secret': 'EXPLICITSECRET01',
+            },
           },
           [chain]);
 
@@ -1694,7 +1804,7 @@ void _authon() {
     // The message of a request refused 401, through the steps an operation
     // takes from its point to its response.
     Future<String> refused(Wire wire, Map<String, dynamic> secrets) async {
-      final client = ProjectNameSDK(live(<String, dynamic>{
+      final client = ProjectNameSDK(keyedLive(<String, dynamic>{
         'base': 'http://bare.test/api',
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{
@@ -1736,7 +1846,7 @@ void _authon() {
 
     test('a credential the chain resolved', (t) async {
       final wire = Wire(apiStatus: [401]);
-      await refused(wire, memory({'APIKEY': 'BAREKEY01'}));
+      await refused(wire, memory({CREDKEY: 'BAREKEY01'}));
       credentialIs(wire.api()[0]['auth'], 'BAREKEY01');
       seen['resolved'] = seen['resolved']! + 1;
     });
@@ -1772,8 +1882,8 @@ void _authon() {
 }
 
 
-// Off by the config where it declares no auth, else by `auth: null`: either
-// way the feature places no credential, buys no token and retries nothing.
+// Off by the config where it declares no auth, else by the auth.active option:
+// either way the feature places no credential, buys no token and retries nothing.
 void _authoff() {
   describe('secrets with auth off', () {
     const OFFBASE = 'http://authoff.test/api';
@@ -1781,21 +1891,22 @@ void _authoff() {
     final sent = <Map<String, dynamic>>[];
     var bought = 0;
 
-    // The header prepareAuth writes, or any header holding one of the
-    // secrets.
+    // The credential prepareAuth places, or a header or URL holding one of
+    // the secrets.
     bool carries(Map<String, dynamic> call) {
       final headers = call['headers'] as Map<String, dynamic>;
-      return null != headers[CREDHEADER] ||
-          headers.values.any((v) => SECRETS.any((s) => '$v'.contains(s)));
+      return null != placed(call['url'], headers) ||
+          [call['url'], ...headers.values]
+              .any((v) => SECRETS.any((s) => '$v'.contains(s)));
     }
 
     Future<ProjectNameSDK> offsdk(Wire wire, Map<String, dynamic> sdkopts,
         Map<String, dynamic> fopts) async {
       final sdk = ProjectNameSDK(live(<String, dynamic>{
         ...sdkopts,
-        if (null == _noauth) 'auth': null,
+        if (null == _noauth) 'auth': <String, dynamic>{'active': false},
         'base': OFFBASE,
-        'allow': <String, dynamic>{'op': 'direct,graphql'},
+        'allow': _RAWOPS,
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{'active': true, ...fopts},
@@ -1811,7 +1922,7 @@ void _authoff() {
     test('a key the chain resolves is not placed', (t) async {
       final wire = Wire();
       final sdk = await offsdk(wire, <String, dynamic>{}, <String, dynamic>{
-        'providers': [NamedProvider(<String, String>{'apikey': 'OFFKEY01'})],
+        'providers': [NamedProvider(<String, String>{CREDID: 'OFFKEY01'})],
       });
 
       equal(1, wire.api().length);
@@ -1821,10 +1932,9 @@ void _authoff() {
     });
 
 
-    test('an explicit apikey is not placed', (t) async {
+    test('an explicit credential is not placed', (t) async {
       final wire = Wire();
-      await offsdk(wire, <String, dynamic>{'apikey': 'OFFKEY02'},
-          <String, dynamic>{});
+      await offsdk(wire, credential('OFFKEY02'), <String, dynamic>{});
 
       equal(1, wire.api().length);
       ok(!carries(wire.api()[0]), 'a credential was sent with auth off');

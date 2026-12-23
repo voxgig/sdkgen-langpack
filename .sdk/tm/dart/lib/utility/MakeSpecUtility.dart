@@ -2,7 +2,8 @@ import 'GraphqlUtility.dart';
 import '../Spec.dart';
 
 import 'ErrUtility.dart';
-import 'OptionUtility.dart' show DERIVED, OPTION, allows, option, optionPath;
+import 'OptionUtility.dart'
+    show DERIVED, OPTION, allowText, allows, option, optionPath;
 
 // Create request specification.
 dynamic makeSpec(dynamic ctx) {
@@ -39,7 +40,7 @@ dynamic makeSpec(dynamic ctx) {
             '" not allowed by SDK option ' +
             optionPath('allow.method') +
             ' value: "' +
-            (option(ctx, OPTION['allow.method']) ?? '').toString() +
+            allowText(option(ctx, OPTION['allow.method'])) +
             '"');
   }
 

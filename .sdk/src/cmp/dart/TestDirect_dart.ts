@@ -49,8 +49,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
     : ''
   const apikeyLiveField = authActive
     ? `
-      'apikey': env['${PROJECTNAME}_APIKEY'],${secret ? `
-      'secret': env['${PROJECTNAME}_SECRET'],` : ''}`
+      ...credential(env['${PROJECTNAME}_APIKEY']${secret ? `, env['${PROJECTNAME}_SECRET']` : ''}),`
     : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
@@ -61,9 +60,11 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const serverEnvEntry = svars
     .map((v: any) => `\n    '${serverVarEnv(PROJECTNAME, v.name)}': ${dartStringLiteral(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-      'server': <String, dynamic>{${svars
+      'server': <String, dynamic>{
+        'variable': <String, dynamic>{${svars
       .map((v: any) => `
-        ${dartString(v.name)}: env['${serverVarEnv(PROJECTNAME, v.name)}'],`).join('')}
+          ${dartString(v.name)}: env['${serverVarEnv(PROJECTNAME, v.name)}'],`).join('')}
+        },
       },`
 
   const opnames = Object.keys(entity.op || {})
@@ -132,7 +133,7 @@ Map<String, dynamic> directSetup([dynamic mockres]) {
   }
 
   final client = ${nom(model.const, 'Name')}SDK(live({
-    'auth': null,
+    'auth': {'active': false},
     'base': 'http://localhost:8080',
     'system': {'fetch': mockFetch},
   }));

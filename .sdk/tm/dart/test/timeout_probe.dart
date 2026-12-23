@@ -10,7 +10,7 @@ import '../lib/ProjectNameSDK.dart';
 Future<void> main(List<String> args) async {
   final sdk = ProjectNameSDK(live(<String, dynamic>{
     'base': args[0],
-    'auth': null,
+    'auth': {'active': false},
     'feature': {
       'timeout': {'active': true, 'ms': 200}
     },

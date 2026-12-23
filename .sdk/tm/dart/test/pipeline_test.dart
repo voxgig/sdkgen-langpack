@@ -21,7 +21,16 @@ import 'dart:io'
 
 import 'harness.dart';
 import 'utility.dart'
-    show atHome, atPath, extendedClient, homeOf, live, pathOf, resolveTestPath;
+    show
+        atHome,
+        atPath,
+        credential,
+        extendedClient,
+        homeOf,
+        live,
+        pathOf,
+        resolveTestPath,
+        slotIds;
 
 import '../lib/ProjectNameSDK.dart';
 import '../lib/ProjectNameError.dart';
@@ -29,14 +38,15 @@ import '../lib/Operation.dart';
 import '../lib/Point.dart';
 import '../lib/Response.dart';
 import '../lib/Result.dart';
+import '../lib/Schema.dart' show OPTSPEC;
 import '../lib/Spec.dart';
 import '../lib/feature/base/BaseFeature.dart';
-import '../lib/utility/CleanUtility.dart' show CLEAN_OPTSPEC, makeCleanConfig;
+import '../lib/utility/CleanUtility.dart' show CLEAN_DEFAULTS, makeCleanConfig;
 import '../lib/utility/ErrUtility.dart';
 import '../lib/utility/FetcherUtility.dart'
     show defaultUserAgent, httpFetch, proxyRoute;
 import '../lib/utility/OptionUtility.dart'
-    show DERIVED, OPTION, OptionEntry, option;
+    show DERIVED, OPTION, option;
 import '../lib/utility/ParamUtility.dart' show directParams;
 import '../lib/utility/Utility.dart';
 import '../lib/utility/voxgig_struct.dart' as vs;
@@ -184,11 +194,28 @@ class _FakeEnt {
 
 // A config that declares auth, as one generated for an API with a scheme
 // does (prepareAuth tests).
-const _declaredAuth = {
-  'options': {
-    'auth': {'prefix': 'Bearer'}
+const Object _NOWRONG = Object();
+
+// A value the spec at a leaf refuses, else _NOWRONG.
+dynamic _wrongType(dynamic spec) {
+  final text = spec is List ? spec.join(' ') : spec.toString();
+  if (text.contains(r'`$NUMBER`') || text.contains(r'`$INTEGER`')) {
+    return 'not a number';
   }
-};
+  if (text.contains(r'`$FUNCTION`')) {
+    return 'not a function';
+  }
+  if (text.contains(r'`$BOOLEAN`')) {
+    return 'not a boolean';
+  }
+  if (text.contains(r'`$STRING`')) {
+    return 12;
+  }
+  return _NOWRONG;
+}
+
+// A cookie credential as prepareAuth writes the key `K`: `<name>=K`.
+final _COOKIE_PAIR = RegExp(r'^[^=;]+=K$');
 
 // Client fake exposing only options() (prepareAuth tests).
 class _OptClient {
@@ -443,7 +470,7 @@ class _Proxy {
 ProjectNameSDK _proxied(String base, Map<String, dynamic> proxy) =>
     ProjectNameSDK(live(<String, dynamic>{
       'base': base,
-      'auth': null,
+      'auth': {'active': false},
       'feature': {
         'proxy': {'active': true, ...proxy}
       }
@@ -517,7 +544,7 @@ Map<String, dynamic> _directShown(dynamic res) => {
 
 // A keyless live client, as every model allows one with auth off.
 ProjectNameSDK _live(String url, [Map<String, dynamic>? over]) =>
-    ProjectNameSDK(live(<String, dynamic>{'base': url, 'auth': null, ...?over}));
+    ProjectNameSDK(live(<String, dynamic>{'base': url, 'auth': {'active': false}, ...?over}));
 
 Map<String, dynamic> _cached() => {
       'feature': {
@@ -535,8 +562,8 @@ BaseFeature _feat(String name, [Map<String, dynamic>? opts]) {
 }
 
 const allow = {
-  'op': 'load,list,create,update,remove',
-  'method': 'GET,PUT,POST,PATCH,DELETE'
+  'op': ['load', 'list', 'create', 'update', 'remove'],
+  'method': ['GET', 'PUT', 'POST', 'PATCH', 'DELETE']
 };
 
 void tests() {
@@ -545,7 +572,9 @@ void tests() {
       final ctx = base({
         'op': {'name': 'nope', 'points': []},
         'options': {
-          'allow': {'op': 'load'}
+          'allow': {
+            'op': ['load']
+          }
         }
       });
       equal('point_op_allow', errcode(stdutil.makePoint(ctx)));
@@ -566,13 +595,17 @@ void tests() {
           errcode(stdutil.makePoint(base({
             'op': op,
             'options': {
-              'allow': {'op': 'reload,unload'}
+              'allow': {
+                'op': ['reload', 'unload']
+              }
             }
           }))));
       final ctx = base({
         'op': op,
         'options': {
-          'allow': {'op': 'list,\n LOAD'}
+          'allow': {
+            'op': ['list', ' LOAD']
+          }
         }
       });
       equal(true, identical(stdutil.makePoint(ctx), ctx.op.points[0]));
@@ -596,7 +629,7 @@ void tests() {
         }
       };
       // The index of the point reached, else the refusal's code.
-      dynamic point(String allowop, Map<String, dynamic> reqmatch,
+      dynamic point(List<String> allowop, Map<String, dynamic> reqmatch,
           [String entity = 'episode', dynamic ent]) {
         final ctx = base({
           'op': {
@@ -621,20 +654,20 @@ void tests() {
       final audiocall = <String, dynamic>{r'$action': 'audio', 'id': 'e1'};
       final plaincall = <String, dynamic>{'id': 'e1'};
 
-      equal(1, point('episode.load:audio', audiocall));
-      equal('point_op_allow', point('episode.load:audio', plaincall));
-      equal('point_op_allow', point('episode.load:video', audiocall));
+      equal(1, point(['episode.load:audio'], audiocall));
+      equal('point_op_allow', point(['episode.load:audio'], plaincall));
+      equal('point_op_allow', point(['episode.load:video'], audiocall));
 
-      equal(1, point('episode.load', audiocall));
-      equal(0, point('EPISODE.LOAD', plaincall));
-      equal('point_op_allow', point('planet.load', plaincall));
-      equal(0, point('episode.load', plaincall, '', {'name': 'episode'}));
+      equal(1, point(['episode.load'], audiocall));
+      equal(0, point(['EPISODE.LOAD'], plaincall));
+      equal('point_op_allow', point(['planet.load'], plaincall));
+      equal(0, point(['episode.load'], plaincall, '', {'name': 'episode'}));
 
-      equal(0, point('load', plaincall));
-      equal('point_op_allow', point('list,remove', plaincall));
+      equal(0, point(['load'], plaincall));
+      equal('point_op_allow', point(['list', 'remove'], plaincall));
 
-      equal(1, point('*', audiocall));
-      equal('point_op_allow', point('episode.*,*.load', plaincall));
+      equal(1, point(['*'], audiocall));
+      equal('point_op_allow', point(['episode.*', '*.load'], plaincall));
 
       final ctx = base({
         'op': {
@@ -644,7 +677,9 @@ void tests() {
           'points': [plain, audio]
         },
         'options': {
-          'allow': {'op': 'episode.load:video'}
+          'allow': {
+            'op': ['episode.load:video']
+          }
         }
       });
       ctx.reqmatch = audiocall;
@@ -659,7 +694,9 @@ void tests() {
       final ctx = base({
         'op': {'name': 'update', 'points': []},
         'options': {
-          'allow': {'method': 'GET,PUT'},
+          'allow': {
+            'method': ['GET', 'PUT']
+          },
           'base': 'http://x'
         }
       });
@@ -959,7 +996,9 @@ void tests() {
   describe('pipeline:prepare + direct', () {
     test('prepare sends a method allow.method names, in upper case', (t) async {
       final sdk = ProjectNameSDK.test({}, atPath({
-        'allow': {'method': 'PUT,\n get'}
+        'allow': {
+          'method': ['PUT', ' get']
+        }
       }));
       final fetchdef = await sdk.prepare({'path': '/a', 'method': 'get'});
       equal('GET', fetchdef['method']);
@@ -972,7 +1011,7 @@ void tests() {
     test('prepare refuses every method under an empty allow.method',
         (t) async {
       final sdk = ProjectNameSDK.test({}, atPath({
-        'allow': {'method': ''}
+        'allow': {'method': []}
       }));
       equal('spec_method_allow',
           errcode(await sdk.prepare({'path': '/a', 'method': 'get'})));
@@ -990,35 +1029,44 @@ void tests() {
       return opts;
     }
 
-    test('a null allow, allow.op or allow.method takes the default',
+    // A null allow takes the defaults. A null list is read as the spec reads
+    // it, an empty list, and permits nothing.
+    test('a null allow takes the default, and a null list permits nothing',
         (t) async {
-      for (final opts in <dynamic>[
-        atPath({
-          'allow': {'method': null}
-        }),
-        atPath({
-          'allow': {'op': null}
-        }),
-        allowAs(null)
-      ]) {
-        final sdk = ProjectNameSDK.test({}, opts);
-        equal('GET,PUT,POST,PATCH,DELETE,OPTIONS',
-            vs.getpath(sdk.options(), pathOf('allow.method')));
-        equal('create,update,patch,load,list,remove,command,direct,graphql',
-            vs.getpath(sdk.options(), pathOf('allow.op')));
-        equal('POST',
-            (await sdk.prepare({'path': '/a', 'method': 'post'}))['method']);
-        equal('spec_method_allow',
-            errcode(await sdk.prepare({'path': '/a', 'method': 'HEAD'})));
-      }
+      final methods = OPTION['allow.method']!.dflt;
+      final ops = OPTION['allow.op']!.dflt;
+      final whole = ProjectNameSDK.test({}, allowAs(null));
+      deepEqual(methods, vs.getpath(whole.options(), pathOf('allow.method')));
+      deepEqual(ops, vs.getpath(whole.options(), pathOf('allow.op')));
+      equal('POST',
+          (await whole.prepare({'path': '/a', 'method': 'post'}))['method']);
+      equal('spec_method_allow',
+          errcode(await whole.prepare({'path': '/a', 'method': 'HEAD'})));
+
+      final nomethod = ProjectNameSDK.test({}, atPath({
+        'allow': {'method': null}
+      }));
+      deepEqual([], vs.getpath(nomethod.options(), pathOf('allow.method')));
+      deepEqual(ops, vs.getpath(nomethod.options(), pathOf('allow.op')));
+      equal('spec_method_allow',
+          errcode(await nomethod.prepare({'path': '/a', 'method': 'get'})));
+
+      final noop = ProjectNameSDK.test({}, atPath({
+        'allow': {'op': null}
+      }));
+      deepEqual([], vs.getpath(noop.options(), pathOf('allow.op')));
+      final res = await noop.direct({'path': '/a'});
+      equal(false, res['ok']);
+      ok(res['err'].toString().endsWith('direct: operation not allowed by SDK option ' +
+          pathOf('allow.op') + ' value: ""'), '${res['err']}');
     });
 
     test('a list the allow option omits takes the default', (t) async {
+      final methods = OPTION['allow.method']!.dflt;
+      final ops = OPTION['allow.op']!.dflt;
       final sdk = ProjectNameSDK.test({}, allowAs(<String, dynamic>{}));
-      equal('GET,PUT,POST,PATCH,DELETE,OPTIONS',
-          vs.getpath(sdk.options(), pathOf('allow.method')));
-      equal('create,update,patch,load,list,remove,command,direct,graphql',
-          vs.getpath(sdk.options(), pathOf('allow.op')));
+      deepEqual(methods, vs.getpath(sdk.options(), pathOf('allow.method')));
+      deepEqual(ops, vs.getpath(sdk.options(), pathOf('allow.op')));
       equal('spec_method_allow',
           errcode(await sdk.prepare({'path': '/a', 'method': 'HEAD'})));
 
@@ -1034,29 +1082,35 @@ void tests() {
             },
           }));
       for (final cfgallow in <dynamic>['x', null]) {
-        final opts = over(cfgallow, {'op': 'load'});
-        equal('GET,PUT,POST,PATCH,DELETE,OPTIONS',
-            vs.getpath(opts, pathOf('allow.method')));
-        equal('load', vs.getpath(opts, pathOf('allow.op')));
+        final opts = over(cfgallow, {
+          'op': ['load']
+        });
+        deepEqual(methods, vs.getpath(opts, pathOf('allow.method')));
+        deepEqual(['load'], vs.getpath(opts, pathOf('allow.op')));
       }
-      equal('create,update,patch,load,list,remove,command,direct,graphql',
-          vs.getpath(over('x', {'method': 'GET'}), pathOf('allow.op')));
+      deepEqual(
+          ops,
+          vs.getpath(
+              over('x', {
+                'method': ['GET']
+              }),
+              pathOf('allow.op')));
     });
 
     test('one options map builds two clients, each over its own model', (t) {
       Map<String, dynamic> literal() => {
             'base': 'http://api.test',
-            'auth': null,
-            'allow': <String, dynamic>{'op': 'create,load,list'},
-            'headers': <String, dynamic>{'x-caller': 'c1'},
-            'entity': <String, dynamic>{
-              'widget': <String, dynamic>{'note': 'c1'}
+            'auth': <String, dynamic>{'active': false},
+            'allow': <String, dynamic>{
+              'op': ['create', 'load', 'list']
             },
+            'headers': <String, dynamic>{'x-caller': 'c1'},
+            'params': <String, dynamic>{'widget_id': 'c1'},
           };
       // The constructor reads the generated config, so a client over the
       // model narrowed to GET is the makeOptions it runs, given that model.
       final cfgopts = vs.clone(config.options);
-      vs.setpath(cfgopts, pathOf('allow.method'), 'GET');
+      vs.setpath(cfgopts, pathOf('allow.method'), ['GET']);
       dynamic getOnly(dynamic options) =>
           stdutil.makeOptions(stdutil.makeContext({
             'utility': stdutil,
@@ -1071,24 +1125,29 @@ void tests() {
       deepEqual(model, config.options, 'the first client changed the model');
       final second = getOnly(shared);
       deepEqual(getOnly(live(literal())), second, 'the second client');
-      equal('GET', vs.getpath(second, pathOf('allow.method')));
+      deepEqual(['GET'], vs.getpath(second, pathOf('allow.method')));
     });
 
     test('direct is refused by a list that names only indirect', (t) async {
       final sdk = ProjectNameSDK.test({}, atPath({
-        'allow': {'op': 'indirect,reload'}
+        'allow': {
+          'op': ['indirect', 'reload']
+        }
       }));
       final res = await sdk.direct({'path': '/a'});
       equal(false, res['ok']);
-      ok(res['err']
-          .toString()
-          .contains('not allowed by SDK option ' + pathOf('allow.op')));
+      ok(
+          res['err'].toString().endsWith('not allowed by SDK option ' +
+              pathOf('allow.op') + ' value: "indirect,reload"'),
+          '${res['err']}');
     });
 
     test('direct answers a method allow.method refuses with a result map',
         (t) async {
       final sdk = ProjectNameSDK.test({}, atPath({
-        'allow': {'method': 'GET'}
+        'allow': {
+          'method': ['GET']
+        }
       }));
       final res = await sdk.direct({'path': '/a', 'method': 'POST'});
       equal(false, res['ok']);
@@ -1149,11 +1208,19 @@ void tests() {
     });
 
     test('direct reports a body the transport marks as not JSON', (t) async {
+      // The value is a credential where the SDK takes one, else a value to clean.
+      final keys = credential('NONJSON-SECRET-7f2c');
       final sdk = ProjectNameSDK(live({
         for (final name in config.credential)
           homeOf('$name'): 'NONJSON-SECRET-7f2c',
         'base': 'http://nonjson.test',
-        'apikey': 'NONJSON-SECRET-7f2c',
+        ...(keys.isEmpty
+            ? {
+                'clean': {
+                  'values': ['NONJSON-SECRET-7f2c']
+                }
+              }
+            : keys),
         'headers': {'user-agent': 'Probe/1.0'},
         'system': {
           'fetch': (dynamic url, dynamic fetchdef) => {
@@ -1564,11 +1631,15 @@ void tests() {
   });
 
   describe('pipeline:feature order', () {
+    // The config declares each feature named here: makeOptions refuses any other.
     dynamic resolve(dynamic feature) {
       final ctx = stdutil.makeContext({
         'utility': stdutil,
         'options': live({'feature': feature}),
-        'config': {'options': {}},
+        'config': {
+          'options': {},
+          'feature': {'cache': {}, 'metrics': {}, 'retry': {}, 'test': {}},
+        },
       });
       final o = stdutil.makeOptions(ctx);
       return {'o': atHome(o), 'order': option(ctx, DERIVED['featureorder']).join(',')};
@@ -1656,60 +1727,88 @@ void tests() {
       equal('zzoff,zzon', order(made));
     });
 
+    // The option spec names each key a generated feature takes: another under
+    // a closed feature refuses construction, naming it. A feature the SDK
+    // does not generate is open.
     test('a key a feature does not declare refuses construction, naming it', (t) {
+      final strict = OPTION.values
+          .where((entry) =>
+              entry.active &&
+              null != entry.feature &&
+              vs.getpath(OPTSPEC, ['feature', entry.feature]) is List)
+          .map((entry) => entry.feature!)
+          .firstOrNull;
+      if (null == strict) {
+        t.skip('this SDK generates no feature with options of its own');
+        return;
+      }
       try {
         options({
-          'zzon': {'retires': 5}
+          strict: {'zzretires': 5}
         }, cfgfeature);
         fail('a misspelled option was accepted');
       } catch (err) {
-        ok(err.toString().contains('feature.zzon'), err.toString());
-        ok(err.toString().contains('retires'), err.toString());
+        equal('options_invalid', errcode(err), errmsg(err));
+        ok(errmsg(err).contains('zzretires'), errmsg(err));
       }
-      options({
-        'zzon': {'sink': (dynamic _x) {}}
-      }, cfgfeature);
       options({
         'zzopen': {'anything': 1}
       }, cfgfeature);
       options({
-        'zzextend': {'active': true, 'own': 1}
+        'zzon': {'sink': (dynamic _x) {}}
       }, cfgfeature);
     });
 
+    // A wrong type at an option the model moved deeper into its feature is
+    // refused at its leaf, and the key the feature's source reads is refused
+    // where it was.
     test('an option the model moves deeper into its feature is typed at its leaf',
         (t) {
-      // The tables the option table derives are built before the entry joins it.
-      options(null, cfgfeature);
-      const id = 'feature.zzon.sink';
-      final held = OPTION[id];
-      OPTION[id] = const OptionEntry(
-          slot: -1, path: 'feature.zzon.hook.sink', feature: 'zzon', key: 'sink');
+      final deeper = OPTION.values
+          .where((entry) =>
+              entry.active &&
+              null != entry.feature &&
+              null != entry.key &&
+              entry.was.isNotEmpty &&
+              entry.path!.split('.').length >
+                  ('feature.' + entry.feature! + '.' + entry.key!)
+                      .split('.')
+                      .length &&
+              _wrongType(vs.getpath(OPTSPEC, entry.path)) != _NOWRONG)
+          .firstOrNull;
+      if (null == deeper) {
+        t.skip('this SDK moves no typed feature option deeper');
+        return;
+      }
+      final within = deeper.path!.substring(
+          ('feature.' + deeper.feature! + '.').length);
+      Map<String, dynamic> at(dynamic value) {
+        final opts = <String, dynamic>{};
+        vs.setpath(opts, within, value);
+        return {deeper.feature!: opts};
+      }
+
+      final parent = within.split('.')..removeLast();
+      final emptied = <String, dynamic>{};
+      vs.setpath(emptied, parent.join('.'), <String, dynamic>{});
+      options({deeper.feature!: emptied}, cfgfeature);
       try {
-        options({
-          'zzon': {
-            'hook': {'sink': (dynamic _x) {}}
-          }
-        }, cfgfeature);
-        options({
-          'zzon': {'hook': {}}
-        }, cfgfeature);
-        try {
-          options({
-            'zzon': {
-              'hook': {'sink': 'not a function'}
-            }
-          }, cfgfeature);
-          fail('a moved option of the wrong type was accepted');
-        } catch (err) {
-          ok(err.toString().contains('sink'), err.toString());
-        }
-      } finally {
-        if (null == held) {
-          OPTION.remove(id);
-        } else {
-          OPTION[id] = held;
-        }
+        options(at(_wrongType(vs.getpath(OPTSPEC, deeper.path))), cfgfeature);
+        fail('a moved option of the wrong type was accepted');
+      } catch (err) {
+        equal('options_invalid', errcode(err), errmsg(err));
+        ok(errmsg(err).contains(within.split('.').last), errmsg(err));
+      }
+      final was = deeper.was.first;
+      try {
+        final opts = <String, dynamic>{};
+        vs.setpath(opts, was.substring('feature.'.length), 1);
+        options(opts, cfgfeature);
+        fail('the key the source reads was accepted where it was');
+      } catch (err) {
+        equal('option_moved', errcode(err), errmsg(err));
+        ok(errmsg(err).endsWith(
+            'the $was option has moved: set ${deeper.path} instead'), errmsg(err));
       }
     });
 
@@ -1720,10 +1819,18 @@ void tests() {
       ok(made['ctx'].cleancfg is Map);
 
       const canary = 'CANARYKEY-q1w2e3r4';
+      // The canary is a credential where the SDK takes one, else a header.
+      final keys = credential(canary);
+      final canaryAt = keys.isEmpty ? 'headers.x-api-key' : slotIds(config.schemes[0])[0];
+      final given = keys.isEmpty
+          ? {
+              'headers': {'x-api-key': canary}
+            }
+          : keys;
       final client = ProjectNameSDK(live({
         for (final name in config.credential)
           homeOf('$name'): 'CREDENTIAL-$name',
-        'apikey': canary,
+        ...given,
       }));
       final seen = <String>[];
       void walk(dynamic v) {
@@ -1741,7 +1848,7 @@ void tests() {
 
       final held = client.options();
       walk(held);
-      equal(canary, atHome(held)['apikey']);
+      equal(canary, vs.getpath(atHome(held), canaryAt));
       equal(1, seen.where((s) => s.contains(canary)).length);
       for (final form in [
         base64Encode(utf8.encode(canary)),
@@ -1964,157 +2071,275 @@ void tests() {
   });
 
   describe('pipeline:prepareAuth', () {
-    // Fake client so the exact options.auth / apikey shape is controlled.
-    dynamic authCtx(dynamic options, dynamic headers,
-        [dynamic config = _declaredAuth]) {
+    // The first scheme decides what goes out: a key or a token as it is, HTTP
+    // Basic the user and password joined and base64-encoded (RFC 7617).
+    final dynamic first = config.schemes.isEmpty ? null : config.schemes[0];
+    final basic = 'basic' == vs.getprop(first, 'kind');
+    String b64(String s) => base64Encode(utf8.encode(s));
+    String sent(String key, [String? pass]) =>
+        basic ? b64(key + ':' + (pass ?? '')) : key;
+
+    dynamic authCtx(dynamic options, dynamic spec, [dynamic cfg]) {
       return base({
         'client': _OptClient(options),
-        'spec': null == headers ? null : {'headers': headers},
-        'config': config
+        'spec': spec,
+        'config': cfg ?? config.toMap(),
       });
     }
+
+    Map<String, dynamic> bags() =>
+        {'headers': <String, dynamic>{}, 'query': <String, dynamic>{}};
+
+    // Run prepareAuth with both containers present and see which one it
+    // writes to, and under what name. Null means this SDK places no
+    // credential at all, a public API, which the cases below then assert
+    // instead. `pair` is the `<scheme>=` lead-in of a cookie credential, which
+    // rides the header bag under the key `cookie`.
+    Map<String, String>? probe(dynamic options) {
+      final ctx = authCtx(options, bags());
+      stdutil.prepareAuth(ctx);
+      for (final where in ['headers', 'query']) {
+        final bag = 'headers' == where ? ctx.spec.headers : ctx.spec.query;
+        if (bag is! Map || bag.isEmpty) {
+          continue;
+        }
+        final name = bag.keys.first.toString();
+        final value = bag[name].toString();
+        final pair = 'cookie' == name &&
+                'headers' == where &&
+                _COOKIE_PAIR.hasMatch(value)
+            ? value.substring(0, value.length - 1)
+            : '';
+        return {'where': where, 'name': name, 'value': value, 'pair': pair};
+      }
+      return null;
+    }
+
+    final cred = probe({
+      ...credential('K'),
+      'auth': {'prefix': 'Bearer'}
+    });
+
+    // Every credential this SDK could place: each slot its scheme binds set,
+    // so something lands unless the API is public.
+    final any = probe({
+      ...credential('K', 'S'),
+      'auth': {'prefix': 'Bearer'}
+    });
+
+    dynamic placed(dynamic options, [String? seed]) {
+      final spec = bags();
+      if (null != cred && null != seed) {
+        spec[cred['where']!][cred['name']!] = cred['pair']! + seed;
+      }
+      final ctx = authCtx(options, spec);
+      stdutil.prepareAuth(ctx);
+      if (null == cred) {
+        return null;
+      }
+      final bag = 'headers' == cred['where'] ? ctx.spec.headers : ctx.spec.query;
+      return bag[cred['name']];
+    }
+
+    // A config whose primary scheme is this SDK's, placed as given; null
+    // where this SDK's primary places no credential.
+    dynamic placedAs(Map<String, dynamic> auth) => null == first ||
+            'hmac' == first['kind'] ||
+            slotIds(first).isEmpty
+        ? null
+        : {
+            'options': <String, dynamic>{},
+            'schemes': [
+              {...first, 'auth': auth}
+            ],
+          };
+
+    const unplaced = 'this SDK declares no scheme that places a credential';
 
     test('guards a missing spec', (t) {
       equal(
           'auth_no_spec',
           errcode(stdutil.prepareAuth(authCtx({
             'auth': {'prefix': ''},
-            'apikey': 'K'
+            ...credential('K')
           }, null))));
     });
 
-    test('an apikey with a prefix is space-joined', (t) {
-      final ctx = authCtx({
-        'apikey': 'K',
-        'auth': {'prefix': 'Bearer'}
-      }, {});
-      stdutil.prepareAuth(ctx);
-      equal('Bearer K', ctx.spec.headers['authorization']);
+    // Without this the cases below cannot fail for an SDK whose credential
+    // the probe misses: every one of them takes the public-API path instead.
+    test('the probe finds the credential this SDK places', (t) {
+      equal(null != cred, null != any);
+      final needs = vs.getprop(first, 'needs');
+      if (null != first &&
+          'hmac' != first['kind'] &&
+          needs is List &&
+          needs.isNotEmpty) {
+        ok(null != cred,
+            'the probe found no credential the ${first['kind']} scheme places');
+      }
     });
 
-    test('a raw apikey (empty prefix) goes in as-is', (t) {
-      final ctx = authCtx({
-        'apikey': 'K',
-        'auth': {'prefix': ''}
-      }, {});
-      stdutil.prepareAuth(ctx);
-      equal('K', ctx.spec.headers['authorization']);
+    test('the credential is placed where this API puts it', (t) {
+      if (null == cred) {
+        // A public API places nothing, and that is the whole assertion.
+        equal(
+            null,
+            placed({
+              ...credential('K'),
+              'auth': {'prefix': 'Bearer'}
+            }));
+        return;
+      }
+      ok('headers' == cred['where'] || 'query' == cred['where']);
+      if ('' != cred['pair']) {
+        // A cookie credential is a `<scheme>=<key>` pair, and the scheme name
+        // leaves no room for the option's prefix.
+        ok(_COOKIE_PAIR.hasMatch(cred['value']!), cred['value']);
+        return;
+      }
+      // A header credential is prefix-joined; a query credential is the raw
+      // key, because a query parameter has nowhere to put a scheme name.
+      equal('headers' == cred['where'] ? 'Bearer ' + sent('K') : 'K',
+          cred['value']);
     });
 
-    test('an empty apikey drops the header', (t) {
+    test('a raw credential (empty prefix) goes in as-is', (t) {
+      final raw = null == cred ? null : cred['pair']! + sent('K');
+      equal(
+          raw,
+          placed({
+            ...credential('K'),
+            'auth': {'prefix': ''}
+          }));
+    });
+
+    test('an empty credential drops it', (t) {
+      equal(
+          null,
+          placed({
+            ...credential(''),
+            'auth': {'prefix': 'Bearer'}
+          }, 'stale'));
+    });
+
+    test('auth switched off drops the credential', (t) {
+      equal(
+          null,
+          placed({
+            ...credential('K'),
+            'auth': {'active': false}
+          }, 'stale'));
+    });
+
+    test('a missing credential option drops the credential', (t) {
+      equal(
+          null,
+          placed({
+            'auth': {'prefix': 'Bearer'}
+          }, 'stale'));
+    });
+
+    // HTTP Basic joins the user with a password, which may be empty (RFC
+    // 7617): Lob documents its key as the user with a blank password.
+    test('HTTP Basic sends the user with a blank password', (t) {
+      if (!basic) {
+        return;
+      }
+      ok(null != cred,
+          "the probe found no credential this SDK's HTTP Basic scheme places");
+      if ('headers' != cred!['where'] || '' != cred['pair']) {
+        return;
+      }
+      const auth = {'prefix': 'Basic'};
+      equal('Basic ' + b64('K:S'),
+          placed({...credential('K', 'S'), 'auth': auth}));
+      equal('Basic ' + b64('K:'), placed({...credential('K'), 'auth': auth}));
+      equal('Basic ' + b64('K:'),
+          placed({...credential('K', ''), 'auth': auth}));
+      equal(null, placed({...credential('', 'S'), 'auth': auth}, 'stale'));
+    });
+
+    test('a config that declares no scheme places no credential', (t) {
       final ctx = authCtx({
-        'apikey': '',
+        ...credential('K'),
         'auth': {'prefix': 'Bearer'}
       }, {
-        'authorization': 'stale'
+        'headers': <String, dynamic>{}
+      }, {
+        'options': <String, dynamic>{}
       });
       stdutil.prepareAuth(ctx);
       equal(null, ctx.spec.headers['authorization']);
     });
 
-    test('a config that declares no auth places no credential', (t) {
-      final ctx = authCtx({
-        'apikey': 'K',
-        'auth': {'prefix': 'Bearer'}
-      }, {}, {'options': {}});
-      stdutil.prepareAuth(ctx);
-      equal(null, ctx.spec.headers['authorization']);
-    });
-
-    test('a config that declares no auth leaves the request\'s own header',
+    test('a config that declares no scheme leaves the request\'s own header',
         (t) {
       final ctx = authCtx({
-        'apikey': 'K',
+        ...credential('K'),
         'auth': {'prefix': 'Bearer'}
       }, {
-        'authorization': 'mine'
+        'headers': {'authorization': 'mine'}
       }, {
-        'options': {}
+        'options': <String, dynamic>{}
       });
       stdutil.prepareAuth(ctx);
       equal('mine', ctx.spec.headers['authorization']);
     });
 
-    test('a public API (no auth block) drops the header', (t) {
-      final ctx = authCtx({'apikey': 'K'}, {'authorization': 'stale'});
-      stdutil.prepareAuth(ctx);
-      equal(null, ctx.spec.headers['authorization']);
-    });
-
-    test('a missing apikey option drops the header', (t) {
-      final ctx = authCtx({
-        'auth': {'prefix': 'Bearer'}
-      }, {
-        'authorization': 'stale'
-      });
-      stdutil.prepareAuth(ctx);
-      equal(null, ctx.spec.headers['authorization']);
-    });
-
+    // A query parameter has no room for a prefix, and HTTP Basic is a header
+    // form: the credential goes in as given.
     test('a key in the query goes under its name, in no header', (t) {
-      final ctx = authCtx({
-        'apikey': 'K',
-        'auth': {'prefix': '', 'in': 'query', 'name': 'api_key'}
-      }, {});
+      final cfg = placedAs({'prefix': '', 'in': 'query', 'name': 'api_key'});
+      if (null == cfg) {
+        t.skip(unplaced);
+        return;
+      }
+      final ctx = authCtx(credential('K', 'S'), bags(), cfg);
       stdutil.prepareAuth(ctx);
       equal('K', ctx.spec.query['api_key']);
       equal(null, ctx.spec.headers['authorization']);
-    });
-
-    test('Basic under query placement sets no authorization header', (t) {
-      final ctx = authCtx({
-        'apikey': 'K',
-        'secret': 'S',
-        'auth': {
-          'prefix': 'Basic',
-          'basic': true,
-          'in': 'query',
-          'name': 'api_key'
-        }
-      }, {});
-      stdutil.prepareAuth(ctx);
-      equal(null, ctx.spec.headers['authorization']);
-      equal('K', ctx.spec.query['api_key']);
     });
 
     test('a key in a cookie replaces its own piece of the cookie header', (t) {
-      final ctx = authCtx({
-        'apikey': 'K',
-        'auth': {'prefix': '', 'in': 'cookie', 'name': 'session'}
-      }, {
-        'cookie': 'a=1; session=old'
-      });
+      final cfg = placedAs({'prefix': '', 'in': 'cookie', 'name': 'session'});
+      if (null == cfg) {
+        t.skip(unplaced);
+        return;
+      }
+      final ctx = authCtx(credential('K'), {
+        'headers': {'cookie': 'a=1; session=old'}
+      }, cfg);
       stdutil.prepareAuth(ctx);
       equal('a=1; session=K', ctx.spec.headers['cookie']);
       equal(null, ctx.spec.headers['authorization']);
     });
 
     test('a named header carries the key under its lower-cased name', (t) {
-      final ctx = authCtx({
-        'apikey': 'K',
-        'auth': {'prefix': '', 'name': 'X-Api-Key'}
-      }, {});
+      final cfg = placedAs({'prefix': '', 'name': 'X-Api-Key'});
+      if (null == cfg) {
+        t.skip(unplaced);
+        return;
+      }
+      final ctx = authCtx(credential('K'), {'headers': <String, dynamic>{}}, cfg);
       stdutil.prepareAuth(ctx);
-      equal('K', ctx.spec.headers['x-api-key']);
+      equal(sent('K'), ctx.spec.headers['x-api-key']);
       equal(null, ctx.spec.headers['authorization']);
     });
 
     test('a call\'s own header of the scheme\'s name, in any case, is a credential a redirect drops',
         (t) {
-      dynamic declared(String where) => {
-            'options': {
-              'auth': {'prefix': '', 'in': where, 'name': 'X-Ident'}
-            }
-          };
+      if (null == placedAs({})) {
+        t.skip(unplaced);
+        return;
+      }
       dynamic ownCtx(Map<String, dynamic> own, String where) {
         final ctx = authCtx({
-          'apikey': 'K3Y-OPTION-0007',
-          'auth': {'prefix': '', 'in': where, 'name': 'X-Renamed'}
+          ...credential('K3Y-OPTION-0007'),
+          'auth': {'prefix': '', 'name': 'X-Renamed'}
         }, {
-          ...own,
-          'x-trace': 'trace-0009'
-        }, declared(where));
-        ctx.cleancfg = makeCleanConfig(CLEAN_OPTSPEC);
+          'headers': {...own, 'x-trace': 'trace-0009'}
+        }, placedAs({'prefix': '', 'in': where, 'name': 'X-Ident'}));
+        ctx.cleancfg = makeCleanConfig(CLEAN_DEFAULTS);
         return ctx;
       }
 
@@ -2138,13 +2363,20 @@ void tests() {
 
     test('a header argument of the scheme\'s name goes in place of the client\'s credential',
         (t) {
+      final cfg = placedAs({'prefix': 'Bearer'});
+      if (null == cfg) {
+        t.skip(unplaced);
+        return;
+      }
       dynamic argCtx(dynamic val) {
         final ctx = authCtx({
-          'apikey': 'K',
+          ...credential('K'),
           'auth': {'prefix': 'Bearer'}
         }, {
-          if (null != val) 'Authorization': val,
-        });
+          'headers': {
+            if (null != val) 'Authorization': val,
+          }
+        }, cfg);
         ctx.point = {
           'args': {
             'header': [
@@ -2164,7 +2396,7 @@ void tests() {
 
       final absent = argCtx(null);
       stdutil.prepareAuth(absent);
-      equal('Bearer K', absent.spec.headers['authorization']);
+      equal('Bearer ' + sent('K'), absent.spec.headers['authorization']);
     });
   });
 
@@ -2556,7 +2788,12 @@ void tests() {
         (t) async {
       final first = await _Moves.start();
       final second = await _Moves.start();
-      final client = _live(first.url, {'apikey': _secret});
+      final client = _live(first.url, {
+        ...credential(_secret),
+        'clean': {
+          'values': [_secret]
+        },
+      });
       try {
         for (final status in [301, 302, 303, 307, 308]) {
           first.moves['/away/$status'] = [status, '${second.url}/landed/$status'];
@@ -2592,8 +2829,12 @@ void tests() {
       final first = await _Moves.start();
       final second = await _Moves.start();
       final client = _live(first.url, {
-        'apikey': _secret,
-        'clean': {'active': false, 'keys': 'apikey'},
+        ...credential(_secret),
+        'clean': {
+          'active': false,
+          'keys': ['apikey'],
+          'values': [_secret],
+        },
       });
       first.moves['/away'] = [307, '${second.url}/landed'];
       try {
@@ -2799,7 +3040,7 @@ void tests() {
       moves.moves['/start'] = [302, '${silent.url}/stall'];
       final client = ProjectNameSDK(live(<String, dynamic>{
         'base': moves.url,
-        'auth': null,
+        'auth': {'active': false},
         'feature': {
           'timeout': {'active': true, 'ms': 300},
         },
@@ -2914,7 +3155,7 @@ void tests() {
       }
     });
 
-    test('a host noProxy names, and a proxy feature with no url, go direct',
+    test('a host bypass names, and a proxy feature with no url, go direct',
         (t) async {
       if (!config.hasFeature('proxy')) {
         print('skip - a proxy (this SDK has no proxy feature)');
@@ -2923,9 +3164,12 @@ void tests() {
       final local = await _Local.start();
       final proxy = await _Proxy.start();
       final clients = [
-        _proxied(local.url, {'url': 'http://${proxy.address}', 'noProxy': '127.0.0.1'}),
+        _proxied(local.url, {
+          'url': 'http://${proxy.address}',
+          'bypass': ['127.0.0.1']
+        }),
         _proxied(local.url, {}),
-        _proxied(local.url, {'fromEnv': false}),
+        _proxied(local.url, {'env': false}),
       ];
       try {
         for (final client in clients) {
@@ -2962,7 +3206,7 @@ void tests() {
       }
     });
 
-    test('fromEnv reads the proxy, and the hosts that bypass it, from the environment',
+    test('env reads the proxy, and the hosts that bypass it, from the environment',
         (t) async {
       if (!config.hasFeature('proxy')) {
         print('skip - a proxy (this SDK has no proxy feature)');
@@ -3199,7 +3443,7 @@ void tests() {
       });
       final client = ProjectNameSDK(live(<String, dynamic>{
         'base': local.url,
-        'auth': null,
+        'auth': {'active': false},
         'feature': {
           'timeout': {'active': true, 'ms': 200},
         },
@@ -3253,7 +3497,7 @@ void tests() {
       final silent = await _Silent.start();
       final client = ProjectNameSDK(live(<String, dynamic>{
         'base': silent.url,
-        'auth': null,
+        'auth': {'active': false},
         'feature': {
           'timeout': {'active': true, 'ms': 200},
           if (config.hasFeature('retry')) 'retry': {'active': true},
@@ -3290,7 +3534,7 @@ void tests() {
           'content-length: 100\r\n\r\n{"id": "t01", ');
       final client = ProjectNameSDK(live(<String, dynamic>{
         'base': silent.url,
-        'auth': null,
+        'auth': {'active': false},
         'feature': {
           'timeout': {'active': true, 'ms': 200},
         },
@@ -3356,7 +3600,7 @@ void tests() {
       final silent = await _Silent.start();
       final client = ProjectNameSDK(live(<String, dynamic>{
         'base': silent.url,
-        'auth': null,
+        'auth': {'active': false},
         'feature': {
           if (config.hasFeature('timeout'))
             'timeout': {'active': true, 'ms': 30000},
@@ -3458,7 +3702,7 @@ void tests() {
         if (null == OPTION['extend']?.retired) {
           clients.add(extendedClient(<String, dynamic>{
             'base': url,
-            'auth': null,
+            'auth': {'active': false},
             'extend': [_feat('zzreader')],
           }));
           equal(text, (await _fetchAsEntity(clients.last, '$url/json'))['body'],
@@ -3470,7 +3714,7 @@ void tests() {
         if (config.hasFeature('log')) {
           clients.add(ProjectNameSDK(live(<String, dynamic>{
             'base': url,
-            'auth': null,
+            'auth': {'active': false},
             'feature': {
               'log': {'active': true, 'logger': (dynamic _record) {}},
             },

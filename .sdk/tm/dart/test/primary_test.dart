@@ -13,7 +13,18 @@ import 'dart:convert' show jsonDecode;
 
 import 'harness.dart';
 import 'omni.dart';
-import 'utility.dart' show atHome, atPath, live, pathOf;
+import 'utility.dart'
+    show
+        RAW,
+        UNKEYED,
+        UNRAW,
+        atHome,
+        atPath,
+        keyed,
+        live,
+        pathOf,
+        renamedText,
+        translated;
 
 import '../lib/ProjectNameSDK.dart';
 import '../lib/Point.dart';
@@ -22,6 +33,7 @@ import '../lib/Result.dart';
 import '../lib/Spec.dart';
 import '../lib/utility/CleanUtility.dart' as cu;
 import '../lib/utility/ErrUtility.dart';
+import '../lib/utility/OptionUtility.dart' show OPTION;
 import '../lib/utility/voxgig_struct.dart' as vs;
 
 const TEST_JSON_FILE = '../.sdk/test/test.json';
@@ -41,10 +53,56 @@ Future<void> _setup() {
 
     _run = run;
     _spec = run.spec;
+    _translatedCorpus(_spec);
     _runset = run.runset;
     _client = run.client;
     _utility = _client.utility();
   }();
+}
+
+// The options a case gives, by id or by a former path, where this SDK sets
+// them, with what makeOptions returns; an error naming an option by a former
+// name names it by today's.
+void _translatedCorpus(dynamic spec) {
+  if (spec is! Map) {
+    return;
+  }
+  spec.forEach((name, section) {
+    if (section is! Map) {
+      return;
+    }
+    final setup = vs.getpath(section, 'DEF.setup');
+    if (setup is Map) {
+      for (final key in setup.keys.toList()) {
+        setup[key] = translated(setup[key]);
+      }
+    }
+    for (final group in section.values) {
+      final set = group is Map ? group['set'] : null;
+      for (final kase in set is List ? set : const []) {
+        if (kase is! Map) {
+          continue;
+        }
+        for (final keys in [
+          ['ctx'],
+          ['in'],
+          ['in', 'config']
+        ]) {
+          final holder = vs.getpath(kase, keys);
+          if (holder is Map && holder['options'] is Map) {
+            holder['options'] = translated(holder['options']);
+          }
+        }
+        final match = kase['match'];
+        if ('makeOptions' == name && match is Map && null != match['out']) {
+          match['out'] = translated(match['out']);
+        }
+        if (kase['err'] is String) {
+          kase['err'] = renamedText(kase['err']);
+        }
+      }
+    }
+  });
 }
 
 // Ensure ctx has options derived from client when needed.
@@ -131,11 +189,18 @@ void tests() {
         return;
       }
       await _setup();
-      final sdkopts = vs.getpath(_spec, 'prepareAuth.DEF.setup.a') ?? {};
-      final authClient = ProjectNameSDK.test({}, atPath(sdkopts));
 
-      final found =
-          _credential(vs.getprop(atHome(authClient.options()), 'auth'));
+      // The case sends its key as given: a scheme that encodes or signs it
+      // cannot.
+      final setup = vs.getpath(_spec, 'prepareAuth.DEF.setup.a') ?? {};
+      final sdkopts = keyed(setup, RAW);
+      if (null == sdkopts) {
+        t.skip(null == keyed(setup) ? UNKEYED : UNRAW);
+        return;
+      }
+      final authClient = ProjectNameSDK.test({}, sdkopts);
+
+      final found = _credential(authClient);
       ok(null != found, 'prepareAuth placed no credential in headers or query');
       final cred = found!;
 
@@ -235,22 +300,18 @@ void tests() {
     test('options-basic', (t) async {
       await _setup();
       await _sec('makeOptions.basic', (dynamic vin) {
-        final given = vin['config'];
-        final cfg = given is Map && given['options'] is Map
-            ? {...given, 'options': atPath(given['options'])}
-            : given;
         final ctx = _utility
-            .makeContext({'options': live(vin['options']), 'config': cfg});
+            .makeContext({'options': vin['options'], 'config': vin['config']});
         ctx.client = _client;
         ctx.utility = _client.utility();
-        return atHome(_utility.makeOptions(ctx));
+        return _utility.makeOptions(ctx);
       });
     });
 
     test('spec-basic', (t) async {
       await _setup();
       final sdkopts = vs.getpath(_spec, 'makeSpec.DEF.setup.a') ?? {};
-      final specClient = ProjectNameSDK.test({}, atPath(sdkopts));
+      final specClient = ProjectNameSDK.test({}, sdkopts);
       await _sec('makeSpec.basic', (dynamic ctx) {
         ctx.client = specClient;
         ctx.options = specClient.options();
@@ -311,7 +372,8 @@ void tests() {
             'body': 'present',
           };
       final reqClient = ProjectNameSDK(live({
-        'auth': null,
+        'auth': {'active': false},
+        'base': 'http://localhost:8080',
         'system': {'fetch': mockFetch}
       }));
       final reqUtility = reqClient.utility();
@@ -362,7 +424,6 @@ void tests() {
     test('makePoint-basic', (t) async {
       await _setup();
       await _sec('makePoint.basic', (dynamic ctx) {
-        ctx.options = atPath(ctx.options);
         final point = _utility.makePoint(ctx);
         if (iserr(point)) {
           return point;
@@ -481,7 +542,8 @@ void tests() {
       await _setup();
       final calls = <Map<String, dynamic>>[];
       final liveClient = ProjectNameSDK(live({
-        'auth': null,
+        'auth': {'active': false},
+        'base': 'http://localhost:8080',
         'system': {
           'fetch': (dynamic url, dynamic init) async {
             calls.add({'url': url, 'init': init});
@@ -505,7 +567,8 @@ void tests() {
     test('fetcher-blocked-test-mode', (t) async {
       await _setup();
       final blockedClient = ProjectNameSDK(live({
-        'auth': null,
+        'auth': {'active': false},
+        'base': 'http://localhost:8080',
         'system': {'fetch': (dynamic url, dynamic init) async => {}}
       }));
       blockedClient.mode = 'test';
@@ -557,14 +620,14 @@ void tests() {
     test('clean-with-a-huge-hint-still-masks', (t) async {
       final ctx = {
         'cleancfg': cu.makeCleanConfig(
-            {...cu.CLEAN_OPTSPEC, 'hint': '5000000000000000000'})
+            {...cu.CLEAN_DEFAULTS, 'hint': 5000000000000000000})
       };
       cu.cleanAdd(ctx, 'HINT-SECRET-abcdef');
       equal('k [redacted]', cu.clean(ctx, 'k HINT-SECRET-abcdef'));
     });
 
     test('clean-masks-registered-property-names', (t) async {
-      final ctx = {'cleancfg': cu.makeCleanConfig(cu.CLEAN_OPTSPEC)};
+      final ctx = {'cleancfg': cu.makeCleanConfig(cu.CLEAN_DEFAULTS)};
       cu.cleanAdd(ctx, 'ZZVAL-abc123');
       cu.cleanAdd(ctx, 'ZZVAL-xyz789');
       final out =
@@ -574,7 +637,7 @@ void tests() {
 
     test('cleanAddSensitive-registers-every-scalar-under-a-sensitive-name',
         (t) async {
-      final cfg = cu.makeCleanConfig(cu.CLEAN_OPTSPEC);
+      final cfg = cu.makeCleanConfig(cu.CLEAN_DEFAULTS);
       final ctx = {'cleancfg': cfg};
       cu.cleanAddSensitive(ctx, {
         'apikey': {'value': 'NESTED-SECRET-1'},
@@ -600,12 +663,17 @@ void tests() {
       await _setup();
       final dynamic config = {
         'options': atPath({
-          'clean': {'keys': 'zzsens', 'values': 'CONFIG-SEEDED-1'}
+          'clean': {
+            'keys': ['zzsens'],
+            'values': ['CONFIG-SEEDED-1']
+          }
         })
       };
       final ctx = _utility.makeContext({
         'options': live({
-          'clean': {'values': 'CALLER-SEEDED-2'}
+          'clean': {
+            'values': ['CALLER-SEEDED-2']
+          }
         }),
         'config': config,
       });
@@ -616,16 +684,20 @@ void tests() {
           cu.clean(ctx, 'a CONFIG-SEEDED-1 b CALLER-SEEDED-2'));
       deepEqual(cu.clean(ctx, {'my_zzsens': 'x', 'other': 'y'}),
           {'my_zzsens': '[redacted]', 'other': 'y'});
-      equal('CONFIG-SEEDED-1',
+      deepEqual(['CONFIG-SEEDED-1'],
           vs.getpath(config['options'], pathOf('clean.values')));
     });
 
     test('options-stay-with-their-client', (t) async {
       ProjectNameSDK(live({
-        'auth': null,
+        'auth': {'active': false},
+        'base': 'http://localhost:8080',
         'headers': {'X-Custom-Token': 'FIRST-CLIENT-TOKEN'}
       }));
-      final second = ProjectNameSDK(live({'auth': null}));
+      final second = ProjectNameSDK(live({
+        'auth': {'active': false},
+        'base': 'http://localhost:8080'
+      }));
       equal(null,
           vs.getpath(second.options(), pathOf('headers') + '.X-Custom-Token'));
     });
@@ -655,6 +727,8 @@ void tests() {
           cu.clean(ctx, 'unknown provider kind: vaultish'));
     });
 
+    // A feature's entity block is test data, never a credential. The client's
+    // own entity options are retired: given at all, they are refused.
     test('entity-blocks-are-not-read', (t) async {
       await _setup();
       Map<String, dynamic> seeded(Map<String, dynamic> block) => {
@@ -665,6 +739,17 @@ void tests() {
               }
             },
           };
+      dynamic made(dynamic options) {
+        final ctx = _utility.makeContext({
+          'options': live(options),
+          'config': <String, dynamic>{},
+        });
+        ctx.client = _client;
+        ctx.utility = _client.utility();
+        ctx.options = _utility.makeOptions(ctx);
+        return ctx;
+      }
+
       final features = <String, dynamic>{
         'zzfeat': {'active': false, 'apitoken': 'FEATTOKEN-z9y8x7w6'},
         'test': seeded({'active': false}),
@@ -675,34 +760,39 @@ void tests() {
           for (final e in features.entries) {'name': e.key, ...e.value}
         ],
       ]) {
-        final ctx = _utility.makeContext({
-          'options': live({
-            'feature': feature,
-            'test': seeded({}),
-            'entity': {
-              'zztoken': {
-                'alias': {'zzkey': 'PLAINALIAS-m2n4b6v8'}
-              }
-            },
-          }),
-          'config': <String, dynamic>{},
-        });
-        ctx.client = _client;
-        ctx.utility = _client.utility();
-        ctx.options = _utility.makeOptions(ctx);
+        final ctx = made({'feature': feature});
         final List values = ctx.cleancfg['values'];
         ok(values.contains('FEATTOKEN-z9y8x7w6'));
-        for (final plain in [
-          'ZZTOKEN01',
-          'PLAINRECORD-t5r3e1w9',
-          'PLAINALIAS-m2n4b6v8'
-        ]) {
+        for (final plain in ['ZZTOKEN01', 'PLAINRECORD-t5r3e1w9']) {
           ok(!values.contains(plain), 'an entity block registered ' + plain);
         }
         equal('record PLAINRECORD-t5r3e1w9',
             cu.clean(ctx, 'record PLAINRECORD-t5r3e1w9'));
-        equal('alias PLAINALIAS-m2n4b6v8',
-            cu.clean(ctx, 'alias PLAINALIAS-m2n4b6v8'));
+      }
+
+      for (final id in ['entity', 'test.entity']) {
+        final block = {
+          'zztoken': {
+            'alias': {'zzkey': 'PLAINALIAS-m2n4b6v8'}
+          }
+        };
+        final options = <String, dynamic>{};
+        vs.setpath(options, id, block);
+        Object? err;
+        try {
+          made(options);
+        } catch (e) {
+          err = e;
+        }
+        final retired = OPTION[id]?.retired;
+        if (null == retired) {
+          ok(null == err, errmsg(err));
+          continue;
+        }
+        equal(errcode(err), 'option_retired', errmsg(err));
+        ok(errmsg(err).endsWith('the ' + id + ' option is retired: ' + retired),
+            errmsg(err));
+        ok(!errmsg(err).contains('PLAINALIAS'), errmsg(err));
       }
     });
 
@@ -722,26 +812,12 @@ void tests() {
   });
 }
 
-// A fake client: prepareAuth reads only its options.
-class _ProbeClient {
-  final dynamic opts;
-  _ProbeClient(this.opts);
-  dynamic options() => opts;
-}
-
-// Where prepareAuth places a credential under this auth: the container and
-// the key, or null.
-Map<String, String>? _credential(dynamic auth) {
-  final probe = <String, dynamic>{'prefix': ''};
-  for (final key in ['name', 'in']) {
-    final val = vs.getprop(auth, key);
-    if (null != val) {
-      probe[key] = val;
-    }
-  }
+// Where a client's credential goes, as prepareAuth places it on a blank spec:
+// the container and the key, or null.
+Map<String, String>? _credential(dynamic authClient) {
   final ctx = _utility.makeContext({
     'utility': _utility,
-    'client': _ProbeClient(atPath({'apikey': 'PROBE', 'auth': probe})),
+    'client': authClient,
     'config': config.toMap(),
     'spec': {'headers': <String, dynamic>{}, 'query': <String, dynamic>{}},
   });

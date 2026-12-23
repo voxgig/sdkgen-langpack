@@ -7,7 +7,7 @@ main: kit: target: dart: {
   base: 'BASE'
   srcfeature: false
 
-  provides: { sekreto: true, option: true }
+  provides: { sekreto: true, option: 5 }
 
   superseded: [
     'test/runner.dart'
