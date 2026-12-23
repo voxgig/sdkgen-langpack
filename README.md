@@ -240,6 +240,13 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
+## Moving a project from 0.12.1 to the next release
+
+- **`haskell`: one config per process.** `SdkConfig.makeConfig` builds the
+  config on its first call and returns that same value after, and every
+  client reads it. A project's own code that changes what `makeConfig`
+  returns changes it for every client, so it changes a `clone` instead.
+
 ## Moving a project from 0.12.0 to 0.12.1
 
 0.12.1 changes each target's struct corpus runner and nothing else. The runner

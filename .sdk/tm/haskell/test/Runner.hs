@@ -20,12 +20,14 @@ import qualified TPrimaryCorpus
 import qualified TClean
 import qualified TConstruction
 import qualified TJson
+import qualified TConfig
 -- #SecretsTestImport
 import qualified SdkGenTests
 
 main :: IO ()
 main = do
   c <- newCounters
+  config <- TConfig.snapshot
 
   alltests <- readJson "../.sdk/test/test.json"
 
@@ -40,6 +42,7 @@ main = do
   TJson.tests c
 -- #SecretsTests
   SdkGenTests.genTests c
+  TConfig.tests c config
 
   fs <- readIORef (failures c)
   forM_ fs putStrLn

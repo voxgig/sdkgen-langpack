@@ -139,6 +139,23 @@ describe('sdkgen-langpack: haskell', () => {
   }
 
 
+  for (const repr of ['literal', 'data']) {
+    test('every client reads the config the process built first (' + repr + ')', async () => {
+      const { files } = await generateInto(consumer, {
+        model: consumerModel(consumer.sdk, "main: kit: config: repr: '" + repr + "'"),
+      })
+      const config = String(files['haskell/src/SdkConfig.hs'])
+      ok(/^\{-# NOINLINE sharedConfig #-\}\nsharedConfig :: IORef \(Maybe Value\)$/m.test(config),
+        'haskell: SdkConfig.hs (' + repr + ') holds no config shared by the process')
+      const make = /^makeConfig = do\n((?:  .*\n)+)/m.exec(config)
+      ok(null != make && /readIORef sharedConfig/.test(make[1]) && /buildConfig/.test(make[1]),
+        'haskell: makeConfig (' + repr + ') does not build once and share:\n' + (make?.[0] ?? config.slice(0, 800)))
+      ok(/^  TConfig\.tests c config$/m.test(String(files['haskell/test/Runner.hs'])),
+        'haskell: the runner does not check the shared config')
+    })
+  }
+
+
   // GHC compiles a module whole, so a module that grew with the model would
   // set the test build's peak.
   test('no generated test module holds the tests of more than 20 entities', async () => {
