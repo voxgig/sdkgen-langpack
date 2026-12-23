@@ -572,7 +572,7 @@ def responseSensitivity : SIO Unit := do
 /-- A clean keys list is a setting, never a secret, wherever the model places
     it: the list is not masked, and a name it lists is. -/
 def cleanKeys : SIO Unit := do
-  let (_, cfg) ← TestUtility.makeOptionsCfg (← SdkJson.jsonRead SdkConfig.configJson)
+  let (_, cfg) ← TestUtility.makeOptionsCfg (← newMap #[("options", ← emptyMap)])
     (← TestUtility.nested #[("clean.keys", ← newList #[.str "key", .str "pass"])])
   let ctx ← newMap #[("cleancfg", cfg)]
   check (SdkUtility.vs (← SdkUtility.clean ctx (.str "a key,pass b")) == "a key,pass b")
