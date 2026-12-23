@@ -8,6 +8,7 @@ import 'harness.dart';
 import 'utility.dart' show live;
 
 import '../lib/ProjectNameSDK.dart';
+import '../lib/Spec.dart';
 
 // A client whose config holds one entity with one operation, and whose
 // transport keeps each request and answers an empty list, once it has thrown
@@ -406,6 +407,50 @@ void tests() {
           {...(await inner(ctx, url, fetchdef)) as Map, 'status': 500};
       utility.featureAdd(calls.client.rootctx, _Streams(['a', 'b']));
       deepEqual(await calls.entity.stream('list', {}).toList(), ['a', 'b']);
+    });
+  });
+
+  describe('call:explain-record', () {
+    const key = 'k0123456789abcdef';
+    _Calls list() => _Calls('list', {
+          'orig': '/moon',
+          'parts': ['moon'],
+        }, {
+          'clean': {
+            'values': [key]
+          }
+        });
+
+    test('a record is masked in place, whatever the caller typed it', (t) async {
+      for (final record in <dynamic>[
+        <String, dynamic>{},
+        <String, Object>{},
+        <Object, Object>{}
+      ]) {
+        final req = await list().call({
+          'reqmatch': {'q': key}
+        }, {
+          'explain': record
+        });
+        ok(req['line'].contains(key));
+        final fetchdef = jsonEncode(record['fetchdef']);
+        ok(fetchdef.contains('http://api.test/moon') && !fetchdef.contains(key),
+            '${record.runtimeType}: $fetchdef');
+        ok(record['spec'] is Map, '${record.runtimeType}: ${record['spec']}');
+      }
+    });
+
+    test('a record with no room for the masked value loses the raw one', (t) {
+      final calls = list();
+      final record = <String, Spec>{
+        'spec': Spec({'url': 'http://api.test/$key'})
+      };
+      final ctx = calls.client.utility().makeContext({
+        'ctrl': <String, dynamic>{'explain': record},
+      }, calls.client.rootctx);
+      calls.client.utility().cleanExplain(ctx);
+      deepEqual(record, {});
+      equal(ctx.ctrl['explain']['spec']['url'], 'http://api.test/[redacted]');
     });
   });
 }

@@ -309,6 +309,12 @@ code and a test run can see these changes, each in the targets it names:
   own feature puts a stream on such a result, its items are now yielded and no
   error is raised. The error came first. The `streaming` feature puts none on a
   failed result, which raises its error as before.
+- **`dart`: an explain record of any map type is masked in place.** A record
+  typed more narrowly than `Map<String, dynamic>`, such as `<String, Object>{}`,
+  kept what the pipeline wrote in it, the credential included, and only the
+  copy that replaced it on the control map was masked. The caller's own record
+  is now masked too. It loses an entry whose masked value its type has no room
+  for, and the control map then holds the whole masked copy.
 - **`haskell` and `lean`: the `proxy` feature follows its options.** With
   `env` on, a `url` or a `bypass` left empty is read from `HTTPS_PROXY`,
   `HTTP_PROXY` and `NO_PROXY`, or from their lower-case spellings. `lean` read
