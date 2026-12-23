@@ -61,7 +61,11 @@ makeConfig = buildCV ${formatHsValue(configDef)}`
 
   File({ name: 'SdkConfig.' + target.ext }, () => {
 
-    Content(`-- Generated API configuration (make_config) and the feature factory.
+    Content(`{-# OPTIONS_GHC -O0 #-}
+-- Generated API configuration (make_config) and the feature factory.
+--
+-- Compiled unoptimised: a constant read once gains nothing from the
+-- optimiser, whose memory grows with the config.
 
 module SdkConfig (makeConfig, makeFeature) where
 

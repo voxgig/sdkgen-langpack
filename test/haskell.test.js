@@ -124,6 +124,21 @@ describe('sdkgen-langpack: haskell', () => {
   })
 
 
+  for (const repr of ['literal', 'data']) {
+    test('the config module compiles unoptimised (' + repr + ')', async () => {
+      const { files } = await generateInto(consumer, {
+        model: consumerModel(consumer.sdk, "main: kit: config: repr: '" + repr + "'"),
+      })
+      const config = String(files['haskell/src/SdkConfig.hs'])
+      const head = config.slice(0, config.indexOf('\nmodule SdkConfig '))
+      ok(-1 < config.indexOf('\nmodule SdkConfig ') && /^\{-# OPTIONS_GHC -O0 #-\}$/m.test(head),
+        'haskell: SdkConfig.hs (' + repr + ') does not open with OPTIONS_GHC -O0:\n' + head)
+      ok(('data' === repr) === /^configData :: /m.test(config),
+        'haskell: SdkConfig.hs is not in the ' + repr + ' form')
+    })
+  }
+
+
   test('an accessor never takes a name the Prelude exports', (t) => {
     const res = spawnSync('ghc', ['-e', ':browse Prelude'], { encoding: 'utf8' })
     if (null != res.error) {
