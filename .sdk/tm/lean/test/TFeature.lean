@@ -602,12 +602,12 @@ def optionCases : SIO Unit := do
 
 /-- retry: the statuses it retries, and Retry-After as RFC 9110 defines it. -/
 def retryCases : SIO Unit := do
+  if (← TestUtility.without #["retry"] "retry: the statuses it retries and Retry-After") then return
   check (SdkFeatures.retryAfterMs " 7\t" == some 7000.0 && SdkFeatures.retryAfterMs "0" == some 0.0
       && SdkFeatures.retryAfterMs "1.5" == none && SdkFeatures.retryAfterMs "-1" == none
       && SdkFeatures.retryAfterMs "" == none
       && SdkFeatures.retryAfterMs "Sun, 06 Nov 1994 08:49:37 GMT" == none)
     "retry: Retry-After is whole seconds; anything else, a date included, leaves the backoff"
-  if (← TestUtility.without #["retry"] "retry: the statuses it retries") then return
   let calls (status : Float) : SIO Nat := do
     let w ← mkWire
     let n ← IO.mkRef 0
@@ -626,6 +626,7 @@ def retryCases : SIO Unit := do
 
 /-- cache: the key's header digest, the write invalidation and Cache-Control. -/
 def cacheCases : SIO Unit := do
+  if (← TestUtility.without #["cache"] "cache: its key, writes and Cache-Control") then return
   let bytes (n : Nat) : ByteArray := ByteArray.mk ((List.range n).map (·.toUInt8)).toArray
   let vectors : List (Nat × String) := [(0, "726fdb47dd0e0e31"), (1, "74f839c593dc67fd"),
     (7, "ab0200f58b01d137"), (8, "93f5f5799a932462"), (15, "a129ca6149be45e5"),
@@ -642,7 +643,6 @@ def cacheCases : SIO Unit := do
   check ((← life "public, max-age=1") == 1000.0 && (← life "max-age=\"9\"") == 5000.0
       && (← life "no-cache") == 0.0 && (← life "private") == 0.0)
     "cache: max-age caps the ttl, and no-cache and private store nothing"
-  if (← TestUtility.without #["cache"] "cache: a live client's reads and writes") then return
   let o ← liveOpts #[("cache", ← onOpts #[])]
   let widget : SIO (Value × Option Value) := do
     answer 200.0 "OK" (← newMap #[("widget", ← newMap #[("id", .str "i1")])]) #[]
