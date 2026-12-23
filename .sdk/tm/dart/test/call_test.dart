@@ -72,6 +72,60 @@ class _Calls {
 }
 
 void tests() {
+  describe('call:path-arguments', () {
+    Map<String, dynamic> update(
+            {bool named = true, dynamic req = r'`reqdata`'}) =>
+        {
+          'method': 'PUT',
+          'orig': '/planet/{planetId}/moon/{moonId}',
+          'parts': ['planet', '{planet_id}', 'moon', '{id}'],
+          'params': ['planet_id', 'id'],
+          'args': {
+            'params': [
+              {'name': 'planet_id', 'orig': 'planetId'},
+              {'name': 'id', 'orig': 'moonId'}
+            ],
+            if (named)
+              'path': [
+                {'name': 'planet_id'},
+                {'name': 'id'},
+                {'name': 'moon_id'}
+              ],
+          },
+          'transform': {'req': req, 'res': r'`body`'},
+        };
+
+    Map<String, dynamic> record() => {
+          'planet_id': 'p1',
+          'id': 'm1',
+          'moon_id': 'm1',
+          'title': 'T',
+        };
+
+    test('what the config names as a path argument goes in the URL alone', (t) async {
+      final given = record();
+      final req = await _Calls('update', update()).call({'reqdata': given});
+      equal(req['line'], 'PUT http://api.test/planet/p1/moon/m1');
+      deepEqual(req['body'], {'title': 'T'});
+      deepEqual(given, record(), 'the record given');
+    });
+
+    test('a transform that wraps the record wraps it without them', (t) async {
+      final calls = _Calls('update', update(req: {'moon': r'`reqdata`'}));
+      final req = await calls.call({'reqdata': record()});
+      equal(req['line'], 'PUT http://api.test/planet/p1/moon/m1');
+      deepEqual(req['body'], {
+        'moon': {'title': 'T'}
+      });
+    });
+
+    test('a config that names none leaves the record whole', (t) async {
+      final req = await _Calls('update', update(named: false)).call({'reqdata': record()});
+      equal(req['line'], 'PUT http://api.test/planet/p1/moon/m1');
+      deepEqual(req['body'], record());
+    });
+  });
+
   describe('call:followed-link', () {
     // `lines` are the requests of a walk after its first, where the server
     // answers with `links` in turn.

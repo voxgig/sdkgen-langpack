@@ -255,6 +255,13 @@ code and a test run can see these changes, each in the targets it names:
 - **`haskell`: a client takes less time to create.** Its options were checked
   against every option a client can set, and are now checked against the ones
   this client sets. What is accepted and what is refused stay as they were.
+- **`dart`, `haskell` and `lean`: a path parameter travels in the URL alone.**
+  The body of a `create`, an `update` or a `patch` leaves out each parameter
+  its path carries and the field that holds the record's identity, unless the
+  definition's JSON body declares the name. Where the model does not say what
+  the body declares, a parameter that is also a field of the record is still
+  sent. A test that compares the whole body of such a call expects those
+  properties gone.
 - **`dart`, `haskell` and `lean`: a followed link's path is sent as the server
   wrote it.** In the path of a next link that the `paging` feature follows, a
   double slash was sent as a single one, so `/v1//items?page=2` was asked for as

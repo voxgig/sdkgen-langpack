@@ -17,6 +17,9 @@ def check (cond : Bool) (msg : String) : SIO Unit := do
   (if cond then npass else nfail).modify (· + 1)
   IO.println s!"{if cond then "ok   -" else "FAIL -"} {msg}"
 
+/-- A request as its transport was handed it: method and URL, and the body. -/
+abbrev Sent := String × String
+
 /-- A client whose config holds one entity with one operation, its point given
     as JSON, and this SDK's features, over the transport given. -/
 def clientOver (base : SdkFeature.Fetcher) (action point : String)
@@ -32,8 +35,50 @@ def emptyList200 : SIO (Value × Option Value) := do
   pure (← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
     ("body", ← emptyList), ("headers", ← emptyMap)], none)
 
+/-- That client, and each request its transport was handed. Every one is
+    answered with an empty list. -/
+def calls (action point : String) (options : Array (String × Value) := #[]) :
+    SIO (Value × IO.Ref (Array Sent)) := do
+  let sent ← IO.mkRef #[]
+  let client ← clientOver (action := action) (point := point) (options := options)
+    fun _ url fetchdef => do
+      let body ← match (← SdkUtility.gp fetchdef "body") with
+        | .noval => pure ""
+        | b => jsonify b (← newMap #[("indent", .num 0.0)])
+      sent.modify (·.push ((← SdkUtility.gpS fetchdef "method") ++ " " ++ url, body))
+      emptyList200
+  pure (client, sent)
+
 def moonPoint : String :=
   "{\"method\": \"GET\", \"orig\": \"/moon\", \"parts\": [\"moon\"], \"args\": {}}"
+
+/-- An update whose route names the planet and the moon, with the names its
+    config keeps out of the body, and the request transform given. -/
+def updatePoint (path req : String) : String :=
+  "{\"method\": \"PUT\", \"orig\": \"/planet/{planetId}/moon/{moonId}\", " ++
+  "\"parts\": [\"planet\", \"{planet_id}\", \"moon\", \"{id}\"], \"params\": [\"planet_id\", \"id\"], " ++
+  "\"args\": {\"params\": [{\"name\": \"planet_id\", \"orig\": \"planetId\"}, " ++
+  "{\"name\": \"id\", \"orig\": \"moonId\"}]" ++ path ++ "}, " ++
+  "\"transform\": {\"req\": " ++ req ++ ", \"res\": \"`body`\"}}"
+
+def pathArgumentCases : SIO Unit := do
+  let routed := ", \"path\": [{\"name\": \"planet_id\"}, {\"name\": \"id\"}, {\"name\": \"moon_id\"}]"
+  let whole := "{\"planet_id\":\"p1\",\"id\":\"m1\",\"moon_id\":\"m1\",\"title\":\"T\"}"
+  let line := "PUT http://api.test/planet/p1/moon/m1"
+  let update (path req : String) : SIO (Array Sent × String) := do
+    let (client, sent) ← calls "update" (updatePoint path req)
+    let given ← newMap #[("planet_id", .str "p1"), ("id", .str "m1"), ("moon_id", .str "m1"),
+                         ("title", .str "T")]
+    let _ ← SdkRuntime.opUpdate client "zzmoon" (← emptyMap) given (← emptyMap)
+    pure (← sent.get, ← jsonify given (← newMap #[("indent", .num 0.0)]))
+  let (named, left) ← update routed "\"`reqdata`\""
+  check (named == #[(line, "{\"title\":\"T\"}")] && left == whole)
+    s!"what the config names as a path argument goes in the URL alone ({named})"
+  let (wrapped, _) ← update routed "{\"moon\": \"`reqdata`\"}"
+  check (wrapped == #[(line, "{\"moon\":{\"title\":\"T\"}}")])
+    s!"a transform that wraps the record wraps it without them ({wrapped})"
+  let (unnamed, _) ← update "" "\"`reqdata`\""
+  check (unnamed == #[(line, whole)]) s!"a config that names none leaves the record whole ({unnamed})"
 
 def followedLinkCases : SIO Unit := do
   -- The requests of a walk after its first, where the server answers with
@@ -117,6 +162,7 @@ def main (args : List String) : IO UInt32 := do
   if let ["proxy-probe", options] := args then
     (proxyProbe options).run sctx
     return 0
+  pathArgumentCases.run sctx
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["proxy"] "the proxy" proxyCases).run sctx
   let p ← npass.get

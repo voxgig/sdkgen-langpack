@@ -33,13 +33,14 @@ dynamic transformRequest(dynamic ctx) {
 dynamic stripAction(dynamic reqdata) => omit(reqdata, [r'$action']);
 
 // A header, cookie or query argument travels where prepareHeaders or
-// prepareQuery sends it, so the body is built from the request data without it,
-// unless the point marks it as a field the body keeps.
-List<dynamic> routedArgNames(dynamic ctx) => [
-      ...callArgs(ctx, 'header'),
-      ...callArgs(ctx, 'cookie'),
-      ...callArgs(ctx, 'query'),
-    ].map((arg) => arg['name']).where((name) => !fieldArg(ctx, name)).toList();
+// prepareQuery sends it, and a `path` one in the URL, so the body is built
+// from the request data without it, unless the point marks it as a field the
+// body keeps.
+List<dynamic> routedArgNames(dynamic ctx) => ['header', 'cookie', 'query', 'path']
+    .expand((kind) => callArgs(ctx, kind))
+    .map((arg) => arg['name'])
+    .where((name) => !fieldArg(ctx, name))
+    .toList();
 
 bool fieldArg(dynamic ctx, dynamic name) => ['header', 'cookie', 'query'].any(
     (kind) => argList(ctx.point, kind).any((arg) =>

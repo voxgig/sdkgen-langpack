@@ -1505,11 +1505,12 @@ transformRequestUtil ctx = do
   omitKeys out ["$action"]
 
 -- A header, cookie or query argument travels where prepareHeaders or
--- prepareQuery sends it, so the body is built from the request data without it,
--- unless the point marks it as a field the body keeps.
+-- prepareQuery sends it, and a `path` one in the URL, so the body is built
+-- from the request data without it, unless the point marks it as a field the
+-- body keeps.
 routedArgNames :: Context -> IO [String]
 routedArgNames ctx = do
-  args <- mapM (callArgs ctx) ["header", "cookie", "query"]
+  args <- mapM (callArgs ctx) ["header", "cookie", "query", "path"]
   fields <- fieldArgNames ctx
   pure [name | (name, _, _) <- concat args, name `notElem` fields]
 

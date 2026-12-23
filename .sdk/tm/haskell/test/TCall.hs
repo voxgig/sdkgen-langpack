@@ -34,6 +34,19 @@ entityOf action point options setup = do
   F.makeEntity sdk "zzmoon" VNoval
   where nest keys inner = foldr (\k made -> jo . (: []) . (,) k =<< made) (pure inner) keys
 
+-- That entity, and each request its transport was handed, as its method and URL
+-- and its body. Every one is answered with an empty list.
+calls :: String -> [(String, Value)] -> [(String, Value)] -> IO (Entity, IORef [(String, String)])
+calls action point options = do
+  sent <- newIORef []
+  ent <- entityOf action point options $ \sdk ->
+    writeIORef (uFetcher (clUtility sdk)) $ \_ url fetchdef -> do
+      method <- getStrD fetchdef "method" ""
+      body <- getStrD fetchdef "body" ""
+      modifyIORef' sent (++ [(method ++ " " ++ url, body)])
+      answer 200
+  pure (ent, sent)
+
 -- An empty list, under a status.
 answer :: Double -> IO (Value, Maybe Value)
 answer status = do
@@ -48,8 +61,51 @@ moonPoint = do
   parts <- ja [Str "moon"]
   pure [("orig", Str "/moon"), ("parts", parts)]
 
+-- The point of an update whose route names the planet and the moon, with the
+-- names its config keeps out of the body.
+updatePoint :: Maybe [String] -> Value -> IO [(String, Value)]
+updatePoint named req = do
+  parts <- ja [Str "planet", Str "{planet_id}", Str "moon", Str "{id}"]
+  params <- ja [Str "planet_id", Str "id"]
+  planet <- jo [("name", Str "planet_id"), ("orig", Str "planetId")]
+  moon <- jo [("name", Str "id"), ("orig", Str "moonId")]
+  defs <- ja [planet, moon]
+  path <- mapM (\n -> jo [("name", Str n)]) (maybe [] id named) >>= ja
+  args <- jo (("params", defs) : [("path", path) | named /= Nothing])
+  tr <- jo [("req", req), ("res", Str "`body`")]
+  pure [ ("method", Str "PUT"), ("orig", Str "/planet/{planetId}/moon/{moonId}"), ("parts", parts)
+       , ("params", params), ("args", args), ("transform", tr) ]
+
 tests :: Counters -> IO ()
-tests c = followedLinks c >> proxies c
+tests c = pathArguments c >> followedLinks c >> proxies c
+
+pathArguments :: Counters -> IO ()
+pathArguments c = do
+  let record = jo [("planet_id", Str "p1"), ("id", Str "m1"), ("moon_id", Str "m1"), ("title", Str "T")]
+      whole = "{\"planet_id\":\"p1\",\"id\":\"m1\",\"moon_id\":\"m1\",\"title\":\"T\"}"
+      routed = Just ["planet_id", "id", "moon_id"]
+      update named req = do
+        (ent, sent) <- (\p -> calls "update" p []) =<< updatePoint named req
+        given <- record
+        ctrl <- emptyMap
+        _ <- eUpdate ent given ctrl
+        left <- jsonifyCompact given
+        reqs <- readIORef sent
+        pure (reqs, left)
+      line = "PUT http://api.test/planet/p1/moon/m1"
+
+  runTest c "call.path_arguments_go_in_the_url_alone" $ do
+    (reqs, left) <- update routed (Str "`reqdata`")
+    pure (reqs == [(line, "{\"title\":\"T\"}")] && left == whole)
+
+  runTest c "call.a_transform_wraps_the_record_without_path_arguments" $ do
+    wrapped <- jo [("moon", Str "`reqdata`")]
+    (reqs, _) <- update routed wrapped
+    pure (reqs == [(line, "{\"moon\":{\"title\":\"T\"}}")])
+
+  runTest c "call.a_config_naming_no_path_arguments_leaves_the_record_whole" $ do
+    (reqs, _) <- update Nothing (Str "`reqdata`")
+    pure (reqs == [(line, whole)])
 
 followedLinks :: Counters -> IO ()
 followedLinks c = do

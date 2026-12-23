@@ -1396,11 +1396,12 @@ def fieldArg (ctx : Value) (name : String) : SIO Bool := do
   pure false
 
 /-- A header, cookie or query argument travels where prepareHeaders or
-    prepareQuery sends it, so the body is built from the request data without it,
-    unless the point marks it as a field the body keeps. -/
+    prepareQuery sends it, and a `path` one in the URL, so the body is built
+    from the request data without it, unless the point marks it as a field the
+    body keeps. -/
 def routedArgNames (ctx : Value) : SIO (Array String) := do
   let mut names : Array String := #[]
-  for kind in #["header", "cookie", "query"] do
+  for kind in #["header", "cookie", "query", "path"] do
     for (name, _, _) in (← callArgs ctx kind) do
       unless (← fieldArg ctx name) do names := names.push name
   pure names
