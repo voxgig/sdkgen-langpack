@@ -169,6 +169,13 @@ def main : IO UInt32 := do
   (runsetArgs r "ctx" (getset r ["ctx"]) ctxnowrite).run sctx
   onefailure "ctx-missing" r "match failed at args.0.b"
 
+  -- A group the engine reports as passed fails unless the subject ran once
+  -- for each case the group declares.
+  let r ← pack
+  settle r "short" 2 1 none
+  onefailure "short" r "short: ran 1 of 2 case(s)"
+  check "short: nothing counted" ((← r.pass.get) == 0)
+
   let p ← npass.get
   let f ← nfail.get
   IO.println ""

@@ -198,9 +198,7 @@ const SUITES = {
 // `PASS n  FAIL m` per executable.
 const TALLY = /\bpass:?[ \t]+(\d+)[ \t]+fail:?[ \t]+(\d+)/gi
 
-// The suites that print `primary.<section>: ran N of M case(s)` for each
-// primary corpus section they run.
-const CORPUS = new Set(['dart', 'haskell'])
+// What a suite prints for each primary corpus section it runs.
 const CORPUS_LINE = /^primary\.(\w+): ran (\d+) of (\d+) case\(s\)$/
 
 const LEAN_PIN = /^leanprover\/lean4:v(\d+\.\d+\.\d+(?:-rc\d+)?)$/
@@ -388,11 +386,13 @@ async function run(target, out, env = process.env, held = true) {
 
   const sections = held ? lines.map((line) => CORPUS_LINE.exec(line)).filter(Boolean) : []
   const short = sections.filter((m) => '0' === m[3] || m[2] !== m[3])
-  if (0 < short.length || (held && CORPUS.has(target) && 0 === sections.length)) {
-    throw new Error(target + ': ' + (0 < short.length ?
-      'a primary corpus section ran other than the cases it declares: ' +
-        short.map((m) => JSON.stringify(m[0])).join(', ') :
-      'the suite printed no "primary.<section>: ran N of M case(s)" line'))
+  if (0 < short.length) {
+    throw new Error(target + ': a primary corpus section ran other than the cases it declares: ' +
+      short.map((m) => JSON.stringify(m[0])).join(', '))
+  }
+  // lean names a section its corpus lacks as skipped, and passes without it.
+  if (held && !sections.some((m) => 'makePoint' === m[1])) {
+    throw new Error(target + ': the suite printed no "primary.makePoint: ran N of M case(s)" line')
   }
 
   console.log('\n' + target + ': ' + tallies.map((t) => t.line).join('; ') +

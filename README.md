@@ -251,10 +251,12 @@ produces any more.
   bundled targets' types: the members they had, in their order, then each
   parameter only another route of the operation declares. A class can gain
   members, and a member whose routes declare different types is `dynamic`.
-- **`dart`, `haskell`: a primary corpus section says what it ran.** Each
-  section the suites run prints `primary.<section>: ran N of M case(s)`.
-  `haskell` fails a section that declares no cases, or whose cases did not
-  each run once, where it counted that section as a pass.
+- **`dart`, `haskell` and `lean`: a primary corpus section says what it ran.**
+  Each section the suites run prints `primary.<section>: ran N of M case(s)`,
+  and one whose cases did not each run once fails, as it did in `dart`:
+  `haskell` counted it as a pass, and `lean` as every case it declares.
+  `haskell` also fails a section that declares no cases, which it counted as a
+  pass and `lean` still names as skipped.
 - **`lean`: a JSON request body carries no white space outside its strings.**
   It was indented by two spaces, and sdkgen's own targets send it without them
   since voxgig/sdkgen#822. The value is the same and its bytes are fewer: a

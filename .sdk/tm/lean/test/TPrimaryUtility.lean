@@ -98,7 +98,7 @@ partial def retarget (place name : String) (node : Lean.Json) : Lean.Json :=
 
 def main (argv : List String) : IO UInt32 := do
   let testfile ← resolveSpecPath argv
-  let r ← makeRun testfile "primary"
+  let r := { (← makeRun testfile "primary") with shown := some "primary" }
   let sctx ← mkCtx
 
   let go : SIO Unit := do
