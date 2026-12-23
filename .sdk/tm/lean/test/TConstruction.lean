@@ -590,20 +590,29 @@ def testActiveTest : SIO Unit := do
 
 /-- `test.active` builds the client `testSdk` builds: its operations are
     answered from its store, seeded with the test feature's own entity
-    records, and send no request; unless the caller switched the feature off. -/
+    records, and send no request, not even to a transport the caller gave;
+    unless the caller switched the feature off. -/
 def testClientTest : SIO Unit := do
-  let seed ← newMap #[("keyless", ← newMap #[("k01", ← newMap #[("note", .str "seeded")])])]
-  let client ← Sdk.newSdk (← optionsWith #[("test.active", .bool true), ("feature.test.entity", seed)])
-  let result ← gp (← listCall client) "result"
-  ensure (SdkUtility.truthy (← gp result "ok"))
-    s!"the test client's list failed: {← gpS (← gp result "err") "message"}"
-  let listed ← match (← gp result "resdata") with
-    | .list i => (← listItems i).mapM (gpS · "id")
-    | _ => pure #[]
-  ensure (listed == #["k01"]) s!"the test client listed {listed}, not its seeded record"
-  let off ← Sdk.newSdk (← optionsWith #[("test.active", .bool true), ("feature.test.active", .bool false)])
+  let seeded : SIO Value := do
+    let seed ← newMap #[("keyless", ← newMap #[("k01", ← newMap #[("note", .str "seeded")])])]
+    optionsWith #[("test.active", .bool true), ("feature.test.entity", seed)]
+  let calls : Sent ← IO.mkRef #[]
+  let clients := #[("newSdk", ← Sdk.newSdk (← seeded)),
+    ("mkClientWith", ← SdkRuntime.mkClientWith (← seeded) SdkConfig.configJson (recorder calls))]
+  for (how, client) in clients do
+    let result ← gp (← listCall client) "result"
+    ensure (SdkUtility.truthy (← gp result "ok"))
+      s!"{how}: the test client's list failed: {← gpS (← gp result "err") "message"}"
+    let listed ← match (← gp result "resdata") with
+      | .list i => (← listItems i).mapM (gpS · "id")
+      | _ => pure #[]
+    ensure (listed == #["k01"]) s!"{how}: the test client listed {listed}, not its seeded record"
+  ensure (← calls.get).isEmpty s!"the test client sent its transport {(← calls.get).size} request(s)"
+  let offOpts : SIO Value := optionsWith #[("test.active", .bool true), ("feature.test.active", .bool false)]
+  let off ← Sdk.newSdk (← offOpts)
   ensure ((← gpS off "mode") == "live") "a client whose caller switched the test feature off is a test client"
-  IO.println "test: test.active built a test client, which answered from its store"
+  let _ ← requestOf (← SdkRuntime.mkClientWith (← offOpts) SdkConfig.configJson (recorder calls)) calls
+  IO.println "test: test.active built a test client, which answered from its store, over a transport too"
 
 def listTest : SIO Unit := do
   let e := SdkOption.entry "clean.keys"

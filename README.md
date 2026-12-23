@@ -273,10 +273,10 @@ upgrade guide lists for 5.0.0, in all three targets unless one is named:
 - **`test.active` puts a client in test mode** as `feature.test.active` does,
   and switches the `test` feature on unless the caller sets
   `feature.test.active: false`. In dart and haskell that feature's mock
-  transport answers. lean has no `test` feature: there `Sdk.newSdk` builds
-  the client `Sdk.testSdk` builds, answered from a store seeded with
-  `feature.test.entity`, and `SdkRuntime.mkClientWith` keeps the transport it
-  is given.
+  transport answers. lean has no `test` feature: there `Sdk.newSdk` and
+  `SdkRuntime.mkClientWith` build the client `Sdk.testSdk` builds, answered
+  from a store seeded with `feature.test.entity`, and the transport given to
+  `mkClientWith` is sent nothing, as ts's mock replaces a caller's fetcher.
 - **The options of a client are read through `options`.** haskell's
   `SdkRuntime.clientOptionsMap` is `options`, which `SdkClient` exports too,
   and lean gains `Sdk.options`. Each returns a copy of the options the client
