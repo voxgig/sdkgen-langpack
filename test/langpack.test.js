@@ -695,10 +695,17 @@ describe('sdkgen-langpack', () => {
 
   // The corpus comes from the scaffold, not the port's tag, so a case the
   // vendored port cannot settle can allocate without bound.
-  test('the haskell test runner caps its heap', () => {
+  test('the haskell test runner and the compiler that builds it cap their heaps', () => {
     const make = String(generated.files['haskell/Makefile'])
-    ok(/^\tghc [^\n]*-with-rtsopts=-M\d+[gm]\b[^\n]*-o \$\(BUILDDIR\)\/runner /m.test(make),
-      'haskell: make test links the runner with no heap cap:\n' + make)
+    const ghc = /^GHC := (.*)$/m.exec(make)?.[1]
+    const build = make.split('\n').map((l) => null == ghc ? l : l.replace('$(GHC)', ghc))
+      .find((l) => /^\tghc .*-o \$\(BUILDDIR\)\/runner /.test(l))
+    ok(null != build, 'haskell: make test builds no runner:\n' + make)
+    const runner = /-with-rtsopts=-M(\d+)([gm])\b/.exec(build)
+    ok(null != runner && Number(runner[1]) * ('g' === runner[2] ? 1024 : 1) <= 512,
+      'haskell: make test links the runner with no heap cap of 512 MB or less:\n' + build)
+    ok(/^\tghc \+RTS -M\S+ -RTS /.test(build),
+      'haskell: make test runs ghc with no heap cap of its own:\n' + build)
   })
 
 
@@ -773,7 +780,8 @@ describe('sdkgen-langpack', () => {
     const { files } = await generateInto(consumer, {
       model: consumerModel(consumer.sdk, CHILD),
     })
-    const hs = String(files['haskell/test/SdkGenTests.hs'])
+    const hs = Object.keys(files).filter((f) => f.startsWith('haskell/test/SdkGenTests'))
+      .map((f) => String(files[f])).join('\n')
     for (const line of [
       '    em1 <- emptyMap; em2 <- emptyMap\n    entmap <- getp existing "moon"',
       '    setp em1 "planet_id" =<< getp rec0 "planet_id"\n    lst <- eList ent em1 em2',
@@ -1632,8 +1640,37 @@ describe('sdkgen-langpack', () => {
       String(files['haskell/src/SdkRuntime.hs']).includes('dflts <- cleanDefaults\n'),
       'haskell: the clean defaults are not the generated spec\'s')
     const lean = String(files['lean/src/SdkUtility.lean'])
+    ok(lean.includes('def optSpec : SIO Value := SdkJson.jsonRead SdkSchema.optSpecJson\n') &&
+      lean.includes('  let spec ← optSpec\n') && lean.includes('makeCleanConfig (← cleanDefaults)'),
+    'lean: the clean defaults are not the generated spec\'s')
     const makeOptions = lean.slice(lean.indexOf('def makeOptions '), lean.indexOf('def makeContext '))
     ok(!/\bvalidate\b/.test(makeOptions), 'lean: makeOptions validates the options')
+  })
+
+
+  // A default the project's own model gives a clean option reaches lean's
+  // schema: in the option spec where the option's record declares no type,
+  // else in its entry of the option table, where cleanDefaults reads it.
+  test('lean\'s schema carries the clean defaults the option records give', async () => {
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk,
+        "main: kit: option: { 'clean.mask': default: '#', 'clean.min': default: 2 }"),
+    })
+    const schema = String(files['lean/src/SdkSchema.lean'])
+    const at = schema.indexOf('def optSpecJson : String :=\n')
+    ok(-1 < at, 'lean: the schema has no option spec:\n' + schema.slice(0, 600))
+    const spec = JSON.parse(JSON.parse(schema.slice(at).split('\n')[1].trim()))
+    const dflt = (key) => {
+      const entry = schema.split('\n').find((l) => l.includes('{ id := "clean.' + key + '",'))
+      ok(null != entry, 'lean: the option table has no clean.' + key)
+      const found = entry.match(/dflt := some ("(?:[^"\\]|\\.)*")/)
+      return null == found ? spec.clean[key] : JSON.parse(JSON.parse(found[1]))
+    }
+    strictEqual(dflt('mask'), '#', 'lean: the project\'s clean.mask default is not the schema\'s')
+    strictEqual(dflt('min'), 2, 'lean: the project\'s clean.min default is not the schema\'s')
+    strictEqual(dflt('hint'), 0, 'lean: sdkgen\'s clean.hint default is not the schema\'s')
+    ok(Array.isArray(dflt('keys')) && dflt('keys').includes('token'),
+      'lean: sdkgen\'s clean.keys default is not the schema\'s')
   })
 
 
@@ -1922,7 +1959,7 @@ describe('sdkgen-langpack: dart secrets', () => {
   // model is compiled twice on purpose: the add actions read `actx.model`
   // and nothing recompiles it mid-process, so the copy `setModel` installs
   // has to carry the activation the later generate compiles again.
-  async function generateSecrets(extra, off) {
+  async function generateSecrets(extra, off, root) {
     const consumer = stageConsumer({ recordLog: true })
     try {
       await consumer.add('feature', 'secrets')
@@ -1930,7 +1967,8 @@ describe('sdkgen-langpack: dart secrets', () => {
       consumer.setModel(consumerModel(consumer.sdk, extra))
       await consumer.addPackage(PKG)
       consumer.compile()
-      return await generateInto(consumer, { model: consumerModel(consumer.sdk, extra) })
+      return await generateInto(consumer,
+        { model: consumerModel(consumer.sdk, extra), ...(null == root ? {} : { root }) })
     }
     finally {
       consumer.cleanup()
@@ -2049,14 +2087,24 @@ describe('sdkgen-langpack: dart secrets', () => {
       /^ffi: \$\(SECRETS_FFI\)$/m.test(mk),
       'lean: the Makefile lacks the ffi rules a plugin group needs')
     ok(!/#Secrets/.test(mk), 'lean: a marker survived in the Makefile')
-    // Every executable links the response file, so every target that runs one
-    // makes it first.
-    const runs = mk.split(/\n(?=\S)/).filter((r) => /^\tlake exe /m.test(r))
+    // Every executable links the response file, so every target that builds
+    // or runs one makes it first.
+    const runs = mk.split(/\n(?=\S)/).filter((r) => /^\tlake (exe|build)\b/m.test(r))
       .map((r) => r.match(/^([\w-]+):(.*)$/m))
-    deepStrictEqual(runs.map((m) => m && m[1]).sort(), ['corpus', 'exe', 'smoke', 'test'],
-      'lean: the Makefile targets that run an executable are not the four expected')
+    deepStrictEqual(runs.map((m) => m && m[1]).sort(), ['build', 'corpus', 'exe', 'lint', 'smoke', 'test'],
+      'lean: the Makefile targets that build or run an executable are not the six expected')
     deepStrictEqual(runs.filter((m) => !/(^|\s)ffi(\s|$)/.test(m[2])).map((m) => m[1]), [],
-      'lean: a Makefile target runs an executable without first making the ffi its link reads')
+      'lean: a Makefile target links an executable without first making the ffi its link reads')
+    // So the READMEs build and run it through make, as Lake alone cannot link it.
+    const { files: docs } = await generateSecrets(
+      'main: kit: feature: secrets: { active: true plugin: vault: active: true }', false, docsRoot())
+    for (const doc of ['lean/README.md', 'README.md']) {
+      const text = String(docs[doc])
+      ok(text.includes('make build') && text.includes('make exe EXE=corpus ARGS=omnismoke') &&
+        !/\blake (build|exe)\b/.test(text),
+        'lean: ' + doc + ' does not build and run the SDK through make:\n' +
+        text.split('\n').filter((l) => /\b(lake|make) /.test(l)).join('\n'))
+    }
     const suite = out['lean/test/feature/secrets/TSecrets.lean']
     ok(null != suite, 'lean: the gated secrets suite was not generated')
     ok(!/ProjectName|PROJECTENV/.test(suite), 'lean: a placeholder survived in TSecrets.lean')
@@ -2086,6 +2134,10 @@ describe('sdkgen-langpack: dart secrets', () => {
       !/^export LEAN_CC|^SECRETS_FFI_OBJS :=|^\$\(SECRETS_FFI_RSP\):/m.test(bmk) &&
       /^ffi: \$\(SECRETS_FFI\)$/m.test(bmk),
       'lean: built-ins only must run the suite and define no ffi rules (ffi stays a no-op)')
+    const breadme = String(bout['lean/README.md'])
+    ok(breadme.includes('lake build') && breadme.includes('lake exe corpus omnismoke') &&
+      !breadme.includes('make exe'),
+      'lean: built-ins only links no C stub, so its README builds with Lake alone')
 
     // DECLARED AND OFF. The container is trimmed (srcFeatureExcludes —
     // declared-but-inactive is the case it exists for; lean's target model
@@ -2510,9 +2562,6 @@ describe('the struct corpus runners in the templates', () => {
 // of their own that main calls.
 test('no definition in the lean test templates is longer than 150 lines', () => {
   const LIMIT = 150
-  // Long before the limit was set. Each must leave this list once it fits.
-  const KNOWN = ['StructCorpus.lean runAll', 'TPipeline.lean main',
-    'TPrimaryUtility.lean main', 'TSecrets.lean run']
   const START = /^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|partial|unsafe)\s+)*(?:def|theorem|abbrev|instance|structure|inductive)\s+(\S+)/
   const BREAK = /^(?:\/-|--|namespace\b|end\b|open\b|section\b|set_option\b|import\b|#)/
   const root = Path.join(PKG, '.sdk', 'tm', 'lean', 'test')
@@ -2537,8 +2586,5 @@ test('no definition in the lean test templates is longer than 150 lines', () => 
     })
     close(lines.length)
   }
-  deepStrictEqual(long.filter((d) => !KNOWN.includes(d)), [],
-    'lean: a test template definition is longer than ' + LIMIT + ' lines')
-  deepStrictEqual(KNOWN.filter((d) => !long.includes(d)), [],
-    'lean: a definition on the known list now fits; take it off the list')
+  deepStrictEqual(long, [], 'lean: a test template definition is longer than ' + LIMIT + ' lines')
 })

@@ -632,10 +632,10 @@ def secretsFeature : SIO Feature := do
              -- reaches as shared between threads. Reaching the struct
              -- context, it would make every later allocation copy the heap.
              let refuse : Sekreto.Refuse := fun method url => do
-               match ← SdkUtility.getOnlyBlock url method with
-               | some (code, gmsg) =>
-                 guardR.set (some (code, gmsg))
-                 pure (some (IO.userError gmsg))
+               match ← SdkUtility.getOnlyRefused url method with
+               | some (code, msg) =>
+                 guardR.set (some (code, msg))
+                 pure (some (IO.userError msg))
                | none => pure none
              let built ← try (do
                  pure (Except.ok (← Sekreto.sekreto {

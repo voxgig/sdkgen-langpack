@@ -17,6 +17,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe)
 import Data.Ord (Down (..), comparing)
 import System.Exit (exitFailure)
+import qualified Data.Text.IO as TIO
 import System.IO (IOMode (ReadMode), hGetContents, hSetEncoding, utf8, withFile)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
@@ -25,6 +26,7 @@ import VoxgigStruct (Value (..), pattern Str, clone, delprop, emptyMap, getpropR
 import SdkHelpers (CV (..), OptionEarlier (..), OptionEntry (..), errCode, errMsg, getp, getpathS, jo, setp, vstring)
 import SdkTypes (Client (..), Context (..), Feature (..), SdkException (..))
 import SdkConfig (makeConfig)
+import SdkJson (jsonRead)
 import SdkOption (kindOf, optionEntries, optionEntry, placeAt, splitPath, walkKeys)
 import SdkRuntime (options, featureAddUtil)
 import SdkSchema (optSpec)
@@ -468,6 +470,38 @@ readUtf8 path = withFile path ReadMode $ \h -> do
   s <- hGetContents h
   _ <- evaluate (length s)
   pure s
+
+-- A JSON file read as UTF-8 text.
+readJson :: FilePath -> IO Value
+readJson path = withFile path ReadMode $ \h -> do
+  hSetEncoding h utf8
+  TIO.hGetContents h >>= jsonRead
+
+-- Load an entity fixture (../.sdk/test/entity/<name>/<Name>TestData.json).
+loadFixture :: String -> IO Value
+loadFixture entName = do
+  -- The fixture DIRECTORY is the snake_case entity name (create_result), so a
+  -- plain lowercase of the CamelCase entName (createresult) misses the
+  -- underscores for multi-word entities. Convert CamelCase -> snake_case.
+  let lname = camelToSnake entName
+  readJson ("../.sdk/test/entity/" ++ lname ++ "/" ++ entName ++ "TestData.json")
+  where
+    toLowerCh ch = if ch >= 'A' && ch <= 'Z' then toEnum (fromEnum ch + 32) else ch
+    camelToSnake [] = []
+    camelToSnake (c0 : rest) = toLowerCh c0 : go rest
+    go [] = []
+    go (c : cs)
+      | c >= 'A' && c <= 'Z' = '_' : toLowerCh c : go cs
+      | otherwise = c : go cs
+
+-- The first new-ref data map for an entity (fixture.new.<entity>.<ref0>).
+newRefData :: Value -> String -> IO Value
+newRefData fixture entName = do
+  newEnts <- getpathS fixture ("new." ++ entName)
+  refs <- keysof newEnts
+  case refs of
+    [] -> emptyMap
+    (r0 : _) -> do d <- getp newEnts r0; clone d
 
 newCounters :: IO Counters
 newCounters = Counters <$> newIORef 0 <*> newIORef 0 <*> newIORef []

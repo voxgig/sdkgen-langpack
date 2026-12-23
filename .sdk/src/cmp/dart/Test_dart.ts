@@ -42,6 +42,7 @@ import 'dart:io';
 
 import 'harness.dart' as harness;
 
+import 'config_test.dart' as config_test;
 import 'exists_test.dart' as exists_test;
 import 'omni_smoke_test.dart' as omni_smoke_test;
 import 'struct_test.dart' as struct_test;
@@ -72,6 +73,7 @@ import 'readme_examples_test.dart' as readme_examples_test;
 
       Content(`
 Future<void> main() async {
+  config_test.tests();
   exists_test.tests();
   omni_smoke_test.tests();
   struct_test.tests();
@@ -101,6 +103,8 @@ Future<void> main() async {
       })
 
       Content(`
+  config_test.last();
+
   final failed = await harness.runAll();
   if (0 < failed) {
     exitCode = 1;

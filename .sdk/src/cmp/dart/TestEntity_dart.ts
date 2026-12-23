@@ -1,5 +1,6 @@
 import { buildIdNames } from '@voxgig/sdkgen'
 import { flowSteps, opReachable, opParams } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked, entityDataIdField, entityRecordIdField } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -682,20 +683,51 @@ const generateRemove: OpGen = (ctx, step, index) => {
   // Always match the prior-created entity by id. The mock test feature
   // removes the first match in entmap, so without a specific id the
   // result depends on hash-sort order and flakes.
-  Content(`      final ${matchvar} = <String, dynamic>{'id': ${srcdatavar}['id']};
-${parentMatch(step, matchvar)}      await ${entvar}.remove(${matchvar});
+  const rid = `${srcdatavar}[${dartString(entityRecordIdField(entity))}]`
+  const checked = flowRemoveChecked(entity, step) && null != entityDataIdField(entity)
+  Content(`      final ${matchvar} = <String, dynamic>{'id': ${rid}};
+${parentMatch(step, matchvar, entity, srcdatavar)}`)
+  if (checked) {
+    Content(`      if (!live) {
+        equal((await ${entvar}.load(${matchvar})).data()[${dartString(entityRecordIdField(entity))}], ${rid});
+      }
 `)
+  }
+  Content(`      await ${entvar}.remove(${matchvar});
+`)
+  if (checked) {
+    Content(`      if (!live) {
+        dynamic gone;
+        try {
+          await ${entvar}.load(${matchvar});
+        } catch (err) {
+          gone = err;
+        }
+        ok(true == gone?.notFound, 'the record is still there after remove');
+      }
+`)
+  }
 }
 
 
 // A child's route names its parents, and an entity no earlier step has
 // filled knows none of them, so the call itself gives each parent id. A live
-// ENTID may key a parent by its field name, the fixture by its own name.
-function parentMatch(step: ModelEntityFlowStep, matchvar: string): string {
+// ENTID may key a parent by its field name, the fixture by its own name. A
+// call on a record the flow holds reads them from that record first.
+function parentMatch(step: ModelEntityFlowStep, matchvar: string,
+  entity?: ModelEntity, srcdatavar?: string): string {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   return Object.entries((step as any).m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `      ${matchvar}[${dartString(key)}] = setup['idmap'][${dartString(key)}] ?? setup['idmap'][${dartString(val)}];
-`).join('')
+    .map(([key, val]: any) => {
+      const name = dartString(key)
+      const held = null == srcdatavar ? '' : `${srcdatavar}[${name}] ?? `
+      const value = own.includes(key)
+        ? `${held}${srcdatavar}[${dartString(entityRecordIdField(entity))}]`
+        : `${held}setup['idmap'][${name}] ?? setup['idmap'][${dartString(val)}]`
+      return `      ${matchvar}[${name}] = ${value};
+`
+    }).join('')
 }
 
 

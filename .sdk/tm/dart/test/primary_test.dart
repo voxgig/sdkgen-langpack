@@ -139,7 +139,13 @@ Future<void> _sec(String name, dynamic subject) async {
 
   final declared = (testset as List).length;
   final before = _run!.caseCount;
-  await _runset(secspec, subject);
+  try {
+    await _runset(secspec, subject);
+  } finally {
+    print('primary.' + name.split('.').first + ': ran ' +
+        (_run!.caseCount - before).toString() + ' of ' +
+        declared.toString() + ' case(s)');
+  }
   final drove = _run!.caseCount - before;
 
   equal(declared, drove,

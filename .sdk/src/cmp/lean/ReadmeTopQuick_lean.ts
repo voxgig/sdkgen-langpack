@@ -1,6 +1,6 @@
 import { cmp, Content, cdTarget } from '@voxgig/sdkgen'
 
-import { leanClientOptions } from './utility_lean'
+import { leanClientOptions, leanCommands } from './utility_lean'
 
 // The Lean stanza of the top-level (multi-language) README quick start.
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -17,7 +17,7 @@ def main : IO Unit := do
   ).run ctx
 \`\`\`
 
-Build it with \`${cdTarget(target)}lake build\`.
+Build it with \`${cdTarget(target)}${leanCommands(model, target).build}\`.
 
 `)
 })

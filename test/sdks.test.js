@@ -31,7 +31,9 @@ before(() => {
   // would run under.
   decoy = Path.join(tmp, 'decoy')
   fakeToolchain(decoy, '4.31.0')
-  fakeExe(Path.join(decoy, 'dart'), 'Dart SDK version: 0.0.0 (fake)')
+  // `dart run` plays the suite of the SDK it is run in.
+  Fs.writeFileSync(Path.join(decoy, 'dart'), '#!/bin/sh\n[ "$1" = run ] && exec sh suite.sh\n' +
+    'echo "Dart SDK version: 0.0.0 (fake)"\n', { mode: 0o755 })
   fakeExe(Path.join(decoy, 'ghc'), 'fake ghc 0.0.0')
 })
 
@@ -71,7 +73,10 @@ const MEMORY_LINES = [
     'memory: C ' + name + ': N=108, +108 slots (exactly 108), funcs +0, injections +0'),
 ]
 
-function fakeSdk(name, pin, passUnder, memory = MEMORY_LINES) {
+// What a primary corpus prints for a section that ran every case.
+const PRIMARY_LINE = 'primary.makePoint: ran 22 of 22 case(s)'
+
+function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, PRIMARY_LINE]) {
   const out = Path.join(tmp, name)
   for (const target of ['dart', 'haskell', 'lean']) {
     Fs.mkdirSync(Path.join(out, target), { recursive: true })
@@ -85,6 +90,20 @@ function fakeSdk(name, pin, passUnder, memory = MEMORY_LINES) {
     'if [ "$(lake --version)" = "lake ' + passUnder + '" ]; then echo "PASS 1  FAIL 0"; ' +
     'else echo "PASS 0  FAIL 1"; fi\n'))
   Fs.writeFileSync(Path.join(lean, 'Makefile'), 'test:\n\t@sh suite.sh\n')
+  return out
+}
+
+// An SDK root whose <target> suite prints the given lines, after what sdks.js
+// requires of lean alone, then a tally that passes.
+function suiteSdk(name, target, lines) {
+  const out = Path.join(tmp, name + '-' + target)
+  const dir = Path.join(out, target)
+  Fs.mkdirSync(dir, { recursive: true })
+  Fs.writeFileSync(Path.join(dir, 'lean-toolchain'), 'leanprover/lean4:v4.32.1\n')
+  Fs.writeFileSync(Path.join(dir, 'suite.sh'),
+    [...('lean' === target ? MEMORY_LINES : []), ...lines, 'PASS 3  FAIL 0']
+      .map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join(''))
+  Fs.writeFileSync(Path.join(dir, 'Makefile'), 'test:\n\t@sh suite.sh\n')
   return out
 }
 
@@ -347,7 +366,7 @@ describe('sdks.js requires the lines lean\'s memory suite prints', () => {
 
   test('a record naming fewer features asks only for the lines of those it names', async () => {
     const recorded = (name, features, lines) => {
-      const out = fakeSdk(name, 'leanprover/lean4:v4.32.1', undefined, lines)
+      const out = fakeSdk(name, 'leanprover/lean4:v4.32.1', undefined, [...lines, PRIMARY_LINE])
       Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
       Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features }))
       return out
@@ -481,4 +500,41 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
       /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few\)/)
     ok(!Fs.existsSync(out))
   })
+})
+
+
+describe('sdks.js reads the line each primary corpus section prints', () => {
+  const URL_LINE = 'primary.makeUrl: ran 6 of 6 case(s)'
+
+  for (const target of ['dart', 'haskell', 'lean']) {
+
+    test(target + ' passes where each section ran every case it declares', async () => {
+      const out = suiteSdk('corpus-ran', target, [URL_LINE, PRIMARY_LINE])
+      strictEqual((await run(target, out, env())).tallies.length, 1)
+    })
+
+    test(target + ' fails where a section ran other than the cases it declares', async () => {
+      for (const [name, line] of [
+        ['corpus-short', 'primary.makePoint: ran 20 of 22 case(s)'],
+        ['corpus-none', 'primary.makePoint: ran 0 of 0 case(s)'],
+        ['corpus-other', 'primary.makeUrl: ran 5 of 6 case(s)'],
+      ]) {
+        const other = line.includes('makeUrl') ? PRIMARY_LINE : URL_LINE
+        await rejects(run(target, suiteSdk(name, target, [other, line]), env()), {
+          message: target + ': a primary corpus section ran other than the cases it declares: ' +
+            JSON.stringify(line),
+        })
+      }
+    })
+
+    test(target + ' fails without the makePoint line, unless it is a base branch\'s', async () => {
+      for (const [name, lines] of [['corpus-silent', []], ['corpus-skipped', [URL_LINE]]]) {
+        const out = suiteSdk(name, target, lines)
+        await rejects(run(target, out, env()), {
+          message: target + ': the suite printed no "primary.makePoint: ran N of M case(s)" line',
+        })
+        strictEqual((await run(target, out, env(), false)).tallies.length, 1)
+      }
+    })
+  }
 })

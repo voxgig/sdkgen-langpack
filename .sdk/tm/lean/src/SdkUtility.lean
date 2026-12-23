@@ -102,10 +102,11 @@ def isErrV (v : Value) : SIO Bool := do
     environment, so `some` stands in for it. -/
 initialize getOnlyOverride : IO.Ref (Option String) ← IO.mkRef none
 
-/-- The code and message a GET-only live run refuses any other method with,
-    before it is sent. The message names the path alone: the query can carry
-    a credential. -/
-def getOnlyBlock (url method : String) : IO (Option (String × String)) := do
+/-- A GET-only live run refuses any other method before it is sent: the
+    refusal's code and message, in plain IO, since a callback the secrets
+    resolver keeps must not hold the struct context. The message names the
+    path alone: the query can carry a credential. -/
+def getOnlyRefused (url method : String) : IO (Option (String × String)) := do
   let override ← getOnlyOverride.get
   let env ← IO.getEnv "VOXGIG_GETONLY_GUARD"
   let guard := match override with
@@ -122,7 +123,7 @@ def getOnlyBlock (url method : String) : IO (Option (String × String)) := do
     "[GET-ONLY GUARD] blocked " ++ m ++ " " ++ (if path == "" then "/" else path))
 
 def getOnlyRefusal (url method : String) : SIO (Option Value) := do
-  match ← getOnlyBlock url method with
+  match ← getOnlyRefused url method with
   | some (code, msg) => return some (← mkErr code msg)
   | none => return none
 
@@ -1454,14 +1455,16 @@ def transformResponse (ctx : Value) : SIO Value := do
   | _ => pure .noval
 
 /-- The text a transport sends for a body: a raw point's string as given,
-    anything else as JSON, a JSON point's string scalar included. The
-    reference decides from the value alone and sends any string as given. -/
+    anything else as JSON with no white space outside its strings, a JSON
+    point's string scalar included. The reference decides from the value
+    alone and sends any string as given. -/
 def bodyText (point body : Value) : SIO (Option String) := do
+  let compact : SIO String := do jsonify body (← newMap #[("indent", .num 0.0)])
   match body with
   | .noval | .null => return none
   | .str s => if (← gpS (← gp point "body") "kind") == "raw" then return some s
-              else return some (← jsonify body)
-  | _ => return some (← jsonify body)
+              else return some (← compact)
+  | _ => return some (← compact)
 
 /-- A list, load or remove routed to a method with a body sends the match
     fields that body declares, never a path parameter, and never a header,

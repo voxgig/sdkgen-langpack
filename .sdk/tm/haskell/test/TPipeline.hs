@@ -451,7 +451,7 @@ tests c = do
   -- A direct call's path has no point to name its parameters: a placeholder
   -- takes the params option under the API's name or a model name for it.
   runTest c "prepare.params_option_fills_a_direct_path" $ do
-    cfg <- makeConfig
+    cfg <- clone =<< makeConfig
     pid <- jo [("name", Str "id"), ("orig", Str "petId"), ("reqd", VBool True)]
     pdefs <- ja [pid]; args <- jo [("params", pdefs)]
     parts <- ja [Str "pet", Str "{id}"]
@@ -546,7 +546,7 @@ tests c = do
   -- The caller's allow map replaces a config allow that is null or not a map.
   runTest c "prepare.omitted_allow_key_takes_default" $ do
     let over cfgallow allow = do
-          cfg <- makeConfig
+          cfg <- clone =<< makeConfig
           cfgopts <- getp cfg "options"
           placeAt cfgopts allowParent cfgallow
           sdkopts <- atPath =<< jo [("allow", allow)]
@@ -575,7 +575,7 @@ tests c = do
             [ ("base", Str "http://api.test"), ("auth", off), ("allow", ao), ("headers", hs)
             , ("params", ps) ]
         getOnly = do
-          cfg <- makeConfig
+          cfg <- clone =<< makeConfig
           cfgopts <- getp cfg "options"
           placeAt cfgopts (splitPath (optionPath "allow.method")) =<< strList ["GET"]
           pure cfg
@@ -1218,7 +1218,7 @@ tests c = do
           && not ("GUARDKEY01" `isInfixOf` rm) && pc == "fetch_no_transport")
 
   runTest c "test_feature.update_finds_its_record_as_load_does" $ do
-    cfg0 <- makeConfig
+    cfg0 <- clone =<< makeConfig
     let point = do
           pid <- jo [("name", Str "planet_id"), ("reqd", VBool True)]
           iid <- jo [("name", Str "id"), ("reqd", VBool True)]

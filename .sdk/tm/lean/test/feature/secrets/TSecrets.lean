@@ -711,6 +711,55 @@ def placementCases (ent : String) : SIO Unit := do
       #["REFRESH01", "ACCESS01", "ACCESS02"].all (fun v => !hasText held v && !hasText said v))
     s!"exchange: a bought token is held by the feature and registered, never written into the options ({said})"
 
+/-- Under a query or cookie scheme the credential goes there, and in no header
+    of its own, whether the chain resolved it or a purchase replaced it. -/
+def queryCookieCases (ent : String) : SIO Unit := do
+  let url ← SecretsFeature.requery "http://api.test/a?b=1&api_key=old&c=2&api_key=twice" "api_key" "k 1"
+  check (url == "http://api.test/a?b=1&api_key=k%201&c=2")
+    s!"secrets: the credential takes its place in the query once, beside the other pairs ({url})"
+
+  let s ← scheme
+  if s.place != "query" && s.place != "cookie" then
+    IO.println s!"skip: secrets in the query or a cookie (this SDK's scheme places its credential in the {s.place})"
+    return
+  let send (buys : Bool) : SIO Wire := do
+    let top : Array (String × Value) := #[("base", .str "http://api.test")]
+    if buys then
+      let w ← mkWire 401.0 (some 200.0)
+      let _ ← attempt (← endpointClient (← mkEndpoint) w (← optsWith top
+        (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
+          #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])]))) ent
+      pure w
+    else
+      let w ← mkWire
+      let _ ← attempt (← liveClient w (← optsWith top
+        (← secretsOpts #[← memoryOf #[(← credKey, .str "PLACEKEY01")]]))) ent
+      pure w
+  let carried (w : Wire) (header : String) : SIO (Array String) := do
+    (← sentHeaders w).filterMapM fun h => do
+      match (← gp h header) with
+      | .str v => pure (some v)
+      | _ => pure none
+  let queried (w : Wire) : SIO (Array (List String)) := do
+    pure ((← w.urls.get).map fun u =>
+      (((u.splitOn "?").getD 1 "").splitOn "&").filter (·.startsWith (s.under ++ "=")))
+  let pair (v : String) := s.under ++ "=" ++ v
+
+  if s.place == "query" then
+    let wq ← send false
+    check ((← queried wq) == #[[pair "PLACEKEY01"]] && (← carried wq s.under).isEmpty)
+      s!"secrets: a resolved key goes in the query where the scheme places it there ({← wq.urls.get})"
+    let wq ← send true
+    check ((← queried wq) == #[[pair "AT1"], [pair "AT2"]] && (← carried wq s.under).isEmpty)
+      s!"exchange: a token bought on a refusal replaces the one in the query ({← wq.urls.get})"
+  else
+    let wc ← send false
+    check ((← carried wc "cookie") == #[pair "PLACEKEY01"] && (← carried wc s.under).isEmpty)
+      s!"secrets: a resolved key goes in the cookie where the scheme places it there ({← carried wc "cookie"})"
+    let wc ← send true
+    check ((← carried wc "cookie") == #[pair "AT1", pair "AT2"] && (← carried wc s.under).isEmpty)
+      s!"exchange: a token bought on a refusal replaces the one in the cookie ({← carried wc "cookie"})"
+
 /-- The OAuth client credentials grant: a form body with Basic client
     authentication, bought again on a refusal and on expiry, refused under
     GET-only, and nothing of the client's credentials carried out. -/
@@ -936,8 +985,35 @@ def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
   check (0 < (← sent.get) && (← carried.get) == 0 && (← ep.bought.get).size == 0)
     "auth off: no request carried a credential, and no token was bought"
 
-def run (ent : String) : SIO Unit := do
+/-- Milliseconds the running context takes to make `n` new maps. -/
+def mapsMs (n : Nat) : SIO Nat := do
+  let t0 ← IO.monoMsNow
+  for _ in [0:n] do
+    let _ ← emptyMap
+  pure ((← IO.monoMsNow) - t0)
 
+/-- A client with the feature on must leave its context's heap its own: once
+    the module-level feature registry reaches the heap, every new node copies
+    it. Each leg builds its client in a fresh context and times the same
+    count of new maps there, so the ratio is the heap's cost alone. -/
+def heapCases : SIO Unit := do
+  let n := 10000
+  let timed (on : Bool) : IO Nat := do
+    let fresh ← mkCtx
+    (do
+      let secrets ← if on then secretsOpts #[← memoryOf #[("other", .str "HEAPVAL01")]]
+        else newMap #[("active", .bool false)]
+      let opts ← optsWith (← TestUtility.withCredential "HEAPKEY01" (← cred (.str "HEAPKEY01"))) secrets
+      let _ ← liveClient (← mkWire) opts
+      mapsMs n).run fresh
+  let off ← timed false
+  let on ← timed true
+  if on <= 10 * off + 250 then
+    pass s!"secrets: {n} new maps after a client with the feature on cost what they cost with it off"
+  else
+    fail s!"secrets: {n} new maps took {on} ms after a client with the feature on, {off} ms with it off"
+
+def inactiveCases (ent : String) : SIO Unit := do
   -- ---- inactive: nothing changes ----------------------------------------
   (do
     let w ← mkWire
@@ -975,6 +1051,7 @@ def run (ent : String) : SIO Unit := do
         (← credentialIs (← lastAuth w) "PLAINKEY01" (← secretOf top)))
       "inactive: a declared-off feature is not installed and touches nothing")
 
+def chainCases (ent : String) : SIO Unit := do
   -- ---- active: the chain and the explicit option ------------------------
   let chain : SIO Value := do secretsOpts #[← memoryOf #[(← credKey, .str "from-chain")]]
   (do
@@ -1027,6 +1104,7 @@ def run (ent : String) : SIO Unit := do
     let _ ← listAll c ent
     check ((← credentialIs (← lastAuth w) "named01")) "active: secret name is configurable")
 
+def refusalCases (ent : String) : SIO Unit := do
   -- ---- active: a provider ERROR refuses, a construction failure refuses,
   --      a malformed entry refuses - each with its CONTROL leg ------------
   --
@@ -1099,6 +1177,7 @@ def run (ent : String) : SIO Unit := do
       | none => false)
       ("active: the malformed-entry refusal carries sekreto's wording, got: " ++ (err.getD "<no error>")))
 
+def recoveryCases (ent : String) : SIO Unit := do
   -- ---- active: recovery, and the cache ---------------------------------
   let fileSpec ← newMap #[("kind", .str "file"), ("name", .str "disk"), ("dir", .str SCRATCH)]
 
@@ -1151,6 +1230,7 @@ def run (ent : String) : SIO Unit := do
     check ((← credentialIs (← lastAuth w) "one")) "active: cache true keeps the first answer"
     dropSecret key)
 
+def vocabularyCases (ent : String) : SIO Unit := do
   -- ---- active: the plugin vocabulary -----------------------------------
   (do
     match SecretsFeature.featurePlugins with
@@ -1199,26 +1279,19 @@ def run (ent : String) : SIO Unit := do
           hasText msg "[GET-ONLY GUARD] blocked POST /v1/auth/approle/login")
         s!"active: a GET-only run refuses a vault provider's login with the guard's own error ({code}: {msg})")
 
-  -- ---- the exchange ----------------------------------------------------
-  --
-  -- A LIVE client whose base transport answers the token endpoint itself and
-  -- hands every other request to the counting wire: every purchase is
-  -- recorded, and the tokens are numbered so a retry's header can be told
-  -- from the first.
-  let ep ← mkEndpoint
+def xopts (extra : Array (String × Value) := #[]) : SIO Value := do
+  let x ← newMap #[("active", .bool true)]
+  for (k, v) in extra do sp x k v
+  pure x
+
+def xsecrets (providers : Array Value) (x : Value) (extra : Array (String × Value) := #[])
+    : SIO Value := do
+  secretsOpts providers (#[("name", .str "refresh_token"), ("exchange", x)] ++ extra)
+
+def exchangeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Unit := do
   let bought := ep.bought
-  let endpointStatus := ep.status
   let xClient := endpointClient ep
   let resetExchange : SIO Unit := resetEndpoint ep
-  let xopts (extra : Array (String × Value) := #[]) : SIO Value := do
-    let x ← newMap #[("active", .bool true)]
-    for (k, v) in extra do sp x k v
-    pure x
-  let refreshChain ← memoryOf #[("REFRESH_TOKEN", .str "r1")]
-  let xsecrets (providers : Array Value) (x : Value) (extra : Array (String × Value) := #[])
-      : SIO Value := do
-    secretsOpts providers (#[("name", .str "refresh_token"), ("exchange", x)] ++ extra)
-
   (do
     resetExchange
     let w ← mkWire
@@ -1293,6 +1366,11 @@ def run (ent : String) : SIO Unit := do
     check ((← w.sent.get) == 2 && (← bought.get).size == 2)
       "exchange: exchange.statuses is configurable")
 
+def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Unit := do
+  let bought := ep.bought
+  let endpointStatus := ep.status
+  let xClient := endpointClient ep
+  let resetExchange : SIO Unit := resetEndpoint ep
   (do
     resetExchange
     let w ← mkWire
@@ -1394,10 +1472,27 @@ def run (ent : String) : SIO Unit := do
     check (err.isNone && (← bought.get).size == 0 && (← purchases c) == 1.0)
       "exchange: test mode buys nothing and needs no token endpoint")
 
+def run (ent : String) : SIO Unit := do
+  inactiveCases ent
+  chainCases ent
+  refusalCases ent
+  recoveryCases ent
+  vocabularyCases ent
+  -- ---- the exchange ----------------------------------------------------
+  --
+  -- A LIVE client whose base transport answers the token endpoint itself and
+  -- hands every other request to the counting wire: every purchase is
+  -- recorded, and the tokens are numbered so a retry's header can be told
+  -- from the first.
+  let ep ← mkEndpoint
+  let refreshChain ← memoryOf #[("REFRESH_TOKEN", .str "r1")]
+  exchangeCases ent ep refreshChain
+  exchangeEdgeCases ent ep refreshChain
   exchangeTransportCases ent
   expiryCases ent
   urlCases ent
   placementCases ent
+  queryCookieCases ent
   grantCases ent
   bareCases ent
 
@@ -1414,6 +1509,7 @@ def main : IO UInt32 := do
         IO.println s!"skip: secrets with auth on ({TestUtility.unkeyedReason})"
       else run ent
       authOffCases ent noauth
+    heapCases
   go.run sctx
   let p ← npass.get
   let f ← nfail.get

@@ -2,6 +2,7 @@
 import {
   cmp,
   each,
+  Folder,
   File,
   Content,
   entityCollection,
@@ -10,7 +11,7 @@ import {
 
 import { KIT } from '@voxgig/apidef'
 
-import { hsString, hsVarName } from './utility_haskell'
+import { hsString, hsVarName, testGroups } from './utility_haskell'
 
 
 // The canary sweep (port of the ts TestClean component): canaries in every
@@ -31,28 +32,53 @@ const TestClean = cmp(function TestClean(props: any) {
   }
 
   const rank: Record<string, number> = { list: 0, load: 1 }
-  const candidates: string[] = []
-  each(entityCollection(model))
-    .filter((e: any) => false !== e.active)
-    .forEach((ent: any) => {
-      const fn = hsVarName(ent.name)
-      const ops = Object.keys(ent.op || {})
-        .filter((op) => ['list', 'load', 'create', 'update', 'patch', 'remove'].includes(op))
-        .sort((a, b) => (rank[a] ?? 2) - (rank[b] ?? 2))
-      for (const op of ops) {
+  const opsOf = (ent: any): string[] => {
+    const fn = hsVarName(ent.name)
+    return Object.keys(ent.op || {})
+      .filter((op) => ['list', 'load', 'create', 'update', 'patch', 'remove'].includes(op))
+      .sort((a, b) => (rank[a] ?? 2) - (rank[b] ?? 2))
+      .map((op) => {
         const call = 'list' === op
           ? `es <- eList ent m ctrl; pure (vint (length es))`
           : `en <- e${op.charAt(0).toUpperCase() + op.slice(1)} ent m ctrl; eDataGet en`
         const params = pointParams(ent.op[op]).map((p) => hsString(p)).join(', ')
-        candidates.push(
-          `  , Candidate "${ent.name}.${op}" [${params}]\n` +
-          `      (\\sdk m ctrl -> do ent <- C.${fn} sdk VNoval; ${call})\n` +
-          `      (\\sdk m co -> do ent <- C.${fn} sdk VNoval; eStream ent "${op}" m co)`)
-      }
-    })
+        return `( "${ent.name}.${op}", [${params}]\n` +
+          `    , (\\sdk m ctrl -> do ent <- C.${fn} sdk VNoval; ${call})\n` +
+          `    , (\\sdk m co -> do ent <- C.${fn} sdk VNoval; eStream ent "${op}" m co) )`
+      })
+  }
 
-  File({ name: 'TClean.' + target.ext }, () => Content(render(auth, candidates)))
+  const parts = testGroups(each(entityCollection(model))
+    .filter((e: any) => false !== e.active)
+    .map(opsOf))
+    .map((group: string[][]) => ([] as string[]).concat(...group))
+
+  if (0 < parts.length) {
+    Folder({ name: 'TClean' }, () => {
+      parts.forEach((ops, i) => {
+        File({ name: 'Ops' + (i + 1) + '.' + target.ext }, () => Content(opsModule(i + 1, ops)))
+      })
+    })
+  }
+
+  File({ name: 'TClean.' + target.ext }, () => Content(render(auth, parts.length)))
 })
+
+
+// The operations of a group of entities, for the sweep to call.
+function opsModule(n: number, ops: string[]): string {
+  return `-- Generated: the operations of a group of entities, for TClean's sweep.
+module TClean.Ops${n} (ops) where
+
+import VoxgigStruct (Value (..), vint)
+import SdkTypes
+import qualified SdkClient as C
+
+ops :: [(String, [String], Client -> Value -> Value -> IO Value, Client -> Value -> Value -> IO [Value])]
+ops =
+${0 === ops.length ? '  []' : '  [ ' + ops.join('\n  , ') + '\n  ]'}
+`
+}
 
 
 // Every path parameter an operation's points declare, as the generated
@@ -74,8 +100,9 @@ function pointParams(op: any): string[] {
 
 function render(
   auth: { suppressed: boolean, where: string, name: string, basic: boolean },
-  candidates: string[],
+  parts: number,
 ): string {
+  const groups = Array.from({ length: parts }, (_, i) => 'TClean.Ops' + (i + 1))
   return `-- Generated secret-redaction sweep. Every credential slot holds a canary,
 -- every diagnostic feature this SDK generates captures into a sink, a real
 -- operation runs through every outcome, and every string that leaves the SDK
@@ -104,7 +131,7 @@ import SdkRuntime (base64Encode, escurlS, contextToValue, utf8Bytes)
 import qualified SdkClient as C
 import qualified SdkFeatures as F
 import Testutil
-
+${groups.map((g) => 'import qualified ' + g + '\n').join('')}
 -- Generated: the credential's wire placement is fixed when the SDK is built.
 authSuppressed :: Bool
 authSuppressed = ${auth.suppressed ? 'True' : 'False'}
@@ -323,10 +350,9 @@ type Target = (Candidate, [(String, Value)])
 -- Every entity operation this SDK offers, list and load first.
 candidates :: [Candidate]
 candidates =
-  [ Candidate "_.none" [] (\\_ _ _ -> ioError (userError "no candidate"))
+  Candidate "_.none" [] (\\_ _ _ -> ioError (userError "no candidate"))
       (\\_ _ _ -> ioError (userError "no candidate"))
-${candidates.join('\n')}
-  ]
+    : [Candidate n ps run str | (n, ps, run, str) <- concat [${groups.map((g) => g + '.ops').join(', ')}]]
 
 -- The first operation that completes against a plain 200: with no
 -- arguments, else with every path parameter its points declare filled in.

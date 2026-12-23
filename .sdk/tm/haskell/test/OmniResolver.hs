@@ -225,18 +225,36 @@ runsetArgs r name = runsetArgsWith r name id
 
 
 -- `runsetArgs` over the section's set as `adapt` rewrites it.
+--
+-- The section passes only when the subject ran once for each case it
+-- declares: a missing or empty section, or one the engine ran short, fails by
+-- name. Each section that runs prints `primary.<name>: ran N of M case(s)`.
 runsetArgsWith :: Runner -> String -> (O.Json -> O.Json) -> ([Value] -> IO Value) -> IO ()
 runsetArgsWith r name adapt subject = do
   let pack = rnPack r
-  outcome <- try (O.runsetFlagsArgs pack (adapt (getset r name)) O.defaultFlags wrapped)
-  case outcome of
-    Right () -> modifyIORef' (rnPass r) (+ 1)
-    Left (e :: SomeException) -> do
-      modifyIORef' (rnFail r) (+ 1)
-      modifyIORef' (rnMsgs r) (++ ["primary." ++ name ++ ": " ++ O.errmessage e])
+      testspec = adapt (getset r name)
+      declared = maybe 0 length (O.aslist (O.jget testspec "set"))
+      failed message = do
+        modifyIORef' (rnFail r) (+ 1)
+        modifyIORef' (rnMsgs r) (++ ["primary." ++ name ++ ": " ++ message])
+  calls <- newIORef (0 :: Int)
+  if O.isabsent testspec
+    then failed "the corpus has no such section"
+    else if 0 == declared
+      then failed "the section declares no cases"
+      else do
+        outcome <- try (O.runsetFlagsArgs pack testspec O.defaultFlags (wrapped calls))
+        ran <- readIORef calls
+        let count = "ran " ++ show ran ++ " of " ++ show declared ++ " case(s)"
+        putStrLn ("primary." ++ name ++ ": " ++ count)
+        case outcome of
+          Right () | ran == declared -> modifyIORef' (rnPass r) (+ 1)
+          Right () -> failed count
+          Left (e :: SomeException) -> failed (O.errmessage e)
   where
-    wrapped :: O.SubjectArgs
-    wrapped jargs = do
+    wrapped :: IORef Int -> O.SubjectArgs
+    wrapped calls jargs = do
+      modifyIORef' calls (+ 1)
       vargs <- mapM tostruct jargs
       res <- try (subject vargs)
       -- The arguments are converted back WHETHER OR NOT the subject failed:

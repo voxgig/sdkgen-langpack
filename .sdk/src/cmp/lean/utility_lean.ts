@@ -39,7 +39,6 @@ function leanString(s: string): string {
 }
 
 
-// Lean reserved words that cannot be bare identifiers.
 const LEAN_RESERVED = new Set<string>([
   'do', 'let', 'fun', 'match', 'with', 'if', 'then', 'else', 'by', 'end',
   'namespace', 'section', 'open', 'import', 'def', 'partial', 'mutual',
@@ -146,6 +145,22 @@ function leanSecrets(model: any, target: any): {
 }
 
 
+// How a reader builds this SDK and runs its executables: through make where a
+// secrets plugin group links C stubs that only `make ffi` compiles.
+function leanCommands(model: any, target: any): {
+  ffi: boolean, build: string, exe: (name: string, args?: string) => string,
+} {
+  const ffi = leanSecrets(model, target).ffi
+  return {
+    ffi,
+    build: ffi ? 'make build' : 'lake build',
+    exe: (name: string, args: string = '') => ffi
+      ? 'make exe EXE=' + name + ('' === args ? '' : ' ARGS=' + args)
+      : 'lake exe ' + name + ('' === args ? '' : ' ' + args),
+  }
+}
+
+
 // The options a README lists: none a Lean value cannot carry (a function), and
 // no TLS or buffer setting, which the transport does not read.
 function leanOptionDocs(model: any, target: any): any[] {
@@ -241,6 +256,7 @@ export {
   leanCredentialOptions,
   leanDottedNote,
   leanOptionRows,
+  leanCommands,
   leanSecrets,
   leanString,
   leanVarName,

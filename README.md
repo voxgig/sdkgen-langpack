@@ -241,13 +241,13 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
-## Moving a project to sdkgen 5.0.0
+## Moving a project from 0.13 to 0.14
 
 sdkgen 5.0.0 refuses to generate a target that does not declare `provides: {
 option: 5 }`. All three targets declare it and read the option records of
-5.0.0, so this release of the pack needs that sdkgen, and a project updates
-both together. A caller and a project's own code can see the changes sdkgen's
-upgrade guide lists for 5.0.0, in all three targets unless one is named:
+5.0.0, so 0.14.0 needs that sdkgen, and a project updates both together. A
+caller and a project's own code can see the changes sdkgen's upgrade guide
+lists for 5.0.0, in all three targets unless one is named:
 
 - **The credential option is named for its scheme**: `apikey` for an API key,
   `token` for a bearer token, and `username` and `password` for HTTP Basic in
@@ -284,10 +284,52 @@ upgrade guide lists for 5.0.0, in all three targets unless one is named:
   own that imports `SdkClient` or `SdkRuntime` unqualified and defines an
   `options` of its own qualifies one of them.
 
-The `secrets` feature places the credential it resolves or buys where the
-scheme places one, as ts does: in a header, the query or a cookie. Before this
-release all three targets wrote it to a header under the scheme's name, so an
-API that reads its key from the query or a cookie did not receive it.
+In `dart` and `haskell`, the `secrets` feature places the credential it
+resolves or buys where the scheme places one, as ts does and as `lean` does
+from 0.13.0: in a header, the query or a cookie. Before 0.14.0 both wrote it
+to a header under the scheme's name, so an API that reads its key from the
+query or a cookie did not receive it.
+
+## Moving a project from 0.12 to 0.13
+
+0.13.0 needs sdkgen 4.78.0 or later, as 0.12 did. A caller, a project's own
+code and a test run can see these changes, each in the targets it names:
+
+- **`lean`: a JSON request body carries no white space outside its strings.**
+  It was indented by two spaces, and sdkgen's own targets send it without them
+  since voxgig/sdkgen#822. The value is the same and its bytes are fewer: a
+  server or a recorded fixture that compares the bytes sees the change.
+- **`lean`: the `secrets` feature places its credential where the scheme
+  does.** Under a query or cookie scheme, a key the chain resolves and a token
+  the exchange buys go in the URL's query or in the cookie, as the `apikey`
+  option does. Such an API was sent them where it reads no credential.
+- **`lean`: a project's own `clean` defaults apply.** A default its model gives
+  one of the `clean` options, such as `clean.mask`, reaches the SDK, which held
+  a copy of sdkgen's own.
+- **`lean`: a character JSON writes as two `\u` escapes is read whole.** An
+  emoji the server escaped, as Python's `json.dumps` does by default, reached
+  the caller as two NUL characters. Half of a pair on its own reads as U+FFFD.
+- **`dart`: a request type names every route's parameters.** The classes
+  such as `PlanetListMatch` in `<Name>Types.dart` follow the rule of the
+  bundled targets' types: the members they had, in their order, then each
+  parameter only another route of the operation declares. A class can gain
+  members, and a member whose routes declare different types is `dynamic`.
+- **`haskell`: one config per process.** `SdkConfig.makeConfig` builds the
+  config on its first call and returns that same value after, and every
+  client reads it. A project's own code that changes what `makeConfig`
+  returns changes it for every client, so it changes a `clone` instead.
+- **`haskell`: `SdkJson.jsonRead` takes a `Data.Text`.** It took a `String`. It
+  reads a surrogate pair as the one character it encodes, and raises on
+  malformed JSON, some of which it read past.
+- **`haskell`: `make` caps its memory.** The test runner may use 512 MB of
+  heap, where it could use 2 GB, and the compiler 3 GB, where it had no limit.
+  `GHCRTS=-M<size>` raises the first and `GHC_HEAP=<size>` the second.
+- **`dart`, `haskell` and `lean`: a primary corpus section says what it ran.**
+  Each section the suites run prints `primary.<section>: ran N of M case(s)`.
+  One whose cases did not each run once fails, as it already did in `dart`:
+  `haskell` counted it as a pass, and `lean` counted every case it declares. A
+  section that declares no cases now fails in `haskell` too, and `lean` still
+  names it as skipped.
 
 ## Moving a project from 0.12.0 to 0.12.1
 
@@ -404,7 +446,10 @@ It fails too when the SDK's keyless construction and secrets tests do not
 print the lines its model names, and when its clean sweep does not print
 `clean: content swept N surface(s), 0 leak(s)` and the same line for
 `response` with N above zero, for the same reason: a sweep with no operation
-to drive skips, and its suite passes. It reports the toolchain it ran under.
+to drive skips, and its suite passes. And it fails when a primary corpus
+section prints `primary.<section>: ran N of M case(s)` with N other than M, or
+with none to run, and when `makePoint` prints no such line, since `lean` skips
+by name a section its corpus lacks. It reports the toolchain it ran under.
 
 `generate` turns every secrets plugin group on, and every feature unless the
 model names fewer, so each suite compiles the vendored sekreto and plugin
