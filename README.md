@@ -249,6 +249,13 @@ code and a test run can see these changes, each in the targets it names:
 - **`haskell`: a client takes less time to create.** Its options were checked
   against every option a client can set, and are now checked against the ones
   this client sets. What is accepted and what is refused stay as they were.
+- **`dart`, `haskell` and `lean`: the root README calls the entity sdkgen
+  names.** With sdkgen 5.1.0 its quick starts call the first entity with a
+  `list`, else the first with a `load`, else the first with any other operation.
+  A quick start can so move to another entity, and it shows a `create`, an
+  `update`, a `patch` or a `remove` where that entity does not read. `lean`'s
+  stopped at the client it made, and now shows the calls. With sdkgen 5.0.0 the
+  page stays as it was.
 
 ## Moving a project from 0.13 to 0.14
 

@@ -1,5 +1,5 @@
 
-import { cmp, Content, pickExampleEntity, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, fact, pickExampleEntity, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -49,6 +49,11 @@ ${seedLines}
   else {
     Content(`  sdk <- Sdk.testSdk0
 `)
+    // As in the quick start, where the generator names an entity for the page.
+    if (null != fact(model.main[KIT], 'quick').top.entity) {
+      Content(`  putStrLn "client ready"
+`)
+    }
   }
 
   Content(`\`\`\`

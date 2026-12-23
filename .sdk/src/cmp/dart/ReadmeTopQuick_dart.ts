@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, entityOps, entityPrimaryOp, exampleParts, fact, opRequestShape, safeVarName, exampleVarName, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -34,7 +34,10 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const entity = getModelPath(model, `main.${KIT}.entity`)
   const pkg = dartPackageName(model, target.name)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  // Where the generator names no entity, the page shows a list and a load alone.
+  const { entity: named } = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[named] ?? Object.values(entity).find((e: any) => e.active !== false) as any
+  const primary = null == named ? undefined : entityPrimaryOp(exampleEntity)
 
   const { imports, ctor } = dartClient(model, '  ')
 
@@ -50,8 +53,7 @@ Future<void> main() async {
     const eName = nom(exampleEntity, 'Name')
     const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
-    // Model-driven id key: null when the entity has no id-like field, in which
-    // case the load example takes no match argument.
+    // Null when the entity has no id-like field: the load then takes no argument.
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
@@ -80,6 +82,15 @@ Future<void> main() async {
   // Load a specific ${eName.toLowerCase()} (returns the entity, throws on error)
   final ${eVar} = await client.${eName}().load(${loadArg});
   print(${eVar}.data());
+`)
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      Content(`  // ${primary.charAt(0).toUpperCase() + primary.slice(1)} ${'create' === primary ?
+        'a new' : 'a specific'} ${eName.toLowerCase()} (returns the entity, throws on error)
+  final ${v} = await ${factory}.${primary}(${arg});
+  print(${v}.data());
 `)
     }
   }
