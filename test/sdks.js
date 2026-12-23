@@ -22,13 +22,22 @@ const SCAFFOLD = Path.join('project', 'standard', '.sdk')
 const RECORD = Path.join('.sdk', 'sdks.json')
 
 // Every feature a target of this pack carries, so each SDK this builds
-// compiles and tests them all, not the test feature alone.
+// compiles and tests them all, not the test feature alone, unless its model
+// names fewer.
 const FEATURES = ['audit', 'cache', 'clienttrack', 'cost', 'debug', 'idempotency',
   'log', 'metrics', 'netsim', 'paging', 'proxy', 'ratelimit', 'rbac', 'retry',
   'secrets', 'streaming', 'telemetry', 'timeout']
 
-const ACTIVE = 'main: kit: feature: {\n' +
-  FEATURES.map((f) => '  ' + f + ': active: true\n').join('') + '}\n'
+// The features the reference solardemo SDK generates. A client that switches
+// on any other is refused with feature_unknown, so a test that does so must
+// skip by name.
+const FEW = ['debug', 'idempotency', 'metrics', 'paging', 'ratelimit', 'retry',
+  'secrets', 'timeout']
+
+function active(features) {
+  return 'main: kit: feature: {\n' +
+    features.map((f) => '  ' + f + ': active: true\n').join('') + '}\n'
+}
 
 // Every secrets plugin group, so the vendored sekreto and plugin sources the
 // groups ship are compiled, not only copied. Each target builds the groups
@@ -94,7 +103,8 @@ main: kit: option: {
 // `pair` needs both options, and `basic` neither. `moved` is `open` with every
 // option a caller sets moved, as sdkgen's whole-suite moved-options lane moves
 // them. Its corpus lane alone also requires `auth.scheme`, which would refuse
-// every live client these suites build, since none sets one.
+// every live client these suites build, since none sets one. `few` is `open`
+// generating only the features in FEW, where every other model generates all.
 const MODELS = {
   open: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
@@ -200,16 +210,36 @@ const MODELS = {
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
   },
+  few: {
+    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
+    features: FEW,
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: token set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 names token',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: sent 2, bare 2",
+      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+    ],
+  },
 }
 
 // The lines lean's memory suite prints for its three parts, each with its
-// count of operations and what they grew. Part C names every feature that
-// keeps records, since the SDKs are generated with all of them.
-function leanMemory() {
+// count of operations and what they grew, for the features its record says
+// the SDK generates. Part A makes a cache hit and a retried call where it
+// has those features, and part C names each one it has that keeps records.
+function leanMemory(rec) {
+  const features = rec.features || FEATURES
+  const counted = (name) => features.includes(name) ? '[1-9][\\d.]*' : '0[.0]*'
   const recording = ['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim']
+    .filter((name) => features.includes(name))
   return [
     new RegExp('^memory: A: features .*, \\d+ operations \\([1-9]\\d* failed, ' +
-      'cache hits [1-9][\\d.]*, retries [1-9][\\d.]*\\): nodes \\+\\d+, held by results \\d+, ' +
+      'cache hits ' + counted('cache') + ', retries ' + counted('retry') +
+      '\\): nodes \\+\\d+, held by results \\d+, ' +
       'by the error on the options \\d+, by the client 0, by the arguments 0; ' +
       'funcs \\+0, modify \\+0, injections \\+0$'),
     /^memory: A control without the scope: \d+ operations: nodes \+\d+, held \d+; funcs \+[1-9]/,
@@ -226,7 +256,7 @@ const SUITES = {
     steps: [['dart', 'pub', 'get'], ['dart', 'analyze'], ['dart', 'run', 'test/main.dart']],
   },
   haskell: { version: ['ghc', '--version'], steps: [['make', 'test']] },
-  lean: { version: ['lean', '--version'], steps: [['make', 'test']], printed: leanMemory() },
+  lean: { version: ['lean', '--version'], steps: [['make', 'test']], printed: leanMemory },
 }
 
 // A tally names a count of passes and of failures, as each suite prints them:
@@ -262,16 +292,17 @@ async function generate(out, env = process.env, name = 'open') {
     without.lean = reason
   }
 
+  const features = spec.features || FEATURES
   const consumer = stageConsumer({ recordLog: true })
   try {
     await consumer.addPackage(PKG)
-    for (const feature of FEATURES) {
+    for (const feature of features) {
       await consumer.add('feature', consumer.bundledRef('feature', feature))
     }
     compile(consumer)
 
-    const model = (plugins) =>
-      consumerModel(consumer.sdk, CHILD + SHAPES + BINARY + ACTIVE + spec.auth + (plugins ? PLUGINS : ''))
+    const model = (plugins) => consumerModel(consumer.sdk,
+      CHILD + SHAPES + BINARY + active(features) + spec.auth + (plugins ? PLUGINS : ''))
 
     const files = await sdkFiles(consumer, model(true))
     if (0 < Object.keys(without).length) {
@@ -302,7 +333,8 @@ async function generate(out, env = process.env, name = 'open') {
   Fs.copyFileSync(Path.join(csg, SCAFFOLD, 'test', 'test.json'),
     Path.join(out, '.sdk', 'test', 'test.json'))
   Fs.writeFileSync(Path.join(out, RECORD),
-    JSON.stringify({ model: name, keyless: spec.keyless, swept: SWEPT, without }, null, 2) + '\n')
+    JSON.stringify({ model: name, features, keyless: spec.keyless, swept: SWEPT, without },
+      null, 2) + '\n')
 
   for (const target of TARGETS) {
     if (!Fs.existsSync(Path.join(out, target))) throw new Error(target + ': nothing generated')
@@ -404,7 +436,8 @@ async function run(target, out, env = process.env, held = true) {
       unprinted.map((line) => JSON.stringify(line)).join(', '))
   }
 
-  const unmatched = (held ? suite.printed || [] : []).filter((re) => !lines.some((l) => re.test(l)))
+  const unmatched = (held && suite.printed ? suite.printed(record(out)) : [])
+    .filter((re) => !lines.some((l) => re.test(l)))
   if (0 < unmatched.length) {
     throw new Error(target + ': the suite printed no line matching ' +
       unmatched.map((re) => re.source).join(', '))
@@ -611,7 +644,7 @@ async function main([verb, ...args]) {
     const { level, message } = await compare(args[0], out(1), out(2), args[3])
     return console.log('::' + level + '::' + message)
   }
-  throw new Error('usage: sdks.js generate <out> [open|required|public|pair|basic|query|cookie|moved] | ' +
+  throw new Error('usage: sdks.js generate <out> [open|required|public|pair|basic|query|cookie|moved|few] | ' +
     'run <target> <out> | ' +
     'install <target> <out> | compare <target> <head-out> <base-out> <base-name>')
 }

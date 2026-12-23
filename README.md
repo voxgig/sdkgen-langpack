@@ -406,18 +406,22 @@ print the lines its model names, and when its clean sweep does not print
 `response` with N above zero, for the same reason: a sweep with no operation
 to drive skips, and its suite passes. It reports the toolchain it ran under.
 
-`generate` turns every feature and every secrets plugin group on, so each
-suite compiles the vendored sekreto and plugin sources its groups ship. Its
-second argument names the model: `open`, the default, an API with a bearer
-`token` it does not require; `required`, an API key in an `api_key` header
-that the project requires, so a client built without it is refused; `public`,
-an API declaring no credential at all, where the cases that need one skip;
-`pair`, an HTTP Basic API that requires both `username` and `password`;
-`basic`, the same API requiring neither, whose construction test reads a
-`401` with only `password` set; `query` and `cookie`, an API key the scheme
-places in the query or in a cookie, where each secrets suite re-places a
-bought token; or `moved`, `open` with every option a caller sets moved to a
-path of the model's own. The workflow runs all but `pair` and `basic`.
+`generate` turns every secrets plugin group on, and every feature unless the
+model names fewer, so each suite compiles the vendored sekreto and plugin
+sources its groups ship. Its second argument names the model: `open`, the
+default, an API with a bearer `token` it does not require; `required`, an API
+key in an `api_key` header that the project requires, so a client built
+without it is refused; `public`, an API declaring no credential at all, where
+the cases that need one skip; `pair`, an HTTP Basic API that requires both
+`username` and `password`; `basic`, the same API requiring neither, whose
+construction test reads a `401` with only `password` set; `query` and
+`cookie`, an API key the scheme places in the query or in a cookie, where each
+secrets suite re-places a bought token; `moved`, `open` with every option a
+caller sets moved to a path of the model's own; or `few`, `open` with only
+`debug`, `idempotency`, `metrics`, `paging`, `ratelimit`, `retry`, `secrets`
+and `timeout` on. A client that switches on a feature its SDK does not
+generate is refused, so under `few` each test that would do so skips, naming
+the feature. The workflow runs all but `pair` and `basic`.
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`

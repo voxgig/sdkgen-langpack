@@ -29,12 +29,13 @@ jobs:
     # built without one is refused. `public`: the same API declaring none.
     # `query` and `cookie`: an API key the scheme places there, where the
     # secrets suite re-places a bought token. `moved`: `open` with its options
-    # moved to paths of the model's own.
+    # moved to paths of the model's own. `few`: `open` generating fewer
+    # features, so a test that switches on another must skip.
     strategy:
       fail-fast: false
       matrix:
         target: [dart, haskell, lean]
-        model: [open, required, public, query, cookie, moved]
+        model: [open, required, public, query, cookie, moved, few]
 
     runs-on: ubuntu-latest
     timeout-minutes: 40
