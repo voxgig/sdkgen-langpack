@@ -148,9 +148,9 @@ function leanSecrets(model: any, target: any): {
 
 // The options a README lists: none a Lean value cannot carry (a function), and
 // no TLS or buffer setting, which the transport does not read.
-function leanOptionDocs(model: any): any[] {
+function leanOptionDocs(model: any, target: any): any[] {
   return optionDocs(model, ['extend', 'limit.buffer', 'system', 'tls', 'utility',
-    ...(0 === fact(model.main[KIT], 'server').length ? ['server'] : [])])
+    ...(0 === fact(model.main[KIT], 'server').length ? ['server'] : [])], target)
 }
 
 const LEAN_OPTION_DESC: Record<string, string> = {
@@ -159,15 +159,15 @@ const LEAN_OPTION_DESC: Record<string, string> = {
     'A parameter no operation declares is never sent.',
 }
 
-function leanOptionRows(model: any): string {
-  return leanOptionDocs(model)
+function leanOptionRows(model: any, target: any): string {
+  return leanOptionDocs(model, target)
     .map((o: any) => '| `' + o.name + '` | `' + ('string' === o.type ? 'String' : 'Value') + '` | ' +
       (LEAN_OPTION_DESC[o.id] ?? o.desc) + ' |\n').join('')
 }
 
 // What a reader learns of a dotted name in the rows; '' where no row has one.
-function leanDottedNote(model: any): string {
-  const dotted = leanOptionDocs(model).find((o: any) => o.name.includes('.'))?.name
+function leanDottedNote(model: any, target: any): string {
+  const dotted = leanOptionDocs(model, target).find((o: any) => o.name.includes('.'))?.name
   return null == dotted ? '' : '\nA dotted name is a key inside a map, so `' + dotted + '` is the `' +
     dotted.slice(dotted.lastIndexOf('.') + 1) + '` key of `' + dotted.slice(0, dotted.lastIndexOf('.')) +
     '`.\n'

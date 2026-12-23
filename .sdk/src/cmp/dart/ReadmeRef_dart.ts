@@ -88,7 +88,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model, unreadOptions(model)).length ? '' :
+    const listed = 0 === optionDocs(model, unreadOptions(model), target).length ? '' :
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`dart

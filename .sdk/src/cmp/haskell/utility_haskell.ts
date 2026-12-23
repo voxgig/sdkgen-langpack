@@ -213,15 +213,15 @@ function hsTestCall(ent: any, op: string, indent: string): { argExpr: string, se
 // The client options a README lists: every one but those the SDK does not
 // read. It has no live transport, no signing feature, no feature instances
 // of a caller's and no utility a caller replaces.
-function hsOptionDocs(model: any): any[] {
+function hsOptionDocs(model: any, target: any): any[] {
   return optionDocs(model, ['extend', 'limit.buffer', 'system.nonce', 'system.now', 'tls', 'utility',
-    ...(0 === fact(model.main[KIT], 'server').length ? ['server'] : [])])
+    ...(0 === fact(model.main[KIT], 'server').length ? ['server'] : [])], target)
 }
 
 // One table row per option, `| <name> | <type> | <description> |`, named by
 // the path a caller sets it at.
-function hsOptionRows(model: any, key: (name: string) => string): string {
-  return hsOptionDocs(model)
+function hsOptionRows(model: any, key: (name: string) => string, target: any): string {
+  return hsOptionDocs(model, target)
     .map((o: any) => '| ' + key(o.name) + ' | `' + ('string' === o.type ? 'String' : 'Value') +
       '` | ' + o.desc + ' |\n').join('')
 }
@@ -229,8 +229,8 @@ function hsOptionRows(model: any, key: (name: string) => string): string {
 
 // What a reader learns of a dotted name in the rows, as the shared options
 // table says it; '' where no row has one.
-function hsDottedNote(model: any): string {
-  const dotted = hsOptionDocs(model).find((o: any) => o.name.includes('.'))?.name
+function hsDottedNote(model: any, target: any): string {
+  const dotted = hsOptionDocs(model, target).find((o: any) => o.name.includes('.'))?.name
   return null == dotted ? '' : '\nA dotted name is a key inside a map, so `' + dotted + '` is the `' +
     dotted.slice(dotted.lastIndexOf('.') + 1) + '` key of `' + dotted.slice(0, dotted.lastIndexOf('.')) +
     '`.\n'
