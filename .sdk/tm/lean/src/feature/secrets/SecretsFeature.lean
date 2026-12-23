@@ -226,32 +226,46 @@ def NOTAPROVIDER : String := "sekreto: not a provider or a provider spec: "
 /-- The error a refusal carries, with sekreto's own message. -/
 def refusal (msg : String) : SIO Value := SdkUtility.mkErr "secrets_refused" msg
 
-/-- Rewrite THIS request's credential header from the resolved token, as
-    prepareAuth builds it from the scheme's option, so the two cannot drift:
-    under the scheme's name, lower-cased; as the Basic pair with the password
-    the scheme binds; behind `auth.prefix`; and nothing where auth is off.
-    `ctx` is the operation context (options and config), `fetchdef` the
-    outgoing request. -/
-def reauth (ctx fetchdef : Value) (token : String) : SIO Unit := do
+/-- The URL with the credential's pair in its query, as makeUrl writes one,
+    holding the token in place of the one the API refused. -/
+def requery (url name token : String) : SIO String := do
+  let key ← SdkUtility.escurlS name
+  let pair := key ++ "=" ++ (← SdkUtility.escurlS token)
+  let (path, pairs) := match url.splitOn "?" with
+    | path :: rest@(_ :: _) => (path, ("?".intercalate rest).splitOn "&")
+    | _ => (url, [])
+  let named (p : String) : Bool := (p.splitOn "=").headD "" == key
+  let before := pairs.takeWhile (!named ·)
+  let after := (pairs.filter (!named ·)).drop before.length
+  pure (path ++ "?" ++ "&".intercalate (before ++ [pair] ++ after))
+
+/-- Rewrite THIS request's credential from the resolved token as prepareAuth
+    builds it, so the two cannot drift: in the header, query or cookie the
+    scheme places it in, as the Basic pair, behind `auth.prefix`, and not at
+    all where auth is off. Returns the URL, whose query may now hold it. -/
+def reauth (ctx fetchdef : Value) (url token : String) : SIO String := do
   let headers ← gp fetchdef "headers"
-  match headers with
-  | .map _ =>
-    if !(← SdkUtility.authOn ctx) then
-      SdkUtility.dp headers "authorization"
-    else
-      let (place, declared) ← SdkUtility.declaredPlace ctx
-      let named ← SdkUtility.clientName ctx place declared
-      let scheme ← SdkOption.authScheme ctx
-      -- Under Basic the token is the user half: prepareAuth's pair.
-      let value ← if place == "header" && (← gpS scheme "kind") == "basic" then do
-          let pair := SdkUtility.base64Encode (token ++ ":" ++
-            SdkUtility.vs (← SdkOption.slotOption ctx scheme (some "pass")))
-          SdkUtility.cleanAdd ctx (.str pair)
-          pure pair
-        else pure token
-      let pfx := SdkUtility.vs (← SdkOption.option ctx "auth.prefix")
-      sp headers named.toLower (.str (if pfx != "" then pfx ++ " " ++ value else value))
-  | _ => pure ()
+  if !(← SdkUtility.authOn ctx) then
+    if SdkUtility.isMapV headers then SdkUtility.dp headers "authorization"
+    return url
+  let (place, declared) ← SdkUtility.declaredPlace ctx
+  let named ← SdkUtility.clientName ctx place declared
+  if place == "query" then return ← requery url named token
+  if !SdkUtility.isMapV headers then return url
+  if place == "cookie" then
+    SdkUtility.setCookie headers named (some token)
+    return url
+  let scheme ← SdkOption.authScheme ctx
+  -- Under Basic the token is the user half: prepareAuth's pair.
+  let value ← if (← gpS scheme "kind") == "basic" then do
+      let pair := SdkUtility.base64Encode (token ++ ":" ++
+        SdkUtility.vs (← SdkOption.slotOption ctx scheme (some "pass")))
+      SdkUtility.cleanAdd ctx (.str pair)
+      pure pair
+    else pure token
+  let pfx := SdkUtility.vs (← SdkOption.option ctx "auth.prefix")
+  sp headers named.toLower (.str (if pfx != "" then pfx ++ " " ++ value else value))
+  pure url
 
 /-- Is this response's status one the exchange treats as "token spent"? -/
 def spent (x : Exchange) (res : Value) : SIO Bool := do
@@ -471,7 +485,8 @@ def secretsFeature : SIO Feature := do
       return none
 
   -- Buy a token and try the request again when the API says the current
-  -- one is spent. The retry rewrites the authorization header IN PLACE.
+  -- one is spent. The retry rewrites the credential where the scheme places
+  -- it: IN PLACE on the request's headers, or in the URL sent again.
   let withrefresh (x : Exchange) (ctx : Value) (u : String) (f : Value)
       (inner : Fetcher) : SIO (Value × Option Value) := do
     -- An unauthenticated request's refusal is not an expired token, and a
@@ -479,7 +494,8 @@ def secretsFeature : SIO Feature := do
     if !(← SdkUtility.authOn ctx) then return ← inner ctx u f
     let client ← clientOf ctx
     let mut attempt := 0
-    let mut out ← inner ctx u f
+    let mut sendTo := u
+    let mut out ← inner ctx sendTo f
     -- The credential each attempt went out with, captured before it left:
     -- it is what tells a stale refusal apart from a fresh one.
     let mut used ← credR.get
@@ -499,9 +515,9 @@ def secretsFeature : SIO Feature := do
           -- than this one - the caller asked for data, and the refusal is
           -- the more useful of the two.
           return out
-      reauth ctx f token
+      sendTo ← reauth ctx f sendTo token
       used := token
-      out ← inner ctx u f
+      out ← inner ctx sendTo f
       attempt := attempt + 1
     pure out
 
@@ -516,10 +532,10 @@ def secretsFeature : SIO Feature := do
       | some e => pure (.noval, some e)
       | none =>
         let cred ← credR.get
-        if cred != "" then reauth ctx f cred
+        let sendTo ← if cred != "" then reauth ctx f u cred else pure u
         match ← exchangeR.get with
-        | none => inner ctx u f
-        | some x => withrefresh x ctx u f inner
+        | none => inner ctx sendTo f
+        | some x => withrefresh x ctx sendTo f inner
 
   pure { name := "secrets", version := "0.1.0"
        , init := fun ctx opts => do
