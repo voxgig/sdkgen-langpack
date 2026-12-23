@@ -503,9 +503,9 @@ runTest c name act = do
 skipTest :: Counters -> String -> String -> IO ()
 skipTest _ name reason = putStrLn ("skip: " ++ name ++ " (" ++ reason ++ ")")
 
--- Whether this SDK was generated with the named feature: the constructor
--- refuses an active feature its config's `feature` map does not hold, though
--- the factory builds every feature (Harness.hasFeature).
+-- Whether this SDK was generated with the named feature: its config's
+-- `feature` map holds it. The constructor refuses an active feature that map
+-- does not hold, though every feature is compiled in.
 generates :: String -> IO Bool
 generates name = do
   fm <- flip getp "feature" =<< makeConfig

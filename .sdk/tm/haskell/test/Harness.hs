@@ -3,8 +3,8 @@
 -- Drives each real generated feature through a faithful miniature of the
 -- operation pipeline against a configurable mock transport — the same hook
 -- order and short-circuit rules as the generic op runner, but with no live
--- server and no API-specific fixtures. Features come from SdkConfig.makeFeature
--- so only features present in this SDK are exercised (see hasFeature).
+-- server and no API-specific fixtures. Features come from SdkConfig.makeFeature,
+-- and only those this SDK was generated with are added (see hasFeature).
 
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE PatternSynonyms #-}
@@ -24,7 +24,7 @@ import SdkHelpers
 import SdkRuntime
 import SdkOption (optionEntry, walkKeys)
 import qualified SdkConfig as Cfg
-import Testutil (atPath)
+import Testutil (atPath, generates)
 
 -- ----- virtual clock -----
 
@@ -85,16 +85,11 @@ recordingServer mreply = do
 
 -- ----- feature presence -----
 
--- A feature is present when the generated feature factory dispatches the
--- name to a real implementation. In this SDK every feature is always
--- compiled in (Cfg.makeFeature maps each known name to its own factory and
--- falls back to the "base" feature for unknown names), so presence is
--- determined by the factory, not by the model's default-active `feature`
--- map (which for a minimal API may list only `test`).
+-- True when this SDK was generated with the named feature, as ts's harness
+-- asks: every feature is compiled in, so the factory alone would build one
+-- the SDK was not generated with.
 hasFeature :: String -> IO Bool
-hasFeature name = do
-  ftr <- Cfg.makeFeature name
-  pure (fName ftr == name)
+hasFeature = generates
 
 -- ----- harness -----
 
