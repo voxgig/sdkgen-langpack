@@ -80,24 +80,27 @@ def credHeader : SIO String := do
   pure (if named == "" then "authorization" else named.toLower)
 
 /-- A transport that records every call it is handed: how many, the
-    credential header each carried (`none` when absent), and its headers
-    as they left, since a retry rewrites the same map. Answers the status in
-    `status`, and `next` after the first call when set - the two statuses an
-    expiry-then-success needs. -/
+    credential header each carried (`none` when absent), its headers as they
+    left, since a retry rewrites the same map, and its URL. Answers the
+    status in `status`, and `next` after the first call when set - the two
+    statuses an expiry-then-success needs. -/
 structure Wire where
   sent : IO.Ref Nat
   auth : IO.Ref (Array (Option String))
   headers : IO.Ref (Array SdkUtility.Frozen)
+  urls : IO.Ref (Array String)
   status : IO.Ref Float
   next : IO.Ref (Option Float)
   header : String
 
 def mkWire (status : Float := 200.0) (next : Option Float := none) : SIO Wire := do
   pure { sent := ← IO.mkRef 0, auth := ← IO.mkRef #[], headers := ← IO.mkRef #[],
-         status := ← IO.mkRef status, next := ← IO.mkRef next, header := ← credHeader }
+         urls := ← IO.mkRef #[], status := ← IO.mkRef status, next := ← IO.mkRef next,
+         header := ← credHeader }
 
-def wireFetcher (w : Wire) : SdkFeature.Fetcher := fun _ _ f => do
+def wireFetcher (w : Wire) : SdkFeature.Fetcher := fun _ u f => do
   w.sent.modify (· + 1)
+  w.urls.modify (·.push u)
   let a ← match (← gp f "headers") with
     | .map _ =>
       match (← gp (← gp f "headers") w.header) with
@@ -560,6 +563,49 @@ def placementCases (ent : String) : SIO Unit := do
   check ((← credentialIs (← lastAuth w2) "ACCESS02") &&
       #["REFRESH01", "ACCESS01", "ACCESS02"].all (fun v => !hasText held v && !hasText said v))
     s!"exchange: a bought token is held by the feature and registered, never written into the options ({said})"
+
+/-- Under a query or cookie scheme the credential goes there, and in no header
+    of its own, whether the chain resolved it or a purchase replaced it. -/
+def queryCookieCases (ent : String) : SIO Unit := do
+  let send (place name : String) (buys : Bool) : SIO Wire := do
+    let top : Array (String × Value) := #[("base", .str "http://api.test"),
+      ("auth", ← newMap #[("in", .str place), ("name", .str name)])]
+    if buys then
+      let w ← mkWire 401.0 (some 200.0)
+      let _ ← attempt (← endpointClient (← mkEndpoint) w (← optsWith top
+        (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
+          #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])]))) ent
+      pure w
+    else
+      let w ← mkWire
+      let _ ← attempt (← liveClient w (← optsWith top
+        (← secretsOpts #[← memoryOf #[("APIKEY", .str "PLACEKEY01")]]))) ent
+      pure w
+  let carried (w : Wire) (header : String) : SIO (Array String) := do
+    (← sentHeaders w).filterMapM fun h => do
+      match (← gp h header) with
+      | .str v => pure (some v)
+      | _ => pure none
+  let queried (w : Wire) : SIO (Array (List String)) := do
+    pure ((← w.urls.get).map fun u =>
+      (((u.splitOn "?").getD 1 "").splitOn "&").filter (·.startsWith "api_key="))
+
+  let wq ← send "query" "api_key" false
+  check ((← queried wq) == #[["api_key=PLACEKEY01"]] && (← carried wq "api_key").isEmpty)
+    s!"secrets: a resolved key goes in the query where the scheme places it there ({← wq.urls.get})"
+  let wq ← send "query" "api_key" true
+  check ((← queried wq) == #[["api_key=AT1"], ["api_key=AT2"]] && (← carried wq "api_key").isEmpty)
+    s!"exchange: a token bought on a refusal replaces the one in the query ({← wq.urls.get})"
+  let wc ← send "cookie" "session" false
+  check ((← carried wc "cookie") == #["session=PLACEKEY01"] && (← carried wc "session").isEmpty)
+    s!"secrets: a resolved key goes in the cookie where the scheme places it there ({← carried wc "cookie"})"
+  let wc ← send "cookie" "session" true
+  check ((← carried wc "cookie") == #["session=AT1", "session=AT2"] && (← carried wc "session").isEmpty)
+    s!"exchange: a token bought on a refusal replaces the one in the cookie ({← carried wc "cookie"})"
+
+  let url ← SecretsFeature.requery "http://api.test/a?b=1&api_key=old&c=2&api_key=twice" "api_key" (some "k 1")
+  check (url == "http://api.test/a?b=1&api_key=k%201&c=2")
+    s!"secrets: the credential takes its place in the query once, beside the other pairs ({url})"
 
 /-- The OAuth client credentials grant: a form body with Basic client
     authentication, bought again on a refusal and on expiry, refused under
@@ -1291,6 +1337,7 @@ def run (ent : String) : SIO Unit := do
   expiryCases ent
   urlCases ent
   placementCases ent
+  queryCookieCases ent
   grantCases ent
   bareCases ent
   authOffCases ent false

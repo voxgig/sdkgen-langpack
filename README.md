@@ -261,6 +261,10 @@ produces any more.
   It was indented by two spaces, and sdkgen's own targets send it without them
   since voxgig/sdkgen#822. The value is the same and its bytes are fewer: a
   server or a recorded fixture that compares the bytes sees the change.
+- **`lean`: the `secrets` feature places its credential where the scheme
+  does.** Under a query or cookie scheme, a key the chain resolves and a token
+  the exchange buys go in the URL's query or in the cookie, as the `apikey`
+  option does. Such an API was sent them where it reads no credential.
 
 ## Moving a project from 0.12.0 to 0.12.1
 
