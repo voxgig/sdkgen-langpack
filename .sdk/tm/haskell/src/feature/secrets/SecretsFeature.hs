@@ -26,13 +26,15 @@ import Control.Exception (SomeException, displayException, fromException, throwI
 import Control.Monad (forM, forM_, unless, when)
 import Data.Char (isDigit, isSpace, toUpper)
 import Data.IORef
+import Data.List (intercalate)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Numeric (showHex)
 
 import VoxgigStruct (Value (..), pattern Str, listItems, readMap)
 import SdkTypes
 import SdkHelpers
-import SdkRuntime (authDeclared, base64Encode, cleanAddUtil, fetcherUtil, getOnlyRefusal, utf8Bytes)
+import SdkRuntime
+  (authDeclared, base64Encode, cleanAddUtil, cookieKeep, escurlS, fetcherUtil, getOnlyRefusal, utf8Bytes)
 import SdkOption (authScheme, configOption, featurePath, optionEntry, slotId, slotOption)
 import SdkFeatures
   ( clientOption, defaultNowMs, featureBase, hasScheme, isAsyncException, optActive, optInt, optStr
@@ -202,33 +204,69 @@ clientString cl oid = do
   v <- clientOption cl (optionEntry oid)
   pure (case v of Str s -> s; _ -> "")
 
--- This request's credential, as prepareAuth builds it from the scheme's options.
-reauth :: Client -> Value -> String -> IO ()
-reauth cl fetchdef token = do
+-- This request's credential, as prepareAuth builds it from the scheme's
+-- options, where the scheme places it: a header, the query of the URL sent,
+-- or the cookie. The URL comes back, holding the token in its query where
+-- the scheme places it there.
+reauth :: Client -> String -> Value -> String -> IO String
+reauth cl url fetchdef token = do
   headers <- getp fetchdef "headers"
-  case headers of
-    VMap _ -> do
-      on <- authOn cl
-      if not on then delp headers "authorization" else do
-        scheme <- clientScheme cl
-        kind <- getp scheme "kind"
-        inV <- case scheme of VMap _ -> getpathS scheme "auth.in"; _ -> pure VNoval
-        nameV <- clientOption cl (optionEntry "auth.name")
-        prefixV <- clientOption cl (optionEntry "auth.prefix")
-        let named = case nameV of Str s | not (null s) -> lower s; _ -> "authorization"
-            header = case inV of Str s -> lower s `notElem` ["query", "cookie"]; _ -> True
-            pfx = case prefixV of Str s -> s; _ -> ""
+  on <- authOn cl
+  if not on then do
+    case headers of VMap _ -> delp headers "authorization"; _ -> pure ()
+    pure url
+  else do
+    scheme <- clientScheme cl
+    kind <- getp scheme "kind"
+    inV <- case scheme of VMap _ -> getpathS scheme "auth.in"; _ -> pure VNoval
+    nameV <- clientOption cl (optionEntry "auth.name")
+    declaredV <- maybe (pure VNoval) (`configOption` optionEntry "auth.name") =<< readIORef (clRootctx cl)
+    prefixV <- clientOption cl (optionEntry "auth.prefix")
+    let name = case (nameV, declaredV) of
+          (Str s, _) | not (null s) -> s
+          (_, Str s) | not (null s) -> s
+          _ -> "Authorization"
+        place = case inV of
+          Str s | lower s `elem` ["query", "cookie"] -> lower s
+          _ -> "header"
+        pfx = case prefixV of Str s -> s; _ -> ""
+    case (place, headers) of
+      ("query", _) -> requery url name token
+      ("cookie", VMap _) -> do
+        existing <- getp headers "cookie"
+        let kept = (case existing of Str s -> cookieKeep s [name]; _ -> []) ++ [name ++ "=" ++ token]
+        setp headers "cookie" (Str (intercalate "; " kept))
+        pure url
+      (_, VMap _) -> do
         -- Under Basic the token is the user half: prepareAuth's pair.
-        value <- if header && Str "basic" `strIs` kind
+        value <- if Str "basic" `strIs` kind
           then do
             pass <- slotString cl (Just "pass")
             let pair = base64Encode (token ++ ":" ++ pass)
             register cl pair
             pure pair
           else pure token
-        setp headers named (Str (if null pfx then value else pfx ++ " " ++ value))
-    _ -> pure ()
+        setp headers (lower name) (Str (if null pfx then value else pfx ++ " " ++ value))
+        pure url
+      _ -> pure url
   where strIs want got = case (want, got) of (Str a, Str b) -> a == b; _ -> False
+
+-- The URL with the credential's pair in its query, as makeUrl writes one,
+-- holding the token in place of the one the API refused.
+requery :: String -> String -> String -> IO String
+requery url name token = do
+  key <- escurlS name
+  val <- escurlS token
+  let (path, rest) = break (== '?') url
+      pairs = if null rest then [] else splitOn '&' (drop 1 rest)
+      named pair = key == takeWhile (/= '=') pair
+      kept = filter (not . named) pairs
+      (before, after) = splitAt (length (takeWhile (not . named) pairs)) kept
+  pure (path ++ "?" ++ intercalate "&" (before ++ [key ++ "=" ++ val] ++ after))
+  where
+    splitOn c str = case break (== c) str of
+      (a, []) -> [a]
+      (a, _ : more) -> a : splitOn c more
 
 spent :: Exchange -> Value -> IO Bool
 spent x res = do st <- statusOf res; pure (st `elem` xStatuses x)
@@ -448,8 +486,8 @@ secretsFeature = do
                         case tok of
                           Left _ -> pure out
                           Right token -> do
-                            reauth cl f token
-                            out' <- inner ctx u f
+                            at <- reauth cl u f token
+                            out' <- inner ctx at f
                             loop (attempt + 1) out' token
           used0 <- readIORef credR
           first <- inner ctx u f
@@ -466,11 +504,11 @@ secretsFeature = do
               Just e -> pure (VNoval, Just e)
               Nothing -> do
                 cred <- readIORef credR
-                unless (null cred) (reauth cl f cred)
+                at <- if null cred then pure u else reauth cl u f cred
                 mx <- readIORef exchangeR
                 case mx of
-                  Nothing -> inner ctx u f
-                  Just x -> withrefresh x ctx u f inner
+                  Nothing -> inner ctx at f
+                  Just x -> withrefresh x ctx at f inner
 
       refuse method url = do
         fd <- jo [("method", Str method)]
