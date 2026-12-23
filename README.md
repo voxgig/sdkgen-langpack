@@ -327,6 +327,14 @@ code and a test run can see these changes, each in the targets it names:
 - **`lean`: the README says which options do nothing.** No feature of a `lean`
   SDK calls a function that an option holds, such as the `agent` of `proxy`, a
   clock or a sink. The options table lists them, and the text now says so.
+- **`dart`, `haskell` and `lean`: test mode finds a record by a number.** A seed's
+  keys are text, so `load({ id: 8 })` found no record seeded under `8`. A number
+  is now also compared by its text. A record created with a number as its id is
+  kept under it, where `haskell` did not keep it and `lean` gave it another id.
+- **`dart`, `haskell` and `lean`: a seed keeps what it says beside the id.** The
+  mock writes a record's key over the parameter that ends its route. It now
+  leaves the seed's own value in place where the route takes `{id}` as well, as
+  with `filename` in `/files/{id}/{filename}`.
 - **`dart`, `haskell` and `lean`: the root README calls the entity sdkgen
   names.** With sdkgen 5.1.0 its quick starts call the first entity with a
   `list`, else the first with a `load`, else the first with any other operation.

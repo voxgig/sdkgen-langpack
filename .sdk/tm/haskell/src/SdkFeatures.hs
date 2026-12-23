@@ -15,7 +15,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception
   ( SomeAsyncException, SomeException, displayException, fromException, throwIO
   , toException, try )
-import Control.Monad (filterM, foldM, forM_, replicateM, unless, when)
+import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, when)
 import Data.Bits ((.&.), (.|.), rotateL, shiftL, xor)
 import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, toLower)
 import Data.IORef
@@ -1566,6 +1566,32 @@ ownIdFields cfg entname = do
   let own = case declared of Str f | f /= "" && f /= "id" -> f; _ -> route
   pure (filter (/= "id") (nub [own, route]))
 
+-- Whether a route takes this parameter beside `{id}`. The key then stands for
+-- `id` alone, and the seed says what the parameter holds.
+besideId :: Value -> String -> String -> IO Bool
+besideId cfg entname field = do
+  declared <- getpathS cfg ("entity." ++ entname ++ ".id.field")
+  if vstring declared == field then pure False
+    else or <$> mapM taken ["load", "remove", "update", "patch"]
+  where
+    taken opname = do
+      pv <- getpathS cfg ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
+      points <- case pv of VList _ -> filter ismap <$> listItems pv; _ -> pure []
+      or <$> mapM (\pt -> do
+        ps <- getp pt "parts"
+        parts <- case ps of VList _ -> map vstring <$> listItems ps; _ -> pure []
+        pure (all (`elem` parts) ["{id}", "{" ++ field ++ "}"])) points
+
+-- A seeded record's key, under `id` and each other name it is found by.
+seedKey :: Value -> String -> Value -> Value -> IO ()
+seedKey cfg entname key record = do
+  setp record "id" key
+  own <- ownIdFields cfg entname
+  forM_ own $ \field -> do
+    held <- getp record field
+    beside <- besideId cfg entname field
+    when (isNullish held || not beside) (setp record field key)
+
 routeIdField :: Value -> String -> IO String
 routeIdField cfg entname = go ["load", "remove", "update", "patch"] ""
   where
@@ -1656,14 +1682,18 @@ testFeature = do
             unless (isNullish v) $ do
               kaV <- case opAlias op of VMap _ -> getp (opAlias op) key; _ -> pure VNoval
               kfV <- case idfrom of VMap _ -> getp idfrom key; _ -> pure VNoval
-              orItem1 <- jo [(key, v)]
-              alias <- case kaV of Str ka -> (: []) <$> jo [(ka, v)]; _ -> pure []
-              -- An ALTERNATIVE, never a replacement: a seed may keep the part
-              -- flat or where `id.from` locates it.
-              nested <- case kfV of
-                Str kf | kf /= key -> (: []) <$> foldM (\acc seg -> jo [(seg, acc)]) v (reverse (splitOnChar '.' kf))
-                _ -> pure []
-              orList <- ja (orItem1 : alias ++ nested)
+              -- A record's id is its map key, so a number is also tried as its
+              -- text.
+              orItems <- forM (v : [Str (vstring v) | VNum _ <- [v]]) $ \form -> do
+                plain <- jo [(key, form)]
+                alias <- case kaV of Str ka -> (: []) <$> jo [(ka, form)]; _ -> pure []
+                -- An ALTERNATIVE, never a replacement: a seed may keep the
+                -- part flat or where `id.from` locates it.
+                nested <- case kfV of
+                  Str kf | kf /= key -> (: []) <$> foldM (\acc seg -> jo [(seg, acc)]) form (reverse (splitOnChar '.' kf))
+                  _ -> pure []
+                pure (plain : alias ++ nested)
+              orList <- ja (concat orItems)
               orMap <- jo [("`$OR`", orList)]
               modifyIORef qandRef (++ [orMap])
         qand <- readIORef qandRef; qandL <- ja qand
@@ -1727,7 +1757,7 @@ testFeature = do
                 forM_ own $ \field -> do
                   held <- getp ent field
                   when (isNullish held) (setp ent field eid)
-                case eid of { Str s -> setp entmap s ent; _ -> pure () }
+                setp entmap (vstring eid) ent
                 delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
               _ -> respondM fctx 200 ent Nothing
           _ -> respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Unknown operation")]
@@ -1759,10 +1789,8 @@ testFeature = do
         let walkFn key v _parent path = do
               d <- size path
               when (d == 2 && ismap v && not (isNullish key)) $ do
-                setp v "id" key
                 names <- listItems path
-                own <- case names of (Str entname : _) -> ownIdFields cfg entname; _ -> pure []
-                forM_ own $ \field -> setp v field key
+                case names of (Str entname : _) -> seedKey cfg entname key v; _ -> pure ()
               pure v
         _ <- walk (Just walkFn) Nothing VNoval entity
         let mock = makeMock entity

@@ -6,7 +6,7 @@
 module TCall (tests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (finally, try)
+import Control.Exception (SomeException, finally, try)
 import Control.Monad (forM, forM_, when)
 import Data.IORef
 import Data.List (isInfixOf, stripPrefix)
@@ -81,6 +81,29 @@ hooked action options status hook = do
                         , fInit = \_ _ -> pure (), fHook = hook }
     modifyIORef' (clFeatures sdk) (++ [probe])
 
+-- A client in test mode, seeded with these records of one entity, whose route
+-- takes these parameters and whose list takes a size.
+seeded :: [String] -> [(String, [(String, Value)])] -> IO Client
+seeded names records = do
+  cfg <- clone =<< makeConfig
+  let required = mapM (\n -> jo [("name", Str n), ("reqd", VBool True)])
+      point path query = do
+        parts <- ja (Str "moon" : [Str ("{" ++ n ++ "}") | n <- path])
+        params <- ja =<< required path
+        queries <- ja =<< required query
+        args <- jo [("params", params), ("query", queries)]
+        tr <- jo [("req", Str "`reqdata`"), ("res", Str "`body`")]
+        jo [("parts", parts), ("args", args), ("transform", tr)]
+  ops <- forM ["load", "create", "update", "remove", "list"] $ \action -> do
+    points <- ja . (: []) =<< (if action == "list" then point [] ["size"] else point names [])
+    (,) action <$> jo [("points", points)]
+  moon <- jo . (: []) . (,) "op" =<< jo ops
+  setp cfg "entity" =<< jo [("zzmoon", moon)]
+  seeds <- jo =<< mapM (\(key, fields) -> (,) key <$> jo fields) records
+  entity <- jo [("zzmoon", seeds)]
+  topts <- jo [("entity", entity)]
+  F.sdkTest cfg makeFeature topts VNoval
+
 -- An operation's error, as its code and message.
 failure :: IO a -> IO (Maybe (String, String))
 failure act = do
@@ -122,7 +145,7 @@ tests :: Counters -> IO ()
 tests c = do
   pathArguments c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
-  failedStream c >> proxies c
+  failedStream c >> proxies c >> seededRecords c
 
 pathArguments :: Counters -> IO ()
 pathArguments c = do
@@ -458,3 +481,41 @@ proxies c = do
   runWith c ["proxy"] "call.proxy_without_a_url_marks_no_request" $ do
     sent <- marked routed "" [] False
     pure (sent == [Nothing])
+
+seededRecords :: Counters -> IO ()
+seededRecords c = do
+  let call sdk op args = do
+        ent <- F.makeEntity sdk "zzmoon" VNoval
+        given <- jo args
+        ctrl <- emptyMap
+        op ent given ctrl
+      -- The title of the record a load finds, if it finds one.
+      title sdk args = do
+        r <- try (call sdk eLoad args) :: IO (Either SomeException Entity)
+        either (const (pure "missed")) (\ent -> eDataGet ent >>= \d -> getStrD d "title" "") r
+
+  runTest c "call.test_mode_finds_a_record_by_a_number" $ do
+    sdk <- seeded ["id"] [("7", [("title", Str "seven")]), ("8", [("title", Str "eight")])]
+    found <- mapM (\v -> title sdk [("id", v)]) [VNum 8, Str "8", VNum 9]
+    _ <- call sdk eUpdate [("id", VNum 7), ("title", Str "sept")]
+    updated <- title sdk [("id", VNum 7)]
+    _ <- call sdk eCreate [("id", VNum 5), ("title", Str "five")]
+    created <- title sdk [("id", VNum 5)]
+    _ <- call sdk eRemove [("id", VNum 7)]
+    removed <- title sdk [("id", VNum 7)]
+    pure (found == ["eight", "eight", "missed"] && [updated, created, removed] == ["sept", "five", "missed"])
+
+  runTest c "call.test_mode_matches_a_number_and_its_text" $ do
+    sdk <- seeded ["id"] [("a", [("size", VNum 2)]), ("b", [("size", Str "2")]), ("c", [("size", VNum 3)])]
+    found <- forM [VNum 2, Str "2", VNum 4] $ \size ->
+      mapM (\ent -> eDataGet ent >>= \d -> getStrD d "id" "") =<< call sdk eList [("size", size)]
+    pure (found == [["a", "b"], ["b"], []])
+
+  runTest c "call.test_mode_keeps_what_a_seed_says_beside_the_id" $ do
+    sdk <- seeded ["planet_id", "id", "filename"]
+      [ ("m1", [("planet_id", Str "p1"), ("filename", Str "one.txt"), ("title", Str "one")])
+      , ("m2", [("planet_id", Str "p2"), ("title", Str "two")]) ]
+    found <- forM [("m1", "p1", "one.txt"), ("m1", "p1", "m1"), ("m2", "p2", "m2")] $
+      \(moon, planet, filename) ->
+        title sdk [("id", Str moon), ("planet_id", Str planet), ("filename", Str filename)]
+    pure (found == ["one", "missed", "two"])

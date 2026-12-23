@@ -272,6 +272,53 @@ def proxyCases : SIO Unit := do
     check (SdkFeatures.namesHost #["none.test", host] "http://api.test:80/moon" == named)
       s!"bypass {host} {if named then "names" else "does not name"} api.test"
 
+/-- A test client seeded with these records, as JSON, of one entity whose route
+    takes these parameters and whose list takes a size. -/
+def seeded (names : List String) (records : String) : SIO Value := do
+  let required (ns : List String) :=
+    ",".intercalate (ns.map fun n => "{\"name\": \"" ++ n ++ "\", \"reqd\": true}")
+  let op (action : String) (path query : List String) :=
+    "\"" ++ action ++ "\": {\"name\": \"" ++ action ++ "\", \"points\": [{\"parts\": [" ++
+    ",".intercalate ("\"moon\"" :: path.map fun n => "\"{" ++ n ++ "}\"") ++
+    "], \"args\": {\"params\": [" ++ required path ++ "], \"query\": [" ++ required query ++
+    "]}, \"transform\": {\"req\": \"`reqdata`\", \"res\": \"`body`\"}}]}"
+  let ops := (["load", "create", "update", "remove"].map fun action => op action names []) ++
+    [op "list" [] ["size"]]
+  TestUtility.mkTestClientV (← emptyMap)
+    ("{\"main\": {\"name\": \"Call\"}, \"options\": {\"base\": \"http://api.test\"}, " ++
+      "\"entity\": {\"zzmoon\": {\"name\": \"zzmoon\", \"op\": {" ++ ",".intercalate ops ++ "}}}}")
+    (← SdkJson.jsonRead ("{\"existing\": {\"zzmoon\": " ++ records ++ "}}"))
+
+def seededRecordCases : SIO Unit := do
+  let moons ← seeded ["id"] "{\"7\": {\"title\": \"seven\"}, \"8\": {\"title\": \"eight\"}}"
+  let title (id : Value) : SIO String := do
+    SdkUtility.gpS (← SdkRuntime.opLoad moons "zzmoon" (← newMap #[("id", id)]) (← emptyMap)) "title"
+  let found := #[← title (.num 8.0), ← title (.str "8"), ← title (.num 9.0)]
+  check (found == #["eight", "eight", ""]) s!"test mode: a number finds the record its text names ({found})"
+  let _ ← SdkRuntime.opUpdate moons "zzmoon" (← emptyMap)
+    (← newMap #[("id", .num 7.0), ("title", .str "sept")]) (← emptyMap)
+  let updated ← title (.num 7.0)
+  let _ ← SdkRuntime.opCreate moons "zzmoon" (← newMap #[("id", .num 5.0), ("title", .str "five")]) (← emptyMap)
+  let created ← title (.num 5.0)
+  let _ ← SdkRuntime.opRemove moons "zzmoon" (← newMap #[("id", .num 7.0)]) (← emptyMap)
+  let changed := #[updated, created, ← title (.num 7.0)]
+  check (changed == #["sept", "five", ""]) s!"and so do an update, a create and a remove ({changed})"
+
+  let sized ← seeded ["id"] "{\"a\": {\"size\": 2}, \"b\": {\"size\": \"2\"}, \"c\": {\"size\": 3}}"
+  let ids (size : Value) : SIO (Array String) := do
+    let records ← SdkRuntime.opList sized "zzmoon" (← newMap #[("size", size)]) (← emptyMap)
+    (← SdkRuntime.listItemsOf records).mapM fun record => SdkUtility.gpS record "id"
+  let listed := #[← ids (.num 2.0), ← ids (.str "2"), ← ids (.num 4.0)]
+  check (listed == #[#["a", "b"], #["b"], #[]]) s!"a number matches itself and its text, and text only text ({listed})"
+
+  let beside ← seeded ["planet_id", "id", "filename"]
+    "{\"m1\": {\"planet_id\": \"p1\", \"filename\": \"one.txt\"}, \"m2\": {\"planet_id\": \"p2\"}}"
+  let filename (id planet : String) : SIO String := do
+    let given ← newMap #[("id", .str id), ("planet_id", .str planet), ("filename", .str id)]
+    SdkUtility.gpS (← SdkRuntime.opLoad beside "zzmoon" given (← emptyMap)) "filename"
+  let kept := #[← filename "m1" "p1", ← filename "m2" "p2"]
+  check (kept == #["one.txt", "m2"]) s!"a parameter beside the id keeps the value its seed gives ({kept})"
+
 def main (args : List String) : IO UInt32 := do
   let sctx ← mkCtx
   if let ["proxy-probe", options] := args then
@@ -284,6 +331,7 @@ def main (args : List String) : IO UInt32 := do
   (TestUtility.whenGenerated #["retry"] "what a transport throws" thrownErrorCases).run sctx
   quietErrorCases.run sctx
   (TestUtility.whenGenerated #["proxy"] "the proxy" proxyCases).run sctx
+  seededRecordCases.run sctx
   let p ← npass.get
   let f ← nfail.get
   IO.println s!"\ncall: PASS {p}  FAIL {f}"

@@ -313,6 +313,16 @@ def liveFetcher : SdkFeature.Fetcher := fun ctx url fetchdef => do
 -- store is `client.store.<entity>` : a map of id -> entity.
 -- ---------------------------------------------------------------------------
 
+/-- A record's id is its map key, so a number reads as its text. -/
+def idText : Value → String
+  | .num n => numToString n
+  | v => asStr v
+
+/-- Whether a record holds a value, or a number's text. -/
+def holds (ent : Value) (key : String) (want : Value) : SIO Bool := do
+  let held ← gp ent key
+  pure (held == want || (match want with | .num _ => held == .str (idText want) | _ => false))
+
 /-- Every field of `matchV` must equal the entity's field. -/
 def entMatches (ent matchV : Value) : SIO Bool := do
   match matchV with
@@ -321,7 +331,7 @@ def entMatches (ent matchV : Value) : SIO Bool := do
     for k in (← keysof (.map i)) do
       let want ← gp (.map i) k
       if !(isNv want) then
-        if !((← gp ent k) == want) then ok := false
+        if !(← holds ent k want) then ok := false
     pure ok
   | _ => pure true
 
@@ -371,13 +381,24 @@ def ownIdFields (config : Value) (entName : String) : SIO (Array String) := do
   let own := if declared != "" && declared != "id" then declared else route
   pure ((if own == route then #[own] else #[own, route]).filter (· != "id"))
 
+/-- Whether a route takes this parameter beside `{id}`. The key then stands for
+    `id` alone, and the seed says what the parameter holds. -/
+def besideId (config : Value) (entName field : String) : SIO Bool := do
+  let entity ← gp (← gp config "entity") entName
+  if (← gpS (← gp entity "id") "field") == field then return false
+  for opname in #["load", "remove", "update", "patch"] do
+    for pt in (← listItemsOf (← gp (← gp (← gp entity "op") opname) "points")) do
+      let parts := (← listItemsOf (← gp pt "parts")).map asStr
+      if parts.contains "{id}" && parts.contains ("{" ++ field ++ "}") then return true
+  pure false
+
 def mockOp (client : Value) (entityName opName : String)
     (matchV dataV : Value) : SIO Value := do
   let store ← gp client "store"
   let entmap ← (match (← gp store entityName) with
     | .map i => pure (Value.map i)
     | _ => do let m ← emptyMap; let _ ← setprop store (.str entityName) m; pure m)
-  let idOf (v : Value) : SIO String := do pure (asStr (← gp v "id"))
+  let idOf (v : Value) : SIO String := do pure (idText (← gp v "id"))
   match opName with
   | "list" => do
     let mut out : Array Value := #[]
@@ -394,12 +415,12 @@ def mockOp (client : Value) (entityName opName : String)
     emptyMap
   | "create" => do
     let ent ← clone dataV
-    let given ← idOf dataV
-    let eid ← if given != "" then pure given else nextTestId store
-    let _ ← setprop ent (.str "id") (.str eid)
+    let given ← gp dataV "id"
+    let eid ← if idText given != "" then pure given else Value.str <$> nextTestId store
+    let _ ← setprop ent (.str "id") eid
     for f in (← ownIdFields (← gp client "config") entityName) do
-      if isNv (← gp ent f) then SdkUtility.sp ent f (.str eid)
-    let _ ← setprop entmap (.str eid) ent
+      if isNv (← gp ent f) then SdkUtility.sp ent f eid
+    let _ ← setprop entmap (.str (idText eid)) ent
     pure ent
   | "update" | "patch" => do
     let wid0 ← idOf dataV
@@ -429,7 +450,7 @@ def routedRecord (ctx row : Value) : SIO Bool := do
   let dataV ← gp ctx "reqdata"
   for k in (← requiredParams ctx) do
     let want ← gp dataV k
-    if k != "id" && !(isNv want) && !((← gp row k) == want) then return false
+    if k != "id" && !(isNv want) && !(← holds row k want) then return false
   pure true
 
 /-- The key a list's response transform
@@ -477,8 +498,8 @@ def testFetcher : SdkFeature.Fetcher := fun ctx _url _fetchdef => do
   if opName == "update" || opName == "patch" then
     let store ← gp client "store"
     let entmap ← gp store entityName
-    let wid0 ← gpS dataV "id"
-    let wid ← if wid0 != "" then pure wid0 else gpS matchV "id"
+    let wid0 := idText (← gp dataV "id")
+    let wid ← if wid0 != "" then pure wid0 else pure (idText (← gp matchV "id"))
     if !(← routedRecord ctx (← gp entmap wid)) then
       let resp ← newMap #[("status", .num 404.0), ("statusText", .str "Not found"),
                           ("headers", ← emptyMap)]
@@ -763,7 +784,10 @@ def seedStore (c existing : Value) : SIO Unit := do
     for key in (← keysof recs) do
       let r ← gp recs key
       if SdkUtility.isMapV r then
-        for f in #["id"] ++ own do SdkUtility.sp r f (.str key)
+        SdkUtility.sp r "id" (.str key)
+        for f in own do
+          if isNv (← gp r f) || !(← besideId (← gp c "config") entName f) then
+            SdkUtility.sp r f (.str key)
   SdkUtility.sp c "store" store
 
 /-- A client of these options over `base`, else the SDK's own transport.

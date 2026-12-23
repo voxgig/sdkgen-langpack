@@ -2047,25 +2047,107 @@ void tests() {
       }
     };
 
-    Future<Map<String, dynamic>> run(String op, Map<String, dynamic> seed,
-        {Map<String, dynamic>? reqmatch, Map<String, dynamic>? reqdata}) async {
+    // A mock over the seed, for an entity routed as `cfg` says.
+    Future<Map<String, dynamic>> Function(String,
+            {Map<String, dynamic>? reqmatch, Map<String, dynamic>? reqdata})
+        mock(Map<String, dynamic> seed, [Map<String, dynamic>? routed]) {
+      final cfg = routed ?? config;
       final u = Utility();
-      final f = TestFeature();
-      f.init(base({'utility': u, 'client': _ModeClient(), 'config': config}),
+      TestFeature().init(base({'utility': u, 'client': _ModeClient(), 'config': cfg}),
           {'active': true, 'entity': seed});
-      final ctx = base({
-        'utility': u,
-        'op': {'name': op, 'entity': 'star'},
-        'entity': {'name': 'star'},
-      });
-      ctx.config = config;
-      ctx.reqmatch = reqmatch ?? {};
-      ctx.reqdata = reqdata ?? {};
-      ctx.match = {};
-      ctx.data = {};
-      final dynamic res = await Future.value(u.fetcher(ctx, 'http://x/', {}));
-      return {'status': res['status'], 'data': res['json']()};
+      return (op, {reqmatch, reqdata}) async {
+        final ctx = base({
+          'utility': u,
+          'op': {'name': op, 'entity': 'star'},
+          'entity': {'name': 'star'},
+        });
+        ctx.config = cfg;
+        ctx.reqmatch = reqmatch ?? {};
+        ctx.reqdata = reqdata ?? {};
+        ctx.match = {};
+        ctx.data = {};
+        final dynamic res = await Future.value(u.fetcher(ctx, 'http://x/', {}));
+        return {'status': res['status'], 'data': res['json']?.call()};
+      };
     }
+
+    Future<Map<String, dynamic>> run(String op, Map<String, dynamic> seed,
+            {Map<String, dynamic>? reqmatch, Map<String, dynamic>? reqdata}) =>
+        mock(seed)(op, reqmatch: reqmatch, reqdata: reqdata);
+
+    // The config of a star whose operation takes these parameters.
+    Map<String, dynamic> routed(String op, List<String> path, [List<String> query = const []]) {
+      List<dynamic> required(List<String> names) => [
+            for (final name in names) {'name': name, 'reqd': true}
+          ];
+      return {
+        'entity': {
+          'star': {
+            'op': {
+              op: {
+                'points': [
+                  {
+                    'parts': ['star', for (final name in path) '{$name}'],
+                    'args': {'params': required(path), 'query': required(query)},
+                  }
+                ]
+              }
+            }
+          }
+        }
+      };
+    }
+
+    test('a number finds the record its text names', (t) async {
+      final call = mock({
+        'star': {
+          '7': {'title': 'seven'},
+          '8': {'title': 'eight'},
+        }
+      });
+      Future<dynamic> title(dynamic id) async =>
+          (await call('load', reqmatch: {'id': id}))['data']?['title'];
+
+      deepEqual(['eight', 'eight', null], [await title(8), await title('8'), await title(9)]);
+      await call('update', reqdata: {'id': 7, 'title': 'sept'});
+      equal('sept', await title(7));
+      await call('create', reqdata: {'id': 5, 'title': 'five'});
+      equal('five', await title(5));
+      await call('remove', reqmatch: {'id': 7});
+      equal(null, await title(7));
+    });
+
+    test('a number matches itself and its text, and text only text', (t) async {
+      final call = mock({
+        'star': {
+          'a': {'size': 2},
+          'b': {'size': '2'},
+          'c': {'size': 3},
+        }
+      }, routed('list', [], ['size']));
+      Future<List<dynamic>> ids(dynamic size) async => [
+            for (final record in (await call('list', reqmatch: {'size': size}))['data'])
+              record['id']
+          ];
+      deepEqual(['a', 'b'], await ids(2));
+      deepEqual(['b'], await ids('2'));
+      deepEqual([], await ids(4));
+    });
+
+    test('a parameter beside {id} keeps the value its seed gives', (t) async {
+      final call = mock({
+        'star': {
+          's1': {'planet_id': 'p1', 'filename': 'one.txt', 'title': 'one'},
+          's2': {'planet_id': 'p2', 'title': 'two'},
+        }
+      }, routed('load', ['planet_id', 'id', 'filename']));
+      Future<dynamic> title(String id, String planet, String filename) async =>
+          (await call('load', reqmatch: {'id': id, 'planet_id': planet, 'filename': filename}))['data']
+              ?['title'];
+      equal('one', await title('s1', 'p1', 'one.txt'));
+      equal(null, await title('s1', 'p1', 's1'));
+      equal('two', await title('s2', 'p2', 's2'));
+    });
 
     test('a seeded record is removed by the id its route names', (t) async {
       final seed = <String, dynamic>{
