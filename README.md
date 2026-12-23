@@ -260,8 +260,10 @@ upgrade guide lists for 5.0.0, in all three targets unless one is named:
   model says where the credential goes.
 - **Server variables go under `server.variable`**, and `server.name` chooses
   a named server.
-- **The allow and clean lists are lists.** The 4.x string form is refused
-  with `option_retyped`, which names the list form.
+- **An option whose type changed refuses its 4.x form** with
+  `option_retyped`, naming the form to pass: the allow and clean lists and
+  `feature.proxy.bypass` take lists, `clean.hint` and `clean.min` integers,
+  and a latency a map of `min` and `max`.
 - **Every refusal has the code and words of sdkgen's `ts` target**, among them
   `options_invalid` for a value the option spec refuses, `server_var_required`,
   and `feature_unknown` for an active feature the SDK does not generate. dart
