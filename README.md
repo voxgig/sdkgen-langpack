@@ -246,6 +246,11 @@ produces any more.
   config on its first call and returns that same value after, and every
   client reads it. A project's own code that changes what `makeConfig`
   returns changes it for every client, so it changes a `clone` instead.
+- **`dart`: a request type names every route's parameters.** The classes
+  such as `PlanetListMatch` in `<Name>Types.dart` follow the rule of the
+  bundled targets' types: the members they had, in their order, then each
+  parameter only another route of the operation declares. A class can gain
+  members, and a member whose routes declare different types is `dynamic`.
 
 ## Moving a project from 0.12.0 to 0.12.1
 
