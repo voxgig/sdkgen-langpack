@@ -233,11 +233,6 @@ ${streamFn} c = do
         r3 <- jo ([("id", Str "S3"), ("name", Str "c")] ++ parentVals)
         recs <- jo [("S1", r1), ("S2", r2), ("S3", r3)]
         jo [("${e.name}", recs)]
-      hasStreaming = do
-        sdk0 <- C.testSdk0
-        fs <- getp (clConfig sdk0) "feature"
-        st <- getp fs "streaming"
-        pure (not (isNoval st))
   runTest c "${e.name}.stream" $ do
     seed <- mkSeed; opts <- jo [("entity", seed)]
     sdk <- C.testSdk opts VNoval
@@ -255,27 +250,23 @@ ${streamFn} c = do
     co <- jo [("signal", sig)]
     items <- eStream ent "list" em1 co
     pure (length items == 1)
-  runTest c "${e.name}.stream_active" $ do
-    hs <- hasStreaming
-    if not hs then pure True else do
-      seed <- mkSeed; opts <- jo [("entity", seed)]
-      stg <- jo [("active", VBool True)]; strm <- jo [("streaming", stg)]; sopts <- jo [("feature", strm)]
-      sdk <- testSdkAt opts sopts
-      ent <- C.${fn} sdk VNoval
-      em1 <- jo parentVals
-      items <- eStream ent "list" em1 VNoval
-      pure (length items == 3)
-  runTest c "${e.name}.stream_chunk" $ do
-    hs <- hasStreaming
-    if not hs then pure True else do
-      seed <- mkSeed; opts <- jo [("entity", seed)]
-      chunk <- jo [("size", VNum 2)]
-      stg <- jo [("active", VBool True), ("chunk", chunk)]; strm <- jo [("streaming", stg)]; sopts <- jo [("feature", strm)]
-      sdk <- testSdkAt opts sopts
-      ent <- C.${fn} sdk VNoval
-      em1 <- jo parentVals
-      batches <- eStream ent "list" em1 VNoval
-      pure (length batches == 2)
+  runWith c ["streaming"] "${e.name}.stream_active" $ do
+    seed <- mkSeed; opts <- jo [("entity", seed)]
+    stg <- jo [("active", VBool True)]; strm <- jo [("streaming", stg)]; sopts <- jo [("feature", strm)]
+    sdk <- testSdkAt opts sopts
+    ent <- C.${fn} sdk VNoval
+    em1 <- jo parentVals
+    items <- eStream ent "list" em1 VNoval
+    pure (length items == 3)
+  runWith c ["streaming"] "${e.name}.stream_chunk" $ do
+    seed <- mkSeed; opts <- jo [("entity", seed)]
+    chunk <- jo [("size", VNum 2)]
+    stg <- jo [("active", VBool True), ("chunk", chunk)]; strm <- jo [("streaming", stg)]; sopts <- jo [("feature", strm)]
+    sdk <- testSdkAt opts sopts
+    ent <- C.${fn} sdk VNoval
+    em1 <- jo parentVals
+    batches <- eStream ent "list" em1 VNoval
+    pure (length batches == 2)
 `
         }
       })
@@ -289,7 +280,7 @@ module SdkGenTests (genTests) where
 import Control.Exception (SomeException, try)
 import Data.IORef
 
-import VoxgigStruct (Value (..), pattern Str, emptyMap, keysof, ismap, islist, isNoval, clone)
+import VoxgigStruct (Value (..), pattern Str, emptyMap, keysof, ismap, islist, clone)
 import SdkTypes
 import SdkHelpers
 import qualified SdkFeatures as F
