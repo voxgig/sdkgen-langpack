@@ -3,7 +3,7 @@
    Behavioural tests for the secrets feature over the vendored @voxgig/sekreto
    port. The contract under test: the credential OPTION keeps its exact old
    meaning and always wins, because SecretsFeature places it FIRST in the
-   provider chain (a `memory` store named `options`) - explicit-beats-lookup
+   provider chain (a store named `options`) - explicit-beats-lookup
    falls out of sekreto's first-hit rule rather than from special-case logic.
    With the feature inactive nothing changes at all. With it active and the
    option unset, the chain supplies the credential instead.
@@ -1614,6 +1614,13 @@ def firstWhere (p : Value → Array Value → SIO Bool) : SIO (Option (Value × 
 
 def kinds (schemes : Array Value) : SIO (Array String) := schemes.mapM (gpS · "kind")
 
+/-- The kinds of scheme that send a key as given, and those that buy a token. -/
+def rawKinds : Array String := #["apikey", "bearer"]
+def buyingKinds : Array String := #["client", "refresh"]
+
+/-- Whether two of these records meet as environment names. -/
+def envMeet (ids : Array String) : Bool := (ids.map envKey).toList.eraseDups.length < ids.size
+
 def skipCase (name reason : String) : SIO Unit := IO.println s!"skip: {name} ({reason})"
 
 def setCases (ent : String) : SIO Unit := do
@@ -1624,8 +1631,10 @@ def setCases (ent : String) : SIO Unit := do
   let mut firsts := 0
 
   let severalName := "secrets sets: each record of a set of several schemes is asked of the chain by its own id"
-  match (← firstWhere fun _ schemes => do
-      pure (1 < schemes.size && (← kinds schemes).all (fun k => k == "apikey" || k == "bearer"))) with
+  -- Records that meet as environment names are one variable there.
+  match (← firstWhere fun set schemes => do
+      pure (1 < schemes.size && (← kinds schemes).all rawKinds.contains &&
+        !envMeet (← TestUtility.setIds set))) with
   | none => skipCase severalName "no set of this SDK sends several schemes that each place a key"
   | some (set, schemes) =>
     let ids ← TestUtility.setIds set
@@ -1805,6 +1814,121 @@ def setSignOnlyCase (ent : String) : SIO Unit := do
         s!"{signOnlyName}, and its request goes out ({err}, sent {sent}, bought {bought})"
       IO.println s!"secrets: a set with no scheme to place a bought token sent {sent} request(s) with the exchange on and bought {bought} token(s)"
 
+/-- Each value given in code reaches its own scheme where two records meet
+    as environment names. -/
+def setGivenCase (ent : String) : SIO Nat := do
+  let name := "secrets sets: each value given in code reaches its own scheme where two records meet as environment names"
+  match (← firstWhere fun set schemes => do
+      pure (1 < schemes.size && (← kinds schemes).all rawKinds.contains && envMeet (← TestUtility.setIds set))) with
+  | none =>
+    skipCase name "no set of this SDK sends two keys whose records meet as environment names"
+    pure 0
+  | some (set, schemes) =>
+    let ids ← TestUtility.setIds set
+    let ep ← mkEndpoint
+    let w ← mkWire
+    let err ← attempt (← setClient w ep "auth/token"
+      (← setOptions set (ids.mapIdx fun i id => (id, Value.str ("GIVEN0" ++ toString i)))
+        #[("providers", ← newList #[])])) ent
+    let mut good := err.isNone
+    let mut shown : Array String := #[]
+    for sch in schemes do
+      let sids ← TestUtility.slotIds sch
+      let i := match sids[0]? with
+        | some sid => (ids.findIdx? (· == sid)).getD ids.size
+        | none => ids.size
+      let want ← formed sch ("GIVEN0" ++ toString i)
+      let got := ((← setSent w sch)[0]?).join
+      good := good && got == some want
+      shown := shown.push s!"{← gpS sch "name"}={got}"
+    check good s!"{name} ({err}, {shown})"
+    pure ids.size
+
+/-- Each client scheme asks for its token with the scope its own exchange
+    declares. -/
+def setScopeCases (ent : String) : SIO Nat := do
+  let name := "secrets sets: each client scheme asks for its token with the scope its own exchange declares"
+  let mut count := 0
+  for set in (← TestUtility.configSets) do
+    let schemes ← TestUtility.setSchemesOf set
+    let sch := (schemes[0]?).getD .noval
+    let exchange ← gp sch "exchange"
+    let scope ← gpS exchange "scope"
+    if schemes.size != 1 || (← gpS sch "kind") != "client" || scope == "" then continue
+    let slot ← gp sch "slot"
+    let idId ← gpS slot "id"
+    let secretId ← gpS slot "secret"
+    let ep ← mkEndpoint
+    let w ← mkWire
+    let err ← attempt (← setClient w ep (tokenPathOf (some (← gpS exchange "url")))
+      (← setOptions set #[(idId, .str "CLIENT01"), (secretId, .str "SECRET01")]
+        #[("providers", ← newList #[]), ("exchange", ← xopts)])) ent
+    let bodies ← (← sentFetchdefs ep).mapM (gp · "body")
+    let field (body : Value) : Array String := match body with
+      | .str b => ((b.splitOn "&").filter (·.startsWith "scope=")).toArray.map fun p => (p.drop 6).toString
+      | _ => #[]
+    check (err.isNone && bodies.map field == #[#[SecretsFeature.formPart scope]])
+      s!"{name}: {← gpS set "name"} ({err}, {← ep.bought.get})"
+    count := count + 1
+  if count == 0 then
+    skipCase name "no set of this SDK sends a client scheme whose exchange declares a scope"
+  pure count
+
+/-- A set the chain resolves in part is asked again on the next request: its
+    key is missing from the chain at first, and held after. -/
+def setAgainCases (ent : String) : SIO Nat := do
+  let name := "secrets sets: a set the chain resolves in part is asked again on the next request"
+  let mut count := 0
+  for set in (← TestUtility.configSets) do
+    let schemes ← TestUtility.setSchemesOf set
+    let ks ← kinds schemes
+    let mut buyer : Option Value := none
+    let mut key : Option Value := none
+    for (sch, k) in schemes.zip ks do
+      if buyingKinds.contains k && buyer.isNone && SdkUtility.isMapV (← gp sch "exchange") then
+        buyer := some sch
+      if rawKinds.contains k && key.isNone then key := some sch
+    match schemes.size, buyer, key with
+    | 2, some payer, some keySch =>
+      let slot ← gp payer "slot"
+      let kind ← gpS payer "kind"
+      let idId ← gpS slot "id"
+      let secretId ← gpS slot "secret"
+      let refreshId ← gpS slot "refresh"
+      let held : Array (String × Value) := if kind == "client" then
+          #[(idId, .str "CLIENT01"), (secretId, .str "SECRET01")]
+        else #[(refreshId, .str "REFRESH01")]
+      let keyFile := envKey (((← TestUtility.slotIds keySch)[0]?).getD "")
+      dropSecret keyFile
+      let disk ← newMap #[("kind", .str "file"), ("name", .str "disk"), ("dir", .str SCRATCH)]
+      let ep ← mkEndpoint
+      ep.tokenPrefix.set "ACCESS0"
+      let w ← mkWire
+      let client ← setClient w ep (tokenPathOf (some (← gpS (← gp payer "exchange") "url")))
+        (← setOptions set held #[("providers", ← newList #[disk]), ("exchange", ← xopts)])
+      let first ← attempt client ent
+      writeSecret keyFile "LATEKEY01"
+      let second ← attempt client ent
+      dropSecret keyFile
+      let keySent ← setSent w keySch
+      let buyerSent ← setSent w payer
+      let late ← formed keySch "LATEKEY01"
+      let access ← formed payer "ACCESS01"
+      check (first.isNone && second.isNone && keySent == #[none, some late] &&
+          buyerSent.extract 1 2 == #[some access])
+        s!"{name}: {← gpS set "name"} ({first}, {second}, {keySent}, {buyerSent})"
+      count := count + 1
+    | _, _, _ => pure ()
+  if count == 0 then
+    skipCase name "no set of this SDK sends a key beside a scheme that buys its token"
+  pure count
+
+def setResolveCases (ent : String) : SIO Unit := do
+  let given ← setGivenCase ent
+  let scopes ← setScopeCases ent
+  let again ← setAgainCases ent
+  IO.println s!"secrets: {given} value(s) given in code reached their own scheme, {scopes} token request(s) carried their scheme's scope, and {again} set(s) resolved in part were asked again"
+
 def run (ent : String) : SIO Unit := do
   inactiveCases ent
   chainCases ent
@@ -1831,6 +1955,7 @@ def run (ent : String) : SIO Unit := do
   setCases ent
   setRefreshCases ent
   setSignOnlyCase ent
+  setResolveCases ent
 
 def main : IO UInt32 := do
   let sctx ← mkCtx
