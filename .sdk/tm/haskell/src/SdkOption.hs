@@ -74,7 +74,8 @@ isSetAt node keys = do
   v <- walkKeys node keys
   pure (case v of VNoval -> False; _ -> True)
 
--- Sets a value at a path, making the maps on the way.
+-- Sets a value at a path, making the maps absent on the way. A value on the
+-- way that is not a map is left for validation to refuse.
 placeAt :: Value -> [String] -> Value -> IO ()
 placeAt node@(VMap _) keys v = go node keys
   where
@@ -82,10 +83,12 @@ placeAt node@(VMap _) keys v = go node keys
     go n [lastKey] = setp n lastKey v
     go n (key : rest) = do
       cur <- getpropRaw n key
-      next <- case cur of
-        VMap _ -> pure cur
-        _ -> do m <- emptyMap; setp n key m; pure m
-      go next rest
+      case cur of
+        VMap _ -> go cur rest
+        VNoval -> fresh n key rest
+        VNull -> fresh n key rest
+        _ -> pure ()
+    fresh n key rest = do m <- emptyMap; setp n key m; go m rest
 placeAt _ _ _ = pure ()
 
 -- Removes the value at a path, where there is one.

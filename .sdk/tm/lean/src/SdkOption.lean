@@ -47,17 +47,19 @@ def walkKeys (node : Value) (keys : Array String) : SIO Value := do
 def isSet (node : Value) (keys : Array String) : SIO Bool := do
   pure !(isNoval (← walkKeys node keys))
 
-/-- Sets a value at a path, making the maps on the way. -/
+/-- Sets a value at a path, making the maps absent on the way. A value on the
+    way that is not a map is left for validation to refuse. -/
 def place (node : Value) (keys : Array String) (v : Value) : SIO Unit := do
   let some last := keys.back? | return
   let mut cur := node
   for k in keys.pop do
     match (← getpropRaw cur k) with
     | m@(.map _) => cur := m
-    | _ =>
+    | .noval | .null =>
       let m ← emptyMap
       let _ ← setprop cur (.str k) m
       cur := m
+    | _ => return
   let _ ← setprop cur (.str last) v
 
 /-- An option's value at its path in a map, by its id. -/
