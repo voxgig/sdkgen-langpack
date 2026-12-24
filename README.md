@@ -257,6 +257,37 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
+## Moving a project from 0.16.0 to 0.16.1
+
+0.16.1 needs no newer generator: `@voxgig/sdkgen` 5.4.0 and `@voxgig/apidef`
+9.0.0 or later still serve. All three targets now send a set of security
+schemes correctly in four cases where 0.16.0 did not:
+
+- **A call's own header stands in only for a header.** A header a call sets
+  under a scheme's name still takes the place of the client's credential
+  under that name. A query parameter or a cookie of the same name is now the
+  auth step's to place or clear, as on any other call, where 0.16.0 left it
+  on the request.
+- **Each value given in code reaches its own scheme.** The `secrets` feature
+  keeps each credential given in code under its record's own name. Two
+  records whose names meet as environment names, such as `key.one` and
+  `key_one`, now keep a value each, where 0.16.0 sent one of the two values
+  under both schemes.
+- **A client credentials scheme asks for the scope its exchange declares**
+  where its `scope` has an option of its own. The declared scope is now that
+  option's default, so the token request carries it unless the client sets
+  the option. 0.16.0 sent no scope there.
+- **A set the chain resolves in part is asked again.** With the cache on, a
+  resolution that left a credential of the set unsupplied is no longer held
+  as complete: the next request asks the chain again, and a key that reaches
+  the chain later goes out from then on. 0.16.0 held the first resolution,
+  so such a key never went out. Both grants, client credentials and refresh,
+  behave this way.
+
+A scheme whose own name ends in `+`, such as `edge+`, was already chosen by
+that name and never as `edge`; the new `bound` lane pins it in all three
+targets.
+
 ## Moving a project from 0.15 to 0.16
 
 0.16.0 needs `@voxgig/sdkgen` 5.4.0 and `@voxgig/apidef` 9.0.0 or later.
