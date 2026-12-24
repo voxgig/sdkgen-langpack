@@ -9,8 +9,10 @@ const Os = require('node:os')
 const Path = require('node:path')
 
 const {
-  run, install, toolchain, compare, leanRelease, generate, libcurl, FEATURES, MODELS, RECORD,
+  run, install, toolchain, compare, leanRelease, generate, libcurl, FEATURES, MODELS, RECORD, UNRAW_REASON,
 } = require('./sdks')
+
+const SET_MODELS = ['two-required', 'two-served', 'signing', 'signing-required', 'client', 'refresh']
 
 
 // No lake reports this, so a suite run with it never passes.
@@ -446,7 +448,8 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
 
   test('only the models that require the credential refuse a keyless client', () => {
     deepStrictEqual(Object.keys(MODELS),
-      ['open', 'required', 'public', 'pair', 'basic', 'query', 'cookie', 'moved', 'few'])
+      ['open', 'required', 'public', 'pair', 'basic', 'query', 'cookie', 'moved', 'few',
+        ...SET_MODELS])
     ok(!MODELS.open.auth.includes('required'))
     ok(MODELS.moved.auth.startsWith(MODELS.open.auth))
     ok(!MODELS.moved.keyless.some((line) => line.includes('refused')))
@@ -470,7 +473,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('a model names where its secrets suite re-places a bought token', () => {
     const placed = (name) => /\bin: '(query|cookie)'/.exec(MODELS[name].auth)?.[1] ?? 'header'
     deepStrictEqual(['query', 'cookie'].map(placed), ['query', 'cookie'])
-    for (const name of Object.keys(MODELS)) {
+    for (const name of Object.keys(MODELS).filter((n) => !MODELS[n].sets)) {
       const line = 'secrets: re-placed 1 bought token(s) in the ' + placed(name) +
         ' as prepareAuth places one'
       strictEqual(MODELS[name].keyless.includes(line), '' !== MODELS[name].auth, name)
@@ -496,15 +499,36 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     ok(MODELS.few.features.length < FEATURES.length)
     for (const name of ['proxy', 'cost', 'audit', 'cache']) ok(!MODELS.few.features.includes(name), name)
     ok(MODELS.few.features.includes('secrets'))
-    for (const name of Object.keys(MODELS).filter((n) => 'few' !== n)) {
+    for (const name of Object.keys(MODELS).filter((n) => 'few' !== n && !SET_MODELS.includes(n))) {
       strictEqual(MODELS[name].features, undefined, name)
     }
+  })
+
+  test('the set models are sdkgen\'s, each generating the secrets feature alone', () => {
+    deepStrictEqual(Object.keys(MODELS).filter((n) => MODELS[n].sets), SET_MODELS)
+    for (const name of SET_MODELS) {
+      deepStrictEqual(MODELS[name].features, ['secrets'], name)
+      match(MODELS[name].auth, /^main: kit: config: auth: active: true$/m, name)
+      ok(MODELS[name].keyless.length > 0, name)
+    }
+    deepStrictEqual(SET_MODELS.filter((n) => MODELS[n].unraw), ['signing', 'signing-required'])
+    for (const name of ['two-required', 'signing-required']) {
+      match(MODELS[name].auth, /^main: kit: config: auth: required: true$/m, name)
+    }
+    for (const name of ['two-served', 'signing', 'client', 'refresh']) {
+      ok(!MODELS[name].auth.includes('required'), name)
+    }
+    ok(MODELS['two-served'].auth.startsWith(MODELS['two-required'].auth.replace(/^.*required: true\n/m, '')))
+    ok(MODELS['signing-required'].auth.startsWith(MODELS.signing.auth))
+    match(MODELS.client.auth, /grant: 'client_credentials'/)
+    match(MODELS.refresh.auth, /grant: 'refresh_token'/)
+    ok(MODELS['two-required'].keyless.includes('keyless: refused without token'))
   })
 
   test('generate refuses a model it does not know, before writing anything', async () => {
     const out = Path.join(tmp, 'unknown-model')
     await rejects(generate(out, env(), 'closed'),
-      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few\)/)
+      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, two-required, two-served, signing, signing-required, client, refresh\)/)
     ok(!Fs.existsSync(out))
   })
 })
@@ -544,6 +568,75 @@ describe('sdks.js reads the line each primary corpus section prints', () => {
       }
     })
   }
+})
+
+
+describe('sdks.js holds a set model\'s suites to the skips sdkgen\'s set lanes allow', () => {
+  const PREPARE_LINE = 'primary.prepareAuth: ran 4 of 4 case(s)'
+  const SET_SKIPPED = {
+    dart: 'skip: secrets sets > several schemes (every set of this SDK holds one scheme)',
+    haskell: 'skip: secrets sets: Basic alone (no set of this SDK sends HTTP Basic alone)',
+    lean: 'skip: secrets sets: signs alone (no set of this SDK signs alone with the hmac feature generated)',
+  }
+  const UNRAW_SKIPPED = {
+    dart: 'skip: PrimaryUtility > auth-basic (' + UNRAW_REASON + ')',
+    haskell: 'skip: prepareAuth (' + UNRAW_REASON + ')',
+    lean: 'skip: prepareAuth (' + UNRAW_REASON + ')',
+  }
+
+  function setSdk(name, target, rec, lines) {
+    const out = suiteSdk(name, target, [PRIMARY_LINE, ...lines])
+    Fs.mkdirSync(Path.dirname(Path.join(out, RECORD)), { recursive: true })
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ keyless: [], without: {}, ...rec }))
+    return out
+  }
+
+  for (const target of ['dart', 'haskell', 'lean']) {
+
+    test(target + ' passes a set model whose secrets tests skip only for a set the SDK lacks', async () => {
+      const out = setSdk('set-ok', target, { sets: true }, [PREPARE_LINE, SET_SKIPPED[target]])
+      strictEqual((await run(target, out, env())).note, null)
+    })
+
+    test(target + ' fails a set model whose secrets tests skip for any other reason, naming the line',
+      async () => {
+        const line = 'skip: secrets with auth on (this SDK places no key)'
+        const out = setSdk('set-skip', target, { sets: true }, [PREPARE_LINE, SET_SKIPPED[target], line])
+        await rejects(run(target, out, env()), {
+          message: target + ': secrets tests were skipped with auth on: ' + JSON.stringify(line),
+        })
+        strictEqual((await run(target, setSdk('unset-skip', target, {}, [line]), env())).note, null)
+      })
+
+    test(target + ' requires the prepareAuth section of a set model, or its UNRAW skip where unraw',
+      async () => {
+        await rejects(run(target, setSdk('set-noprep', target, { sets: true }, []), env()), {
+          message: target + ': the suite printed no "primary.prepareAuth: ran N of M case(s)" line',
+        })
+        await rejects(run(target, setSdk('set-unraw-ran', target, { sets: true },
+          [PREPARE_LINE, UNRAW_SKIPPED[target]]), env()), {
+          message: target + ': the primary corpus skipped prepareAuth saying "' + UNRAW_REASON + '"',
+        })
+
+        const unraw = setSdk('set-unraw', target, { sets: true, unraw: true }, [UNRAW_SKIPPED[target]])
+        strictEqual((await run(target, unraw, env())).note, null)
+        await rejects(run(target, setSdk('set-unraw-none', target, { sets: true, unraw: true },
+          [PREPARE_LINE]), env()), {
+          message: target + ': the primary corpus did not skip prepareAuth saying "' + UNRAW_REASON + '"',
+        })
+        const other = 'skip: prepareAuth (this SDK\'s config declares no auth, so it places no credential)'
+        await rejects(run(target, setSdk('set-unraw-other', target, { sets: true, unraw: true }, [other]),
+          env()), /the primary corpus did not skip prepareAuth/)
+      })
+  }
+
+  test('lean\'s own query-or-cookie case may skip under a header scheme, and only lean\'s', async () => {
+    const line = "skip: secrets in the query or a cookie (this SDK's scheme places its credential in the header)"
+    strictEqual((await run('lean', setSdk('set-lean-place', 'lean', { sets: true }, [PREPARE_LINE, line]),
+      env())).note, null)
+    await rejects(run('haskell', setSdk('set-hs-place', 'haskell', { sets: true }, [PREPARE_LINE, line]),
+      env()), /secrets tests were skipped with auth on/)
+  })
 })
 
 
