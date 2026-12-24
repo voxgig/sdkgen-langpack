@@ -13,11 +13,11 @@ import Control.Exception (SomeException, fromException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Char (isDigit, toLower, toUpper)
 import Data.IORef
-import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, sort, sortOn)
+import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing)
 
-import VoxgigStruct (Value (..), pattern Str, clone, emptyList, emptyMap, isNoval, keysof, listItems, mkList, stringify, vint)
+import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, emptyList, emptyMap, isNoval, keysof, listItems, mkList, stringify, vint)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (base64Encode, cleanUtil, options, makeContextImpl, makeOptionsUtil, makeRequestUtil, makeResponseUtil, makeSpecUtil)
@@ -319,6 +319,7 @@ tests c = do
     else runAction c "construction.required" (requiredTest cfg unsetRequired)
   runAction c "construction.test_active" testActiveTest
   runAction c "construction.list_replaces" listTest
+  runAction c "construction.map_expected" mapTest
   schemes <- configSchemes
   placing <- filterM (\s -> (`elem` placingKinds) . vstring <$> getp s "kind") schemes
   if null placing
@@ -799,6 +800,38 @@ listTest = do
   ensure (["zzkey"] == given) (show given)
   kept <- strNames =<< flip walkKeys (oeKeys entry) =<< made =<< atPath =<< off
   ensure (dflt == kept) (show kept)
+
+-- Each map an option with a default sits in: an empty one is filled, and a
+-- value of another kind is refused, never replaced by the defaults. So is one
+-- in place of the feature map that test mode switches the mock on in.
+mapTest :: IO ()
+mapTest = do
+  let typed = [e | e <- optionEntries, oeActive e, isJust (oeDefault e)]
+      maps = sort (nub [ intercalate "." (take i keys)
+                       | e <- typed, let keys = splitPath (oePath e), i <- [1 .. length keys - 1] ])
+  ensure (not (null maps)) "this SDK's table has no option with a default inside a map"
+  forM_ maps $ \path -> do
+    given <- holding [path] =<< emptyMap
+    place given (pathOf "auth.active") (VBool False) False
+    out <- made given
+    forM_ [e | e <- typed, (path ++ ".") `isPrefixOf` oePath e] $ \e -> do
+      want <- maybe (pure VNoval) buildCV (oeDefault e)
+      got <- walkKeys out (oeKeys e)
+      same <- deepEqual want got
+      shown <- stringify got
+      ensure same (oePath e ++ ": " ++ shown)
+  let testmode opts = do place opts (oePath (optionEntry "test.active")) (VBool True) False; pure opts
+  given <- sequence [holding [path] v | path <- maps, v <- [vint 123, Str "x"]]
+  feature <- sequence [ testmode =<< holding [path] (vint 5)
+                      | path <- [oePath (optionEntry "feature"), pathOf "feature.test"] ]
+  let cases = given ++ feature
+  forM_ cases $ \opts -> do
+    shown <- stringify opts
+    r <- thrown (made opts)
+    case r of
+      Nothing -> ioError (userError ("not refused: " ++ shown))
+      Just (code, msg) -> ensure ("options_invalid" == code) (shown ++ ": " ++ code ++ ": " ++ msg)
+  putStrLn ("construction: refused " ++ show (length cases) ++ " value(s) given where a map is expected")
 
 -- Each scheme of this SDK reads its credential from the options its kind
 -- binds, wherever this SDK sets them, and switching auth off sends none.

@@ -74,7 +74,8 @@ isSetAt node keys = do
   v <- walkKeys node keys
   pure (case v of VNoval -> False; _ -> True)
 
--- Sets a value at a path, making the maps on the way.
+-- Sets a value at a path, making the maps absent on the way. A value on the
+-- way that is not a map is left for validation to refuse.
 placeAt :: Value -> [String] -> Value -> IO ()
 placeAt node@(VMap _) keys v = go node keys
   where
@@ -82,10 +83,12 @@ placeAt node@(VMap _) keys v = go node keys
     go n [lastKey] = setp n lastKey v
     go n (key : rest) = do
       cur <- getpropRaw n key
-      next <- case cur of
-        VMap _ -> pure cur
-        _ -> do m <- emptyMap; setp n key m; pure m
-      go next rest
+      case cur of
+        VMap _ -> go cur rest
+        VNoval -> fresh n key rest
+        VNull -> fresh n key rest
+        _ -> pure ()
+    fresh n key rest = do m <- emptyMap; setp n key m; go m rest
 placeAt _ _ _ = pure ()
 
 -- Removes the value at a path, where there is one.
@@ -324,16 +327,20 @@ authScheme ctx = do
   active <- option ctx (optionEntry "auth.active")
   case active of
     VBool False -> pure VNoval
+    _ -> declaredScheme ctx
+
+-- The client's scheme whether or not auth is off: the primary where it is.
+declaredScheme :: Context -> IO Value
+declaredScheme ctx = do
+  chosen <- option ctx derivedScheme
+  case chosen of
+    VMap _ -> pure chosen
     _ -> do
-      chosen <- option ctx derivedScheme
-      case chosen of
-        VMap _ -> pure chosen
-        _ -> do
-          cfg <- readIORef (cConfig ctx)
-          schemes <- getp cfg "schemes"
-          case schemes of
-            VList _ -> do xs <- listItems schemes; pure (case xs of (s : _) -> s; [] -> VNoval)
-            _ -> pure VNoval
+      cfg <- readIORef (cConfig ctx)
+      schemes <- getp cfg "schemes"
+      case schemes of
+        VList _ -> do xs <- listItems schemes; pure (case xs of (s : _) -> s; [] -> VNoval)
+        _ -> pure VNoval
 
 -- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 credentialSlot :: String -> Maybe String

@@ -947,6 +947,51 @@ void tests() {
       deepEqual(entry.dflt, vs.getpath(_made(atPath(_off())), entry.path));
     });
 
+    // Each map an option with a default sits in: an empty one is filled, and a
+    // value of another kind is refused, never replaced by the defaults. So is
+    // one in place of the feature map that test mode switches the mock on in.
+    test('refuses a value given where an option takes a map', (t) async {
+      final typed =
+          OPTION.values.where((e) => e.active && null != e.dflt).toList();
+      final maps = <String>{
+        for (final entry in typed)
+          for (var i = 1; i < entry.path!.split('.').length; i++)
+            entry.path!.split('.').take(i).join('.')
+      }.toList()
+        ..sort();
+      ok(maps.isNotEmpty,
+          "this SDK's table has no option with a default inside a map");
+
+      for (final path in maps) {
+        final given = _placed(path, <String, dynamic>{});
+        place(given, pathOf('auth.active'), false);
+        final out = _made(given);
+        for (final entry in typed.where((e) => e.path!.startsWith(path + '.'))) {
+          deepEqual(entry.dflt, vs.getpath(out, entry.path), entry.path);
+        }
+      }
+
+      Map<String, dynamic> testmode(Map<String, dynamic> opts) {
+        place(opts, OPTION['test.active']!.path!, true);
+        return opts;
+      }
+
+      final cases = [
+        for (final path in maps)
+          for (final value in <Object>[123, 'x']) _placed(path, value),
+        for (final path in [OPTION['feature']!.path!, pathOf('feature.test')])
+          testmode(_placed(path, 5)),
+      ];
+      for (final opts in cases) {
+        final err = _thrown(() => _made(opts));
+        ok(null != err, 'not refused: ' + jsonEncode(opts));
+        equal(errcode(err), 'options_invalid',
+            jsonEncode(opts) + ': ' + errmsg(err));
+      }
+      print('construction: refused ${cases.length} value(s) given where a map '
+          'is expected');
+    });
+
     // Each scheme of this SDK reads its credential from the options its kind
     // binds, wherever this SDK sets them, and switching auth off sends none.
     test('a credential goes through its scheme', (t) async {

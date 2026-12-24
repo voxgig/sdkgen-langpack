@@ -250,6 +250,18 @@ function leanMemory(rec) {
   ]
 }
 
+// What every suite prints once its construction and secrets tests have
+// passed: the values construction refused where an option takes a map, and,
+// where the SDK generates the secrets feature, the clients an exchange with no
+// name built with auth off.
+function contract(rec) {
+  return [
+    /^construction: refused [1-9]\d* value\(s\) given where a map is expected$/,
+    ...((rec.features || FEATURES).includes('secrets') ?
+      [/^secrets: auth off with an unnamed exchange: 2 client\(s\) built$/] : []),
+  ]
+}
+
 const SUITES = {
   dart: {
     version: ['dart', '--version'],
@@ -439,7 +451,8 @@ async function run(target, out, env = process.env, held = true) {
       unprinted.map((line) => JSON.stringify(line)).join(', '))
   }
 
-  const unmatched = (held && suite.printed ? suite.printed(record(out)) : [])
+  const rec = record(out)
+  const unmatched = (held ? [...contract(rec), ...(suite.printed ? suite.printed(rec) : [])] : [])
     .filter((re) => !lines.some((l) => re.test(l)))
   if (0 < unmatched.length) {
     throw new Error(target + ': the suite printed no line matching ' +

@@ -359,7 +359,7 @@ def allowMethodCases : SIO Unit := do
       s!"options: an allow.method that is not a list refuses the client ({msg})")
 
 /-- An empty allow list names nothing, so a client built with one sends no
-    request; an `allow` that is not a map gives way to the default lists. -/
+    request; an `allow` that is not a map refuses the client. -/
 def allowEmptyCases : SIO Unit := do
   let refusedIn (opts : Value) (act : Value → SIO Value) : SIO (String × Nat) := do
     let w ← mkWire
@@ -378,14 +378,17 @@ def allowEmptyCases : SIO Unit := do
   let (omsg, ocalls) ← refusedBy (← newMap #[("op", ← newList #[])]) load
   check (hasSub omsg (allowNamed "allow.op") && ocalls == 0)
     s!"pipeline: an empty allow.op refuses a load ({omsg})"
-  -- Not a map where this SDK's model holds allow.op: each list takes its
-  -- default in its place, which names a load.
+  -- Not a map where this SDK's model holds allow.op: validation refuses it,
+  -- where its defaults once took its place.
   let outer := (TestUtility.keysOf (TestUtility.pathOf "allow.op")).pop
   let scalar ← emptyMap
   SdkOption.place scalar outer (.str "reload,HEAD")
-  let (smsg, scalls) ← refusedIn scalar load
-  check (smsg == "" && scalls == 1)
-    s!"options: an allow that is not a map takes the default lists ({smsg})"
+  let w ← mkWire
+  let smsg ← thrown (do
+    load (← TestUtility.mkClientWith scalar (← pipeFeatured)
+      (recording w (do answer 200.0 "OK" (← emptyMap) #[]))))
+  check (hasSub smsg ("field " ++ ".".intercalate outer.toList ++ " to be map") && (← w.calls.get) == 0)
+    s!"options: an allow that is not a map refuses the client ({smsg})"
 
 /-- A model whose one point is a HEAD, which the default allow.method list does
     not name, with `cfgOpts` spliced into its config.options. -/

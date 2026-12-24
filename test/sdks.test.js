@@ -76,6 +76,12 @@ const MEMORY_LINES = [
 // What a primary corpus prints for a section that ran every case.
 const PRIMARY_LINE = 'primary.makePoint: ran 22 of 22 case(s)'
 
+// What every suite's construction and secrets tests print once they pass.
+const CONTRACT_LINES = [
+  'construction: refused 6 value(s) given where a map is expected',
+  'secrets: auth off with an unnamed exchange: 2 client(s) built',
+]
+
 function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, PRIMARY_LINE]) {
   const out = Path.join(tmp, name)
   for (const target of ['dart', 'haskell', 'lean']) {
@@ -84,7 +90,7 @@ function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, PRIMARY_LINE])
   const lean = Path.join(out, 'lean')
   Fs.writeFileSync(Path.join(lean, 'lean-toolchain'), pin + '\n')
   Fs.writeFileSync(Path.join(lean, 'suite.sh'), 'lake --version\n' +
-    memory.map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join('') +
+    [...CONTRACT_LINES, ...memory].map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join('') +
     (null == passUnder ?
     'echo "PASS 1  FAIL 0"\n' :
     'if [ "$(lake --version)" = "lake ' + passUnder + '" ]; then echo "PASS 1  FAIL 0"; ' +
@@ -94,14 +100,15 @@ function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, PRIMARY_LINE])
 }
 
 // An SDK root whose <target> suite prints the given lines, after what sdks.js
-// requires of lean alone, then a tally that passes.
-function suiteSdk(name, target, lines) {
+// requires of lean alone and the construction and secrets lines, then a tally
+// that passes.
+function suiteSdk(name, target, lines, contract = CONTRACT_LINES) {
   const out = Path.join(tmp, name + '-' + target)
   const dir = Path.join(out, target)
   Fs.mkdirSync(dir, { recursive: true })
   Fs.writeFileSync(Path.join(dir, 'lean-toolchain'), 'leanprover/lean4:v4.32.1\n')
   Fs.writeFileSync(Path.join(dir, 'suite.sh'),
-    [...('lean' === target ? MEMORY_LINES : []), ...lines, 'PASS 3  FAIL 0']
+    [...('lean' === target ? MEMORY_LINES : []), ...contract, ...lines, 'PASS 3  FAIL 0']
       .map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join(''))
   Fs.writeFileSync(Path.join(dir, 'Makefile'), 'test:\n\t@sh suite.sh\n')
   return out
@@ -537,4 +544,43 @@ describe('sdks.js reads the line each primary corpus section prints', () => {
       }
     })
   }
+})
+
+
+describe('sdks.js requires the lines the map refusal and an unnamed exchange print', () => {
+  const [MAP_LINE, UNNAMED_LINE] = CONTRACT_LINES
+
+  for (const target of ['dart', 'haskell', 'lean']) {
+
+    test(target + ' passes where both print, and a base branch run is held to neither', async () => {
+      strictEqual((await run(target, suiteSdk('contract-all', target, [PRIMARY_LINE]), env()))
+        .tallies.length, 1)
+      strictEqual((await run(target, suiteSdk('contract-base', target, [PRIMARY_LINE], []), env(),
+        false)).tallies.length, 1)
+    })
+
+    test(target + ' fails where either is missing, or counts other than its test does', async () => {
+      for (const [name, contract, wanted] of [
+        ['contract-no-map', [UNNAMED_LINE], 'construction: refused'],
+        ['contract-none-refused', [MAP_LINE.replace('6', '0'), UNNAMED_LINE], 'construction: refused'],
+        ['contract-no-unnamed', [MAP_LINE], 'secrets: auth off with an unnamed exchange'],
+        ['contract-one-built', [MAP_LINE, UNNAMED_LINE.replace('2', '1')],
+          'secrets: auth off with an unnamed exchange'],
+      ]) {
+        await rejects(run(target, suiteSdk(name, target, [PRIMARY_LINE], contract), env()),
+          new RegExp('^Error: ' + target + ': the suite printed no line matching \\^' + wanted))
+      }
+    })
+  }
+
+  test('a record without the secrets feature asks for the map refusal alone', async () => {
+    const out = suiteSdk('contract-nosecrets', 'haskell', [PRIMARY_LINE], [MAP_LINE])
+    Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: ['retry'] }))
+    strictEqual((await run('haskell', out, env())).tallies.length, 1)
+
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: ['retry', 'secrets'] }))
+    await rejects(run('haskell', out, env()),
+      /no line matching \^secrets: auth off with an unnamed exchange/)
+  })
 })

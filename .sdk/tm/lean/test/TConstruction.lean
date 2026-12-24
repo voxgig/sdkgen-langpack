@@ -624,6 +624,43 @@ def listTest : SIO Unit := do
   let kept ← names (← SdkOption.walkKeys (← made (← TestUtility.atPath (← off))) e.keys)
   ensure (kept == dflt) s!"{kept}"
 
+/-- Each map an option with a default sits in: an empty one is filled, and a
+    value of another kind is refused, never replaced by the defaults. So is
+    one in place of the feature map that test mode switches the mock on in. -/
+def mapTest : SIO Unit := do
+  let typed := SdkOption.entries.filter fun e => e.active && e.dflt.isSome
+  let mut maps : Array String := #[]
+  for e in typed do
+    let keys := e.path.splitOn "."
+    for i in [1:keys.length] do
+      let path := ".".intercalate (keys.take i)
+      if !maps.contains path then maps := maps.push path
+  maps := maps.qsort (· < ·)
+  ensure (!maps.isEmpty) "this SDK's table has no option with a default inside a map"
+  for path in maps do
+    let given ← TestUtility.nested #[(path, ← emptyMap)]
+    TestUtility.placeAt given (TestUtility.pathOf "auth.active") (.bool false)
+    let out ← made given
+    for e in typed.filter (·.path.startsWith (path ++ ".")) do
+      let got ← SdkOption.walkKeys out e.keys
+      ensure (← deepEqual got (← SdkOption.dfltOf e)) s!"{e.path}: {← stringify got}"
+  let testmode (opts : Value) : SIO Value := do
+    TestUtility.placeAt opts (SdkOption.entry "test.active").path (.bool true)
+    pure opts
+  let mut cases : Array Value := #[]
+  for path in maps do
+    for v in #[Value.num 123.0, .str "x"] do
+      cases := cases.push (← TestUtility.nested #[(path, v)])
+  for path in #[(SdkOption.entry "feature").path, TestUtility.pathOf "feature.test"] do
+    cases := cases.push (← testmode (← TestUtility.nested #[(path, .num 5.0)]))
+  -- The validator's message is the one refusal not prefixed with the SDK's name.
+  for opts in cases do
+    let shown ← stringify opts
+    match (← thrown (do let _ ← made opts)) with
+    | none => throw (IO.userError s!"not refused: {shown}")
+    | some msg => ensure (!msg.startsWith "Probe: " && hasSub msg "to be map") s!"{shown}: {msg}"
+  IO.println s!"construction: refused {cases.size} value(s) given where a map is expected"
+
 /-- Each scheme of this SDK reads its credential from the options its kind
     binds, wherever this SDK sets them, and switching auth off sends none. -/
 def schemeTest (schemes : Array Value) : SIO Unit := do
@@ -784,6 +821,7 @@ def main : IO UInt32 := do
     run "construction.test_active" testActiveTest
     run "construction.test_client" testClientTest
     run "construction.list_replaces" listTest
+    run "construction.map_expected" mapTest
     let mut placing : Array Value := #[]
     for s in (← TestUtility.configSchemes) do
       if TestUtility.placingKinds.contains (← gpS s "kind") then placing := placing.push s

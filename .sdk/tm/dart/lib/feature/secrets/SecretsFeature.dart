@@ -15,6 +15,7 @@ import '../../utility/OptionUtility.dart'
         OptionEntry,
         authScheme,
         configOption,
+        declaredScheme,
         featurePath,
         option,
         slotId,
@@ -183,11 +184,12 @@ class SecretsFeature extends BaseFeature {
       return null;
     }
 
-    // The provider chain is asked for the credential by its option's id.
+    // The provider chain is asked for the credential by its option's id, which
+    // the declared scheme names with auth on or off. An API with none names none.
     final rawname = options['name'];
     _secretname = (rawname is String && rawname.isNotEmpty)
         ? rawname
-        : slotId(scheme) ?? '';
+        : slotId(declaredScheme(ctx)) ?? '';
     _cache = false != options['cache'];
 
     // Exchange config, normalised once. Null when off, so every later
@@ -216,7 +218,9 @@ class SecretsFeature extends BaseFeature {
     void give(String name, dynamic value) {
       if (value is String && value.isNotEmpty) {
         _register(value);
-        given[envkey(name)] = value;
+        if (name.isNotEmpty) {
+          given[envkey(name)] = value;
+        }
       }
     }
 

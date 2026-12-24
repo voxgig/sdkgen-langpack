@@ -542,9 +542,10 @@ def secretsFeature : SIO Feature := do
            if !(← optActive opts) then return ()
            let client ← clientOf ctx
 
-           -- The provider chain is asked for the credential by its option's id.
+           -- The provider chain is asked for the credential by its option's id, which
+           -- the declared scheme names with auth on or off. An API with none names none.
            let named ← optStr opts "name" ""
-           let bound ← SdkOption.slotId (← SdkOption.authScheme client)
+           let bound ← SdkOption.slotId (← SdkOption.declaredScheme client)
            let name := if named != "" then named else bound.getD ""
            nameR.set name
            cacheR.set (← optBool opts "cache" true)
@@ -590,9 +591,10 @@ def secretsFeature : SIO Feature := do
            for (seat, value) in seats do
              if value != "" then
                SdkUtility.cleanAddClient client (.str value)
-               match Sekreto.envkey seat with
-               | .ok key => given := given ++ [(key, value)]
-               | .error msg => initerrR.set (some msg)
+               if seat != "" then
+                 match Sekreto.envkey seat with
+                 | .ok key => given := given ++ [(key, value)]
+                 | .error msg => initerrR.set (some msg)
            let mut specs : List Sekreto.ProviderSpec := []
            if !given.isEmpty then
              specs := [{ kind := "memory", name := "options", values := given }]

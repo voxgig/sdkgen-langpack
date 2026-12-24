@@ -460,13 +460,16 @@ String _passed(String path, String value) => path
     .reversed
     .fold(value, (inner, key) => '{ ' + key + ': ' + inner + ' }');
 
-// Sets a value at a path, making the maps on the way.
+// Sets a value at a path, making the maps absent on the way. A value on the
+// way that is not a map is left for validation to refuse.
 void _place(dynamic map, String path, dynamic value) {
   final keys = path.split('.');
   var node = map;
   for (final key in keys.sublist(0, keys.length - 1)) {
-    if (node[key] is! Map) {
+    if (null == node[key]) {
       node[key] = <String, dynamic>{};
+    } else if (node[key] is! Map) {
+      return;
     }
     node = node[key];
   }
