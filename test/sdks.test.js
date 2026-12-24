@@ -12,7 +12,7 @@ const {
   run, install, toolchain, compare, leanRelease, generate, libcurl, FEATURES, MODELS, RECORD, UNRAW_REASON,
 } = require('./sdks')
 
-const SET_MODELS = ['two-required', 'two-served', 'signing', 'signing-required', 'client', 'refresh']
+const SET_MODELS = ['two-required', 'two-served', 'signing', 'signing-required', 'client', 'refresh', 'bound']
 
 
 // No lake reports this, so a suite run with it never passes.
@@ -508,27 +508,28 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     deepStrictEqual(Object.keys(MODELS).filter((n) => MODELS[n].sets), SET_MODELS)
     for (const name of SET_MODELS) {
       deepStrictEqual(MODELS[name].features, ['secrets'], name)
-      match(MODELS[name].auth, /^main: kit: config: auth: active: true$/m, name)
+      match(MODELS[name].auth, /^main: kit: config: auth: (active: true|\{\n {2}active: true)$/m, name)
       ok(MODELS[name].keyless.length > 0, name)
     }
     deepStrictEqual(SET_MODELS.filter((n) => MODELS[n].unraw), ['signing', 'signing-required'])
     for (const name of ['two-required', 'signing-required']) {
       match(MODELS[name].auth, /^main: kit: config: auth: required: true$/m, name)
     }
-    for (const name of ['two-served', 'signing', 'client', 'refresh']) {
+    for (const name of ['two-served', 'signing', 'client', 'refresh', 'bound']) {
       ok(!MODELS[name].auth.includes('required'), name)
     }
     ok(MODELS['two-served'].auth.startsWith(MODELS['two-required'].auth.replace(/^.*required: true\n/m, '')))
     ok(MODELS['signing-required'].auth.startsWith(MODELS.signing.auth))
     match(MODELS.client.auth, /grant: 'client_credentials'/)
     match(MODELS.refresh.auth, /grant: 'refresh_token'/)
+    match(MODELS.bound.auth, /bind: \{ plain: .*one: \{ key: 'key\.one' \}, two: \{ key: 'key_one' \}/)
     ok(MODELS['two-required'].keyless.includes('keyless: refused without token'))
   })
 
   test('generate refuses a model it does not know, before writing anything', async () => {
     const out = Path.join(tmp, 'unknown-model')
     await rejects(generate(out, env(), 'closed'),
-      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, two-required, two-served, signing, signing-required, client, refresh\)/)
+      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, two-required, two-served, signing, signing-required, client, refresh, bound\)/)
     ok(!Fs.existsSync(out))
   })
 })

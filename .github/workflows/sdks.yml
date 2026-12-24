@@ -38,13 +38,15 @@ jobs:
     # `signing-required`: the same with the credential required.
     # `client`: a key, then a scheme buying its token with a client id and
     # secret. `refresh`: a key, then a scheme buying its token with a
-    # refresh token.
+    # refresh token. `bound`: keys bound to records that meet as environment
+    # names, two client schemes, a key beside each kind that buys its token,
+    # and a scheme whose name is another's with a `+` after it.
     strategy:
       fail-fast: false
       matrix:
         target: [dart, haskell, lean]
         model: [open, required, public, query, cookie, moved, few, two-required, two-served, signing,
-          signing-required, client, refresh]
+          signing-required, client, refresh, bound]
 
     runs-on: ubuntu-latest
     timeout-minutes: 40

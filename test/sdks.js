@@ -146,6 +146,52 @@ main: kit: config: auth: active: true
 
 const SET_REQUIRED = 'main: kit: config: auth: required: true\n'
 
+// A key of its own, keys bound to records that meet as environment names,
+// client schemes that each declare a scope, a key beside each kind that buys
+// its token, and a scheme whose name is another's with a `+` after it.
+const SET_BOUND = `
+main: kit: info: scheme: {
+  plain: { type: 'apiKey', in: 'query', name: 'key' }
+  one: { type: 'apiKey', in: 'header', name: 'X-One', prefix: '' }
+  two: { type: 'apiKey', in: 'header', name: 'X-Two', prefix: '' }
+  partner: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'partner:read'
+      url: 'https://vault.example.com/oauth/partner'
+    }
+  }
+  vendor: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'vendor:read'
+      url: 'https://vault.example.com/oauth/vendor'
+    }
+  }
+  renew: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'refresh_token', method: 'POST', request: 'refresh_token', response: 'access_token'
+      url: 'https://vault.example.com/oauth/renew'
+    }
+  }
+  edge: { type: 'apiKey', in: 'header', name: 'X-Edge', prefix: '' }
+  'edge+': { type: 'apiKey', in: 'header', name: 'X-Edge-Plus', prefix: '' }
+}
+main: kit: info: requirement: [
+  [ 'plain' ], [ 'one', 'two' ], [ 'partner' ], [ 'vendor' ], [ 'one', 'vendor' ], [ 'one', 'renew' ],
+  [ 'edge' ], [ 'edge+' ]
+]
+main: kit: option: {
+  'key.one': { default: '', secret: true, group: 'credential', desc: 'The key sent as X-One.' }
+  key_one: { path: 'keyone', default: '', secret: true, group: 'credential', desc: 'The key sent as X-Two.' }
+}
+main: kit: config: auth: {
+  active: true
+  bind: { plain: { key: 'apikey' }, one: { key: 'key.one' }, two: { key: 'key_one' } }
+}
+`
+
 // sdkgen's hmac vector API in the apidef 9 shape: a signer beside HTTP Basic,
 // each a set, each named by a server.
 const PAYCONEX_MODEL_9 = `
@@ -198,7 +244,7 @@ const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) 
 // them. Its corpus lane alone also requires `auth.scheme`, which would refuse
 // every live client these suites build, since none sets one. `few` is `open`
 // generating only the features in FEW, where every other model generates all.
-// The six set models are sdkgen's, one to one, each generating the secrets
+// The seven set models are sdkgen's, one to one, each generating the secrets
 // feature alone, and `keyless` holds the lines their construction and secrets
 // suites print once every set case has run. This pack carries no hmac
 // feature, so the signer's set is built only where no credential is required,
@@ -400,6 +446,15 @@ const MODELS = {
       'keyless: sent 1 request, no credential',
       'secrets: refresh sets asked the chain for the refresh token by its own id in 1 set(s), ' +
         "and by the credential's name where that held none in 1",
+    ],
+  },
+  bound: {
+    auth: SET_BOUND,
+    features: ['secrets'],
+    sets: true,
+    keyless: [
+      'secrets: 2 value(s) given in code reached their own scheme, 2 token request(s) carried ' +
+        "their scheme's scope, and 2 set(s) resolved in part were asked again",
     ],
   },
 }

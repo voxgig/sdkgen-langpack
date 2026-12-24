@@ -559,15 +559,19 @@ caller sets moved to a path of the model's own; or `few`, `open` with only
 `debug`, `idempotency`, `metrics`, `paging`, `ratelimit`, `retry`, `secrets`
 and `timeout` on. A client that switches on a feature its SDK does not
 generate is refused, so under `few` each test that would do so skips, naming
-the feature. Six more are sdkgen's set models, each generating the `secrets`
+the feature. Seven more are sdkgen's set models, each generating the `secrets`
 feature alone: `two-required`, a token, a pair of keys sent together and a key
 of its own, each a set, that the project requires; `two-served`, the same
 API without the requirement and with servers naming two of its sets;
 `signing` and `signing-required`, a signer beside HTTP Basic, without and with
-the requirement; and `client` and `refresh`, a key beside an OAuth scheme that
-buys its token with the client's credentials or with a refresh token. Under
-these, a secrets case whose set the model lacks skips by name, and any other
-secrets skip fails the run. The workflow runs all but `pair` and `basic`.
+the requirement; `client` and `refresh`, a key beside an OAuth scheme that
+buys its token with the client's credentials or with a refresh token; and
+`bound`, two keys bound to records whose names meet as environment names, two
+client schemes that each declare a scope, a key beside each kind of scheme
+that buys its token, and a scheme whose name is another's with a `+` after it.
+Under these, a secrets case whose set the model lacks skips by name, and any
+other secrets skip fails the run. The workflow runs all but `pair` and
+`basic`.
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`
