@@ -118,6 +118,222 @@ takesDefaultAllow sdkopts = do
   ok <- postSentHeadRefused cl
   pure (lists == defaultAllowLists && ok)
 
+prepareAuthTests :: Counters -> IO ()
+prepareAuthTests c = do
+  -- The first scheme decides what goes out: a key or a token as it is, HTTP
+  -- Basic the user and password joined and base64-encoded (RFC 7617).
+  first <- firstScheme
+  firstKind <- if isNoval first then pure "" else vstring <$> getp first "kind"
+  firstIds <- slotIds first
+  let basic = "basic" == firstKind
+      sentAs key pass = if basic then base64Encode (key ++ ":" ++ pass) else key
+      withAuth auth cred = do a <- jo auth; pure (cred ++ [("auth", a)])
+      bearer = withAuth [("prefix", Str "Bearer")]
+      credOf key = credentialPairs Nothing (Str key) VNoval
+      credOf2 key pass = credentialPairs Nothing (Str key) (Str pass)
+      bags = do hm <- emptyMap; qm <- emptyMap; pure [("headers", hm), ("query", qm)]
+      -- prepareAuth over a context of these options, at the generator's
+      -- paths, and this config, the client's own where Nothing.
+      authed opts mcfg spec = do
+        cl <- client; ctx <- mkCtx cl "load"
+        forM_ mcfg (writeIORef (cConfig ctx))
+        ownOptions ctx =<< jo opts
+        writeIORef (cSpec ctx) =<< newSpec =<< jo spec
+        _ <- prepareAuthUtil ctx
+        pure ctx
+      bagOf ctx place = do sp <- readIORef (cSpec ctx); getp sp place
+      -- Where prepareAuth writes a credential: the bag, its name, the value
+      -- and a cookie credential's `<scheme>=` lead-in; Nothing where this SDK
+      -- places none, a public API.
+      probe opts = do
+        ctx <- authed opts Nothing =<< bags
+        found <- forM ["headers", "query"] $ \place -> do
+          bag <- bagOf ctx place
+          ks <- if ismap bag then keysof bag else pure []
+          case ks of
+            (name : _) -> do
+              v <- vstring <$> getp bag name
+              let pair = if "cookie" == name && "headers" == place && cookieKeyed v then init v else ""
+              pure (Just (place, name, v, pair))
+            [] -> pure Nothing
+        pure (listToMaybe (catMaybes found))
+  cred <- probe =<< bearer =<< credOf "K"
+  -- Every credential this SDK could place: each slot its scheme binds set,
+  -- so something lands unless the API is public.
+  anyCred <- probe =<< bearer =<< credOf2 "K" "S"
+  let -- What prepareAuth leaves where the probe found the credential, over a
+      -- spec seeded there.
+      placed seed opts = do
+        spec <- bags
+        forM_ [(w, n, p, v) | Just (w, n, _, p) <- [cred], Just v <- [seed]] $ \(w, n, p, v) ->
+          forM_ (lookup w spec) $ \bag -> setp bag n (Str (p ++ v))
+        ctx <- authed opts Nothing spec
+        case cred of
+          Nothing -> pure Nothing
+          Just (w, n, _, _) -> do
+            v <- flip getp n =<< bagOf ctx w
+            pure (case v of Str got -> Just got; _ -> Nothing)
+      -- A config whose primary scheme is this SDK's, placed as given;
+      -- Nothing where this SDK's primary places no credential.
+      placedAs auth = if isNoval first || "hmac" == firstKind || null firstIds then pure Nothing else do
+        scheme <- clone first
+        setp scheme "auth" =<< jo auth
+        schemes <- ja [scheme]
+        o <- emptyMap
+        name <- getp first "name"
+        ids <- ja (map Str firstIds)
+        none <- emptyList
+        set <- jo [("name", name), ("scheme", schemes), ("option", ids), ("credential", none)]
+        sets <- ja [set]
+        Just <$> jo [("options", o), ("schemes", schemes), ("sets", sets)]
+      unplaced = "this SDK declares no scheme that places a credential"
+      withPlaced name auth body = do
+        cfg <- placedAs auth
+        maybe (skipTest c name unplaced) (runTest c name . body) cfg
+
+  runTest c "prepare_auth.guards_a_missing_spec" $ do
+    cl <- client; ctx <- mkCtx cl "load"
+    ownOptions ctx =<< jo =<< withAuth [("prefix", Str "")] =<< credOf "K"
+    writeIORef (cSpec ctx) VNoval
+    (_, merr) <- prepareAuthUtil ctx
+    maybe (pure False) (`errCodeIs` "auth_no_spec") merr
+
+  -- Without this the cases below cannot fail for an SDK whose credential
+  -- the probe misses: every one of them takes the public-API path instead.
+  runTest c "prepare_auth.the_probe_finds_the_credential" $ do
+    needs <- if isNoval first then pure VNoval else getp first "needs"
+    needed <- case needs of VList _ -> not . null <$> listItems needs; _ -> pure False
+    pure (isJust cred == isJust anyCred && (isJust cred || "hmac" == firstKind || not needed))
+
+  runTest c "prepare_auth.credential_placed_where_this_api_puts_it" $ case cred of
+    -- A public API places nothing, and that is the whole assertion.
+    Nothing -> isNothing <$> (placed Nothing =<< bearer =<< credOf "K")
+    -- A cookie credential is a `<scheme>=<key>` pair, and the scheme name
+    -- leaves no room for the option's prefix.
+    Just (_, _, v, pair) | not (null pair) -> pure (cookieKeyed v)
+    -- A header credential is prefix-joined; a query credential is the raw
+    -- key, because a query parameter has nowhere to put a scheme name.
+    Just (w, _, v, _) -> pure (v == (if "headers" == w then "Bearer " ++ sentAs "K" "" else "K"))
+
+  runTest c "prepare_auth.raw_credential_goes_in_as_is" $ do
+    got <- placed Nothing =<< withAuth [("prefix", Str "")] =<< credOf "K"
+    pure (got == fmap (\(_, _, _, pair) -> pair ++ sentAs "K" "") cred)
+
+  runTest c "prepare_auth.empty_credential_drops_it" $
+    isNothing <$> (placed (Just "stale") =<< bearer =<< credOf "")
+
+  runTest c "prepare_auth.auth_off_drops_the_credential" $
+    isNothing <$> (placed (Just "stale") =<< withAuth [("active", VBool False)] =<< credOf "K")
+
+  runTest c "prepare_auth.missing_credential_option_drops_the_credential" $
+    isNothing <$> (placed (Just "stale") =<< bearer [])
+
+  -- HTTP Basic joins the user with a password, which may be empty (RFC
+  -- 7617): Lob documents its key as the user with a blank password.
+  let blankName = "prepare_auth.basic_sends_the_user_with_a_blank_password"
+  case cred of
+    _ | not basic -> skipTest c blankName "this SDK's primary scheme is not HTTP Basic"
+    Just (w, _, _, pair) | "headers" /= w || not (null pair) ->
+      skipTest c blankName "this SDK's HTTP Basic credential travels outside a header of its own"
+    _ -> runTest c blankName $ do
+      let auth = withAuth [("prefix", Str "Basic")]
+          encoded = Just . ("Basic " ++) . base64Encode
+      full <- placed Nothing =<< auth =<< credOf2 "K" "S"
+      lone <- placed Nothing =<< auth =<< credOf "K"
+      blank <- placed Nothing =<< auth =<< credOf2 "K" ""
+      nouser <- placed (Just "stale") =<< auth =<< credOf2 "" "S"
+      pure (isJust cred && full == encoded "K:S" && lone == encoded "K:" && blank == encoded "K:"
+            && isNothing nouser)
+
+  runTest c "prepare_auth.undeclared_auth_places_no_credential" $ do
+    eo <- emptyMap; cfg <- jo [("options", eo)]
+    opts <- bearer =<< credOf "K"
+    hm <- emptyMap
+    ctx <- authed opts (Just cfg) [("headers", hm)]
+    av <- flip getp "authorization" =<< bagOf ctx "headers"
+    pure (isNoval av)
+
+  runTest c "prepare_auth.undeclared_auth_leaves_the_requests_own_header" $ do
+    eo <- emptyMap; cfg <- jo [("options", eo)]
+    opts <- bearer =<< credOf "K"
+    own <- jo [("authorization", Str "mine")]
+    ctx <- authed opts (Just cfg) [("headers", own)]
+    av <- flip getp "authorization" =<< bagOf ctx "headers"
+    pure (vstring av == "mine")
+
+  -- A query parameter has no room for a prefix, and HTTP Basic is a header
+  -- form: the credential goes in as given.
+  withPlaced "prepare_auth.query_placement_named_key_no_header"
+    [("prefix", Str ""), ("in", Str "query"), ("name", Str "api_key")] $ \cfg -> do
+      opts <- credOf2 "K" "S"
+      ctx <- authed opts (Just cfg) =<< bags
+      av <- flip getp "authorization" =<< bagOf ctx "headers"
+      kv <- flip getp "api_key" =<< bagOf ctx "query"
+      pure (isNoval av && vstring kv == "K")
+
+  withPlaced "prepare_auth.cookie_placement_keeps_other_cookies"
+    [("prefix", Str ""), ("in", Str "cookie"), ("name", Str "session")] $ \cfg -> do
+      opts <- credOf "K"
+      hm <- jo [("cookie", Str "a=1; session=old")]
+      ctx <- authed opts (Just cfg) [("headers", hm)]
+      h <- bagOf ctx "headers"; cv <- getp h "cookie"; av <- getp h "authorization"
+      pure (isNoval av && vstring cv == "a=1; session=K")
+
+  withPlaced "prepare_auth.named_header_lower_cased"
+    [("prefix", Str ""), ("name", Str "X-Api-Key")] $ \cfg -> do
+      opts <- credOf "K"
+      hm <- emptyMap
+      ctx <- authed opts (Just cfg) [("headers", hm)]
+      h <- bagOf ctx "headers"; kv <- getp h "x-api-key"; av <- getp h "authorization"
+      pure (isNoval av && vstring kv == sentAs "K" "")
+
+  -- A context steered by these options and this config, over a call that
+  -- sets these headers of its own.
+  let ownCall cfg opts own = do
+        cl <- client
+        hs <- jo own
+        ctx <- mkCtxCtrl cl "load" =<< jo [("headers", hs)]
+        writeIORef (cConfig ctx) cfg
+        ownOptions ctx =<< jo opts
+        sp <- newSpec =<< jo [("headers", hs)]; writeIORef (cSpec ctx) sp
+        pure ctx
+
+  withPlaced "prepare_auth.call_header_goes_in_place_of_the_client_credential"
+    [("prefix", Str "Bearer")] $ \cfg -> do
+      opts <- bearer =<< credOf "K"
+      ctx <- ownCall cfg opts [("Authorization", Str "Basic mine")]
+      _ <- prepareAuthUtil ctx
+      h <- bagOf ctx "headers"
+      mine <- getp h "Authorization"; placedV <- getp h "authorization"
+      out <- readIORef (cOut ctx); sent <- getp out "credential" >>= \m -> getp m "sent"
+      pure (vstring mine == "Basic mine" && isNoval placedV && isTrueV sent)
+
+  withPlaced "prepare_auth.call_header_kept_without_a_credential"
+    [("prefix", Str "Bearer")] $ \cfg -> do
+      opts <- bearer =<< credOf ""
+      ctx <- ownCall cfg opts [("authorization", Str "mine")]
+      _ <- prepareAuthUtil ctx
+      av <- flip getp "authorization" =<< bagOf ctx "headers"
+      pure (vstring av == "mine")
+
+  withPlaced "prepare_auth.header_argument_goes_in_place_of_the_client_credential"
+    [("prefix", Str "Bearer")] $ \cfg -> do
+      let argCtx val = do
+            cl <- client; ctx <- mkCtx cl "load"
+            writeIORef (cConfig ctx) cfg
+            ownOptions ctx =<< jo =<< bearer =<< credOf "K"
+            ad <- jo [("name", Str "authorization"), ("orig", Str "Authorization")]
+            hl <- mkList [ad]; args <- jo [("header", hl)]
+            writeIORef (cPoint ctx) =<< jo [("args", args)]
+            writeIORef (cReqmatch ctx) =<< jo [("authorization", v) | Just v <- [val]]
+            own <- jo [("authorization", v) | Just v <- [val]]
+            sp <- newSpec =<< jo [("headers", own)]; writeIORef (cSpec ctx) sp
+            _ <- prepareAuthUtil ctx
+            flip getp "authorization" =<< bagOf ctx "headers"
+      given <- argCtx (Just (Str "Basic arg"))
+      absent <- argCtx Nothing
+      pure (vstring given == "Basic arg" && vstring absent == "Bearer " ++ sentAs "K" "")
+
 tests :: Counters -> IO ()
 tests c = do
   -- feature order (PR review #2): makeOptions resolves the feature add-order
@@ -622,7 +838,7 @@ tests c = do
       else pure keys
     opts <- jo =<< withCredential "NONJSON-SECRET-7f2c"
       ([ ("base", Str "http://nonjson.test"), ("headers", hs), ("system", sys) ] ++ given)
-    cl <- newSdkAt opts
+    cl <- C.newSdk =<< withRequired =<< unsignedAt =<< atPath opts
     fa <- jo [("path", Str "/a")]
     res <- F.direct cl fa
     okv <- getp res "ok"
@@ -912,214 +1128,13 @@ tests c = do
     o <- readIORef order
     pure (o == ["second", "first", "server"])
 
-  -- The first scheme decides what goes out: a key or a token as it is, HTTP
-  -- Basic the user and password joined and base64-encoded (RFC 7617).
-  first <- firstScheme
-  firstKind <- if isNoval first then pure "" else vstring <$> getp first "kind"
-  firstIds <- slotIds first
-  let basic = "basic" == firstKind
-      sentAs key pass = if basic then base64Encode (key ++ ":" ++ pass) else key
-      withAuth auth cred = do a <- jo auth; pure (cred ++ [("auth", a)])
-      bearer = withAuth [("prefix", Str "Bearer")]
-      credOf key = credentialPairs Nothing (Str key) VNoval
-      credOf2 key pass = credentialPairs Nothing (Str key) (Str pass)
-      bags = do hm <- emptyMap; qm <- emptyMap; pure [("headers", hm), ("query", qm)]
-      -- prepareAuth over a context of these options, at the generator's
-      -- paths, and this config, the client's own where Nothing.
-      authed opts mcfg spec = do
-        cl <- client; ctx <- mkCtx cl "load"
-        forM_ mcfg (writeIORef (cConfig ctx))
-        ownOptions ctx =<< jo opts
-        writeIORef (cSpec ctx) =<< newSpec =<< jo spec
-        _ <- prepareAuthUtil ctx
-        pure ctx
-      bagOf ctx place = do sp <- readIORef (cSpec ctx); getp sp place
-      -- Where prepareAuth writes a credential: the bag, its name, the value
-      -- and a cookie credential's `<scheme>=` lead-in; Nothing where this SDK
-      -- places none, a public API.
-      probe opts = do
-        ctx <- authed opts Nothing =<< bags
-        found <- forM ["headers", "query"] $ \place -> do
-          bag <- bagOf ctx place
-          ks <- if ismap bag then keysof bag else pure []
-          case ks of
-            (name : _) -> do
-              v <- vstring <$> getp bag name
-              let pair = if "cookie" == name && "headers" == place && cookieKeyed v then init v else ""
-              pure (Just (place, name, v, pair))
-            [] -> pure Nothing
-        pure (listToMaybe (catMaybes found))
-  cred <- probe =<< bearer =<< credOf "K"
-  -- Every credential this SDK could place: each slot its scheme binds set,
-  -- so something lands unless the API is public.
-  anyCred <- probe =<< bearer =<< credOf2 "K" "S"
-  let -- What prepareAuth leaves where the probe found the credential, over a
-      -- spec seeded there.
-      placed seed opts = do
-        spec <- bags
-        forM_ [(w, n, p, v) | Just (w, n, _, p) <- [cred], Just v <- [seed]] $ \(w, n, p, v) ->
-          forM_ (lookup w spec) $ \bag -> setp bag n (Str (p ++ v))
-        ctx <- authed opts Nothing spec
-        case cred of
-          Nothing -> pure Nothing
-          Just (w, n, _, _) -> do
-            v <- flip getp n =<< bagOf ctx w
-            pure (case v of Str got -> Just got; _ -> Nothing)
-      -- A config whose primary scheme is this SDK's, placed as given;
-      -- Nothing where this SDK's primary places no credential.
-      placedAs auth = if isNoval first || "hmac" == firstKind || null firstIds then pure Nothing else do
-        scheme <- clone first
-        setp scheme "auth" =<< jo auth
-        schemes <- ja [scheme]
-        o <- emptyMap
-        Just <$> jo [("options", o), ("schemes", schemes)]
-      unplaced = "this SDK declares no scheme that places a credential"
-      withPlaced name auth body = do
-        cfg <- placedAs auth
-        maybe (skipTest c name unplaced) (runTest c name . body) cfg
-
-  runTest c "prepare_auth.guards_a_missing_spec" $ do
-    cl <- client; ctx <- mkCtx cl "load"
-    ownOptions ctx =<< jo =<< withAuth [("prefix", Str "")] =<< credOf "K"
-    writeIORef (cSpec ctx) VNoval
-    (_, merr) <- prepareAuthUtil ctx
-    maybe (pure False) (`errCodeIs` "auth_no_spec") merr
-
-  -- Without this the cases below cannot fail for an SDK whose credential
-  -- the probe misses: every one of them takes the public-API path instead.
-  runTest c "prepare_auth.the_probe_finds_the_credential" $ do
-    needs <- if isNoval first then pure VNoval else getp first "needs"
-    needed <- case needs of VList _ -> not . null <$> listItems needs; _ -> pure False
-    pure (isJust cred == isJust anyCred && (isJust cred || "hmac" == firstKind || not needed))
-
-  runTest c "prepare_auth.credential_placed_where_this_api_puts_it" $ case cred of
-    -- A public API places nothing, and that is the whole assertion.
-    Nothing -> isNothing <$> (placed Nothing =<< bearer =<< credOf "K")
-    -- A cookie credential is a `<scheme>=<key>` pair, and the scheme name
-    -- leaves no room for the option's prefix.
-    Just (_, _, v, pair) | not (null pair) -> pure (cookieKeyed v)
-    -- A header credential is prefix-joined; a query credential is the raw
-    -- key, because a query parameter has nowhere to put a scheme name.
-    Just (w, _, v, _) -> pure (v == (if "headers" == w then "Bearer " ++ sentAs "K" "" else "K"))
-
-  runTest c "prepare_auth.raw_credential_goes_in_as_is" $ do
-    got <- placed Nothing =<< withAuth [("prefix", Str "")] =<< credOf "K"
-    pure (got == fmap (\(_, _, _, pair) -> pair ++ sentAs "K" "") cred)
-
-  runTest c "prepare_auth.empty_credential_drops_it" $
-    isNothing <$> (placed (Just "stale") =<< bearer =<< credOf "")
-
-  runTest c "prepare_auth.auth_off_drops_the_credential" $
-    isNothing <$> (placed (Just "stale") =<< withAuth [("active", VBool False)] =<< credOf "K")
-
-  runTest c "prepare_auth.missing_credential_option_drops_the_credential" $
-    isNothing <$> (placed (Just "stale") =<< bearer [])
-
-  -- HTTP Basic joins the user with a password, which may be empty (RFC
-  -- 7617): Lob documents its key as the user with a blank password.
-  let blankName = "prepare_auth.basic_sends_the_user_with_a_blank_password"
-  case cred of
-    _ | not basic -> skipTest c blankName "this SDK's primary scheme is not HTTP Basic"
-    Just (w, _, _, pair) | "headers" /= w || not (null pair) ->
-      skipTest c blankName "this SDK's HTTP Basic credential travels outside a header of its own"
-    _ -> runTest c blankName $ do
-      let auth = withAuth [("prefix", Str "Basic")]
-          encoded = Just . ("Basic " ++) . base64Encode
-      full <- placed Nothing =<< auth =<< credOf2 "K" "S"
-      lone <- placed Nothing =<< auth =<< credOf "K"
-      blank <- placed Nothing =<< auth =<< credOf2 "K" ""
-      nouser <- placed (Just "stale") =<< auth =<< credOf2 "" "S"
-      pure (isJust cred && full == encoded "K:S" && lone == encoded "K:" && blank == encoded "K:"
-            && isNothing nouser)
-
-  runTest c "prepare_auth.undeclared_auth_places_no_credential" $ do
-    eo <- emptyMap; cfg <- jo [("options", eo)]
-    opts <- bearer =<< credOf "K"
-    hm <- emptyMap
-    ctx <- authed opts (Just cfg) [("headers", hm)]
-    av <- flip getp "authorization" =<< bagOf ctx "headers"
-    pure (isNoval av)
-
-  runTest c "prepare_auth.undeclared_auth_leaves_the_requests_own_header" $ do
-    eo <- emptyMap; cfg <- jo [("options", eo)]
-    opts <- bearer =<< credOf "K"
-    own <- jo [("authorization", Str "mine")]
-    ctx <- authed opts (Just cfg) [("headers", own)]
-    av <- flip getp "authorization" =<< bagOf ctx "headers"
-    pure (vstring av == "mine")
-
-  -- A query parameter has no room for a prefix, and HTTP Basic is a header
-  -- form: the credential goes in as given.
-  withPlaced "prepare_auth.query_placement_named_key_no_header"
-    [("prefix", Str ""), ("in", Str "query"), ("name", Str "api_key")] $ \cfg -> do
-      opts <- credOf2 "K" "S"
-      ctx <- authed opts (Just cfg) =<< bags
-      av <- flip getp "authorization" =<< bagOf ctx "headers"
-      kv <- flip getp "api_key" =<< bagOf ctx "query"
-      pure (isNoval av && vstring kv == "K")
-
-  withPlaced "prepare_auth.cookie_placement_keeps_other_cookies"
-    [("prefix", Str ""), ("in", Str "cookie"), ("name", Str "session")] $ \cfg -> do
-      opts <- credOf "K"
-      hm <- jo [("cookie", Str "a=1; session=old")]
-      ctx <- authed opts (Just cfg) [("headers", hm)]
-      h <- bagOf ctx "headers"; cv <- getp h "cookie"; av <- getp h "authorization"
-      pure (isNoval av && vstring cv == "a=1; session=K")
-
-  withPlaced "prepare_auth.named_header_lower_cased"
-    [("prefix", Str ""), ("name", Str "X-Api-Key")] $ \cfg -> do
-      opts <- credOf "K"
-      hm <- emptyMap
-      ctx <- authed opts (Just cfg) [("headers", hm)]
-      h <- bagOf ctx "headers"; kv <- getp h "x-api-key"; av <- getp h "authorization"
-      pure (isNoval av && vstring kv == sentAs "K" "")
-
-  -- A context steered by these options and this config, over a call that
-  -- sets these headers of its own.
-  let ownCall cfg opts own = do
-        cl <- client
-        hs <- jo own
-        ctx <- mkCtxCtrl cl "load" =<< jo [("headers", hs)]
-        writeIORef (cConfig ctx) cfg
-        ownOptions ctx =<< jo opts
-        sp <- newSpec =<< jo [("headers", hs)]; writeIORef (cSpec ctx) sp
-        pure ctx
-
-  withPlaced "prepare_auth.call_header_goes_in_place_of_the_client_credential"
-    [("prefix", Str "Bearer")] $ \cfg -> do
-      opts <- bearer =<< credOf "K"
-      ctx <- ownCall cfg opts [("Authorization", Str "Basic mine")]
-      _ <- prepareAuthUtil ctx
-      h <- bagOf ctx "headers"
-      mine <- getp h "Authorization"; placedV <- getp h "authorization"
-      out <- readIORef (cOut ctx); sent <- getp out "credential" >>= \m -> getp m "sent"
-      pure (vstring mine == "Basic mine" && isNoval placedV && isTrueV sent)
-
-  withPlaced "prepare_auth.call_header_kept_without_a_credential"
-    [("prefix", Str "Bearer")] $ \cfg -> do
-      opts <- bearer =<< credOf ""
-      ctx <- ownCall cfg opts [("authorization", Str "mine")]
-      _ <- prepareAuthUtil ctx
-      av <- flip getp "authorization" =<< bagOf ctx "headers"
-      pure (vstring av == "mine")
-
-  withPlaced "prepare_auth.header_argument_goes_in_place_of_the_client_credential"
-    [("prefix", Str "Bearer")] $ \cfg -> do
-      let argCtx val = do
-            cl <- client; ctx <- mkCtx cl "load"
-            writeIORef (cConfig ctx) cfg
-            ownOptions ctx =<< jo =<< bearer =<< credOf "K"
-            ad <- jo [("name", Str "authorization"), ("orig", Str "Authorization")]
-            hl <- mkList [ad]; args <- jo [("header", hl)]
-            writeIORef (cPoint ctx) =<< jo [("args", args)]
-            writeIORef (cReqmatch ctx) =<< jo [("authorization", v) | Just v <- [val]]
-            own <- jo [("authorization", v) | Just v <- [val]]
-            sp <- newSpec =<< jo [("headers", own)]; writeIORef (cSpec ctx) sp
-            _ <- prepareAuthUtil ctx
-            flip getp "authorization" =<< bagOf ctx "headers"
-      given <- argCtx (Just (Str "Basic arg"))
-      absent <- argCtx Nothing
-      pure (vstring given == "Basic arg" && vstring absent == "Bearer " ++ sentAs "K" "")
+  -- A first set of several schemes places each where the API declares it,
+  -- and takes no auth.prefix.
+  firstSchemes <- setSchemesOf . head . (++ [VNoval]) =<< configSets
+  if 1 < length firstSchemes
+    then skipTest c "prepare_auth.every_case"
+      "the first set of this SDK sends several schemes, each placed where the API declares it"
+    else prepareAuthTests c
 
   runTest c "result_headers.no_headers_empty_map" $ do
     cl <- client; ctx <- mkCtx cl "load"

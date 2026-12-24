@@ -2401,8 +2401,8 @@ describe('credential placement in the templates', () => {
 
   test('haskell: Basic joins the user and the password in a header, and the credential goes where its scheme places it', () => {
     const src = Fs.readFileSync(Path.join(TM, 'haskell/src/SdkRuntime.hs'), 'utf8')
-    ok(src.includes('else if "basic" == kind && "header" == place') &&
-      src.includes('b64 = base64Encode (credS ++ ":" ++ vstring pass)'),
+    ok(src.includes('if "basic" /= kind || "header" /= at then pure (given cred)') &&
+      src.includes('b64 = base64Encode (user ++ ":" ++ vstring pass)'),
     'haskell: prepareAuth has no Basic branch gated on the header placement')
 
     const suite = Fs.readFileSync(Path.join(TM, 'haskell/test/TPipeline.hs'), 'utf8')

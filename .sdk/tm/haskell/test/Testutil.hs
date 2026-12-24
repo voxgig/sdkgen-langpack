@@ -12,7 +12,7 @@ import Control.Exception (SomeException, evaluate, fromException, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.Char (isAlphaNum, isSpace, isUpper)
 import Data.IORef
-import Data.List (dropWhileEnd, elemIndex, isPrefixOf, maximumBy, sortBy, sortOn)
+import Data.List (dropWhileEnd, elemIndex, isPrefixOf, maximumBy, nub, sortBy, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe)
 import Data.Ord (Down (..), comparing)
@@ -38,7 +38,18 @@ withCredential :: String -> [(String, Value)] -> IO [(String, Value)]
 withCredential value opts = do
   credV <- flip getp "credential" =<< makeConfig
   names <- case credV of VList _ -> listItems credV; _ -> pure []
-  pure (opts ++ [(at, Str value) | Str n <- names, let at = homeOf n, at `notElem` map fst opts])
+  filledAt value [n | Str n <- names] opts
+
+-- The options given, with `value` at each of these paths they leave unset,
+-- each nested where the generator sets it.
+filledAt :: String -> [String] -> [(String, Value)] -> IO [(String, Value)]
+filledAt value paths opts = do
+  m <- jo opts
+  forM_ (map (splitPath . homeOf) paths) $ \keys -> do
+    held <- walkKeys m keys
+    when (case held of VNoval -> True; VNull -> True; _ -> False) $ placeAt m keys (Str value)
+  ks <- keysof m
+  mapM (\k -> (,) k <$> getp m k) ks
 
 -- ---- options where this SDK's model sets them ----
 
@@ -76,16 +87,44 @@ configSchemes = do
   schemes <- flip getp "schemes" =<< makeConfig
   case schemes of VList _ -> listItems schemes; _ -> pure []
 
+-- The sets of schemes a client chooses between, in declared order.
+configSets :: IO [Value]
+configSets = do
+  sets <- flip getp "sets" =<< makeConfig
+  case sets of VList _ -> listItems sets; _ -> pure []
+
+setSchemesOf :: Value -> IO [Value]
+setSchemesOf set = case set of
+  VMap _ -> do
+    schemes <- getp set "scheme"
+    case schemes of VList _ -> listItems schemes; _ -> pure []
+  _ -> pure []
+
+-- A set's options, scheme by scheme; of a scheme that buys its token, the token.
+setIds :: Value -> IO [String]
+setIds set = do
+  schemes <- setSchemesOf set
+  foldM (\acc scheme -> do
+      kind <- vstring <$> getp scheme "kind"
+      each <- if kind `elem` ["client", "refresh"]
+        then (\v -> [oid | Str oid <- [v]]) <$> getpathS scheme "slot.token"
+        else slotIds scheme
+      pure (acc ++ filter (`notElem` acc) each)) [] schemes
+
 -- The first scheme of this SDK, which places every credential.
 firstScheme :: IO Value
 firstScheme = do
   schemes <- configSchemes
   pure (case schemes of (first : _) -> first; [] -> VNoval)
 
--- The options the first scheme binds, read once.
+-- The options the first set binds, read once.
 {-# NOINLINE boundIds #-}
 boundIds :: [String]
-boundIds = unsafePerformIO (slotIds =<< firstScheme)
+boundIds = unsafePerformIO $ do
+  sets <- configSets
+  case sets of
+    (first : _) -> setIds first
+    [] -> slotIds =<< firstScheme
 
 -- The options giving a scheme (the first by default) `value` and `second` by
 -- slot, where the generator sets them.
@@ -119,20 +158,47 @@ secretPairs value = do
     clean <- jo [("values", values)]
     pure [("clean", clean)]
 
--- The scheme a client of these options, at this SDK's paths, uses.
-schemeOf :: Value -> IO Value
-schemeOf opts = do
+-- The set a client of these options, at this SDK's paths, uses. A set is
+-- chosen by the values its schemes' slots hold too.
+setOf :: Value -> IO Value
+setOf opts = do
+  sets <- configSets
+  slots <- fmap concat $ forM sets $ \set -> do
+    schemes <- setSchemesOf set
+    fmap concat $ forM schemes $ \scheme -> do
+      slot <- getp scheme "slot"
+      case slot of
+        VMap _ -> do ks <- keysof slot; vs <- mapM (getp slot) ks; pure [oid | Str oid <- vs]
+        _ -> pure []
   scope <- emptyMap
-  forM_ ["auth.active", "auth.scheme", "server.name", "base"] $ \oid -> do
+  forM_ (nub (["auth.active", "auth.scheme", "server.name", "base"] ++ slots)) $ \oid -> do
     let keys = splitPath (pathOf oid)
     v <- walkKeys opts keys
     unless (isNoval v) (placeAt scope keys v)
   held <- options =<< C.testSdk VNoval scope
   name <- walkKeys held (splitPath (pathOf "auth.scheme"))
-  schemes <- configSchemes
-  found <- filterM' (\s -> do n <- getp s "name"; pure (isStr name && vstring n == vstring name)) schemes
+  found <- filterM' (\s -> do n <- getp s "name"; pure (isStr name && vstring n == vstring name)) sets
   pure (case found of (s : _) -> s; [] -> VNoval)
   where isStr v = case v of Str _ -> True; _ -> False
+
+-- The scheme of a set of one a client of these options uses; none where the
+-- set sends several.
+schemeOf :: Value -> IO Value
+schemeOf opts = do
+  schemes <- setSchemesOf =<< setOf opts
+  case schemes of
+    [lone] -> do
+      name <- getp lone "name"
+      declared <- configSchemes
+      found <- filterM' (\s -> do n <- getp s "name"; pure (vstring n == vstring name)) declared
+      pure (case found of (s : _) -> s; [] -> VNoval)
+    _ -> pure VNoval
+
+-- Whether a client of these options would sign.
+signs :: Value -> IO Bool
+signs opts = do
+  schemes <- setSchemesOf =<< setOf opts
+  or <$> mapM (\s -> (\k -> "hmac" == vstring k) <$> getp s "kind") schemes
 
 filterM' :: (a -> IO Bool) -> [a] -> IO [a]
 filterM' p = foldM (\acc x -> do yes <- p x; pure (if yes then acc ++ [x] else acc)) []
@@ -142,33 +208,70 @@ placingKinds, rawKinds :: [String]
 placingKinds = ["apikey", "bearer", "basic"]
 rawKinds = ["apikey", "bearer"]
 
--- A test of where the credential goes needs a scheme of one of `kinds`:
--- options (at this SDK's paths) whose client would use another are pinned to
+-- A test of where the credential goes needs a scheme of one of `kinds`, sent
+-- alone: options (at this SDK's paths) whose client would use another set, or
+-- that give the credential at another such scheme's options, are pinned to
 -- the first such scheme placing it where the primary does, each credential
 -- at the option of its slot; Nothing where none.
 keyed :: Value -> [String] -> IO (Maybe Value)
 keyed opts kinds = do
-  chosen <- schemeOf opts
-  chosenKind <- vstring <$> getp chosen "kind"
-  if isNoval chosen || chosenKind `elem` kinds then Just <$> clone opts else do
-    schemes <- configSchemes
-    let whereOf s = do v <- getpathS s "auth.in"; pure (case v of Str w -> w; _ -> "header")
-    primary <- maybe (pure "header") whereOf (case schemes of (s : _) -> Just s; [] -> Nothing)
-    candidates <- filterM' (\s -> do
+  set <- setOf opts
+  if isNoval set then Just <$> clone opts else do
+    chosen <- schemeOf opts
+    chosenKind <- if isNoval chosen then pure "" else vstring <$> getp chosen "kind"
+    let held ids = or <$> mapM (\oid -> not . isNoval <$> walkKeys opts (oeKeys (optionEntry oid))) ids
+    own <- if isNoval chosen then setIds set else slotIds chosen
+    ownHeld <- held own
+    sets <- configSets
+    every <- concat <$> mapM setSchemesOf sets
+    given <- if ownHeld then pure [] else filterM' (\s -> do
         k <- vstring <$> getp s "kind"
-        w <- whereOf s
-        pure (k `elem` kinds && w == primary)) schemes
-    case candidates of
-      [] -> pure Nothing
-      (scheme : _) -> do
-        out <- clone opts
-        from <- slotIds chosen
-        to <- slotIds scheme
-        values <- mapM (\oid -> takeAt out (oeKeys (optionEntry oid))) from
-        sname <- getp scheme "name"
-        placeAt out (splitPath (pathOf "auth.scheme")) sname
-        forM_ (zip values to) $ \(mv, oid) -> forM_ mv (placeAt out (oeKeys (optionEntry oid)))
-        pure (Just out)
+        h <- held =<< slotIds s
+        pure (k `elem` kinds && h)) every
+    if not (isNoval chosen) && chosenKind `elem` kinds && null given then Just <$> clone opts else do
+      schemes <- configSchemes
+      alone <- fmap concat $ forM sets $ \st -> do
+        held' <- setSchemesOf st
+        case held' of [one] -> (\n -> [vstring n]) <$> getp one "name"; _ -> pure []
+      let whereOf s = do v <- getpathS s "auth.in"; pure (case v of Str w -> w; _ -> "header")
+      primary <- maybe (pure "header") whereOf (case schemes of (s : _) -> Just s; [] -> Nothing)
+      candidates <- filterM' (\s -> do
+          k <- vstring <$> getp s "kind"
+          n <- vstring <$> getp s "name"
+          w <- whereOf s
+          pure (n `elem` alone && k `elem` kinds && w == primary)) schemes
+      case candidates of
+        [] -> pure Nothing
+        (scheme : _) -> do
+          out <- clone opts
+          from <- case given of (g : _) -> slotIds g; [] -> pure own
+          to <- slotIds scheme
+          values <- mapM (\oid -> takeAt out (oeKeys (optionEntry oid))) from
+          sname <- getp scheme "name"
+          placeAt out (splitPath (pathOf "auth.scheme")) sname
+          forM_ (zip values to) $ \(mv, oid) -> forM_ mv (placeAt out (oeKeys (optionEntry oid)))
+          pure (Just out)
+
+-- Options (at this SDK's paths) whose client the project refuses for want of
+-- the hmac feature, which this SDK lacks, pinned to a set placing a
+-- credential; Nothing where none.
+unsigned :: Value -> IO (Maybe Value)
+unsigned opts = do
+  refused <- refusedUnsigned opts
+  if refused then keyed opts placingKinds else Just <$> clone opts
+
+-- The same options pinned as `unsigned` pins them, else as they are.
+unsignedAt :: Value -> IO Value
+unsignedAt opts = fromMaybe opts <$> unsigned opts
+
+refusedUnsigned :: Value -> IO Bool
+refusedUnsigned opts = do
+  set <- setOf opts
+  credV <- if isNoval set then pure VNoval else getp set "credential"
+  credential <- case credV of VList _ -> listItems credV; _ -> pure []
+  signing <- signs opts
+  hmac <- generates "hmac"
+  pure (signing && not (null credential) && not hmac)
 
 -- Why a test of where the credential goes skips: no scheme places one where
 -- the client signs, or each that does encodes the key a raw case sends as given.

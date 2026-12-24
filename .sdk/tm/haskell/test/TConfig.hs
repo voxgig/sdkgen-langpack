@@ -18,7 +18,7 @@ tests c before = do
   runTest c "config.one_per_process" $ do
     first <- C.testSdk0
     second <- C.testSdk0
-    live <- C.newSdk =<< jo =<< withCredential "k1" []
+    live <- C.newSdk =<< unsignedAt =<< jo =<< withCredential "k1" []
     held <- makeConfig
     pure (all (sameNode held) [C.clConfig first, C.clConfig second, C.clConfig live])
 

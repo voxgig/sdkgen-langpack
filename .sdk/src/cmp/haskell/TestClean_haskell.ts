@@ -117,20 +117,21 @@ module TClean (tests) where
 
 import Control.Exception (SomeException, displayException, fromException, try)
 import Control.Monad (filterM, forM, forM_, when)
-import Data.Char (isSpace, toLower)
+import Data.Char (isAlphaNum, isSpace, toLower)
 import Data.Either (isLeft)
 import Data.IORef
 import Data.List (intercalate, isInfixOf, isSuffixOf)
 import Data.Maybe (isJust)
 import Numeric (showHex)
 
-import VoxgigStruct (Value (..), pattern Str, emptyMap, keysof, listItems, ismap, stringify, vint)
+import VoxgigStruct (Value (..), pattern Str, emptyMap, isNoval, keysof, listItems, ismap, stringify, vint)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (base64Encode, escurlS, contextToValue, utf8Bytes)
+import SdkOption (optionEntries, splitPath, walkKeys)
 import qualified SdkClient as C
 import qualified SdkFeatures as F
-import Testutil
+import Testutil hiding (signs)
 ${groups.map((g) => 'import qualified ' + g + '\n').join('')}
 -- Generated: the credential's wire placement is fixed when the SDK is built.
 authSuppressed :: Bool
@@ -159,20 +160,41 @@ plainScheme = schemeOf =<< emptyMap
 -- credential, nothing else registers the credential canary the scenarios quote.
 cleanValues :: IO Value
 cleanValues = do
-  keys <- slotIds =<< plainScheme
+  keys <- setIds =<< setOf =<< emptyMap
   ja (map Str (canaryValue : [canaryApikey | null keys]))
 
 -- A signing scheme places no credential in the request: its signature is
 -- written on the transport's own copy, which no diagnostic reads.
 signs :: IO Bool
 signs = do
-  kind <- flip getp "kind" =<< plainScheme
-  pure ("hmac" == vstring kind)
+  given <- credentialOf Nothing (Str canaryApikey) (Str canarySecret)
+  kinds <- mapM (\\s -> vstring <$> getp s "kind") =<< setSchemesOf =<< setOf given
+  pure (not (null kinds) && all ("hmac" ==) kinds)
+
+-- A live client of a set that signs is refused where the project requires
+-- its credential, since this SDK has no hmac feature: its options are pinned
+-- to a set placing one, where the SDK declares one.
+sweepable :: Value -> IO Value
+sweepable opts = do
+  placed <- atPath opts
+  refused <- refusedUnsigned placed
+  if not refused then pure opts else maybe (pure opts) atHome =<< keyed placed placingKinds
+
+-- Every other credential record holds a canary of its own, which the client
+-- registers by the record's secret flag, wherever the model moves it.
+records :: IO [(String, String)]
+records = do
+  filled <- credentialOf Nothing (Str canaryApikey) (Str canarySecret)
+  others <- filterM (\\e -> isNoval <$> walkKeys filled (splitPath (oeId e)))
+    [e | e <- optionEntries, oeActive e, oeSecret e]
+  pure [ (oeId e, "CANARY-RECORD" ++ show i ++ "-" ++ filter isAlphaNum (oeId e) ++ "-q7w3e1")
+       | (i, e) <- zip [0 :: Int ..] others ]
 
 -- Every form a canary can travel in.
 forms :: IO [String]
 forms = do
-  encs <- forM [canaryApikey, canarySecret, canaryHeader, canaryValue] $ \\v -> do
+  recs <- records
+  encs <- forM ([canaryApikey, canarySecret, canaryHeader, canaryValue] ++ map snd recs) $ \\v -> do
     pe <- escurlS v
     pure [v, base64Encode v, pe]
   pure (concat encs ++ [basicPair])
@@ -305,13 +327,16 @@ makeSdk sc sinks cleanopts extras = do
   keys <- credentialPairs Nothing (Str canaryApikey) (Str canarySecret)
   opts <- jo =<< withCredential canaryApikey (keys ++ [ ("headers", headers), ("feature", feature), ("system", sys) ]
               ++ [("clean", cl) | Just cl <- [clean]])
+  recs <- records
+  forM_ recs $ \\(oid, v) -> place opts oid (Str v) False
   -- Captures the serialised context from inside the pipeline: what a hook
   -- author would hand to a logger.
   capFeature <- hookFeature "capture" (\\name ctx ->
     when (name \`elem\` ["PreRequest", "PreResponse", "PreUnexpected"]) $ do
       cv <- contextToValue ctx
       pushValue sinks ("ctx@" ++ name) cv)
-  extendedClient opts (capFeature : extras)
+  pinned <- sweepable opts
+  extendedClient pinned (capFeature : extras)
 
 -- A feature that throws from inside the pipeline at the named stages,
 -- quoting the request it saw: an error makeError never handled.
@@ -366,7 +391,7 @@ usableOp = go [(c, m) | c <- drop 1 candidates, m <- [[], [(p, Str "p1") | p <- 
       sys <- jo [("fetch", fetch)]
       keys <- credentialPairs Nothing (Str canaryApikey) (Str canarySecret)
       opts <- jo =<< withCredential canaryApikey (keys ++ [("system", sys)])
-      sdk <- newSdkAt opts
+      sdk <- newSdkAt =<< sweepable opts
       ctrl <- emptyMap
       mv <- jo m
       r <- try (cdRun c sdk mv ctrl) :: IO (Either SomeException Value)
@@ -381,7 +406,7 @@ binaryOp :: IO (Maybe (Target, Maybe String))
 binaryOp = do
   keys <- credentialPairs Nothing (Str canaryApikey) (Str canarySecret)
   opts <- jo =<< withCredential canaryApikey keys
-  sdk <- newSdkAt opts
+  sdk <- newSdkAt =<< sweepable opts
   let pointsOf cand = do
         let (entname, opname) = break (== '.') (cdName cand)
         ent <- flip getp entname =<< getp (clConfig sdk) "entity"
@@ -558,6 +583,9 @@ tests c = do
         swept <- readIORef sinks
         let leaked = [(n, found) | (n, t) <- swept, let found = leaksIn fs t, not (null found)]
         putStrLn ("clean: swept " ++ show (length swept) ++ " surface(s), " ++ show (length leaked) ++ " leak(s)")
+        recs <- records
+        putStrLn ("clean: " ++ show (length recs) ++ " other credential record(s) carried a canary"
+          ++ (if null recs then "" else ": " ++ intercalate ", " (map (pathOf . fst) recs)))
         forM_ leaked $ \\(n, found) -> putStrLn ("  leak: " ++ n ++ " [" ++ intercalate ", " found ++ "]")
         check c "clean.no_leak" (null leaked)
 
@@ -619,8 +647,10 @@ tests c = do
             sp <- getp e "spec"
             text <- jsonifyCompact sp
             signed <- signs
+            recs <- records
             check c "clean.off_raw_spec_carries_credential"
-              (authSuppressed || signed || canaryApikey \`isInfixOf\` text || basicPair \`isInfixOf\` text)
+              (authSuppressed || signed || canaryApikey \`isInfixOf\` text || basicPair \`isInfixOf\` text
+                || any ((\`isInfixOf\` text) . snd) recs)
 
   runAction c "clean.content" $ do
     mbinary <- binaryOp
