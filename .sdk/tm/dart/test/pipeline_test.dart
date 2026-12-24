@@ -22,6 +22,7 @@ import 'dart:io'
 import 'harness.dart';
 import 'utility.dart'
     show
+        UNKEYED,
         atHome,
         atPath,
         credential,
@@ -29,8 +30,11 @@ import 'utility.dart'
         homeOf,
         live,
         pathOf,
+        place,
         resolveTestPath,
-        slotIds;
+        schemeOf,
+        slotIds,
+        unsigned;
 
 import '../lib/ProjectNameSDK.dart';
 import '../lib/ProjectNameError.dart';
@@ -216,6 +220,13 @@ dynamic _wrongType(dynamic spec) {
 
 // A cookie credential as prepareAuth writes the key `K`: `<name>=K`.
 final _COOKIE_PAIR = RegExp(r'^[^=;]+=K$');
+
+// A first set of several schemes places each where the API declares it, and
+// takes no auth.prefix.
+final String? _SEVERAL = config.sets.isNotEmpty &&
+        1 < ((vs.getprop(config.sets[0], 'scheme') as List?)?.length ?? 1)
+    ? 'the first set of this SDK sends several schemes, each placed where the API declares it'
+    : null;
 
 // Client fake exposing only options() (prepareAuth tests).
 class _OptClient {
@@ -1210,9 +1221,7 @@ void tests() {
     test('direct reports a body the transport marks as not JSON', (t) async {
       // The value is a credential where the SDK takes one, else a value to clean.
       final keys = credential('NONJSON-SECRET-7f2c');
-      final sdk = ProjectNameSDK(live({
-        for (final name in config.credential)
-          homeOf('$name'): 'NONJSON-SECRET-7f2c',
+      final given = <String, dynamic>{
         'base': 'http://nonjson.test',
         ...(keys.isEmpty
             ? {
@@ -1232,7 +1241,16 @@ void tests() {
                 'unreadable': true,
               }
         }
-      }));
+      };
+      for (final name in config.credential) {
+        place(given, homeOf('$name'), 'NONJSON-SECRET-7f2c');
+      }
+      final opts = unsigned(live(given));
+      if (null == opts) {
+        t.skip(UNKEYED);
+        return;
+      }
+      final sdk = ProjectNameSDK(opts);
       final res = await sdk.direct({'path': '/a'});
       equal(false, res['ok']);
       equal('response_content_type', errcode(res['err']));
@@ -1821,17 +1839,27 @@ void tests() {
       const canary = 'CANARYKEY-q1w2e3r4';
       // The canary is a credential where the SDK takes one, else a header.
       final keys = credential(canary);
-      final canaryAt = keys.isEmpty ? 'headers.x-api-key' : slotIds(config.schemes[0])[0];
-      final given = keys.isEmpty
-          ? {
-              'headers': {'x-api-key': canary}
-            }
-          : keys;
-      final client = ProjectNameSDK(live({
-        for (final name in config.credential)
-          homeOf('$name'): 'CREDENTIAL-$name',
-        ...given,
-      }));
+      final given = <String, dynamic>{
+        ...(keys.isEmpty
+            ? {
+                'headers': {'x-api-key': canary}
+              }
+            : keys),
+      };
+      for (final name in config.credential) {
+        if (null == vs.getpath(given, homeOf('$name'))) {
+          place(given, homeOf('$name'), 'CREDENTIAL-$name');
+        }
+      }
+      final opts = unsigned(live(given));
+      if (null == opts) {
+        t.skip(UNKEYED);
+        return;
+      }
+      final canaryAt = keys.isEmpty
+          ? 'headers.x-api-key'
+          : slotIds(schemeOf(opts) ?? config.schemes[0])[0];
+      final client = ProjectNameSDK(opts);
       final seen = <String>[];
       void walk(dynamic v) {
         if (v is Map) {
@@ -2066,11 +2094,22 @@ void tests() {
       if (config.hasFeature('secrets') && null == atHome(config.options)['auth']) {
         print('skip - a GET-only run refuses a token purchase '
             '(this SDK\'s config declares no auth, so it buys none)');
+      } else if (config.hasFeature('secrets') && null != out['unkeyed']) {
+        print('skip - a GET-only run refuses a token purchase (' +
+            out['unkeyed'] +
+            ')');
       }
     });
   });
 
   describe('pipeline:prepareAuth', () {
+    if (null != _SEVERAL) {
+      test('every case', (t) {
+        t.skip(_SEVERAL);
+      });
+      return;
+    }
+
     // The first scheme decides what goes out: a key or a token as it is, HTTP
     // Basic the user and password joined and base64-encoded (RFC 7617).
     final dynamic first = config.schemes.isEmpty ? null : config.schemes[0];
@@ -2151,6 +2190,16 @@ void tests() {
             'options': <String, dynamic>{},
             'schemes': [
               {...first, 'auth': auth}
+            ],
+            'sets': [
+              {
+                'name': first['name'],
+                'scheme': [
+                  {...first, 'auth': auth}
+                ],
+                'option': slotIds(first),
+                'credential': <String>[],
+              }
             ],
           };
 

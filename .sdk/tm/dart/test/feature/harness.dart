@@ -116,6 +116,9 @@ Harness makeClient({
   // overwrites too, which is how `auth: null` (the documented credential
   // suppression) is expressed here.
   Map<String, dynamic>? options,
+  // The config the pipeline carries, where a test needs another than this
+  // SDK's own.
+  Map<String, dynamic>? pipeconfig,
 }) {
   final b = base ?? 'http://api.test';
   final srv = server ?? defaultServer();
@@ -164,7 +167,7 @@ Harness makeClient({
       'options': client.opts,
       // As the constructor's root context has it: the auth it declares is
       // the auth the secrets feature places.
-      'config': config.toMap(),
+      'config': pipeconfig ?? config.toMap(),
       'ctrl': over['ctrl'] ?? {},
       'entity': over['entity'],
       'shared': rootShared,

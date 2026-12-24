@@ -15,7 +15,7 @@ final int _SIZE = _ENTRIES.length;
 final Map<String, OptionEntry> DERIVED = <String, OptionEntry>{
   'featureorder': OptionEntry(slot: _SIZE),
   'testmode': OptionEntry(slot: _SIZE + 1),
-  'scheme': OptionEntry(slot: _SIZE + 2),
+  'set': OptionEntry(slot: _SIZE + 2),
   'allowmethod': OptionEntry(
       slot: _SIZE + 3,
       derive: (options) => allowSet(_given(options, OPTION['allow.method']))),
@@ -30,6 +30,8 @@ const Map<String, String> CREDENTIAL_SLOT = <String, String>{
   'bearer': 'token',
   'basic': 'user',
   'hmac': 'id',
+  'client': 'token',
+  'refresh': 'token',
 };
 
 // Each feature's options by the key its source reads.
@@ -205,7 +207,7 @@ List<dynamic> makeOptionTable(dynamic opts, Map<String, dynamic> derived) {
   table.addAll([
     derived['featureorder'],
     derived['testmode'],
-    derived['scheme'],
+    derived['set'],
     derived['allowmethod'],
     derived['allowop'],
   ]);
@@ -317,22 +319,55 @@ String kindOf(dynamic val) => null == val
 // Whether a map holds a key at a path, whatever its value.
 bool isSet(dynamic map, String path) => !identical(_ABSENT, _walk(map, path));
 
-// The scheme the client authenticates with: none where auth is off, the primary by hand.
-dynamic authScheme(dynamic ctx) {
-  if (false == option(ctx, OPTION['auth.active'])) {
-    return null;
-  }
-  return declaredScheme(ctx);
-}
+// The client's set of schemes, none where auth is off; `declaredSet` either way.
+dynamic authSet(dynamic ctx) =>
+    false == option(ctx, OPTION['auth.active']) ? null : declaredSet(ctx);
 
-// The client's scheme whether or not auth is off: the primary where it is.
-dynamic declaredScheme(dynamic ctx) {
-  final chosen = option(ctx, DERIVED['scheme']);
+dynamic declaredSet(dynamic ctx) {
+  final chosen = option(ctx, DERIVED['set']);
   if (null != chosen) {
     return chosen;
   }
-  final schemes = vs.getprop(_field(ctx, 'config', (c) => c.config), 'schemes');
-  return schemes is List && schemes.isNotEmpty ? schemes[0] : null;
+  final sets = vs.getprop(_field(ctx, 'config', (c) => c.config), 'sets');
+  return sets is List && sets.isNotEmpty ? sets[0] : null;
+}
+
+// A credential's value: what the secrets feature resolved, else the option's.
+dynamic heldOption(dynamic ctx, String? id) {
+  if (null == id) {
+    return null;
+  }
+  final held = _held(_field(ctx, 'client', (c) => c.client), id);
+  return held is String && '' != held ? held : option(ctx, OPTION[id]);
+}
+
+// The feature is found by name: a field it planted on the client would be
+// private to its own library.
+dynamic _held(dynamic client, String id) {
+  try {
+    for (final f in client.features) {
+      if ('secrets' == f.name) {
+        return f.credential(id);
+      }
+    }
+  } catch (_e) {}
+  return null;
+}
+
+// Unused here, kept for a project's own code: the set's first scheme, a slot's option.
+dynamic authScheme(dynamic ctx) =>
+    false == option(ctx, OPTION['auth.active']) ? null : declaredScheme(ctx);
+
+dynamic declaredScheme(dynamic ctx) {
+  final schemes = vs.getprop(declaredSet(ctx), 'scheme');
+  final first = schemes is List && schemes.isNotEmpty ? schemes[0] : null;
+  final declared = vs.getprop(_field(ctx, 'config', (c) => c.config), 'schemes');
+  return (declared is List
+          ? declared.firstWhere(
+              (s) => null != first && vs.getprop(first, 'name') == vs.getprop(s, 'name'),
+              orElse: () => null)
+          : null) ??
+      first;
 }
 
 // The id of the option a slot of a scheme reads; the credential's slot by default.

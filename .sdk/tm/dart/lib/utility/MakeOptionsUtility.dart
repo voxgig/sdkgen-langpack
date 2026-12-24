@@ -25,7 +25,7 @@ dynamic makeOptions(dynamic ctx) {
   final options = ctx.options;
   final given = options is Map ? options : const <String, dynamic>{};
 
-  final config = ctx.config ?? {};
+  dynamic config = ctx.config ?? {};
   dynamic cfgopts = vs.getprop(config, 'options') ?? {};
   final sdkname = (vs.getpath(config, 'main.name') ?? 'SDK').toString();
 
@@ -97,17 +97,58 @@ dynamic makeOptions(dynamic ctx) {
     _place(opts, featurePath('test', 'active'), true);
   }
 
+  // The chosen set's auth options and exchange sit beneath the caller's, as
+  // the primary's do. A set of several schemes places each where the API
+  // declares it.
+  final chosen = _authSet(refusal, config, given, opts, cfgopts, sdkname);
+  final set = chosen?.set;
+  if (null != set) {
+    final schemes = _list(vs.getprop(set, 'scheme'));
+    final lone = 1 == schemes.length ? schemes[0] : null;
+    final placed = null != lone
+        ? null
+        : _SCHEME_AUTH
+            .where((key) => !_unset(_read(given, 'auth.' + key)))
+            .firstOrNull;
+    if (null != placed) {
+      throw refusal(
+          'set_placement',
+          sdkname +
+              ": the auth set '" +
+              '${vs.getprop(set, 'name')}' +
+              "' places each of its schemes where the API declares it, so it "
+                  'takes no ' +
+              optionPath('auth.' + placed) +
+              ' option');
+    }
+    final secretname = vs.getpath(opts, featurePath('secrets', 'name'));
+    if (null == lone &&
+        null != vs.getpath(config, 'feature.secrets') &&
+        secretname is String &&
+        '' != secretname) {
+      throw refusal(
+          'secrets_name',
+          sdkname +
+              ": the auth set '" +
+              '${vs.getprop(set, 'name')}' +
+              "' asks the secrets feature for each of its credentials by its "
+                  "option's id, so it takes no " +
+              featurePath('secrets', 'name') +
+              ' option');
+    }
+    final loneauth = vs.getprop(lone, 'auth');
+    if (null == lone || loneauth is Map) {
+      cfgopts = _schemeAuth(cfgopts, loneauth is Map ? loneauth : const {});
+    }
+    final exchanged = _setExchange(config, cfgopts, set);
+    config = exchanged[0];
+    cfgopts = exchanged[1];
+  }
+
   final fdefaults =
       _featureDefaults(vs.getprop(config, 'feature'), vs.getprop(opts, 'feature'));
   if (!identical(fdefaults, vs.getprop(opts, 'feature'))) {
     opts['feature'] = fdefaults;
-  }
-
-  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-  final scheme = _authScheme(refusal, config, given, sdkname);
-  final schemeauth = vs.getprop(scheme, 'auth');
-  if (schemeauth is Map) {
-    cfgopts = _schemeAuth(cfgopts, schemeauth);
   }
 
   // Custom utility overrides.
@@ -238,11 +279,15 @@ dynamic makeOptions(dynamic ctx) {
             (generated.isEmpty ? 'none' : generated.join(', ')));
   }
 
-  // Refused without the credential the scheme needs, unless auth is off,
-  // the client is in test mode, or the secrets feature supplies it later.
-  final credential = _list(vs.getprop(scheme, 'credential') ??
-          vs.getprop(config, 'credential'))
-      .map((path) => path.toString())
+  // Where the project requires its credential, a client is refused without
+  // the chosen set's, unless auth is off, the client is in test mode, or the
+  // secrets feature supplies it later. With none chosen, every set is named.
+  final required = _list(vs.getprop(config, 'sets'))
+      .where((s) => _list(vs.getprop(s, 'credential')).isNotEmpty)
+      .toList();
+  final credential = (null != set
+          ? _list(vs.getprop(set, 'credential')).map((id) => optionPath('$id'))
+          : _list(vs.getprop(config, 'credential')).map((path) => '$path'))
       .toList();
   final missing = credential.where((path) {
     final val = vs.getpath(opts, path);
@@ -252,26 +297,38 @@ dynamic makeOptions(dynamic ctx) {
     throw refusal(
         'auth_required',
         sdkname +
-            ': the API requires a credential: set the ' +
-            missing.join(' and ') +
-            ' option' +
-            (1 < missing.length ? 's' : '') +
+            ': the API requires a credential: ' +
+            ('first' == chosen?.by && 1 < required.length
+                ? 'set ' +
+                    required
+                        .map((s) => _list(vs.getprop(s, 'credential'))
+                            .map((id) => '`' + optionPath('$id') + '`')
+                            .join(' and '))
+                        .join(', or ')
+                : 'set the ' +
+                    missing.join(' and ') +
+                    ' option' +
+                    (1 < missing.length ? 's' : '')) +
             ', or, for a client that calls only endpoints needing no credential, '
                 'set ' +
             optionPath('auth.active') +
             ' to false');
   }
 
-  if (null != scheme && !authoff) {
-    _place(opts, optionPath('auth.scheme'), vs.getprop(scheme, 'name'));
-    if ('hmac' == vs.getprop(scheme, 'kind') &&
+  if (null != set && !authoff) {
+    _place(opts, optionPath('auth.scheme'), vs.getprop(set, 'name'));
+    final signs = _list(vs.getprop(set, 'scheme'))
+        .where((s) => 'hmac' == vs.getprop(s, 'kind'))
+        .firstOrNull;
+    if (_list(vs.getprop(set, 'credential')).isNotEmpty &&
+        null != signs &&
         !testmode &&
         true != vs.getpath(opts, featurePath('hmac', 'active'))) {
       throw refusal(
           'hmac_inactive',
           sdkname +
               ": the auth scheme '" +
-              '${vs.getprop(scheme, 'name')}' +
+              '${vs.getprop(signs, 'name')}' +
               "' signs every request, and the hmac feature that signs " +
               (generated.contains('hmac')
                   ? 'is not active: set ' + featurePath('hmac', 'active') + ', or'
@@ -319,7 +376,7 @@ dynamic makeOptions(dynamic ctx) {
   ctx.optable = makeOptionTable(opts, {
     'featureorder': featureorder,
     'testmode': testmode,
-    'scheme': null == scheme || authoff ? null : vs.clone(scheme),
+    'set': null == set || authoff ? null : vs.clone(set),
     'allowmethod': allowSet(_read(opts, 'allow.method')),
     'allowop': allowSet(_read(opts, 'allow.op')),
   });
@@ -327,12 +384,15 @@ dynamic makeOptions(dynamic ctx) {
   return opts;
 }
 
-// The caller's scheme, else the named server's, else the default server's
-// where the caller gave no base, else the primary.
-dynamic _authScheme(ProjectNameError Function(String, String) refusal,
-    dynamic config, dynamic given, String sdkname) {
-  final schemes = _list(vs.getprop(config, 'schemes'));
-  if (false == _read(given, 'auth.active') || schemes.isEmpty) {
+// What a client chose: its set, and whether by name, by its values, or as the first.
+typedef _Chosen = ({dynamic set, String by});
+
+// The set the caller names, else the server in use's, else the first whose
+// every credential has a value, else the first.
+_Chosen? _authSet(ProjectNameError Function(String, String) refusal,
+    dynamic config, dynamic given, dynamic opts, dynamic cfgopts, String sdkname) {
+  final sets = _list(vs.getprop(config, 'sets'));
+  if (false == _read(given, 'auth.active') || sets.isEmpty) {
     return null;
   }
 
@@ -346,21 +406,91 @@ dynamic _authScheme(ProjectNameError Function(String, String) refusal,
           ? servers.firstOrNull
           : null;
   final asked = _read(given, 'auth.scheme');
-  final name = asked is String && '' != asked ? asked : vs.getprop(server, 'scheme');
-  if (name is! String || '' == name) {
-    return schemes[0];
+  final name = asked is String && '' != asked
+      ? asked
+      : vs.getprop(server, 'set') ?? vs.getprop(server, 'scheme');
+  if (name is String && '' != name) {
+    return (set: _namedSet(refusal, sets, name, sdkname), by: 'name');
   }
 
-  // A declared name, else a kind exactly one scheme has.
-  final kinded = schemes.where((s) => name == vs.getprop(s, 'kind')).toList();
-  final found =
-      schemes.firstWhere((s) => name == vs.getprop(s, 'name'), orElse: () => null) ??
-          (1 == kinded.length ? kinded[0] : null);
-  final names = schemes
-      .map((s) => '${vs.getprop(s, 'name') ?? ''}')
-      .where((n) => '' != n)
+  bool value(dynamic id) {
+    if (id is! String) {
+      return false;
+    }
+    final val = vs.getpath(opts, optionPath(id)) ?? vs.getpath(cfgopts, optionPath(id));
+    return val is String && '' != val;
+  }
+
+  final met = sets.firstWhere(
+      (set) => _list(vs.getprop(set, 'scheme')).every((s) => _schemeMet(s, value)),
+      orElse: () => null);
+  return null != met ? (set: met, by: 'met') : (set: sets[0], by: 'first');
+}
+
+// A scheme has what it sends with: every slot's credential, or for a kind
+// that buys its token, the token or what buys one.
+bool _schemeMet(dynamic scheme, bool Function(dynamic) value) {
+  final slot = vs.getprop(scheme, 'slot');
+  final kind = vs.getprop(scheme, 'kind');
+  dynamic at(String key) => vs.getprop(slot, key);
+  return 'client' == kind
+      ? value(at('token')) || (value(at('id')) && value(at('secret')))
+      : 'refresh' == kind
+          ? value(at('token')) || value(at('refresh'))
+          : (slot is Map ? slot.values : const []).every(value);
+}
+
+// A set by its name, its schemes' names joined by + in any order, else the
+// set a declared scheme, or a kind only one scheme has, is sent alone in.
+dynamic _namedSet(ProjectNameError Function(String, String) refusal,
+    List<dynamic> sets, String name, String sdkname) {
+  String key(String n) => (n.split('+')..sort()).join('+');
+  final found = sets.firstWhere(
+      (set) => key(name) == key('${vs.getprop(set, 'name') ?? ''}'),
+      orElse: () => null);
+  if (null != found) {
+    return found;
+  }
+
+  final schemes = [for (final set in sets) ..._list(vs.getprop(set, 'scheme'))];
+  final kinded = <String>[];
+  for (final s in schemes) {
+    final sname = '${vs.getprop(s, 'name') ?? ''}';
+    if (name == vs.getprop(s, 'kind') && !kinded.contains(sname)) {
+      kinded.add(sname);
+    }
+  }
+  final scheme = schemes.any((s) => name == vs.getprop(s, 'name'))
+      ? name
+      : 1 == kinded.length
+          ? kinded[0]
+          : null;
+  List<String> holding(List<String> names) => sets
+      .where((set) => _list(vs.getprop(set, 'scheme'))
+          .any((s) => names.contains(vs.getprop(s, 'name'))))
+      .map((set) => '${vs.getprop(set, 'name')}')
       .toList();
-  if (null == found && 1 < kinded.length) {
+
+  if (null != scheme) {
+    final alone = sets.firstWhere((set) {
+      final held = _list(vs.getprop(set, 'scheme'));
+      return 1 == held.length && scheme == vs.getprop(held[0], 'name');
+    }, orElse: () => null);
+    if (null != alone) {
+      return alone;
+    }
+    final sending = holding([scheme]);
+    throw refusal(
+        'scheme_unknown',
+        sdkname +
+            ": no set sends the auth scheme '" +
+            scheme +
+            "' alone: name " +
+            (1 == sending.length ? 'the set ' : 'one of the sets ') +
+            sending.map((n) => "'" + n + "'").join(', '));
+  }
+
+  if (1 < kinded.length) {
     throw refusal(
         'scheme_ambiguous',
         sdkname +
@@ -369,38 +499,66 @@ dynamic _authScheme(ProjectNameError Function(String, String) refusal,
             " '" +
             name +
             "' schemes: name one of " +
-            kinded.map((s) => '${vs.getprop(s, 'name')}').join(', '));
-  }
-  if (null == found) {
-    throw refusal(
-        'scheme_unknown',
-        sdkname +
-            ": no auth scheme is named '" +
-            name +
-            "': the API declares " +
-            (names.isEmpty ? 'none' : names.join(', ')));
+            holding(kinded).join(', '));
   }
 
-  // PrepareAuth places a credential where the primary scheme does, and nowhere else.
-  String where(dynamic s) {
-    final at = vs.getpath(s, 'auth.in');
-    return at is String && '' != at ? at : 'header';
-  }
+  final names = sets
+      .map((set) => '${vs.getprop(set, 'name') ?? ''}')
+      .where((n) => '' != n)
+      .toList();
+  throw refusal(
+      'scheme_unknown',
+      sdkname +
+          ": no auth scheme is named '" +
+          name +
+          "': the API declares " +
+          (names.isEmpty ? 'none' : names.join(', ')));
+}
 
-  final primary = where(schemes[0]);
-  if ('hmac' != vs.getprop(found, 'kind') && where(found) != primary) {
-    throw refusal(
-        'scheme_placement',
-        sdkname +
-            ": the auth scheme '" +
-            name +
-            "' sends its credential in the " +
-            where(found) +
-            ', and this client places one in the ' +
-            primary);
+// The chosen set's exchange in the feature's options, where the model's hold
+// the primary's. A key an option of its own carries goes to that option's path.
+List<dynamic> _setExchange(dynamic config, dynamic cfgopts, dynamic set) {
+  final exchange = _list(vs.getprop(set, 'scheme'))
+      .map((s) => vs.getprop(s, 'exchange'))
+      .where((x) => x is Map)
+      .firstOrNull;
+  final secrets = vs.getpath(config, 'feature.secrets');
+  final fopts = vs.getprop(secrets, 'options');
+  if (exchange is! Map || fopts is! Map) {
+    return [config, cfgopts];
   }
-
-  return found;
+  final block = featurePath('secrets', 'exchange');
+  final own = <String, dynamic>{};
+  var placed = cfgopts;
+  for (final key in exchange.keys) {
+    final at = featurePath('secrets', 'exchange.' + '$key');
+    if (block + '.' + '$key' == at) {
+      own['$key'] = vs.clone(exchange[key]);
+    } else {
+      if (identical(placed, cfgopts)) {
+        placed = vs.clone(cfgopts);
+      }
+      _place(placed, at, vs.clone(exchange[key]));
+    }
+  }
+  final options = <String, dynamic>{
+    for (final e in fopts.entries) '${e.key}': e.value,
+    'exchange': _overlay(vs.clone(fopts['exchange'] ?? <String, dynamic>{}), own),
+  };
+  final feature = vs.getprop(config, 'feature') as Map;
+  return [
+    <String, dynamic>{
+      for (final e in (config as Map).entries) '${e.key}': e.value,
+      'feature': <String, dynamic>{
+        for (final e in feature.entries) '${e.key}': e.value,
+        'secrets': <String, dynamic>{
+          for (final e in (secrets as Map).entries) '${e.key}': e.value,
+          'options': options,
+        },
+      },
+    },
+    placed,
+  ];
 }
 
 // A copy of the config's options with the primary's auth options replaced by
@@ -430,6 +588,8 @@ dynamic _overlay(dynamic base, dynamic over) {
 }
 
 List<dynamic> _list(dynamic val) => val is List ? val : const <dynamic>[];
+
+bool _unset(dynamic val) => null == val || '' == val;
 
 String _featureName(dynamic feature) {
   try {

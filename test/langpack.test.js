@@ -2371,8 +2371,8 @@ describe('credential placement in the templates', () => {
     const src = Fs.readFileSync(Path.join(TM, 'dart/lib/utility/PrepareAuthUtility.dart'), 'utf8')
     ok(src.includes("if ('basic' == vs.getprop(scheme, 'kind') && 'header' == where) {"),
       'dart: the Basic branch is not gated on the header placement')
-    ok(src.includes('vs.setprop(spec.query, name, cred.toString())') &&
-      src.includes('_setCookie(spec.headers, name, cred.toString())'),
+    ok(src.includes('vs.setprop(spec.query, name, value)') &&
+      src.includes('_setCookie(spec.headers, name, value)'),
     'dart: prepareAuth places no credential in the query or a cookie')
     ok(!/HEADER_auth|'authorization'/.test(src), 'dart: prepareAuth names the authorization header itself')
 

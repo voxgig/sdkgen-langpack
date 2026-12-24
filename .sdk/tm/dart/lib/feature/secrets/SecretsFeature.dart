@@ -13,13 +13,13 @@ import '../../utility/OptionUtility.dart'
     show
         OPTION,
         OptionEntry,
-        authScheme,
         configOption,
-        declaredScheme,
+        declaredSet,
         featurePath,
+        heldOption,
         option,
-        slotId,
-        slotOption;
+        optionPath,
+        slotId;
 
 import '../base/BaseFeature.dart';
 
@@ -121,13 +121,24 @@ class SecretsFeature extends BaseFeature {
   // no credential, and neither does this feature.
   bool _declared = false;
 
-  // What prepareAuth places: the client's scheme gives its kind and placement.
-  bool _basic = false;
-  String _where = 'header';
-  String _credname = 'Authorization';
+  // The client's set, each scheme placed where prepareAuth places it. A
+  // bought token goes to the scheme that buys one, else to the set's first
+  // that sends a credential.
+  List<dynamic> _schemes = const [];
+  dynamic _target;
+  bool _lone = true;
+  String? _tokenid;
+
+  // Each record the chain is asked for, by id, with the name it is asked by;
+  // those a scheme sends as its credential; and what the chain resolved.
+  final Map<String, String> _names = {};
+  final Set<String> _sends = {};
+  final Map<String, String?> _held = {};
 
   Sekreto? _sekreto;
   String _secretname = '';
+  String _refreshname = '';
+  List<String> _clientnames = [CLIENT_ID, CLIENT_SECRET];
   bool _cache = true;
 
   // A chain that would not BUILD (an unknown provider kind, a spec a
@@ -170,13 +181,16 @@ class SecretsFeature extends BaseFeature {
     _client = ctx.client;
     _initctx = ctx;
     _declared = null != configOption(ctx, OPTION['auth']);
-    final scheme = authScheme(ctx);
-    _basic = 'basic' == vs.getprop(scheme, 'kind');
-    final where = vs.getpath(scheme, 'auth.in');
-    _where = 'query' == where || 'cookie' == where ? where : 'header';
-    final credname = configOption(ctx, OPTION['auth.name']);
-    _credname =
-        credname is String && credname.isNotEmpty ? credname : 'Authorization';
+    final chosen = vs.getprop(declaredSet(ctx), 'scheme');
+    final schemes = chosen is List ? chosen : const <dynamic>[];
+    final target = schemes.firstWhere((s) => name == vs.getprop(s, 'feature'),
+            orElse: () => null) ??
+        schemes.firstWhere((s) => 'hmac' != vs.getprop(s, 'kind'),
+            orElse: () => null);
+    _schemes = schemes;
+    _target = target;
+    _lone = 1 == schemes.length;
+    _tokenid = slotId(target);
     options = opts is Map ? Map<String, dynamic>.from(opts) : {};
     active = true == options['active'];
 
@@ -184,18 +198,31 @@ class SecretsFeature extends BaseFeature {
       return null;
     }
 
-    // The provider chain is asked for the credential by its option's id, which
-    // the declared scheme names with auth on or off. An API with none names none.
+    // The provider chain is asked for each credential by its option's id, or
+    // for the one of a set of one scheme by the name the caller gives.
     final rawname = options['name'];
-    _secretname = (rawname is String && rawname.isNotEmpty)
-        ? rawname
-        : slotId(declaredScheme(ctx)) ?? '';
+    final named = rawname is String && rawname.isNotEmpty ? rawname : null;
+    String nameOf(dynamic scheme, String id) =>
+        _lone && null != named && id == slotId(scheme) ? named : id;
+    _secretname = null == target || null == _tokenid
+        ? named ?? ''
+        : nameOf(target, _tokenid!);
+    // A refresh token is asked for by its record's id, else the credential's name.
+    final refreshid = name == vs.getprop(target, 'feature')
+        ? vs.getpath(target, 'slot.refresh')
+        : null;
+    _refreshname = refreshid is! String
+        ? _secretname
+        : _lone && null != named
+            ? named
+            : refreshid;
     _cache = false != options['cache'];
 
     // Exchange config, normalised once. Null when off, so every later
     // decision is a null check rather than a repeated `true == ...active`.
     final xopts = options['exchange'];
-    if (xopts is Map && true == xopts['active']) {
+    // A set with no scheme to place a bought token buys none.
+    if (null != target && xopts is Map && true == xopts['active']) {
       _exchange = _Exchange(
         grant: GRANT_CLIENT == xopts['grant'] ? GRANT_CLIENT : 'refresh_token',
         path: _str(xopts['path'], 'auth/token'),
@@ -211,9 +238,8 @@ class SecretsFeature extends BaseFeature {
     }
 
     // The explicit credentials, when set, are the first store in the chain.
-    // Without an exchange that is the scheme's credential; with one, that is
-    // an access token the caller already holds, and the seat belongs to what
-    // buys one.
+    // A scheme that buys its token is asked for that token alone, and with
+    // the exchange on, the seat belongs to what buys it.
     final given = <String, String>{};
     void give(String name, dynamic value) {
       if (value is String && value.isNotEmpty) {
@@ -226,16 +252,51 @@ class SecretsFeature extends BaseFeature {
 
     final providers = <Object?>[];
 
+    dynamic value(dynamic id) => id is String ? option(ctx, OPTION[id]) : null;
+
     // `envkey` raises on a bad name. Held rather than thrown: the transport
     // gate refuses with sekreto's own message, as for a broken store.
     try {
-      if (null == _exchange) {
-        give(_secretname, slotOption(ctx, scheme));
-      } else if (GRANT_CLIENT == _exchange!.grant) {
-        give(CLIENT_ID, (xopts as Map)['clientid']);
-        give(CLIENT_SECRET, xopts['clientsecret']);
-      } else {
-        give(_secretname, (xopts as Map)['refresh']);
+      for (final scheme in schemes) {
+        if (null != _exchange && identical(scheme, target)) {
+          continue;
+        }
+        final slot = vs.getprop(scheme, 'slot');
+        final ids = name == vs.getprop(scheme, 'feature')
+            ? [slotId(scheme)]
+            : (slot is Map ? slot.values.toList() : const []);
+        for (final id in ids) {
+          if (id is String && !_names.containsKey(id)) {
+            _names[id] = nameOf(scheme, id);
+            give(nameOf(scheme, id), value(id));
+            if (id == slotId(scheme)) {
+              _sends.add(id);
+            }
+          }
+        }
+      }
+
+      // The exchange reads the records of the scheme it buys for, where the
+      // set has one, else the feature's own options.
+      final records = name == vs.getprop(target, 'feature')
+          ? vs.getprop(target, 'slot')
+          : null;
+      final slot = records is Map ? records : const {};
+      if (null != _exchange && GRANT_CLIENT == _exchange!.grant) {
+        _clientnames = [
+          '${slot['id'] ?? CLIENT_ID}',
+          '${slot['secret'] ?? CLIENT_SECRET}'
+        ];
+        give(_clientnames[0],
+            null != slot['id'] ? value(slot['id']) : (xopts as Map)['clientid']);
+        give(_clientnames[1],
+            null != slot['secret'] ? value(slot['secret']) : (xopts as Map)['clientsecret']);
+        if (null != slot['scope']) {
+          _exchange!.scope = '${value(slot['scope']) ?? ''}';
+        }
+      } else if (null != _exchange) {
+        give(_refreshname,
+            null != slot['refresh'] ? value(slot['refresh']) : (xopts as Map)['refresh']);
       }
       if (given.isNotEmpty) {
         providers.add(
@@ -316,10 +377,12 @@ class SecretsFeature extends BaseFeature {
   // has to stay live to be worth anything.
   Sekreto? sekreto() => _sekreto;
 
-  // The resolved credential (empty when none) - the state the transport
-  // injects. The dart peer of go's Credential(): tests and callers read it
-  // here rather than from the options map, which this feature never writes.
-  String get credential => _cred;
+  // What the chain resolved for a record, or the token the exchange holds
+  // (empty when none) - the state the transport injects. The dart peer of
+  // go's Credential(): tests and callers read it here rather than from the
+  // options map, which this feature never writes.
+  String? credential([String? id]) =>
+      null == id || id == _tokenid ? _cred : _held[id];
 
   // Resolve the secret. Concurrent operations share the one IN-FLIGHT
   // future; a settled HIT is kept only when caching is on (`cache: false`
@@ -366,24 +429,39 @@ class SecretsFeature extends BaseFeature {
       return false;
     }
 
-    if (null != _exchange && GRANT_CLIENT == _exchange!.grant) {
-      _clientid = await _secret(CLIENT_ID);
-      _clientsecret = await _secret(CLIENT_SECRET);
-      return _hold();
-    }
-
+    // A miss after a hit, with caching off, withdraws the credential. A
+    // credential each scheme sends decides the hit.
+    //
     // `tryget` is FutureOr: a chain of purely local stores answers without
     // yielding. `await` reads either, and this function being async is what
     // turns a SYNCHRONOUS provider throw into a failed future rather than
     // an exception escaping resolve()'s caller.
-    final found = await sek.tryget(_secretname);
-    _register(found);
+    var hit = true;
+    for (final entry in _names.entries) {
+      final found = await sek.tryget(entry.value);
+      _register(found);
+      _held[entry.key] = found;
+      if (_sends.contains(entry.key) && null == found) {
+        hit = false;
+      }
+    }
+
+    if (null != _exchange && GRANT_CLIENT == _exchange!.grant) {
+      _clientid = await _secret(_clientnames[0]);
+      _clientsecret = await _secret(_clientnames[1]);
+      return _hold();
+    }
 
     if (null == _exchange) {
-      // A miss after a hit, with caching off, withdraws the credential.
-      _cred = found ?? '';
-      return null != found;
+      _cred = (null == _tokenid ? null : _held[_tokenid]) ?? '';
+      return hit;
     }
+
+    var found = await sek.tryget(_refreshname);
+    if (null == found && '' != _secretname && _secretname != _refreshname) {
+      found = await sek.tryget(_secretname);
+    }
+    _register(found);
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
     // every later purchase. A miss is not fatal here - the credential the
@@ -404,7 +482,7 @@ class SecretsFeature extends BaseFeature {
   // the API answers 401 and the transport wrapper buys another.
   Future<bool> _hold() async {
     if (_cred.isEmpty) {
-      final given = slotOption(_initctx, authScheme(_initctx));
+      final given = null == _tokenid ? null : option(_initctx, OPTION[_tokenid]);
       _cred = given is String && given.isNotEmpty ? given : await _buy();
     }
     return true;
@@ -455,12 +533,20 @@ class SecretsFeature extends BaseFeature {
       return ctx.error('secrets_provider', _why(err));
     }
 
-    // Inject the resolved credential into THIS request, where the scheme
-    // places it. prepareAuth placed it from the options; the chain-resolved
-    // value lives in feature state instead, so the wrapper writes it here -
+    // Inject each resolved credential into THIS request, where its scheme
+    // places it. prepareAuth placed them from the options; the chain-resolved
+    // values live in feature state instead, so the wrapper writes them here -
     // same construction, same suppression rules.
-    if (_cred.isNotEmpty) {
-      url = _reauth(url, fetchdef, _cred);
+    for (final scheme in _schemes) {
+      final id = slotId(scheme);
+      final token = identical(scheme, _target)
+          ? _cred
+          : null == id
+              ? null
+              : _held[id];
+      if ('hmac' != vs.getprop(scheme, 'kind') && null != token && token.isNotEmpty) {
+        url = _reauth(url, fetchdef, token, scheme);
+      }
     }
 
     if (null == _exchange) {
@@ -526,7 +612,7 @@ class SecretsFeature extends BaseFeature {
         _cred = token;
       }
 
-      url = _reauth(url, fetchdef, token);
+      url = _reauth(url, fetchdef, token, _target);
 
       attempt++;
     }
@@ -580,22 +666,33 @@ class SecretsFeature extends BaseFeature {
     final x = _exchange!;
     final client = GRANT_CLIENT == x.grant;
 
+    // Each named by the option the caller sets it with.
+    final records = name == vs.getprop(_target, 'feature')
+        ? vs.getprop(_target, 'slot')
+        : null;
+    final slot = records is Map ? records : const {};
+    String path(dynamic id, String key) => id is String && null != OPTION[id]
+        ? optionPath(id)
+        : featurePath('secrets', key);
     if (client) {
       for (final held in [
-        [_clientid, CLIENT_ID, 'exchange.clientid'],
-        [_clientsecret, CLIENT_SECRET, 'exchange.clientsecret'],
+        [_clientid, _clientnames[0], path(slot['id'], 'exchange.clientid')],
+        [_clientsecret, _clientnames[1], path(slot['secret'], 'exchange.clientsecret')],
       ]) {
         if ('' == held[0]) {
           throw SekretoError(
               "secrets: no client credentials: the provider chain has no '"
-              "${held[1]}', and ${featurePath('secrets', held[2])} is unset");
+              "${held[1]}', and ${held[2]} is unset");
         }
       }
     } else if (_refresh.isEmpty) {
       throw SekretoError(
           "secrets: no refresh token: the provider chain has no '"
-          "$_secretname', and ${featurePath('secrets', 'exchange.refresh')} "
-          'is unset');
+          "$_refreshname" +
+          ('' != _secretname && _secretname != _refreshname
+              ? "' or '$_secretname"
+              : '') +
+          "', and ${path(slot['refresh'], 'exchange.refresh')} is unset");
     }
 
     // Relative to the base, which carries any account or tenant segment the
@@ -716,10 +813,11 @@ class SecretsFeature extends BaseFeature {
     } catch (_e) {}
   }
 
-  // Where prepareAuth places the credential: a header, the query of the URL
-  // sent, or the cookie. The URL comes back, holding the token in its query
-  // where the scheme places it there.
-  dynamic _reauth(dynamic url, dynamic fetchdef, String token) {
+  // Where prepareAuth places a scheme's credential: a header, the query of
+  // the URL sent, or the cookie. The URL comes back, holding the token in its
+  // query where the scheme places it there. A set of one scheme takes the
+  // client's auth.name and auth.prefix, a set of several its declared ones.
+  dynamic _reauth(dynamic url, dynamic fetchdef, String token, dynamic scheme) {
     final headers = fetchdef is Map ? fetchdef['headers'] : null;
 
     // Auth switched off means NO credential, the same answer prepareAuth
@@ -733,10 +831,17 @@ class SecretsFeature extends BaseFeature {
       return url;
     }
 
-    final given = option(_initctx, OPTION['auth.name']);
-    final name = given is String && given.isNotEmpty ? given : _credname;
+    final placed = vs.getpath(scheme, 'auth.in');
+    final where = 'query' == placed || 'cookie' == placed ? placed : 'header';
+    final declared = vs.getpath(scheme, 'auth.name');
+    final given = _lone ? option(_initctx, OPTION['auth.name']) : null;
+    final name = given is String && given.isNotEmpty
+        ? given
+        : declared is String && declared.isNotEmpty
+            ? declared
+            : 'Authorization';
 
-    if ('query' == _where) {
+    if ('query' == where) {
       return _requery('$url', name, token);
     }
 
@@ -744,7 +849,7 @@ class SecretsFeature extends BaseFeature {
       return url;
     }
 
-    if ('cookie' == _where) {
+    if ('cookie' == where) {
       final existing = headers['cookie'];
       final kept =
           existing is String ? cookieKeep(existing, [name]) : <String>[];
@@ -754,16 +859,18 @@ class SecretsFeature extends BaseFeature {
     }
 
     // prepareAuth's Basic: a header scheme.
-    final value = _basic ? _pair(token) : token;
-    final prefix = option(_initctx, OPTION['auth.prefix']);
+    final value = 'basic' == vs.getprop(scheme, 'kind') ? _pair(scheme, token) : token;
+    final prefix = _lone
+        ? option(_initctx, OPTION['auth.prefix'])
+        : vs.getpath(scheme, 'auth.prefix');
     headers[name.toLowerCase()] =
         (prefix is String && prefix.isNotEmpty) ? '$prefix $value' : value;
     return url;
   }
 
   // Under Basic the token is the user half: prepareAuth's pair.
-  String _pair(String token) {
-    final pass = slotOption(_initctx, authScheme(_initctx), 'pass');
+  String _pair(dynamic scheme, String token) {
+    final pass = heldOption(_initctx, slotId(scheme, 'pass'));
     final pair = base64Encode(
         utf8.encode(token + ':' + (pass is String ? pass : '')));
     _register(pair);
@@ -811,7 +918,7 @@ class _Exchange {
   final String method;
   final String request;
   final String response;
-  final String scope;
+  String scope;
   final List<int> statuses;
   final int retries;
   final String redirect;

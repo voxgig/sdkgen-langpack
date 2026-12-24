@@ -5,7 +5,7 @@
 import 'dart:convert';
 
 import '../lib/Config.dart';
-import 'utility.dart' show atHome, live;
+import 'utility.dart' show UNKEYED, atHome, keyed, live;
 
 import '../lib/ProjectNameSDK.dart';
 
@@ -30,9 +30,16 @@ Future<void> main() async {
   out['get'] = {'code': code(get)};
 
   // A purchase and a login happen only where the config declares auth: an
-  // SDK that declares none places no credential, so it asks for none.
-  if (config.hasFeature('secrets') && null != atHome(config.options)['auth']) {
-    final secrets = ProjectNameSDK(live(<String, dynamic>{
+  // SDK that declares none places no credential, so it asks for none. Each
+  // client is pinned to a set that places the token it buys.
+  final unkeyed = null == keyed(<String, dynamic>{});
+  if (unkeyed) {
+    out['unkeyed'] = UNKEYED;
+  }
+  if (config.hasFeature('secrets') &&
+      null != atHome(config.options)['auth'] &&
+      !unkeyed) {
+    final secrets = ProjectNameSDK(keyed(live(<String, dynamic>{
       'base': 'http://127.0.0.1:9',
       'feature': <String, dynamic>{
         'secrets': <String, dynamic>{
@@ -47,11 +54,11 @@ Future<void> main() async {
           'exchange': <String, dynamic>{'active': true},
         },
       },
-    }));
+    })));
     final bought = await secrets.direct(<String, dynamic>{'path': '/planet'});
     out['exchange'] = {'code': code(bought), 'message': message(bought)};
 
-    final grant = ProjectNameSDK(live(<String, dynamic>{
+    final grant = ProjectNameSDK(keyed(live(<String, dynamic>{
       'base': 'http://127.0.0.1:9/api',
       'feature': <String, dynamic>{
         'secrets': <String, dynamic>{
@@ -71,7 +78,7 @@ Future<void> main() async {
           },
         },
       },
-    }));
+    })));
     final granted = await grant.direct(<String, dynamic>{'path': '/planet'});
     out['grant'] = {'code': code(granted), 'message': message(granted)};
 
@@ -79,7 +86,7 @@ Future<void> main() async {
     // carries the vault group.
     final kinds = FEATURE_PLUGINS['secrets'] ?? const <dynamic>[];
     if (kinds.any((d) => d is Map && 'hashicorp' == d['name'])) {
-      final vault = ProjectNameSDK(live(<String, dynamic>{
+      final vault = ProjectNameSDK(keyed(live(<String, dynamic>{
         'base': 'http://127.0.0.1:9',
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{
@@ -97,7 +104,7 @@ Future<void> main() async {
             ],
           },
         },
-      }));
+      })));
       final login = await vault.direct(<String, dynamic>{'path': '/planet'});
       out['vault'] = {'code': code(login), 'message': message(login)};
     }
