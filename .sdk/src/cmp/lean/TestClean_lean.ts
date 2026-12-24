@@ -127,22 +127,35 @@ def plainScheme : SIO Value := do TestUtility.schemeOf (← emptyMap)
 /-- The values a sweep's client registers. Where the client takes no
     credential, nothing else registers the credential canary. -/
 def cleanValues : SIO Value := do
-  let keys ← TestUtility.slotIds (← plainScheme)
+  let keys ← TestUtility.setIds (← TestUtility.setOf (← emptyMap))
   newList (#[Value.str canaryValue] ++ (if keys.isEmpty then #[Value.str canaryApikey] else #[]))
 
-/-- A signing scheme places no credential in the request: its signature is
-    written on the transport's own copy, which no diagnostic reads. -/
-def signs : SIO Bool := do
-  let s ← plainScheme
-  match s with
-  | .map _ => pure ((← SdkUtility.gpS s "kind") == "hmac")
-  | _ => pure false
-
-/-- The credential canaries at the options of the first scheme's slots, plus
+/-- The credential canaries at the options of the first set's slots, plus
     each option the config's credential list names. -/
 def canaryOptions : SIO Value := do
   TestUtility.nested (← TestUtility.withCredential canaryApikey
     (← TestUtility.credentialPairs none (.str canaryApikey) (.str canarySecret)))
+
+/-- A signing set places no credential in the request: its signature is
+    written on the transport's own copy, which no diagnostic reads. -/
+def signs : SIO Bool := do
+  let schemes ← TestUtility.setSchemesOf (← TestUtility.setOf (← TestUtility.atPath (← canaryOptions)))
+  pure (!schemes.isEmpty && (← schemes.allM fun s => do pure ((← SdkUtility.gpS s "kind") == "hmac")))
+
+/-- Where the generator sets an option. -/
+def homePath (e : SdkTypes.OptionEntry) : String := e.home.getD e.path
+
+/-- Every other credential record holds a canary of its own, which the client
+    registers by the record's secret flag, wherever the model moves it. -/
+def records : SIO (Array (String × String)) := do
+  let filled ← canaryOptions
+  let mut out : Array (String × String) := #[]
+  for e in SdkOption.entries do
+    if e.active && e.secret then
+      if isNoval (← SdkOption.walkKeys filled (TestUtility.keysOf (homePath e))) then
+        out := out.push (e.id, "CANARY-RECORD" ++ toString out.size ++ "-" ++
+          String.ofList (e.id.toList.filter Char.isAlphanum) ++ "-q7w3e1")
+  pure out
 
 /-- The marker a body of bytes carries. -/
 def canaryContent : String := "CANARY-CONTENT-b7n3v9x1c5"
@@ -156,7 +169,7 @@ def carriers : Array (String × Value) := #[("String", .str canaryContent)]
 /-- Every form a canary can travel in. -/
 def canaryForms : SIO (Array String) := do
   let mut out : Array String := #[]
-  for v in #[canaryApikey, canarySecret, canaryHeader, canaryValue] do
+  for v in #[canaryApikey, canarySecret, canaryHeader, canaryValue] ++ (← records).map (·.2) do
     let pe ← match (← escurl (.str v)) with | .str s => pure s | _ => pure v
     out := out ++ #[v, SdkUtility.base64Encode v, pe]
   pure (out.push (SdkUtility.base64Encode (canaryApikey ++ ":" ++ canarySecret)))
@@ -253,6 +266,9 @@ def makeCleanSdk (sc : Scenario) (cleanopts : Option (Array (String × Value)))
       SdkUtility.sp feature name (← newMap #[("active", .bool true)])
   let headers ← newMap #[("X-Custom-Token", .str canaryHeader)]
   let opts ← canaryOptions
+  for e in SdkOption.entries do
+    if let some (_, v) := (← records).find? (·.1 == e.id) then
+      SdkOption.place opts (TestUtility.keysOf (homePath e)) (.str v)
   SdkUtility.sp opts "headers" headers
   SdkUtility.sp opts "feature" feature
   -- none builds the client with no clean block at all, as most callers do.
@@ -261,7 +277,7 @@ def makeCleanSdk (sc : Scenario) (cleanopts : Option (Array (String × Value)))
   let capture : SdkFeature.Feature := { name := "capture", hook := fun stage ctx => do
     if stage == "PreRequest" || stage == "PreResponse" || stage == "PreUnexpected" then
       pushValue ("ctx@" ++ stage) (← SdkUtility.contextJson ctx) }
-  TestUtility.extendedClient opts SdkConfig.configJson
+  TestUtility.extendedClient (← TestUtility.unsignedHome opts) SdkConfig.configJson
     (fun _ url fd => do pure ((← sc.respond url fd), none)) (#[capture] ++ extra)
 
 /-- A feature that throws from inside the pipeline at the named stages,
@@ -296,7 +312,8 @@ abbrev Target := Candidate × Array (String × Value)
 def usableOp : SIO (Option Target) := do
   for c in candidates do
     for m in #[(#[] : Array (String × Value)), c.params.map (fun p => (p, Value.str "p1"))] do
-      let client ← TestUtility.mkClientWith (← canaryOptions) SdkConfig.configJson
+      let client ← TestUtility.mkClientWith (← TestUtility.unsignedHome (← canaryOptions))
+        SdkConfig.configJson
         (fun _ _ _ => do pure ((← responseOf 200.0 (← newMap #[("id", .str "i1")]) #[]), none))
       let ok ← try (do let _ ← c.run client (← newMap m) (← emptyMap) (← emptyMap); pure true)
         catch _ => pure false
@@ -415,6 +432,9 @@ def cleanSweep : SIO Unit := do
     let swept ← cleanSinks.get
     let leaked := swept.filter (fun (_, t) => (leaksIn fs t).size > 0)
     IO.println s!"clean: swept {swept.size} surface(s), {leaked.size} leak(s)"
+    let recs ← records
+    IO.println (s!"clean: {recs.size} other credential record(s) carried a canary" ++
+      (if recs.isEmpty then "" else ": " ++ ", ".intercalate (recs.map (TestUtility.pathOf ·.1)).toList))
     for (n, t) in leaked do
       IO.println s!"  leak: {n} [{", ".intercalate (leaksIn fs t).toList}]"
     check (leaked.size == 0) "clean: no credential leaves the SDK in any form"
@@ -452,7 +472,8 @@ def cleanSensitivity : SIO Unit := do
     let e ← SdkRuntime.gp ctrl "err"
     let text ← jsonify (← SdkRuntime.gp e "spec") (← newMap #[("indent", .num 0.0)])
     check (authSuppressed || (← signs) || containsStr text canaryApikey ||
-           containsStr text (SdkUtility.base64Encode (canaryApikey ++ ":" ++ canarySecret)))
+           containsStr text (SdkUtility.base64Encode (canaryApikey ++ ":" ++ canarySecret)) ||
+           (← records).any (containsStr text ·.2))
       "clean: the raw spec carries the credential when clean is off"
     -- Explaining a failure must not cost it its error.
     let ectrl ← newMap #[("explain", ← emptyMap)]

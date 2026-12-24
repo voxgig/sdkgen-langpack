@@ -2386,7 +2386,7 @@ describe('credential placement in the templates', () => {
     ok(util.includes('def resolveOptions (config options : Value) (mode : String := "live") : SIO Resolved := do') &&
       util.includes("else if testmode then url := url.replace ph (\"test-\" ++ name)"),
     'lean: no server-variable rule in SdkUtility')
-    ok(util.includes('else if kind == "basic" && place == "header" then'),
+    ok(util.includes('if (← gpS scheme "kind") != "basic" || at\' != "header" then return some cred'),
       'lean: prepareAuth has no Basic branch gated on the header placement')
     const runtime = Fs.readFileSync(Path.join(TM, 'lean/src/SdkRuntime.lean'), 'utf8')
     ok(runtime.includes('SdkUtility.resolveOptions config options mode'),

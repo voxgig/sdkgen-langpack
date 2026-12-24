@@ -3,22 +3,23 @@
    require on top of it. The lean port of tm/go/feature/secrets_feature.go -
    same contract, seam for seam, in this target's idiom.
 
-   The option the API's scheme binds keeps exactly its meaning: an explicit
-   credential given in code. This feature makes it ONE SOURCE among several
-   rather than the only one: when active, the credential is resolved through
-   a sekreto chain in which the explicit option (when set) is the FIRST
+   The options the client's set binds keep exactly their meaning: explicit
+   credentials given in code. This feature makes them ONE SOURCE among several
+   rather than the only one: when active, each credential is resolved through
+   a sekreto chain in which the explicit options (when set) are the FIRST
    provider - a `memory` store named `options` - so an explicit value always
    wins, by sekreto's own first-hit rule rather than by special-case logic.
+   The chain is asked once for each record the set reads.
 
    WHERE THE SEAM IS. lean has ONE wire path: every entity operation crosses
    `SdkRuntime.runOp`, which builds the request and hands it to the client's
    fetcher chain (there is no raw direct()/graphql() client method - graphql
    is a point kind inside the pipeline). So this feature wraps the transport
    (`setFetcher`), exactly as go does, and resolves THERE: the wrapper is the
-   sole writer of the credential for a chain-resolved one (prepareAuth wrote
-   it from the scheme's option; the wrapper rewrites it from the resolved
-   value with the same construction, and none where auth is switched off),
-   and nothing is ever written back into the shared options map.
+   sole writer of each chain-resolved credential (prepareAuth wrote them from
+   the set's options; the wrapper rewrites each from the resolved value with
+   the same construction, and none where auth is switched off), and nothing
+   is ever written back into the shared options map.
 
    MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
    op proceeds, unauthenticated if nothing else supplies a credential. A
@@ -239,33 +240,59 @@ def requery (url name token : String) : SIO String := do
   let after := (pairs.filter (!named ·)).drop before.length
   pure (path ++ "?" ++ "&".intercalate (before ++ [pair] ++ after))
 
-/-- Rewrite THIS request's credential from the resolved token as prepareAuth
-    builds it, so the two cannot drift: in the header, query or cookie the
-    scheme places it in, as the Basic pair, behind `auth.prefix`, and not at
-    all where auth is off. Returns the URL, whose query may now hold it. -/
-def reauth (ctx fetchdef : Value) (url token : String) : SIO String := do
+/-- Rewrite THIS request's credential for a scheme from the resolved token as
+    prepareAuth builds it, so the two cannot drift: in the header, query or
+    cookie the scheme places it in, as the Basic pair with `pass`, behind its
+    prefix, and not at all where auth is off. A set of one scheme takes the
+    client's auth.name and auth.prefix, a set of several its declared ones.
+    Returns the URL, whose query may now hold it. -/
+def reauth (ctx fetchdef scheme : Value) (lone : Bool) (pass url token : String) : SIO String := do
   let headers ← gp fetchdef "headers"
   if !(← SdkUtility.authOn ctx) then
     if SdkUtility.isMapV headers then SdkUtility.dp headers "authorization"
     return url
-  let (place, declared) ← SdkUtility.declaredPlace ctx
-  let named ← SdkUtility.clientName ctx place declared
-  if place == "query" then return ← requery url named token
+  let p ← SdkUtility.schemePlacement ctx scheme lone
+  if p.at' == "query" then return ← requery url p.name token
   if !SdkUtility.isMapV headers then return url
-  if place == "cookie" then
-    SdkUtility.setCookie headers named (some token)
+  if p.at' == "cookie" then
+    SdkUtility.setCookie headers p.name (some token)
     return url
-  let scheme ← SdkOption.authScheme ctx
-  -- Under Basic the token is the user half: prepareAuth's pair.
   let value ← if (← gpS scheme "kind") == "basic" then do
-      let pair := SdkUtility.base64Encode (token ++ ":" ++
-        SdkUtility.vs (← SdkOption.slotOption ctx scheme (some "pass")))
+      let pair := SdkUtility.base64Encode (token ++ ":" ++ pass)
       SdkUtility.cleanAdd ctx (.str pair)
       pure pair
     else pure token
-  let pfx := SdkUtility.vs (← SdkOption.option ctx "auth.prefix")
-  sp headers named.toLower (.str (if pfx != "" then pfx ++ " " ++ value else value))
+  sp headers p.name (.str (if p.pfx != "" then p.pfx ++ " " ++ value else value))
   pure url
+
+/-- An option of the client by its record's id; "" where it is not a string. -/
+def idString (client : Value) : Option String → SIO String
+  | some oid => do pure (SdkUtility.vs (← SdkOption.option client oid))
+  | none => pure ""
+
+/-- Whether a scheme buys its token through this feature. -/
+def buysToken (scheme : Value) : SIO Bool := do
+  pure (SdkUtility.isMapV scheme && (← gpS scheme "feature") == "secrets")
+
+/-- A record of the scheme a token is bought for: none where it buys none. -/
+def boughtSlot (target : Value) (key : String) : SIO (Option String) := do
+  if !(← buysToken target) then return none
+  match (← gp (← gp target "slot") key) with
+  | .str s => pure (some s)
+  | _ => pure none
+
+/-- Where the caller sets a record, else the feature's own option. -/
+def recordPath (mid : Option String) (key : String) : String :=
+  match mid with
+  | some oid =>
+    if SdkOption.entries.any (·.id == oid) then SdkOption.path oid
+    else SdkOption.featurePath "secrets" key
+  | none => SdkOption.featurePath "secrets" key
+
+/-- What the chain resolved for a record, by its id. -/
+def heldFor (held : Array (String × Option String)) : Option String → Option String
+  | some oid => (held.find? (·.1 == oid)).bind (·.2)
+  | none => none
 
 /-- Is this response's status one the exchange treats as "token spent"? -/
 def spent (x : Exchange) (res : Value) : SIO Bool := do
@@ -305,12 +332,37 @@ def secretsFeature : SIO Feature := do
   -- answers with it. Not as a node: the guard may run in one operation's
   -- scope and the lookup read it after that scope has closed.
   let guardR ← IO.mkRef (none : Option (String × String))
+  -- The client's set, each scheme placed where prepareAuth places it. A
+  -- bought token goes to the scheme that buys one, else to the set's first
+  -- that sends a credential.
+  let schemesR ← IO.mkRef (#[] : Array Value)
+  let targetR ← IO.mkRef Value.noval
+  let loneR ← IO.mkRef true
+  let tokenidR ← IO.mkRef (none : Option String)
+  -- Each record the chain is asked for, by id, with the name it is asked by;
+  -- those a scheme sends as its credential; and what the chain resolved.
+  let namesR ← IO.mkRef (#[] : Array (String × String))
+  let sendsR ← IO.mkRef (#[] : Array String)
+  let heldR ← IO.mkRef (#[] : Array (String × Option String))
+  let refreshnameR ← IO.mkRef ""
+  let clientnamesR ← IO.mkRef (CLIENT_ID, CLIENT_SECRET)
 
   -- Observable state, in the client's `track.secrets` bucket like every
   -- other lean feature: how many tokens were bought, and the init failure
   -- (a message). Never a credential.
   let bucket (client : Value) : SIO Value :=
     trackBucket client "secrets" (newMap #[("purchases", .num 0.0)])
+
+  -- What the chain resolved for a record, else the option.
+  let heldString (client : Value) (mid : Option String) : SIO String := do
+    match heldFor (← heldR.get) mid with
+    | some v => pure v
+    | none => idString client mid
+
+  -- A scheme's credential, placed as prepareAuth places it.
+  let placeAs (ctx scheme fetchdef : Value) (url token : String) : SIO String := do
+    let pass ← heldString (← clientOf ctx) (← SdkOption.slotId scheme (some "pass"))
+    reauth ctx fetchdef scheme (← loneR.get) pass url token
 
   -- RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
   let clientpair (client : Value) : SIO String := do
@@ -333,17 +385,23 @@ def secretsFeature : SIO Feature := do
         bumpNum (← bucket client) "purchases" 1.0
         return .ok token
       let grant := x.grant == GRANT_CLIENT
+      -- Each named by the option the caller sets it with.
+      let target ← targetR.get
       if grant then
-        let held := [(← clientidR.get, CLIENT_ID, "exchange.clientid"),
-                     (← clientsecretR.get, CLIENT_SECRET, "exchange.clientsecret")]
-        for (value, name, key) in held do
+        let (idName, secName) ← clientnamesR.get
+        let held := [(← clientidR.get, idName, recordPath (← boughtSlot target "id") "exchange.clientid"),
+                     (← clientsecretR.get, secName,
+                       recordPath (← boughtSlot target "secret") "exchange.clientsecret")]
+        for (value, name, at') in held do
           if value == "" then
             return .error (← refusal ("secrets: no client credentials: the provider chain has no '" ++
-              name ++ "', and " ++ SdkOption.featurePath "secrets" key ++ " is unset"))
+              name ++ "', and " ++ at' ++ " is unset"))
       else if (← refreshR.get) == "" then
+        let rn ← refreshnameR.get
+        let nm ← nameR.get
         return .error (← refusal ("secrets: no refresh token: the provider chain has no '" ++
-          (← nameR.get) ++ "', and " ++ SdkOption.featurePath "secrets" "exchange.refresh" ++
-          " is unset"))
+          rn ++ (if nm != "" && nm != rn then "' or '" ++ nm else "") ++ "', and " ++
+          recordPath (← boughtSlot target "refresh") "exchange.refresh" ++ " is unset"))
       let userBase := SdkUtility.vs (← SdkOption.option client "base")
       let base ← if userBase != "" then pure userBase
                  else do pure (SdkUtility.vs (← SdkOption.configOption client "base"))
@@ -422,7 +480,7 @@ def secretsFeature : SIO Feature := do
   -- the API answers 401 and the transport wrapper buys another.
   let hold (client : Value) : SIO (Option Value) := do
     if (← credR.get) == "" then
-      let given := SdkUtility.vs (← SdkOption.slotOption client (← SdkOption.authScheme client))
+      let given ← idString client (← tokenidR.get)
       if given != "" then
         credR.set given
       else
@@ -435,36 +493,51 @@ def secretsFeature : SIO Feature := do
   -- One resolution. A provider ERROR answers `some error` and the
   -- transport refuses with it; a MISS answers `none` and the op proceeds.
   let resolveonce (client : Value) (sek : Sekreto) : SIO (Option Value) := do
+    -- Each record the set reads, once; a credential each scheme sends
+    -- decides the hit.
+    let sends ← sendsR.get
+    let mut hit := true
+    for (oid, nm) in (← namesR.get) do
+      match ← lookup client sek nm with
+      | .error e => return some e
+      | .ok found =>
+        heldR.modify fun h => (h.filter (·.1 != oid)).push (oid, found)
+        if sends.contains oid && found.isNone then hit := false
     let exchange ← exchangeR.get
-    if let some x := exchange then
+    match exchange with
+    | some x =>
       if x.grant == GRANT_CLIENT then
-        match ← lookup client sek CLIENT_ID with
+        let (idName, secName) ← clientnamesR.get
+        match ← lookup client sek idName with
         | .error e => return some e
         | .ok id => clientidR.set (id.getD "")
-        match ← lookup client sek CLIENT_SECRET with
+        match ← lookup client sek secName with
         | .error e => return some e
         | .ok secret => clientsecretR.set (secret.getD "")
         return ← hold client
-    match ← lookup client sek (← nameR.get) with
-    | .error e => return some e
-    | .ok found =>
-      match exchange with
-      | none =>
-        -- An UNCACHED miss after an earlier hit is a revocation: the
-        -- chain now says no provider has the secret, so the resolved
-        -- value must not keep going out on the wire. (An explicit
-        -- credential OPTION is never lost here - it seats FIRST in the
-        -- chain as a memory provider, so the chain HITS while one is set.)
-        -- A miss is asked again, as a failure is.
-        credR.set (found.getD "")
-        settledR.set found.isSome
-        return none
-      | some _ =>
-        -- Exchanging: the chain resolved the REFRESH token. A miss is
-        -- not fatal here - an explicit credential may already hold a usable
-        -- access token, and the API is what gets to say whether it does.
-        refreshR.set (found.getD "")
+      -- Exchanging: the chain resolves the REFRESH token, by its record's id,
+      -- else by the credential's name. A miss is not fatal here - an
+      -- explicit credential may already hold a usable access token, and the
+      -- API is what gets to say whether it does.
+      let rn ← refreshnameR.get
+      let nm ← nameR.get
+      let mut found ← lookup client sek rn
+      if let .ok none := found then
+        if nm != "" && nm != rn then found ← lookup client sek nm
+      match found with
+      | .error e => return some e
+      | .ok f =>
+        refreshR.set (f.getD "")
         hold client
+    | none =>
+      -- An UNCACHED miss after an earlier hit is a revocation: the chain now
+      -- says no provider has the secret, so the resolved value must not keep
+      -- going out on the wire. (An explicit credential OPTION is never lost
+      -- here - it seats FIRST in the chain as a memory provider, so the chain
+      -- HITS while one is set.) A miss is asked again, as a failure is.
+      credR.set ((heldFor (← heldR.get) (← tokenidR.get)).getD "")
+      settledR.set hit
+      return none
 
   -- A failed renewal leaves the token held for the API to judge, as a
   -- failed purchase on a refusal does.
@@ -515,7 +588,7 @@ def secretsFeature : SIO Feature := do
           -- than this one - the caller asked for data, and the refusal is
           -- the more useful of the two.
           return out
-      sendTo ← reauth ctx f sendTo token
+      sendTo ← placeAs ctx (← targetR.get) f sendTo token
       used := token
       out ← inner ctx sendTo f
       attempt := attempt + 1
@@ -531,8 +604,19 @@ def secretsFeature : SIO Feature := do
       match ← resolve client with
       | some e => pure (.noval, some e)
       | none =>
+        -- Each resolved credential goes onto THIS request, where its scheme
+        -- places it: prepareAuth placed them from the options, and what the
+        -- chain resolved lives here instead.
         let cred ← credR.get
-        let sendTo ← if cred != "" then reauth ctx f u cred else pure u
+        let held ← heldR.get
+        let targetName ← gpS (← targetR.get) "name"
+        let mut sendTo := u
+        for scheme in (← schemesR.get) do
+          let isTarget := (← gpS scheme "name") == targetName
+          let sid ← SdkOption.slotId scheme
+          let token := if isTarget then cred else (heldFor held sid).getD ""
+          if (← gpS scheme "kind") != "hmac" && token != "" then
+            sendTo ← placeAs ctx scheme f sendTo token
         match ← exchangeR.get with
         | none => inner ctx sendTo f
         | some x => withrefresh x ctx sendTo f inner
@@ -542,12 +626,35 @@ def secretsFeature : SIO Feature := do
            if !(← optActive opts) then return ()
            let client ← clientOf ctx
 
-           -- The provider chain is asked for the credential by its option's id, which
-           -- the declared scheme names with auth on or off. An API with none names none.
-           let named ← optStr opts "name" ""
-           let bound ← SdkOption.slotId (← SdkOption.declaredScheme client)
-           let name := if named != "" then named else bound.getD ""
-           nameR.set name
+           let schemes ← SdkOption.setSchemes (← SdkOption.declaredSet client)
+           let bought ← schemes.findM? buysToken
+           let sending ← schemes.findM? fun sc => do pure ((← gpS sc "kind") != "hmac")
+           let target := (bought.orElse fun _ => sending).getD .noval
+           let lone := schemes.size == 1
+           let tokenid ← SdkOption.slotId target
+           schemesR.set schemes
+           targetR.set target
+           loneR.set lone
+           tokenidR.set tokenid
+           -- The provider chain is asked for each credential by its option's
+           -- id, or for the one of a set of one scheme by the name the caller
+           -- gives, with auth on or off. An API with none names none.
+           let namedS ← optStr opts "name" ""
+           let named := if namedS == "" then none else some namedS
+           let nameOf (scheme : Value) (oid : String) : SIO String := do
+             match named with
+             | some n => if lone && some oid == (← SdkOption.slotId scheme) then pure n else pure oid
+             | none => pure oid
+           let secretname ← match tokenid with
+             | some tid => if SdkUtility.isMapV target then nameOf target tid else pure (named.getD "")
+             | none => pure (named.getD "")
+           nameR.set secretname
+           -- A refresh token is asked for by its record's id, else the credential's name.
+           let refreshid ← boughtSlot target "refresh"
+           refreshnameR.set (match refreshid, named with
+             | some rid, some n => if lone then n else rid
+             | some rid, none => rid
+             | none, _ => secretname)
            cacheR.set (← optBool opts "cache" true)
 
            -- The exchange, normalised once. `none` when off, so every later
@@ -556,7 +663,8 @@ def secretsFeature : SIO Feature := do
            let xactive ← match xopts with
              | .map _ => optActive xopts
              | _ => pure false
-           if xactive then
+           -- A set with no scheme to place a bought token buys none.
+           if xactive && SdkUtility.isMapV target then
              exchangeR.set (some {
                grant := if (← gpS xopts "grant") == GRANT_CLIENT then GRANT_CLIENT
                  else "refresh_token",
@@ -571,22 +679,53 @@ def secretsFeature : SIO Feature := do
                redirect := if (← gpS xopts "redirect") == "same-origin" then "same-origin"
                  else "refuse" })
 
-           -- The explicit values are the FIRST store in the chain. WHICH
-           -- options they are depends on the exchange: without one the
-           -- secret IS the credential the transport sends, so the scheme's;
-           -- under the refresh grant the secret is a REFRESH token and the
-           -- scheme's credential a starting access token, so `refresh`;
-           -- under the client credentials grant, the client's id and secret.
+           -- The explicit values, first in the chain. A scheme that buys its
+           -- token is asked for that token alone, and with the exchange on,
+           -- the seat belongs to what buys it.
+           let exchange ← exchangeR.get
+           let targetName ← gpS target "name"
            let mut seats : List (String × String) := []
-           match ← exchangeR.get with
-           | none => seats := [(name, SdkUtility.vs
-               (← SdkOption.slotOption client (← SdkOption.authScheme client)))]
+           for scheme in schemes do
+             if exchange.isSome && (← gpS scheme "name") == targetName then continue
+             let sid ← SdkOption.slotId scheme
+             let ids ← if (← buysToken scheme) then pure sid.toList else do
+               let slot ← gp scheme "slot"
+               if SdkUtility.isMapV slot then
+                 pure ((← (← keysof slot).mapM (gp slot ·)).toList.filterMap fun
+                   | .str i => some i
+                   | _ => none)
+               else pure []
+             for oid in ids do
+               if (← namesR.get).any (·.1 == oid) then continue
+               let nm ← nameOf scheme oid
+               namesR.modify (·.push (oid, nm))
+               if some oid == sid then sendsR.modify (·.push oid)
+               seats := seats ++ [(nm, ← idString client (some oid))]
+           -- The exchange reads the records of the scheme it buys for, where
+           -- the set has one, else the feature's own options.
+           match exchange with
+           | none => pure ()
            | some x =>
              if x.grant == GRANT_CLIENT then
-               seats := [(CLIENT_ID, ← gpS xopts "clientid"),
-                         (CLIENT_SECRET, ← gpS xopts "clientsecret")]
+               let sid ← boughtSlot target "id"
+               let ssec ← boughtSlot target "secret"
+               let names := (sid.getD CLIENT_ID, ssec.getD CLIENT_SECRET)
+               clientnamesR.set names
+               let cid ← match sid with
+                 | some _ => idString client sid
+                 | none => gpS xopts "clientid"
+               let csec ← match ssec with
+                 | some _ => idString client ssec
+                 | none => gpS xopts "clientsecret"
+               if let some sc := (← boughtSlot target "scope") then
+                 exchangeR.set (some { x with scope := ← idString client (some sc) })
+               seats := seats ++ [(names.1, cid), (names.2, csec)]
              else
-               seats := [(name, ← gpS xopts "refresh")]
+               let srefresh ← boughtSlot target "refresh"
+               let rt ← match srefresh with
+                 | some _ => idString client srefresh
+                 | none => gpS xopts "refresh"
+               seats := seats ++ [(← refreshnameR.get, rt)]
            let mut given : Sekreto.Pairs String := []
            for (seat, value) in seats do
              if value != "" then
