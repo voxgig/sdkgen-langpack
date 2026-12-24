@@ -9,18 +9,30 @@
     "the FIRST thing a migrated target loses and the first it has to get back:",
     "sdkgen's build no longer sees this tree at all.",
     "",
+    "compilerOptions are those of the tsconfig create-sdkgen scaffolds, which",
+    "a consumer's `npm run generate` compiles these components with, so a",
+    "component that fails there fails here. Only rootDir, outDir and",
+    "declarationDir differ, being paths. test/scaffold.test.js fails when the",
+    "two differ, and when the TypeScript or @types/node range in package.json",
+    "is not the scaffold's.",
+    "",
     "fragment/ is excluded: fragments are template source carrying placeholder",
     "tokens, not valid standalone modules."
   ],
   "compilerOptions": {
-    "target": "ES2021",
-    "module": "node16",
-    "moduleResolution": "node16",
-    "strict": false,
-    "rootDir": ".sdk/src/cmp",
+    "esModuleInterop": true,
+    "module": "nodenext",
+    "noEmitOnError": true,
     "outDir": ".build/cmp",
+    "rootDir": ".sdk/src/cmp",
+    "resolveJsonModule": true,
+    "sourceMap": true,
+    "strict": true,
+    "target": "es2021",
+    "types": ["node"],
     "skipLibCheck": true,
-    "esModuleInterop": true
+    "declaration": true,
+    "declarationDir": ".build/cmp"
   },
   "include": [
     ".sdk/src/cmp/**/*.ts"

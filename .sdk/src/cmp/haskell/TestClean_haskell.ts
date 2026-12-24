@@ -48,10 +48,10 @@ const TestClean = cmp(function TestClean(props: any) {
       })
   }
 
-  const parts = testGroups(each(entityCollection(model))
+  const parts = testGroups<string[]>(each(entityCollection(model))
     .filter((e: any) => false !== e.active)
     .map(opsOf))
-    .map((group: string[][]) => ([] as string[]).concat(...group))
+    .map((group) => ([] as string[]).concat(...group))
 
   if (0 < parts.length) {
     Folder({ name: 'TClean' }, () => {
