@@ -617,13 +617,61 @@ def listOf (v : Value) : SIO (Array Value) := do
   | .list _ => listItemsOf v
   | _ => pure #[]
 
-/-- The caller's scheme, else the named server's, else the default server's
-    where the caller gave no base, else the primary. -/
-def chooseScheme (refuse : String → String → SIO Unit) (config given : Value) (sdkname : String) :
+/-- A scheme has what it sends with: every slot's credential, or for a kind
+    that buys its token, the token or what buys one. -/
+def schemeMet (value : Value → SIO Bool) (scheme : Value) : SIO Bool := do
+  let slot ← gp scheme "slot"
+  let at' (k : String) : SIO Bool := do
+    if isMapV slot then value (← gp slot k) else pure false
+  match (← gpS scheme "kind") with
+  | "client" => pure ((← at' "token") || ((← at' "id") && (← at' "secret")))
+  | "refresh" => pure ((← at' "token") || (← at' "refresh"))
+  | _ =>
+    if isMapV slot then (← keysof slot).allM fun k => do value (← gp slot k)
+    else pure true
+
+/-- A set by its name, its schemes' names joined by + in any order, else the
+    set a declared scheme, or a kind only one scheme has, is sent alone in. -/
+def namedSet (refuse : String → String → SIO Unit) (sets : Array Value) (name sdkname : String) :
     SIO Value := do
-  let schemes ← listOf (← gp config "schemes")
-  let some primary := schemes[0]? | return .noval
-  if (← SdkOption.readIn given "auth.active") == .bool false then return .noval
+  let key (n : String) : String := "+".intercalate ((n.splitOn "+").toArray.qsort (· < ·)).toList
+  let names ← sets.mapM (gpS · "name")
+  if let some (found, _) := (sets.zip names).find? (fun (_, n) => key name == key n) then
+    return found
+  let held ← sets.mapM fun set => do
+    (← SdkOption.setSchemes set).mapM fun s => do pure ((← gpS s "name"), (← gpS s "kind"))
+  let schemes := held.flatten
+  let kinded := (schemes.filter (·.2 == name)).foldl
+    (fun acc (n, _) => if acc.contains n then acc else acc.push n) #[]
+  let scheme := if schemes.any (·.1 == name) then some name
+    else if kinded.size == 1 then kinded[0]? else none
+  let holding (ns : Array String) : Array String :=
+    ((names.zip held).filter fun (_, hs) => hs.any fun h => ns.contains h.1).map (·.1)
+  match scheme with
+  | some sc =>
+    if let some (alone, _) := (sets.zip held).find? (fun (_, hs) => hs.map (·.1) == #[sc]) then
+      return alone
+    let sending := holding #[sc]
+    refuse "scheme_unknown" (sdkname ++ ": no set sends the auth scheme '" ++ sc ++
+      "' alone: name " ++ (if sending.size == 1 then "the set " else "one of the sets ") ++
+      ", ".intercalate (sending.toList.map fun n => "'" ++ n ++ "'"))
+    pure .noval
+  | none =>
+    if 1 < kinded.size then
+      refuse "scheme_ambiguous" (sdkname ++ ": the API declares " ++ toString kinded.size ++
+        " '" ++ name ++ "' schemes: name one of " ++ ", ".intercalate (holding kinded).toList)
+    let declared := names.filter (· != "")
+    refuse "scheme_unknown" (sdkname ++ ": no auth scheme is named '" ++ name ++
+      "': the API declares " ++ (if declared.isEmpty then "none" else ", ".intercalate declared.toList))
+    pure .noval
+
+/-- The set the caller names, else the server in use's, else the first whose
+    every credential has a value, else the first; with how it was chosen. -/
+def chooseSet (refuse : String → String → SIO Unit) (config given opts cfgopts : Value)
+    (sdkname : String) : SIO (Option (Value × String)) := do
+  let sets ← listOf (← gp config "sets")
+  let some first := sets[0]? | return none
+  if (← SdkOption.readIn given "auth.active") == .bool false then return none
   let servers ← listOf (← gp config "servers")
   let named ← SdkOption.readIn given "server.name"
   let givenbase ← SdkOption.readIn given "base"
@@ -631,31 +679,57 @@ def chooseScheme (refuse : String → String → SIO Unit) (config given : Value
     | .str n => servers.findM? fun s => do pure ((← gpS s "name") == n)
     | _ => pure (if vs givenbase == "" then servers[0]? else none)
   let asked := vs (← SdkOption.readIn given "auth.scheme")
-  let name ← if asked != "" then pure asked else
-    match server with
-    | some s => gpS s "scheme"
+  let fromServer ← match server with
+    | some s => do
+      match (← gp s "set") with
+      | .str n => pure n
+      | v => if isNullish v then gpS s "scheme" else pure ""
     | none => pure ""
-  if name == "" then return primary
-  -- A declared name, else a kind exactly one scheme has.
-  let kinded ← schemes.filterM fun s => do pure ((← gpS s "kind") == name)
-  let byName ← schemes.findM? fun s => do pure ((← gpS s "name") == name)
-  let found := byName.orElse fun _ => if kinded.size == 1 then kinded[0]? else none
-  let names := (← schemes.mapM (gpS · "name")).filter (· != "")
-  let some chosen := found | do
-    if 1 < kinded.size then
-      refuse "scheme_ambiguous" (sdkname ++ ": the API declares " ++ toString kinded.size ++
-        " '" ++ name ++ "' schemes: name one of " ++ ", ".intercalate (← kinded.mapM (gpS · "name")).toList)
-    refuse "scheme_unknown" (sdkname ++ ": no auth scheme is named '" ++ name ++
-      "': the API declares " ++ (if names.isEmpty then "none" else ", ".intercalate names.toList))
-    pure .noval
-  -- PrepareAuth places a credential where the primary scheme does, and nowhere else.
-  let wherePrimary ← SdkOption.schemeIn primary
-  let whereChosen ← SdkOption.schemeIn chosen
-  if (← gpS chosen "kind") != "hmac" && whereChosen != wherePrimary then
-    refuse "scheme_placement" (sdkname ++ ": the auth scheme '" ++ name ++
-      "' sends its credential in the " ++ whereChosen ++ ", and this client places one in the " ++
-      wherePrimary)
-  pure chosen
+  let name := if asked != "" then asked else fromServer
+  if name != "" then return some ((← namedSet refuse sets name sdkname), "name")
+  let value (idv : Value) : SIO Bool := do
+    let .str oid := idv | return false
+    let keys := (SdkOption.entry oid).keys
+    let mine ← SdkOption.walkKeys opts keys
+    let v ← if isNullish mine then SdkOption.walkKeys cfgopts keys else pure mine
+    pure (match v with
+      | .str s => s != ""
+      | _ => false)
+  let met ← sets.findM? fun set => do (← SdkOption.setSchemes set).allM (schemeMet value)
+  pure (some (match met with
+    | some s => (s, "met")
+    | none => (first, "first")))
+
+/-- The chosen set's exchange in the feature's options, where the model's hold
+    the primary's. A key an option of its own carries goes to that option's path. -/
+def setExchange (config cfgopts set : Value) : SIO (Value × Value) := do
+  let mut exchange : Value := .noval
+  for scheme in (← SdkOption.setSchemes set) do
+    let x ← gp scheme "exchange"
+    if !isMapV exchange && isMapV x then exchange := x
+  let feature ← gp config "feature"
+  let secrets ← if isMapV feature then gp feature "secrets" else pure .noval
+  let fopts ← if isMapV secrets then gp secrets "options" else pure .noval
+  if !isMapV exchange || !isMapV fopts then return (config, cfgopts)
+  let block := SdkOption.featurePath "secrets" "exchange"
+  let own ← emptyMap
+  let placed ← clone cfgopts
+  for k in (← keysof exchange) do
+    let v ← clone (← gp exchange k)
+    let at' := SdkOption.featurePath "secrets" ("exchange." ++ k)
+    if block ++ "." ++ k == at' then sp own k v
+    else SdkOption.place placed (at'.splitOn ".").toArray v
+  let beneath ← clone (← gp fopts "exchange")
+  let beneathMap ← if isMapV beneath then pure beneath else emptyMap
+  let options ← SdkOption.copyMap fopts
+  sp options "exchange" (← overlay beneathMap own)
+  let secrets' ← SdkOption.copyMap secrets
+  sp secrets' "options" options
+  let feature' ← SdkOption.copyMap feature
+  sp feature' "secrets" secrets'
+  let config' ← SdkOption.copyMap config
+  sp config' "feature" feature'
+  pure (config', placed)
 
 /-- Each `{name}` in the text whose name holds no brace or slash. -/
 partial def placeholders : List Char → List String
@@ -754,12 +828,44 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
   if (← SdkOption.readIn opts "test.active") == .bool true && !(isNoval (← gp cfgfeature "test")) &&
       !(← SdkOption.isSet opts testAt) then
     SdkOption.place opts testAt (.bool true)
-  let fdefaults ← featureDefaults cfgfeature (← SdkOption.walkKeys opts fkeys)
+  -- The chosen set's auth options and exchange sit beneath the caller's, as
+  -- the primary's do. A set of several schemes places each where the API
+  -- declares it.
+  let chosen ← chooseSet refuse config given opts cfgopts0 sdkname
+  let set := match chosen with
+    | some (s, _) => s
+    | none => .noval
+  let mut config1 := config
+  let mut cfgopts := cfgopts0
+  if isMapV set then
+    let schemes ← SdkOption.setSchemes set
+    let setname ← gpS set "name"
+    let lone := if schemes.size == 1 then schemes[0]? else none
+    if lone.isNone then
+      for key in #["prefix", "name"] do
+        match (← SdkOption.readIn given ("auth." ++ key)) with
+        | .noval | .null => pure ()
+        | .str "" => pure ()
+        | _ =>
+          refuse "set_placement" (sdkname ++ ": the auth set '" ++ setname ++
+            "' places each of its schemes where the API declares it, so it takes no " ++
+            SdkOption.path ("auth." ++ key) ++ " option")
+      if let .str named := (← SdkOption.walkKeys opts
+          ((SdkOption.featurePath "secrets" "name").splitOn ".").toArray) then
+        if named != "" && isMapV (← gp cfgfeature "secrets") then
+          refuse "secrets_name" (sdkname ++ ": the auth set '" ++ setname ++
+            "' asks the secrets feature for each of its credentials by its option's id, so it takes no " ++
+            SdkOption.featurePath "secrets" "name" ++ " option")
+    match lone with
+    | none => cfgopts ← schemeAuth cfgopts0 (← emptyMap)
+    | some one =>
+      let auth ← gp one "auth"
+      if isMapV auth then cfgopts ← schemeAuth cfgopts0 auth
+    let (c, o) ← setExchange config cfgopts set
+    config1 := c
+    cfgopts := o
+  let fdefaults ← featureDefaults (← gp config1 "feature") (← SdkOption.walkKeys opts fkeys)
   if isMapV fdefaults then SdkOption.place opts fkeys fdefaults
-  -- The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-  let scheme ← chooseScheme refuse config given sdkname
-  let schemeauth ← gp scheme "auth"
-  let cfgopts ← if isMapV schemeauth then schemeAuth cfgopts0 schemeauth else pure cfgopts0
   opts ← overlay cfgopts opts
   for e in SdkOption.entries do
     if e.active && e.dflt.isSome && !(← SdkOption.isSet opts e.keys) then
@@ -820,11 +926,14 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
         !extended.contains n then
       refuse "feature_unknown" (sdkname ++ ": no feature is named '" ++ n ++
         "': the SDK generates " ++ (if generated.isEmpty then "none" else ", ".intercalate generated.toList))
-  -- Refused without the credential the scheme needs, unless auth is off,
-  -- the client is in test mode, or the secrets feature supplies it later.
-  let credential ← match (← gp scheme "credential") with
-    | l@(.list _) => splitvalues l
-    | _ => splitvalues (← gp config "credential")
+  -- Where the project requires its credential, a client is refused without
+  -- the chosen set's, unless auth is off, the client is in test mode, or the
+  -- secrets feature supplies it later. With none chosen, every set is named.
+  let required ← (← listOf (← gp config "sets")).filterM fun st => do
+    pure !(← listOf (← gp st "credential")).isEmpty
+  let credential ← if isMapV set then
+      pure ((← splitvalues (← gp set "credential")).map SdkOption.path)
+    else splitvalues (← gp config "credential")
   let mut missing : Array String := #[]
   for at' in credential do
     match (← SdkOption.walkKeys opts (at'.splitOn ".").toArray) with
@@ -832,21 +941,30 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
     | _ => missing := missing.push at'
   let secrets ← SdkOption.secretsActive (← newMap #[("options", opts)])
   if !missing.isEmpty && !authoff && !testmode && !secrets then
-    refuse "auth_required" (sdkname ++ ": the API requires a credential: set the " ++
-      " and ".intercalate missing.toList ++ " option" ++ (if 1 < missing.size then "s" else "") ++
+    let eachSet ← required.mapM fun st => do
+      pure (" and ".intercalate ((← splitvalues (← gp st "credential")).toList.map fun i =>
+        "`" ++ SdkOption.path i ++ "`"))
+    let firstOfMany : Bool := match chosen with
+      | some (_, "first") => 1 < required.size
+      | _ => false
+    refuse "auth_required" (sdkname ++ ": the API requires a credential: " ++
+      (if firstOfMany then "set " ++ ", or ".intercalate eachSet.toList
+       else "set the " ++ " and ".intercalate missing.toList ++ " option" ++
+         (if 1 < missing.size then "s" else "")) ++
       ", or, for a client that calls only endpoints needing no credential, set " ++
       SdkOption.path "auth.active" ++ " to false")
-  if isMapV scheme && !authoff then
-    let sname ← gpS scheme "name"
-    SdkOption.place opts (SdkOption.entry "auth.scheme").keys (.str sname)
-    if (← gpS scheme "kind") == "hmac" && !testmode &&
-        (← SdkOption.readIn opts "feature.hmac.active") != .bool true then
-      refuse "hmac_inactive" (sdkname ++ ": the auth scheme '" ++ sname ++
-        "' signs every request, and the hmac feature that signs " ++
-        (if generated.contains "hmac" then
-          "is not active: set " ++ SdkOption.featurePath "hmac" "active" ++ ", or"
-         else "is not in this SDK:") ++
-        " choose another scheme with " ++ SdkOption.path "auth.scheme")
+  if isMapV set && !authoff then
+    SdkOption.place opts (SdkOption.entry "auth.scheme").keys (.str (← gpS set "name"))
+    let signer ← (← SdkOption.setSchemes set).findM? fun sc => do pure ((← gpS sc "kind") == "hmac")
+    if let some sc := signer then
+      if !(← listOf (← gp set "credential")).isEmpty && !testmode &&
+          (← SdkOption.readIn opts "feature.hmac.active") != .bool true then
+        refuse "hmac_inactive" (sdkname ++ ": the auth scheme '" ++ (← gpS sc "name") ++
+          "' signs every request, and the hmac feature that signs " ++
+          (if generated.contains "hmac" then
+            "is not active: set " ++ SdkOption.featurePath "hmac" "active" ++ ", or"
+           else "is not in this SDK:") ++
+          " choose another scheme with " ++ SdkOption.path "auth.scheme")
   -- Names an explicit list order leaves out follow it test-first, then
   -- sorted, so the outcome is deterministic and `test` is the base transport
   -- of a map. A feature this SDK generates is placed too where its switch
@@ -864,8 +982,8 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
   -- Again over the merged result: the config's own defaults can carry one.
   addSensitiveOptions cleancfg opts
   -- Last, once the options are final: each is read here, once, by its path.
-  let chosen ← if isMapV scheme && !authoff then clone scheme else pure .noval
-  let table ← SdkOption.makeOptionTable opts (featureorder ++ names) testmode chosen
+  let held ← if isMapV set && !authoff then clone set else pure .noval
+  let table ← SdkOption.makeOptionTable opts (featureorder ++ names) testmode held
     (← SdkOption.allowSet (← SdkOption.readIn opts "allow.method"))
     (← SdkOption.allowSet (← SdkOption.readIn opts "allow.op"))
   pure { opts, cleancfg, table, testmode }
@@ -1234,12 +1352,6 @@ def declaredPlace (holder : Value) : SIO (String × String) := do
     | _ => SdkOption.configOption holder "auth.name"
   pure (credentialPlace (← SdkOption.schemeIn primary) named)
 
-/-- The client's `auth.name` option, when set, replaces the name the API declares. -/
-def clientName (holder : Value) (place declared : String) : SIO String := do
-  match (← SdkOption.option holder "auth.name") with
-  | .str n => pure (if n == "" then declared else if place == "header" then n.toLower else n)
-  | _ => pure declared
-
 /-- A cookie has no header of its own: the credential is one `name=value`
     piece of the cookie header, beside the caller's other cookies. -/
 def setCookie (headers : Value) (name : String) (val : Option String) : SIO Unit := do
@@ -1263,13 +1375,20 @@ def placeCredential (specV : Value) (place name : String) (val : Option String) 
       | some v => sp headers name (.str v)
       | none => dp headers name
 
-/-- Whether the config of a context or client declares a scheme, without
-    which no credential is placed. -/
-def authDeclared (holder : Value) : SIO Bool := do
-  pure !(isNoval (← primaryScheme holder))
+/-- The API's first set: a config that declares none is an SDK configured
+    with authentication off. -/
+def firstSet (holder : Value) : SIO Value := do
+  match (← getpropRaw (← gp holder "config") "sets") with
+  | l@(.list _) => pure (((← listItemsOf l)[0]?).getD .noval)
+  | _ => pure .noval
 
-/-- prepareAuth's decision: a scheme the config declares, auth not switched
-    off by the caller. -/
+/-- Whether the config of a context or client declares a set, without which
+    no credential is placed. -/
+def authDeclared (holder : Value) : SIO Bool := do
+  pure !(← SdkOption.setSchemes (← firstSet holder)).isEmpty
+
+/-- prepareAuth's decision: a set the config declares, auth not switched off
+    by the caller. -/
 def authOn (holder : Value) : SIO Bool := do
   pure ((← authDeclared holder) && (← SdkOption.option holder "auth.active") != .bool false)
 
@@ -1278,93 +1397,177 @@ def valueStrings (v : Value) : SIO (Array String) := do
   | .list i => pure ((← listItems i).filterMap fun | .str n => some n | _ => none)
   | _ => pure #[]
 
-/-- The names a header scheme travels under, declared and as the options
-    rename it. A query or cookie scheme has none. -/
-def headerNames (ctx : Value) : SIO (Array String) := do
-  if !(← authDeclared ctx) then return #[]
-  let (place, declared) ← declaredPlace ctx
-  if place != "header" then return #[]
-  let name ← clientName ctx place declared
-  pure (if name == declared then #[declared] else #[declared, name])
+structure Placement where
+  at' : String
+  declared : String
+  name : String
+  pfx : String
 
-/-- A header the caller set under the scheme's name in another case is not
-    cleared, and goes out. -/
-def ownSpelled (ctx specV : Value) : SIO Bool := do
-  let named ← headerNames ctx
+/-- Where a scheme sends its credential, and under what name; a header name
+    travels lower-cased. A set of one scheme takes the client's auth.name and
+    auth.prefix options, beneath which make-options sets the scheme's own. -/
+def schemePlacement (ctx scheme : Value) (lone : Bool) : SIO Placement := do
+  let auth ← gp scheme "auth"
+  let at' := match (← gp auth "in") with
+    | .str w => if w.toLower == "query" || w.toLower == "cookie" then w.toLower else "header"
+    | _ => "header"
+  let fold (n : String) : String := if at' == "header" then n.toLower else n
+  let declared := fold (match (← gp auth "name") with
+    | .str n => if n == "" then "Authorization" else n
+    | _ => "Authorization")
+  let asked ← if lone then SdkOption.option ctx "auth.name" else pure .noval
+  let pfx ← if lone then SdkOption.option ctx "auth.prefix" else gp auth "prefix"
+  pure { at', declared, pfx := vs pfx,
+         name := match asked with
+           | .str n => if n == "" then declared else fold n
+           | _ => declared }
+
+/-- The names a scheme's credential may sit under: the declared one and the
+    client's own; a signature's header, which the hmac feature writes. -/
+def schemeNames (ctx scheme : Value) (lone : Bool) : SIO (Array (String × String)) := do
+  if (← gpS scheme "kind") == "hmac" then
+    let header ← gpS (← gp scheme "hmac") "header"
+    return (if header == "" then #[] else #[("header", header.toLower)])
+  let p ← schemePlacement ctx scheme lone
+  pure #[(p.at', p.declared), (p.at', p.name)]
+
+/-- What a scheme sends: the option its kind binds. The secrets feature places
+    what it resolves at the transport, after this step. -/
+def schemeCredential (ctx scheme : Value) (at' : String) : SIO (Option String) := do
+  let cred := vs (← SdkOption.slotOption ctx scheme)
+  if cred == "" then return none
+  -- HTTP Basic joins the user and the password, base64-encoded; it is a
+  -- header scheme, and the password may be empty (RFC 7617).
+  if (← gpS scheme "kind") != "basic" || at' != "header" then return some cred
+  let b64 := base64Encode (cred ++ ":" ++ vs (← SdkOption.slotOption ctx scheme (some "pass")))
+  -- The joined, encoded pair is a wire form neither credential's own
+  -- registration covers.
+  cleanAdd ctx (.str b64)
+  pure (some b64)
+
+/-- The header names of a set's schemes, declared and the client's own. -/
+def setHeaderNames (ctx : Value) (schemes : Array Value) : SIO (Array String) := do
+  let mut out := #[]
+  for s in schemes do
+    for (at', name) in (← schemeNames ctx s (schemes.size == 1)) do
+      if at' == "header" then out := out.push name
+  pure out
+
+/-- A call's own header under a scheme's name, as an argument its operation
+    declares or in its control, is the caller's credential: each is
+    registered, since a redirect to another origin drops what the registry
+    knows. -/
+def ownHeaders (ctx : Value) (schemes : Array Value) : SIO (Array String) := do
+  let named ← setHeaderNames ctx schemes
+  let args := (← callArgs ctx "header").map fun (_, wire, val) => (wire, val)
+  let call ← mapEntriesOf (← gp (← gp ctx "ctrl") "headers")
+  let mut own := #[]
+  for (k, v) in args ++ call do
+    if !(isNullish v) && named.contains k.toLower then
+      own := own.push k.toLower
+      cleanAdd ctx (.str (← stringify v))
+  pure own
+
+/-- The header names the request carries before this step places a
+    credential: a caller's header under a scheme's name in another case is
+    not cleared, and goes out. -/
+def carriedHeaders (specV : Value) : SIO (Array String) := do
   let headers ← gp specV "headers"
-  match headers with
-  | .map _ => pure ((← keysof headers).any fun k => named.contains k.toLower)
-  | _ => pure false
+  if isMapV headers then pure ((← keysof headers).map (·.toLower)) else pure #[]
 
-/-- Whether a credential went onto this request under the scheme's name, kept
-    on the call's context for the error a 401 or 403 becomes. None where the
-    secrets feature places the credential, later and perhaps on another
-    thread. -/
-def credentialMark (ctx specV : Value) (sent : Bool) : SIO Unit := do
+/-- Whether the set's credential went onto this request, kept on the call's
+    context for the error a 401 or 403 becomes, with the feature it needed
+    and lacked. A scheme this step did not place counts as sent where the
+    caller's own header carries it, and with every one so carried there is
+    no mark. None where the secrets feature places the credential, later and
+    perhaps on another thread. -/
+def credentialMark (ctx set : Value) (lacking : Array Value) (carried : Array String)
+    (feature : Option String) : SIO Unit := do
   if (← SdkOption.secretsActive ctx) then return
-  if !sent && (← ownSpelled ctx specV) then return
-  let listed ← gp (← SdkOption.authScheme ctx) "needs"
-  let needs ← valueStrings (← if isNov listed then gp (← gp ctx "config") "needs" else pure listed)
-  let mark ← if sent then newMap #[("sent", .bool true)] else do
-    let mut unset : Array Value := #[]
-    for need in needs do
+  let lone := (← SdkOption.setSchemes set).size == 1
+  let missing ← lacking.filterM fun s => do
+    pure !((← schemeNames ctx s lone).any fun (at', name) => at' == "header" && carried.contains name)
+  let out ← gp ctx "out"
+  if missing.isEmpty then
+    if lacking.isEmpty then sp out "credential" (← newMap #[("sent", .bool true)])
+    return
+  let needs := (← valueStrings (← gp set "option")).map SdkOption.path
+  let mut theirs : Array String := #[]
+  for s in missing do
+    let slot ← gp s "slot"
+    if isMapV slot then
+      for k in (← keysof slot) do
+        if let .str i := (← gp slot k) then theirs := theirs.push (SdkOption.path i)
+  let mut unset : Array Value := #[]
+  for need in needs do
+    if theirs.contains need then
       match (← SdkOption.optionAt ctx need) with
       | .str v => if v == "" then unset := unset.push (.str need)
       | _ => unset := unset.push (.str need)
-    newMap #[("sent", .bool false), ("off", .bool ((← SdkOption.option ctx "auth.active") == .bool false)),
-      ("needs", ← newList (needs.map Value.str)), ("unset", ← newList unset)]
-  sp (← gp ctx "out") "credential" mark
+  let named : Array (String × Value) := match feature with
+    | some f => #[("feature", .str f)]
+    | none => #[]
+  let mark ← newMap (#[("sent", .bool false),
+      ("off", .bool ((← SdkOption.option ctx "auth.active") == .bool false)),
+      ("needs", ← newList (needs.map Value.str)), ("unset", ← newList unset)] ++ named)
+  sp out "credential" mark
 
-/-- The credential the client's scheme binds goes where the primary scheme
-    places one, behind `auth.prefix`; under HTTP Basic, a header scheme, it is
-    joined to the password the scheme binds. -/
+/-- Each scheme of the client's set places its credential where the API
+    declares it, behind its prefix; a set of one takes the client's
+    auth.name and auth.prefix. -/
 def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
   let specV ← gp ctx "spec"
   match specV with
   | .map _ => do
-    -- A config that declares no scheme is an SDK configured with
+    let first ← SdkOption.setSchemes (← firstSet ctx)
+    -- A config that declares no set is an SDK configured with
     -- authentication off: it places no credential and clears none.
-    if !(← authDeclared ctx) then return (specV, none)
-    let (place, declared) ← declaredPlace ctx
-    -- A call's own header of the credential's name, as an argument its
-    -- operation declares or in its control, is the caller's credential.
-    let named ← headerNames ctx
-    let args := (← callArgs ctx "header").map fun (_, wire, val) => (wire, val)
-    let call ← mapEntriesOf (← gp (← gp ctx "ctrl") "headers")
-    let own := (args ++ call).filter fun (k, v) => !(isNullish v) && named.contains k.toLower
-    if !own.isEmpty then
-      for (_, v) in own do cleanAdd ctx (.str (← stringify v))
-      credentialMark ctx specV true
-      return (specV, none)
-    -- A client with auth switched off sends no credential.
-    if (← SdkOption.option ctx "auth.active") == .bool false then
-      placeCredential specV place declared none
-      credentialMark ctx specV false
-      return (specV, none)
-    let scheme ← SdkOption.authScheme ctx
-    let kind ← gpS scheme "kind"
-    -- A signing scheme's credential is the signature the hmac feature writes
-    -- on each attempt, so nothing is placed here.
-    if kind == "hmac" then
-      placeCredential specV place declared none
-      return (specV, none)
-    let pfx := vs (← SdkOption.option ctx "auth.prefix")
-    let prefixed (c : String) := if pfx != "" then pfx ++ " " ++ c else c
-    let name ← clientName ctx place declared
-    -- A credential left under the declared name would travel beside the renamed one.
-    if name != declared then placeCredential specV place declared none
-    let cred := vs (← SdkOption.slotOption ctx scheme)
-    if cred == "" then
-      placeCredential specV place name none
-    else if kind == "basic" && place == "header" then
-      -- The password may be empty (RFC 7617). The joined, encoded pair is a
-      -- wire form neither credential's own registration covers.
-      let b64 := base64Encode (cred ++ ":" ++ vs (← SdkOption.slotOption ctx scheme (some "pass")))
-      cleanAdd ctx (.str b64)
-      placeCredential specV place name (some (prefixed b64))
-    else
-      placeCredential specV place name (some (if place == "header" then prefixed cred else cred))
-    credentialMark ctx specV (cred != "")
+    if first.isEmpty then return (specV, none)
+    let set ← SdkOption.declaredSet ctx
+    let schemes ← SdkOption.setSchemes set
+    let lone := schemes.size == 1
+    let off := (← SdkOption.option ctx "auth.active") == .bool false
+    let own ← ownHeaders ctx schemes
+    -- Every name the API's first set and this set send under is this step's,
+    -- and what it does not send there goes: a credential left under one
+    -- would travel beside the set's.
+    for (scheme, single) in first.map (·, false) ++ schemes.map (·, lone) do
+      for (at', name) in (← schemeNames ctx scheme single) do
+        if !own.contains name then placeCredential specV at' name none
+    let carried ← carriedHeaders specV
+    -- A call's own header under the scheme's name is its credential.
+    let ownCarries (scheme : Value) : SIO Bool := do
+      pure ((← schemeNames ctx scheme lone).any fun (at', name) => at' == "header" && own.contains name)
+    -- A client with auth switched off sends no credential, and is marked
+    -- before its set is read.
+    let mut marked := off
+    let mut lacking : Array Value := #[]
+    if off then lacking ← schemes.filterM fun s => do pure !(← ownCarries s)
+    let mut feature : Option String := none
+    for scheme in (if off then #[] else schemes) do
+      if (← ownCarries scheme) then
+        marked := true
+        continue
+      -- The hmac feature writes the signature on each attempt, after this step.
+      if (← gpS scheme "kind") == "hmac" then
+        if (← SdkOption.featureOption ctx "hmac" "active") != .bool true then
+          marked := true
+          lacking := lacking.push scheme
+          if feature.isNone then feature := some "hmac"
+        continue
+      marked := true
+      let p ← schemePlacement ctx scheme lone
+      match (← schemeCredential ctx scheme p.at') with
+      | none =>
+        lacking := lacking.push scheme
+        -- A token is bought by the secrets feature where the caller holds none.
+        if feature.isNone && (← gpS scheme "feature") == "secrets" then feature := some "secrets"
+      | some c =>
+        -- A raw credential (empty prefix, e.g. an apiKey scheme) goes in
+        -- as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+        placeCredential specV p.at' p.name
+          (some (if p.at' == "header" && p.pfx != "" then p.pfx ++ " " ++ c else c))
+    if marked then credentialMark ctx set lacking carried feature
     pure (specV, none)
   | _ => do
     let e ← mkErr "auth_no_spec" "Expected context spec property to be defined."
@@ -1624,8 +1827,9 @@ def graphqlErrors (ctx : Value) : SIO Bool := do
 -- ---------------------------------------------------------------------------
 
 /-- A 401 or 403 to a request the auth step marked as sent without a
-    credential names the options the scheme takes that the client has not
-    set, or says auth is switched off. No mark, no hint. -/
+    credential names the options the set takes that the client has not set
+    and the feature it lacked, or says auth is switched off. No mark, no
+    hint. -/
 def credentialHint (ctx : Value) (status : Float) : SIO String := do
   let mark ← gp (← gp ctx "out") "credential"
   match mark with
@@ -1635,9 +1839,17 @@ def credentialHint (ctx : Value) (status : Float) : SIO String := do
     if (status != 401.0 && status != 403.0) || (← gp mark "sent") != .bool false || needs.isEmpty then
       return ""
     if (← gp mark "off") == .bool true then return ": auth is switched off for this client"
-    if unset.isEmpty then return ""
-    return ": the " ++ " and ".intercalate unset.toList ++
-      (if 1 < unset.size then " options are" else " option is") ++ " not set"
+    let named := match unset.back? with
+      | some last => if 2 < unset.size then ", ".intercalate unset.pop.toList ++ " and " ++ last
+        else " and ".intercalate unset.toList
+      | none => ""
+    let missing := (if unset.isEmpty then #[] else
+        #["the " ++ named ++ (if 1 < unset.size then " options are" else " option is") ++ " not set"]) ++
+      (match (← gp mark "feature") with
+       | .str f => #["the " ++ f ++ " feature is not active"]
+       | _ => #[])
+    return (if missing.isEmpty then "" else
+      ": " ++ (if 1 < unset.size then ", and " else " and ").intercalate missing.toList)
   | _ => pure ""
 
 def resultBasic (ctx : Value) : SIO Unit := do

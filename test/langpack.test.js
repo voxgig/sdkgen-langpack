@@ -2371,8 +2371,8 @@ describe('credential placement in the templates', () => {
     const src = Fs.readFileSync(Path.join(TM, 'dart/lib/utility/PrepareAuthUtility.dart'), 'utf8')
     ok(src.includes("if ('basic' == vs.getprop(scheme, 'kind') && 'header' == where) {"),
       'dart: the Basic branch is not gated on the header placement')
-    ok(src.includes('vs.setprop(spec.query, name, cred.toString())') &&
-      src.includes('_setCookie(spec.headers, name, cred.toString())'),
+    ok(src.includes('vs.setprop(spec.query, name, value)') &&
+      src.includes('_setCookie(spec.headers, name, value)'),
     'dart: prepareAuth places no credential in the query or a cookie')
     ok(!/HEADER_auth|'authorization'/.test(src), 'dart: prepareAuth names the authorization header itself')
 
@@ -2386,7 +2386,7 @@ describe('credential placement in the templates', () => {
     ok(util.includes('def resolveOptions (config options : Value) (mode : String := "live") : SIO Resolved := do') &&
       util.includes("else if testmode then url := url.replace ph (\"test-\" ++ name)"),
     'lean: no server-variable rule in SdkUtility')
-    ok(util.includes('else if kind == "basic" && place == "header" then'),
+    ok(util.includes('if (← gpS scheme "kind") != "basic" || at\' != "header" then return some cred'),
       'lean: prepareAuth has no Basic branch gated on the header placement')
     const runtime = Fs.readFileSync(Path.join(TM, 'lean/src/SdkRuntime.lean'), 'utf8')
     ok(runtime.includes('SdkUtility.resolveOptions config options mode'),
@@ -2401,8 +2401,8 @@ describe('credential placement in the templates', () => {
 
   test('haskell: Basic joins the user and the password in a header, and the credential goes where its scheme places it', () => {
     const src = Fs.readFileSync(Path.join(TM, 'haskell/src/SdkRuntime.hs'), 'utf8')
-    ok(src.includes('else if "basic" == kind && "header" == place') &&
-      src.includes('b64 = base64Encode (credS ++ ":" ++ vstring pass)'),
+    ok(src.includes('if "basic" /= kind || "header" /= at then pure (given cred)') &&
+      src.includes('b64 = base64Encode (user ++ ":" ++ vstring pass)'),
     'haskell: prepareAuth has no Basic branch gated on the header placement')
 
     const suite = Fs.readFileSync(Path.join(TM, 'haskell/test/TPipeline.hs'), 'utf8')

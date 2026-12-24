@@ -48,7 +48,7 @@ const Config = cmp(async function Config(props: any) {
     featureConfig[f.name] = fdef
   })
 
-  // The options, servers, schemes and credential placement are
+  // The options, servers, schemes, sets and credential placement are
   // configDefinition's, as every other target's config carries them.
   const config = {
     main: { name: model.const.Name },
@@ -58,6 +58,7 @@ const Config = cmp(async function Config(props: any) {
     needs: configDef.needs ?? [],
     ...(null == configDef.servers ? {} : { servers: configDef.servers }),
     ...(null == configDef.schemes ? {} : { schemes: configDef.schemes }),
+    ...(null == configDef.sets ? {} : { sets: configDef.sets }),
     entity: configDef.entity,
   }
 

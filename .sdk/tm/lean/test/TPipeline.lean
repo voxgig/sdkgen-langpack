@@ -420,10 +420,85 @@ def probe (opts : Array (String × Value)) : SIO (Option (String × String × St
         return some (place, name, v, pair)
   pure none
 
-def prepareAuthCases : SIO Unit := do
+/-- A config whose primary scheme is this SDK's, placed as given; none where
+    this SDK's primary places no credential. -/
+def placedAs (auth : Array (String × Value)) : SIO (Option Value) := do
+  let first ← TestUtility.firstScheme
+  if isNov first then return none
+  if (← gpS first "kind") == "hmac" || (← TestUtility.slotIds first).isEmpty then return none
+  let scheme ← clone first
+  SdkUtility.sp scheme "auth" (← newMap auth)
+  pure (some (← newMap #[("options", ← emptyMap), ("schemes", ← newList #[scheme]),
+    ("sets", ← newList #[← TestUtility.loneSet scheme])]))
+
+def withPlaced (name : String) (auth : Array (String × Value)) (body : Value → SIO Bool) :
+    SIO Unit := do
+  match (← placedAs auth) with
+  | none => IO.println s!"skip - {name}: this SDK declares no scheme that places a credential"
+  | some cfg => check (← body cfg) name
+
+/-- The primary scheme placed in a query, a cookie and a header of its own
+    name, and a call's own credential header in its place. -/
+def placedCases : SIO Unit := do
   let first ← TestUtility.firstScheme
   let firstKind ← if isNov first then pure "" else gpS first "kind"
-  let firstIds ← TestUtility.slotIds first
+  let sentAs (key pass : String) : String :=
+    if firstKind == "basic" then SdkUtility.base64Encode (key ++ ":" ++ pass) else key
+  -- A query parameter has no room for a prefix, and HTTP Basic is a header
+  -- form: the credential goes in as given.
+  withPlaced "prepareAuth: a query scheme sends the key under its name and no header"
+    #[("prefix", .str ""), ("in", .str "query"), ("name", .str "api_key")] fun cfg => do
+      let ctx ← authed (← credOf2 "K" "S") (some cfg) (← bags)
+      pure (isNov (← gp (← bagOf ctx "headers") "authorization")
+        && (← gpS (← bagOf ctx "query") "api_key") == "K")
+  withPlaced "prepareAuth: a cookie scheme replaces its own piece of the cookie header"
+    #[("prefix", .str ""), ("in", .str "cookie"), ("name", .str "session")] fun cfg => do
+      let ctx ← authed (← credOf "K") (some cfg)
+        #[("headers", ← newMap #[("cookie", .str "a=1; session=old")])]
+      let h ← bagOf ctx "headers"
+      pure (isNov (← gp h "authorization") && (← gpS h "cookie") == "a=1; session=K")
+  withPlaced "prepareAuth: a header scheme's name travels lower-cased"
+    #[("prefix", .str ""), ("name", .str "X-Api-Key")] fun cfg => do
+      let ctx ← authed (← credOf "K") (some cfg) #[("headers", ← emptyMap)]
+      let h ← bagOf ctx "headers"
+      pure (isNov (← gp h "authorization") && (← gpS h "x-api-key") == sentAs "K" "")
+  withPlaced "prepareAuth: a call's own credential header goes in place of the client's"
+    #[("prefix", .str "Bearer")] fun cfg => do
+      let own := #[("Authorization", Value.str "Basic mine")]
+      let ctx ← authed (bearer (← credOf "K")) (some cfg) #[("headers", ← newMap own)]
+        (ctrl := #[("headers", ← newMap own)])
+      let h ← bagOf ctx "headers"
+      let sent ← gp (← gp (← gp ctx "out") "credential") "sent"
+      pure ((← gpS h "Authorization") == "Basic mine" && isNov (← gp h "authorization")
+        && sent == .bool true)
+  withPlaced "prepareAuth: a call's own credential header goes out with no client credential"
+    #[("prefix", .str "Bearer")] fun cfg => do
+      let own := #[("authorization", Value.str "mine")]
+      let ctx ← authed (bearer (← credOf "")) (some cfg) #[("headers", ← newMap own)]
+        (ctrl := #[("headers", ← newMap own)])
+      pure ((← gpS (← bagOf ctx "headers") "authorization") == "mine")
+  withPlaced "prepareAuth: a header argument of the credential's name goes in place of the client's"
+    #[("prefix", .str "Bearer")] fun cfg => do
+      let argCtx (val : Option Value) : SIO Value := do
+        let own : Array (String × Value) := match val with
+          | some v => #[("authorization", v)]
+          | none => #[]
+        let args ← newMap #[("header", ← defs #[("authorization", "Authorization")])]
+        let ctx ← authed (bearer (← credOf "K")) (some cfg) #[("headers", ← newMap own)]
+          (args := some args) (reqmatch := own)
+        gp (← bagOf ctx "headers") "authorization"
+      let given ← argCtx (some (.str "Basic arg"))
+      let absent ← argCtx none
+      pure (given == .str "Basic arg" && absent == .str ("Bearer " ++ sentAs "K" ""))
+
+def prepareAuthCases : SIO Unit := do
+  -- A first set of several schemes places each where the API declares it,
+  -- and takes no auth.prefix.
+  if 1 < (← TestUtility.setSchemesOf (((← TestUtility.configSets)[0]?).getD .noval)).size then
+    IO.println "skip - prepareAuth: the first set of this SDK sends several schemes, each placed where the API declares it"
+    return
+  let first ← TestUtility.firstScheme
+  let firstKind ← if isNov first then pure "" else gpS first "kind"
   let basic := firstKind == "basic"
   let sentAs (key pass : String) : String :=
     if basic then SdkUtility.base64Encode (key ++ ":" ++ pass) else key
@@ -444,19 +519,6 @@ def prepareAuthCases : SIO Unit := do
       match (← gp (← bagOf ctx w) n) with
       | .str got => pure (some got)
       | _ => pure none
-  -- A config whose primary scheme is this SDK's, placed as given; none where
-  -- this SDK's primary places no credential.
-  let placedAs (auth : Array (String × Value)) : SIO (Option Value) := do
-    if isNov first || firstKind == "hmac" || firstIds.isEmpty then return none
-    let scheme ← clone first
-    SdkUtility.sp scheme "auth" (← newMap auth)
-    pure (some (← newMap #[("options", ← emptyMap), ("schemes", ← newList #[scheme])]))
-  let withPlaced (name : String) (auth : Array (String × Value)) (body : Value → SIO Bool) :
-      SIO Unit := do
-    match (← placedAs auth) with
-    | none => IO.println s!"skip - {name}: this SDK declares no scheme that places a credential"
-    | some cfg => check (← body cfg) name
-
   let bare ← newMap #[("options", ← TestUtility.atPath (← TestUtility.nested
     (withAuth #[("prefix", .str "")] (← credOf "K"))))]
   match (← SdkUtility.prepareAuth bare) with
@@ -521,52 +583,7 @@ def prepareAuthCases : SIO Unit := do
   check ((← gpS (← bagOf none2 "headers") "authorization") == "mine")
     "prepareAuth: a config that declares no scheme leaves the request's own header"
 
-  -- A query parameter has no room for a prefix, and HTTP Basic is a header
-  -- form: the credential goes in as given.
-  withPlaced "prepareAuth: a query scheme sends the key under its name and no header"
-    #[("prefix", .str ""), ("in", .str "query"), ("name", .str "api_key")] fun cfg => do
-      let ctx ← authed (← credOf2 "K" "S") (some cfg) (← bags)
-      pure (isNov (← gp (← bagOf ctx "headers") "authorization")
-        && (← gpS (← bagOf ctx "query") "api_key") == "K")
-  withPlaced "prepareAuth: a cookie scheme replaces its own piece of the cookie header"
-    #[("prefix", .str ""), ("in", .str "cookie"), ("name", .str "session")] fun cfg => do
-      let ctx ← authed (← credOf "K") (some cfg)
-        #[("headers", ← newMap #[("cookie", .str "a=1; session=old")])]
-      let h ← bagOf ctx "headers"
-      pure (isNov (← gp h "authorization") && (← gpS h "cookie") == "a=1; session=K")
-  withPlaced "prepareAuth: a header scheme's name travels lower-cased"
-    #[("prefix", .str ""), ("name", .str "X-Api-Key")] fun cfg => do
-      let ctx ← authed (← credOf "K") (some cfg) #[("headers", ← emptyMap)]
-      let h ← bagOf ctx "headers"
-      pure (isNov (← gp h "authorization") && (← gpS h "x-api-key") == sentAs "K" "")
-  withPlaced "prepareAuth: a call's own credential header goes in place of the client's"
-    #[("prefix", .str "Bearer")] fun cfg => do
-      let own := #[("Authorization", Value.str "Basic mine")]
-      let ctx ← authed (bearer (← credOf "K")) (some cfg) #[("headers", ← newMap own)]
-        (ctrl := #[("headers", ← newMap own)])
-      let h ← bagOf ctx "headers"
-      let sent ← gp (← gp (← gp ctx "out") "credential") "sent"
-      pure ((← gpS h "Authorization") == "Basic mine" && isNov (← gp h "authorization")
-        && sent == .bool true)
-  withPlaced "prepareAuth: a call's own credential header goes out with no client credential"
-    #[("prefix", .str "Bearer")] fun cfg => do
-      let own := #[("authorization", Value.str "mine")]
-      let ctx ← authed (bearer (← credOf "")) (some cfg) #[("headers", ← newMap own)]
-        (ctrl := #[("headers", ← newMap own)])
-      pure ((← gpS (← bagOf ctx "headers") "authorization") == "mine")
-  withPlaced "prepareAuth: a header argument of the credential's name goes in place of the client's"
-    #[("prefix", .str "Bearer")] fun cfg => do
-      let argCtx (val : Option Value) : SIO Value := do
-        let own : Array (String × Value) := match val with
-          | some v => #[("authorization", v)]
-          | none => #[]
-        let args ← newMap #[("header", ← defs #[("authorization", "Authorization")])]
-        let ctx ← authed (bearer (← credOf "K")) (some cfg) #[("headers", ← newMap own)]
-          (args := some args) (reqmatch := own)
-        gp (← bagOf ctx "headers") "authorization"
-      let given ← argCtx (some (.str "Basic arg"))
-      let absent ← argCtx none
-      pure (given == .str "Basic arg" && absent == .str ("Bearer " ++ sentAs "K" ""))
+  placedCases
 
 def patchInputCase : SIO Unit := do
   check (SdkUtility.opInputOf "patch" == "data" && SdkUtility.opInputOf "update" == "data"

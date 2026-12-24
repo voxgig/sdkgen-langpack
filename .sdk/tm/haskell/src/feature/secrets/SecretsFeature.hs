@@ -2,9 +2,10 @@
 -- @voxgig/sekreto provider chain, and the access-token exchange some APIs
 -- require on top of it. The go feature's contract, seam for seam.
 --
--- The option the scheme binds keeps its meaning: it is the FIRST store in the
--- chain (a `memory` store named `options`), so an explicit value wins by
--- sekreto's first-hit rule. The feature wraps the transport and writes the resolved
+-- The options the client's set binds keep their meaning: they are the FIRST
+-- store in the chain (a `memory` store named `options`), so an explicit value
+-- wins by sekreto's first-hit rule. The chain is asked once for each record
+-- the set reads. The feature wraps the transport and writes each resolved
 -- credential into each request there, as prepareAuth would; nothing is
 -- written back into the options.
 --
@@ -23,19 +24,21 @@
 module SecretsFeature (secretsFeature, featurePlugins) where
 
 import Control.Exception (SomeException, displayException, fromException, throwIO, toException, try)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (foldM, forM, forM_, join, unless, when)
 import Data.Char (isDigit, isSpace, toUpper)
 import Data.IORef
 import Data.List (intercalate)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Numeric (showHex)
 
-import VoxgigStruct (Value (..), pattern Str, listItems, readMap)
+import VoxgigStruct (Value (..), pattern Str, keysof, listItems, readMap)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime
-  (authDeclared, base64Encode, cleanAddUtil, cookieKeep, escurlS, fetcherUtil, getOnlyRefusal, utf8Bytes)
-import SdkOption (authScheme, configOption, declaredScheme, featurePath, optionEntry, slotId, slotOption)
+  (authDeclared, base64Encode, cleanAddUtil, cookieKeep, escurlS, fetcherUtil, findM, getOnlyRefusal, utf8Bytes)
+import SdkOption
+  (byId, configOption, declaredSet, featurePath, optionEntry, optionPath, setSchemes, slotId)
 import SdkFeatures
   ( clientOption, defaultNowMs, featureBase, hasScheme, isAsyncException, optActive, optInt, optStr
   , orNoval, originOf, resolveLink, toOptsMap, urlOrigin )
@@ -184,23 +187,40 @@ authOn cl = do
   a <- clientOption cl (optionEntry "auth.active")
   pure (declared && case a of VBool False -> False; _ -> True)
 
--- The scheme the client authenticates with, as prepareAuth chooses it.
-clientScheme :: Client -> IO Value
-clientScheme cl = maybe (pure VNoval) authScheme =<< readIORef (clRootctx cl)
+-- The client's set, as prepareAuth reads it, whether or not auth is off.
+clientSet :: Client -> IO Value
+clientSet cl = maybe (pure VNoval) declaredSet =<< readIORef (clRootctx cl)
 
--- The client's scheme whether or not auth is off.
-clientDeclared :: Client -> IO Value
-clientDeclared cl = maybe (pure VNoval) declaredScheme =<< readIORef (clRootctx cl)
+-- An option of the client by its record's id; "" where it is not a string.
+idString :: Client -> Maybe String -> IO String
+idString cl mid = case mid of
+  Nothing -> pure ""
+  Just oid -> do
+    v <- clientOption cl (optionEntry oid)
+    pure (case v of Str s -> s; _ -> "")
 
--- The option a slot of the client's scheme reads; "" where it is not a string.
-slotString :: Client -> Maybe String -> IO String
-slotString cl slot = do
-  mroot <- readIORef (clRootctx cl)
-  case mroot of
-    Just root -> do
-      v <- flip (slotOption root) slot =<< authScheme root
-      pure (case v of Str x -> x; _ -> "")
-    Nothing -> pure ""
+schemeName :: Value -> IO String
+schemeName scheme = case scheme of VMap _ -> vstring <$> getp scheme "name"; _ -> pure ""
+
+-- The scheme that buys its token through this feature.
+buysToken :: Value -> IO Bool
+buysToken scheme = case scheme of
+  VMap _ -> (\f -> "secrets" == vstring f) <$> getp scheme "feature"
+  _ -> pure False
+
+-- The records of the scheme a token is bought for: none where it buys none.
+boughtSlot :: Value -> String -> IO (Maybe String)
+boughtSlot target key = do
+  buys <- buysToken target
+  if not buys then pure Nothing else do
+    v <- getpathS target ("slot." ++ key)
+    pure (case v of Str s -> Just s; _ -> Nothing)
+
+-- Where the caller sets a record, else the feature's own option.
+recordPath :: Maybe String -> String -> String
+recordPath mid key = case mid of
+  Just oid | Map.member oid byId -> optionPath oid
+  _ -> featurePath "secrets" key
 
 -- A string option of the client; "" where it is not a string.
 clientString :: Client -> String -> IO String
@@ -208,24 +228,25 @@ clientString cl oid = do
   v <- clientOption cl (optionEntry oid)
   pure (case v of Str s -> s; _ -> "")
 
--- This request's credential, as prepareAuth builds it from the scheme's
--- options, where the scheme places it: a header, the query of the URL sent,
--- or the cookie. The URL comes back, holding the token in its query where
--- the scheme places it there.
-reauth :: Client -> String -> Value -> String -> IO String
-reauth cl url fetchdef token = do
+-- A scheme's credential on this request, as prepareAuth builds it, where the
+-- scheme places it: a header, the query of the URL sent, or the cookie. The
+-- URL comes back, holding the token in its query where the scheme places it
+-- there. A set of one scheme takes the client's auth.name and auth.prefix, a
+-- set of several its declared ones; under Basic `pass` is the other half.
+reauth :: Client -> Bool -> String -> Value -> String -> Value -> String -> IO String
+reauth cl lone pass scheme url fetchdef token = do
   headers <- getp fetchdef "headers"
   on <- authOn cl
   if not on then do
     case headers of VMap _ -> delp headers "authorization"; _ -> pure ()
     pure url
   else do
-    scheme <- clientScheme cl
     kind <- getp scheme "kind"
     inV <- case scheme of VMap _ -> getpathS scheme "auth.in"; _ -> pure VNoval
-    nameV <- clientOption cl (optionEntry "auth.name")
-    declaredV <- maybe (pure VNoval) (`configOption` optionEntry "auth.name") =<< readIORef (clRootctx cl)
-    prefixV <- clientOption cl (optionEntry "auth.prefix")
+    declaredV <- case scheme of VMap _ -> getpathS scheme "auth.name"; _ -> pure VNoval
+    nameV <- if lone then clientOption cl (optionEntry "auth.name") else pure VNoval
+    prefixV <- if lone then clientOption cl (optionEntry "auth.prefix")
+      else case scheme of VMap _ -> getpathS scheme "auth.prefix"; _ -> pure VNoval
     let name = case (nameV, declaredV) of
           (Str s, _) | not (null s) -> s
           (_, Str s) | not (null s) -> s
@@ -242,10 +263,8 @@ reauth cl url fetchdef token = do
         setp headers "cookie" (Str (intercalate "; " kept))
         pure url
       (_, VMap _) -> do
-        -- Under Basic the token is the user half: prepareAuth's pair.
         value <- if Str "basic" `strIs` kind
           then do
-            pass <- slotString cl (Just "pass")
             let pair = base64Encode (token ++ ":" ++ pass)
             register cl pair
             pure pair
@@ -291,8 +310,35 @@ secretsFeature = do
   exchangeR <- newIORef (Nothing :: Maybe Exchange)
   nameR <- newIORef ""
   cacheR <- newIORef True
+  -- The client's set, each scheme placed where prepareAuth places it. A
+  -- bought token goes to the scheme that buys one, else to the set's first
+  -- that sends a credential.
+  schemesR <- newIORef ([] :: [Value])
+  targetR <- newIORef VNoval
+  loneR <- newIORef True
+  tokenidR <- newIORef (Nothing :: Maybe String)
+  -- Each record the chain is asked for, by id, with the name it is asked by;
+  -- those a scheme sends as its credential; and what the chain resolved.
+  namesR <- newIORef ([] :: [(String, String)])
+  sendsR <- newIORef ([] :: [String])
+  heldR <- newIORef (Map.empty :: Map.Map String (Maybe String))
+  refreshnameR <- newIORef ""
+  clientnamesR <- newIORef (clientId, clientSecret)
 
   let bucket cl = trackBucket cl "secrets" (jo [("purchases", VNum 0)])
+
+      -- What the chain resolved for a record, else the option.
+      heldString cl mid = do
+        held <- readIORef heldR
+        case join (flip Map.lookup held =<< mid) of
+          Just v -> pure v
+          Nothing -> idString cl mid
+
+      -- A scheme's credential, placed as prepareAuth places it.
+      placeAs cl scheme u f token = do
+        lone <- readIORef loneR
+        pass <- heldString cl =<< slotId scheme (Just "pass")
+        reauth cl lone pass scheme u f token
 
       -- RFC 6749 2.3.1: each half form-encoded before the pair is joined.
       clientpair cl = do
@@ -318,20 +364,29 @@ secretsFeature = do
                 pure (Right token)
               else do
                 let grant = grantClient == xGrant x
+                -- Each named by the option the caller sets it with.
+                target <- readIORef targetR
                 missing <- if grant
                   then do
                     cid <- readIORef clientidR
                     csec <- readIORef clientsecretR
-                    pure (case [(n, o) | (v, n, o) <- [(cid, clientId, "clientid"), (csec, clientSecret, "clientsecret")], null v] of
-                      ((n, o) : _) -> Just ("secrets: no client credentials: the provider chain has no '" ++ n ++
-                        "', and " ++ featurePath "secrets" ("exchange." ++ o) ++ " is unset")
+                    (idName, secName) <- readIORef clientnamesR
+                    sid <- boughtSlot target "id"
+                    ssec <- boughtSlot target "secret"
+                    pure (case [(n, at) | (v, n, at) <- [ (cid, idName, recordPath sid "exchange.clientid")
+                                                        , (csec, secName, recordPath ssec "exchange.clientsecret") ], null v] of
+                      ((n, at) : _) -> Just ("secrets: no client credentials: the provider chain has no '" ++ n ++
+                        "', and " ++ at ++ " is unset")
                       [] -> Nothing)
                   else do
                     rt <- readIORef refreshR
                     nm <- readIORef nameR
+                    rn <- readIORef refreshnameR
+                    srefresh <- boughtSlot target "refresh"
                     pure (if null rt
-                      then Just ("secrets: no refresh token: the provider chain has no '" ++ nm ++
-                        "', and " ++ featurePath "secrets" "exchange.refresh" ++ " is unset")
+                      then Just ("secrets: no refresh token: the provider chain has no '" ++ rn ++
+                        (if not (null nm) && nm /= rn then "' or '" ++ nm else "") ++
+                        "', and " ++ recordPath srefresh "exchange.refresh" ++ " is unset")
                       else Nothing)
                 case missing of
                   Just m -> Left <$> refusal m
@@ -415,7 +470,7 @@ secretsFeature = do
       hold cl = do
         cred <- readIORef credR
         r <- if not (null cred) then pure Nothing else do
-          given <- slotString cl Nothing
+          given <- idString cl =<< readIORef tokenidR
           if not (null given)
             then do writeIORef credR given; pure Nothing
             else either Just (const Nothing) <$> buy cl
@@ -424,33 +479,56 @@ secretsFeature = do
           Nothing -> do writeIORef settledR True; pure Nothing
 
       resolveonce cl sek = do
+        -- Each record the set reads, once; a credential each scheme sends
+        -- decides the hit.
+        names <- readIORef namesR
+        sends <- readIORef sendsR
+        asked <- foldM (\acc (oid, nm) -> case acc of
+            Left e -> pure (Left e)
+            Right hit -> do
+              r <- lookupS cl sek nm
+              case r of
+                Left e -> pure (Left e)
+                Right found -> do
+                  modifyIORef heldR (Map.insert oid found)
+                  pure (Right (hit && not (oid `elem` sends && isNothing found))))
+          (Right True) names
         mx <- readIORef exchangeR
-        case mx of
-          Just x | grantClient == xGrant x -> do
-            r1 <- lookupS cl sek clientId
+        case (asked, mx) of
+          (Left e, _) -> pure (Just e)
+          (Right _, Just x) | grantClient == xGrant x -> do
+            (idName, secName) <- readIORef clientnamesR
+            r1 <- lookupS cl sek idName
             case r1 of
               Left e -> pure (Just e)
               Right cid -> do
                 writeIORef clientidR (fromMaybe "" cid)
-                r2 <- lookupS cl sek clientSecret
+                r2 <- lookupS cl sek secName
                 case r2 of
                   Left e -> pure (Just e)
                   Right csec -> do writeIORef clientsecretR (fromMaybe "" csec); hold cl
-          _ -> do
+          -- An uncached miss after a hit is a revocation: the old value stops
+          -- going out.
+          (Right hit, Nothing) -> do
+            tokenid <- readIORef tokenidR
+            held <- readIORef heldR
+            writeIORef credR (fromMaybe "" (join (flip Map.lookup held =<< tokenid)))
+            writeIORef settledR hit
+            pure Nothing
+          -- A refresh token is asked for by its record's id, else by the
+          -- credential's name. A missing one is not fatal: a held access
+          -- token may still serve, and the API decides.
+          (Right _, Just _) -> do
+            rn <- readIORef refreshnameR
             nm <- readIORef nameR
-            r <- lookupS cl sek nm
-            case (r, mx) of
-              (Left e, _) -> pure (Just e)
-              -- An uncached miss after a hit is a revocation: the old value
-              -- stops going out.
-              (Right found, Nothing) -> do
-                writeIORef credR (fromMaybe "" found)
-                writeIORef settledR (isJust found)
-                pure Nothing
-              -- A missing refresh token is not fatal: a held access token may
-              -- still serve, and the API decides.
-              (Right found, Just _) -> do
-                writeIORef refreshR (fromMaybe "" found)
+            r <- lookupS cl sek rn
+            found <- case r of
+              Right Nothing | not (null nm) && nm /= rn -> lookupS cl sek nm
+              _ -> pure r
+            case found of
+              Left e -> pure (Just e)
+              Right f -> do
+                writeIORef refreshR (fromMaybe "" f)
                 hold cl
 
       -- A failed renewal leaves the held token for the API to judge.
@@ -490,7 +568,8 @@ secretsFeature = do
                         case tok of
                           Left _ -> pure out
                           Right token -> do
-                            at <- reauth cl u f token
+                            target <- readIORef targetR
+                            at <- placeAs cl target u f token
                             out' <- inner ctx at f
                             loop (attempt + 1) out' token
           used0 <- readIORef credR
@@ -507,8 +586,21 @@ secretsFeature = do
             case r of
               Just e -> pure (VNoval, Just e)
               Nothing -> do
+                -- Each resolved credential goes onto THIS request, where its
+                -- scheme places it: prepareAuth placed them from the options,
+                -- and what the chain resolved lives here instead.
                 cred <- readIORef credR
-                at <- if null cred then pure u else reauth cl u f cred
+                held <- readIORef heldR
+                schemes <- readIORef schemesR
+                targetName <- schemeName =<< readIORef targetR
+                at <- foldM (\url scheme -> do
+                    kind <- vstring <$> getp scheme "kind"
+                    sname <- schemeName scheme
+                    sid <- slotId scheme Nothing
+                    let token = if sname == targetName then cred
+                          else fromMaybe "" (join (flip Map.lookup held =<< sid))
+                    if "hmac" /= kind && not (null token) then placeAs cl scheme url f token else pure url)
+                  u schemes
                 mx <- readIORef exchangeR
                 case mx of
                   Nothing -> inner ctx at f
@@ -525,18 +617,40 @@ secretsFeature = do
         when a $ do
           cl <- cc ctx
           om <- toOptsMap opts
-          -- The provider chain is asked for the credential by its option's id, which
-          -- the declared scheme names with auth on or off. An API with none names none.
-          named <- optStr om "name" ""
-          bound <- flip slotId Nothing =<< clientDeclared cl
-          let name = if null named then fromMaybe "" bound else named
-          writeIORef nameR name
+          schemes <- setSchemes =<< clientSet cl
+          target <- maybe (fromMaybe VNoval <$> findM (\sc -> (\k -> "hmac" /= vstring k) <$> getp sc "kind") schemes)
+            pure =<< findM buysToken schemes
+          let lone = 1 == length schemes
+          tokenid <- slotId target Nothing
+          writeIORef schemesR schemes
+          writeIORef targetR target
+          writeIORef loneR lone
+          writeIORef tokenidR tokenid
+          -- The provider chain is asked for each credential by its option's
+          -- id, or for the one of a set of one scheme by the name the caller
+          -- gives, with auth on or off. An API with none names none.
+          namedS <- optStr om "name" ""
+          let named = if null namedS then Nothing else Just namedS
+              nameOf scheme oid = do
+                sid <- slotId scheme Nothing
+                pure (case named of Just n | lone && Just oid == sid -> n; _ -> oid)
+          secretname <- case (target, tokenid) of
+            (VMap _, Just tid) -> nameOf target tid
+            _ -> pure (fromMaybe "" named)
+          writeIORef nameR secretname
+          -- A refresh token is asked for by its record's id, else the credential's name.
+          refreshid <- boughtSlot target "refresh"
+          writeIORef refreshnameR (case (refreshid, named) of
+            (Just _, Just n) | lone -> n
+            (Just rid, _) -> rid
+            _ -> secretname)
           cacheV <- getp om "cache"
           writeIORef cacheR (case cacheV of VBool b -> b; _ -> True)
 
           xopts <- getp om "exchange"
           xactive <- case xopts of VMap _ -> optActive xopts; _ -> pure False
-          when xactive $ do
+          -- A set with no scheme to place a bought token buys none.
+          when (xactive && case target of VMap _ -> True; _ -> False) $ do
             grant <- getStrD xopts "grant" ""
             path <- optStr xopts "path" "auth/token"
             url <- optStr xopts "url" ""
@@ -560,17 +674,51 @@ secretsFeature = do
               , xRetries = max 0 retries
               , xRedirect = if "same-origin" == redirect then "same-origin" else "refuse" })
 
-          -- The explicit values, first in the chain: the scheme's credential
-          -- when the secret is the credential; `refresh` under the refresh
-          -- grant; the client's pair under the client credentials grant.
+          -- The explicit values, first in the chain. A scheme that buys its
+          -- token is asked for that token alone, and with the exchange on, the
+          -- seat belongs to what buys it.
           mx <- readIORef exchangeR
-          seats <- case mx of
-            Nothing -> do k <- slotString cl Nothing; pure [(name, k)]
+          targetName <- schemeName target
+          schemeSeats <- fmap concat $ forM schemes $ \scheme -> do
+            sname <- schemeName scheme
+            if isJust mx && sname == targetName then pure [] else do
+              buys <- buysToken scheme
+              sid <- slotId scheme Nothing
+              ids <- if buys then pure (maybe [] pure sid) else do
+                slot <- getp scheme "slot"
+                case slot of
+                  VMap _ -> do ks <- keysof slot; vs <- mapM (getp slot) ks; pure [i | Str i <- vs]
+                  _ -> pure []
+              fmap concat $ forM ids $ \oid -> do
+                known <- lookup oid <$> readIORef namesR
+                if isJust known then pure [] else do
+                  nm <- nameOf scheme oid
+                  modifyIORef namesR (++ [(oid, nm)])
+                  when (Just oid == sid) (modifyIORef sendsR (++ [oid]))
+                  v <- idString cl (Just oid)
+                  pure [(nm, v)]
+          -- The exchange reads the records of the scheme it buys for, where
+          -- the set has one, else the feature's own options.
+          exchangeSeats <- case mx of
             Just x | grantClient == xGrant x -> do
-              cid <- getStrD xopts "clientid" ""
-              csec <- getStrD xopts "clientsecret" ""
-              pure [(clientId, cid), (clientSecret, csec)]
-            Just _ -> do rt <- getStrD xopts "refresh" ""; pure [(name, rt)]
+              sid <- boughtSlot target "id"
+              ssec <- boughtSlot target "secret"
+              sscope <- boughtSlot target "scope"
+              let names = (fromMaybe clientId sid, fromMaybe clientSecret ssec)
+              writeIORef clientnamesR names
+              cid <- maybe (getStrD xopts "clientid" "") (idString cl . Just) sid
+              csec <- maybe (getStrD xopts "clientsecret" "") (idString cl . Just) ssec
+              forM_ sscope $ \sc -> do
+                scope <- idString cl (Just sc)
+                writeIORef exchangeR (Just x { xScope = scope })
+              pure [(fst names, cid), (snd names, csec)]
+            Just _ -> do
+              srefresh <- boughtSlot target "refresh"
+              rt <- maybe (getStrD xopts "refresh" "") (idString cl . Just) srefresh
+              rn <- readIORef refreshnameR
+              pure [(rn, rt)]
+            Nothing -> pure []
+          let seats = schemeSeats ++ exchangeSeats
           given <- fmap concat $ forM [s | s@(_, v) <- seats, not (null v)] $ \(seat, value) -> do
             register cl value
             if null seat then pure [] else do

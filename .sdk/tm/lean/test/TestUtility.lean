@@ -235,11 +235,41 @@ def configSchemes : SIO (Array Value) := do
   | l@(.list _) => listItemsOf l
   | _ => pure #[]
 
+/-- The sets of schemes a client chooses between, in declared order. -/
+def configSets : SIO (Array Value) := do
+  match (← getpropRaw (← SdkJson.jsonRead SdkConfig.configJson) "sets") with
+  | l@(.list _) => listItemsOf l
+  | _ => pure #[]
+
+def setSchemesOf (set : Value) : SIO (Array Value) := SdkOption.setSchemes set
+
+/-- A set's options, scheme by scheme; of a scheme that buys its token, the token. -/
+def setIds (set : Value) : SIO (Array String) := do
+  let mut out : Array String := #[]
+  for scheme in (← setSchemesOf set) do
+    let kind := SdkUtility.vs (← getpropRaw scheme "kind")
+    let each ← if kind == "client" || kind == "refresh" then do
+        match (← getpropRaw (← getpropRaw scheme "slot") "token") with
+        | .str id => pure #[id]
+        | _ => pure #[]
+      else slotIds scheme
+    for id in each do
+      if !out.contains id then out := out.push id
+  pure out
+
+/-- A set of one scheme, sending it alone and requiring nothing. -/
+def loneSet (scheme : Value) : SIO Value := do
+  newMap #[("name", ← getpropRaw scheme "name"), ("scheme", ← newList #[scheme]),
+    ("option", ← newList ((← slotIds scheme).map Value.str)), ("credential", ← newList #[])]
+
 /-- The first scheme of this SDK, which places every credential. -/
 def firstScheme : SIO Value := do pure (((← configSchemes)[0]?).getD .noval)
 
-/-- The options the first scheme binds. -/
-def boundIds : SIO (Array String) := do slotIds (← firstScheme)
+/-- The options the first set binds. -/
+def boundIds : SIO (Array String) := do
+  match (← configSets)[0]? with
+  | some first => setIds first
+  | none => slotIds (← firstScheme)
 
 /-- Pairs giving a scheme (the first by default) `value` and `second` by
     slot, each at its option's id, where the generator sets it. -/
@@ -271,18 +301,42 @@ def withCredential (value : String) (opts : Array (String × Value)) :
   | _ => pure ()
   pure all
 
-/-- The scheme a client of these options, at this SDK's paths, uses. -/
-def schemeOf (opts : Value) : SIO Value := do
+/-- The set a client of these options, at this SDK's paths, uses. A set is
+    chosen by the values its schemes' slots hold too. -/
+def setOf (opts : Value) : SIO Value := do
+  let sets ← configSets
+  let mut ids : Array String := #["auth.active", "auth.scheme", "server.name", "base"]
+  for set in sets do
+    for scheme in (← setSchemesOf set) do
+      let slot ← getpropRaw scheme "slot"
+      if let .map _ := slot then
+        for k in (← keysof slot) do
+          if let .str id := (← getpropRaw slot k) then
+            if !ids.contains id then ids := ids.push id
   let scope ← emptyMap
-  for id in #["auth.active", "auth.scheme", "server.name", "base"] do
+  for id in ids do
     let keys := keysOf (pathOf id)
     let v ← SdkOption.walkKeys opts keys
     if !(isNoval v) then SdkOption.place scope keys v
   let held ← Sdk.options (← Sdk.testSdk (← emptyMap) scope)
   let name ← SdkOption.walkKeys held (keysOf (pathOf "auth.scheme"))
-  for s in (← configSchemes) do
+  for s in sets do
     if name != .noval && (← getpropRaw s "name") == name then return s
   pure .noval
+
+/-- The scheme of a set of one a client of these options uses; none where the
+    set sends several. -/
+def schemeOf (opts : Value) : SIO Value := do
+  let schemes ← setSchemesOf (← setOf opts)
+  let #[lone] := schemes | return .noval
+  let name ← getpropRaw lone "name"
+  for s in (← configSchemes) do
+    if (← getpropRaw s "name") == name then return s
+  pure .noval
+
+/-- Whether a client of these options would sign. -/
+def signs (opts : Value) : SIO Bool := do
+  (← setSchemesOf (← setOf opts)).anyM fun s => do pure ((← SdkUtility.gpS s "kind") == "hmac")
 
 /-- The kinds of scheme that place a credential. -/
 def placingKinds : Array String := #["apikey", "bearer", "basic"]
@@ -290,24 +344,43 @@ def placingKinds : Array String := #["apikey", "bearer", "basic"]
 /-- A scheme's placement: a header, the query or a cookie. -/
 def whereOf (scheme : Value) : SIO String := SdkOption.schemeIn scheme
 
-/-- A test of where the credential goes needs a scheme of one of `kinds`:
-    options (at this SDK's paths) whose client would use another are pinned to
-    the first such scheme placing it where the primary does, each credential
-    at the option of its slot; none where none. -/
+/-- A test of where the credential goes needs a scheme of one of `kinds`,
+    sent alone: options (at this SDK's paths) whose client would use another
+    set, or that give the credential at another such scheme's options, are
+    pinned to the first such scheme placing it where the primary does, each
+    credential at the option of its slot; none where none. -/
 def keyed (opts : Value) (kinds : Array String := placingKinds) : SIO (Option Value) := do
+  let set ← setOf opts
+  if isNoval set then return some (← clone opts)
   let chosen ← schemeOf opts
-  if isNoval chosen || kinds.contains (← SdkUtility.gpS chosen "kind") then return some (← clone opts)
+  let chosenKind ← if isNoval chosen then pure "" else SdkUtility.gpS chosen "kind"
+  let held (ids : Array String) : SIO Bool :=
+    ids.anyM fun id => do pure !(isNoval (← SdkOption.walkKeys opts (SdkOption.entry id).keys))
+  let own ← if isNoval chosen then setIds set else slotIds chosen
+  let sets ← configSets
+  let mut every : Array Value := #[]
+  for st in sets do every := every ++ (← setSchemesOf st)
+  let given ← if (← held own) then pure #[] else
+    every.filterM fun s => do
+      pure (kinds.contains (← SdkUtility.gpS s "kind") && (← held (← slotIds s)))
+  if !(isNoval chosen) && kinds.contains chosenKind && given.isEmpty then return some (← clone opts)
   let schemes ← configSchemes
+  let mut alone : Array String := #[]
+  for st in sets do
+    if let #[one] := (← setSchemesOf st) then alone := alone.push (← SdkUtility.gpS one "name")
   let primary ← match schemes[0]? with
     | some s => whereOf s
     | none => pure "header"
   let mut target : Value := .noval
   for s in schemes do
-    if isNoval target && kinds.contains (← SdkUtility.gpS s "kind") && (← whereOf s) == primary then
+    if isNoval target && alone.contains (← SdkUtility.gpS s "name") &&
+        kinds.contains (← SdkUtility.gpS s "kind") && (← whereOf s) == primary then
       target := s
   if isNoval target then return none
   let out ← clone opts
-  let source ← slotIds chosen
+  let source ← match given[0]? with
+    | some g => slotIds g
+    | none => pure own
   let dest ← slotIds target
   let values ← source.mapM fun id => take out (SdkOption.entry id).keys
   SdkOption.place out (keysOf (pathOf "auth.scheme")) (← getpropRaw target "name")
@@ -319,6 +392,24 @@ def keyed (opts : Value) (kinds : Array String := placingKinds) : SIO (Option Va
 /-- Why a test of where the credential goes skips. -/
 def unkeyedReason : String :=
   "a client of these options signs, and this SDK declares no scheme placing a credential where its primary does"
+
+/-- Whether the project refuses a client of these options (at this SDK's
+    paths) for want of the hmac feature, which this SDK lacks. -/
+def refusedUnsigned (opts : Value) : SIO Bool := do
+  let set ← setOf opts
+  if isNoval set then return false
+  let credential ← listItemsOf (← getpropRaw set "credential")
+  let signing ← (← setSchemesOf set).anyM fun s => do pure ((← SdkUtility.gpS s "kind") == "hmac")
+  pure (signing && !credential.isEmpty && !(← generates "hmac"))
+
+/-- Options (at the generator's paths) whose client is refused so, pinned to
+    a set placing a credential where one is declared; else as they are. -/
+def unsignedHome (opts : Value) : SIO Value := do
+  let placed ← atPath opts
+  if !(← refusedUnsigned placed) then return opts
+  match (← keyed placed) with
+  | some pinned => atHome pinned
+  | none => pure opts
 
 /-- Each option the model requires, where these options leave it unset, set
     to a value its spec takes: the suite's live clients are not what the

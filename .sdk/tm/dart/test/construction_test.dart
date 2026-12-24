@@ -9,7 +9,7 @@ import 'dart:convert';
 
 import 'harness.dart';
 import 'utility.dart'
-    show atHome, atPath, credential, live, pathOf, place, slotIds;
+    show atHome, atPath, credential, live, pathOf, place, setIds, slotIds;
 
 import '../lib/ProjectNameSDK.dart';
 import '../lib/utility/ErrUtility.dart';
@@ -22,6 +22,15 @@ const _BASE = 'https://keyless.example.test';
 // The first scheme of this SDK, and the options it reads its credential from.
 final dynamic _FIRST = config.schemes.isEmpty ? null : config.schemes[0];
 final List<String> _BOUND = slotIds(_FIRST).take(2).toList();
+
+// The sets of schemes a client chooses between, and the first set's schemes.
+final List<dynamic> _SETS = config.sets;
+final dynamic _FIRSTSET = _SETS.isEmpty ? null : _SETS[0];
+final List<dynamic> _FIRSTSCHEMES = null == _FIRSTSET
+    ? (null == _FIRST ? const [] : [_FIRST])
+    : _FIRSTSET['scheme'] as List;
+final bool _FIRSTSIGNS =
+    _FIRSTSCHEMES.any((s) => 'hmac' == vs.getprop(s, 'kind'));
 
 // The config's options where the generator sets them.
 final dynamic _CONFIGURED = atHome(config.options) ?? <String, dynamic>{};
@@ -114,14 +123,20 @@ Map<String, dynamic> _placed(String path, dynamic value) =>
 List<String> _names(dynamic list) =>
     list is List ? list.map((n) => n.toString()).toList() : <String>[];
 
-// The options the first scheme is refused without, and those that set it.
-List<String> _required() =>
-    _names(vs.getprop(_FIRST, 'credential') ?? config.credential);
+String _idPath(String id) => OPTION[id]?.path ?? id;
 
-List<String> _needs() => _names(vs.getprop(_FIRST, 'needs') ?? config.needs);
+// The options the first set is refused without, and those that set it.
+List<String> _required() => null == _FIRSTSET
+    ? _names(vs.getprop(_FIRST, 'credential') ?? config.credential)
+    : _names(_FIRSTSET['credential']).map(_idPath).toList();
 
-// The first scheme's placement, else the config's.
-dynamic _auth() => vs.getprop(_FIRST, 'auth') ?? _CONFIGURED['auth'] ?? {};
+List<String> _needs() => null == _FIRSTSET
+    ? _names(vs.getprop(_FIRST, 'needs') ?? config.needs)
+    : _names(_FIRSTSET['option']).map(_idPath).toList();
+
+// The first set's first placement, else the config's.
+dynamic _auth() =>
+    vs.getprop(_FIRSTSCHEMES.firstOrNull, 'auth') ?? _CONFIGURED['auth'] ?? {};
 
 bool _unset(dynamic val) => null == val || '' == val;
 
@@ -357,6 +372,100 @@ Future<Map<String, dynamic>> _sent(Map<String, dynamic> options) async {
   return sent[0];
 }
 
+// The options a client of this SDK's own config makes, where the generator
+// sets each. A base of its own leaves the set to the caller and the values.
+dynamic _chose(Map<String, dynamic> options) {
+  final client = ProjectNameSDK.test();
+  final utility = client.utility();
+  final ctx = utility.makeContext({
+    'client': client,
+    'utility': utility,
+    'options': atPath({'base': _BASE, ...options}),
+    'config': config.toMap(),
+  });
+  return atHome(utility.makeOptions(ctx));
+}
+
+void _refusedBy(Map<String, dynamic> options, String code,
+    [List<String> words = const []]) {
+  final err = _thrown(() => _chose(options));
+  ok(
+      null != err,
+      'construction was not refused: ' +
+          jsonEncode(options, toEncodable: (val) => '$val'));
+  equal(errcode(err), code, errmsg(err));
+  for (final word in words) {
+    ok(errmsg(err).contains(word), word + ': ' + errmsg(err));
+  }
+}
+
+List<dynamic> _schemesOf(dynamic set) => set['scheme'] as List;
+
+bool _signs(dynamic set) =>
+    _schemesOf(set).any((s) => 'hmac' == vs.getprop(s, 'kind'));
+
+// A value for each option a set's schemes read, and the signer on where the
+// set signs and this SDK carries it.
+Map<String, dynamic> _keysOf(dynamic set) {
+  final keys = _holding(setIds(set).map(_idPath).toList(), 'v1');
+  if (_signs(set) && null != config.feature['hmac']) {
+    place(keys, pathOf('feature.hmac.active'), true);
+  }
+  return keys;
+}
+
+// The options with the secrets feature off, where this SDK carries it: a model
+// that switches it on exempts every client from the refusal.
+Map<String, dynamic> _quietly(Map<String, dynamic> options) {
+  if (null != config.feature['secrets']) {
+    place(options, pathOf('feature.secrets.active'), false);
+  }
+  return options;
+}
+
+// Whether a client of a set can be built outside test mode.
+bool _buildable(dynamic set) =>
+    !_signs(set) ||
+    null != config.feature['hmac'] ||
+    (set['credential'] as List).isEmpty;
+
+List<String> _credentialPaths(dynamic set) =>
+    (set['credential'] as List).map((id) => _idPath('$id')).toList();
+
+// The message of a request the server refused as unauthorized, for a client
+// of these options.
+Future<String> _answer401(Map<String, dynamic> options) async {
+  dynamic fetch(dynamic url, dynamic fetchdef) =>
+      _response(401, 'Unauthorized');
+  final client = ProjectNameSDK(atPath({
+    'base': _BASE,
+    'system': {'fetch': fetch},
+    ...options
+  }));
+  final utility = client.utility();
+  final point = {
+    'parts': [],
+    'args': {'params': []},
+    'params': [],
+    'alias': {},
+    'transform': {},
+  };
+  final ctx =
+      utility.makeContext({'opname': 'list', 'point': point}, client.rootctx);
+  for (final step in [
+    utility.makeSpec,
+    utility.makeRequest,
+    utility.makeResponse
+  ]) {
+    final out = await Future.value(step(ctx));
+    if (iserr(out)) {
+      throw out;
+    }
+  }
+  equal(ctx.result.status, 401, errmsg(ctx.result.err));
+  return errmsg(ctx.result.err);
+}
+
 class _Carrier {
   final String name = 'nosuch';
 }
@@ -378,8 +487,10 @@ void tests() {
         final partial =
             _holding(credential.sublist(0, credential.length - 1), 'k1');
         _refused(partial, 'auth_required', [last]);
-        _refused({...partial, ..._holding([credential.last], '')},
-            'auth_required', [last]);
+        final blank =
+            _holding(credential.sublist(0, credential.length - 1), 'k1');
+        place(blank, credential.last, '');
+        _refused(blank, 'auth_required', [last]);
       }
       _refused({
         'feature': {
@@ -555,7 +666,10 @@ void tests() {
 
     test('keyless', (t) async {
       final required = _required();
-      if ('hmac' == vs.getprop(_FIRST, 'kind')) {
+      final placing = (null == _FIRSTSET ? [{'auth': _auth()}] : _FIRSTSCHEMES)
+          .where((s) => 'hmac' != vs.getprop(s, 'kind'))
+          .toList();
+      if (_FIRSTSIGNS) {
         t.skip('keyless: skipped, the first scheme signs, which the hmac '
             'feature does');
         return;
@@ -584,7 +698,10 @@ void tests() {
         return;
       }
 
-      _carriesNone(await _oneRequest(options, sent), _auth());
+      final req = await _oneRequest(options, sent);
+      for (final scheme in placing) {
+        _carriesNone(req, vs.getprop(scheme, 'auth') ?? {});
+      }
       print('keyless: sent 1 request, no credential');
     });
 
@@ -612,7 +729,12 @@ void tests() {
       for (final missing in required) {
         final sent = <Map<String, dynamic>>[];
         final given = required.where((name) => name != missing).toList();
-        final thrown = _refusal(_options(sent, _holding(given, 'k1')));
+        // Named, so that the refusal names only this set's options.
+        final held = _holding(given, 'k1');
+        if (null != _FIRSTSET && '' != _FIRSTSET['name']) {
+          place(held, pathOf('auth.scheme'), _FIRSTSET['name']);
+        }
+        final thrown = _refusal(_options(sent, held));
         ok(null != thrown, 'a client without ' + missing + ' was created');
         equal(errcode(thrown), 'auth_required', errmsg(thrown));
         ok(errmsg(thrown).contains('set the ' + missing + ' option,'),
@@ -630,6 +752,11 @@ void tests() {
       if (_KEYED || _BOUND.isEmpty) {
         t.skip("keyed: skipped, this SDK's config sets a credential or no "
             'scheme reads one');
+        return;
+      }
+      if (_FIRSTSIGNS) {
+        t.skip('keyed: skipped, the first scheme signs, which the hmac '
+            'feature does');
         return;
       }
       final required = _required();
@@ -661,7 +788,7 @@ void tests() {
     test('keyless 401', (t) async {
       final required = _required();
       final needs = _needs();
-      if ('hmac' == vs.getprop(_FIRST, 'kind')) {
+      if (_FIRSTSIGNS) {
         t.skip('keyless: skipped, the first scheme signs, which the hmac '
             'feature does');
         return;
@@ -756,14 +883,15 @@ void tests() {
 
       // The caller's own header under the scheme's name, its first letter
       // upper case: where it went out, the refusal names no option. The
-      // config omits the name where it is the default.
+      // config omits the name where it is the default. A set of several
+      // schemes has no one name.
       final auth = _auth();
       final lower = (auth is Map && null != auth['name']
               ? auth['name']
               : (needs.isNotEmpty ? 'authorization' : ''))
           .toString()
           .toLowerCase();
-      if ('header' != _where(auth) || '' == lower) {
+      if (1 < _FIRSTSCHEMES.length || 'header' != _where(auth) || '' == lower) {
         print("keyless: 401 with the caller's own header: none, "
             'the scheme places no header');
         return;
@@ -992,14 +1120,16 @@ void tests() {
           'is expected');
     });
 
-    // Each scheme of this SDK reads its credential from the options its kind
-    // binds, wherever this SDK sets them, and switching auth off sends none.
+    // Each scheme a set sends alone, placing a credential, reads it from the
+    // options its kind binds, wherever this SDK sets them; auth off sends none.
     test('a credential goes through its scheme', (t) async {
-      final schemes = config.schemes
-          .where((s) => ['apikey', 'bearer', 'basic'].contains(s['kind']))
-          .toList();
+      final schemes = [
+        for (final set in _SETS)
+          if (1 == (set['scheme'] as List).length) (set['scheme'] as List)[0]
+      ].where((s) => ['apikey', 'bearer', 'basic'].contains(s['kind'])).toList();
       if (schemes.isEmpty) {
-        t.skip('this SDK declares no scheme that places a credential');
+        t.skip('this SDK declares no scheme placing a credential that a set '
+            'sends alone');
         return;
       }
       for (final scheme in schemes) {
@@ -1137,6 +1267,16 @@ void tests() {
             "so a call's own goes unpinned");
         return;
       }
+      if (1 < _FIRSTSCHEMES.length) {
+        print('construction: the first set sends several schemes, '
+            "so a call's own credential header goes unpinned");
+        return;
+      }
+      if (null != _FIRSTSET && !_buildable(_FIRSTSET)) {
+        print('construction: a client of the first set is refused without '
+            "the hmac feature, so a call's own credential header goes unpinned");
+        return;
+      }
       final keyed = live({
         'base': _BASE,
         ...credential('client-key-q7', 'client-pass-q7'),
@@ -1150,6 +1290,259 @@ void tests() {
       client = ProjectNameSDK(keyed);
       await call({'X-Probe-Key': 'call-key-w2'});
       deepEqual(['x-probe-key=call-key-w2'], sent);
+    });
+
+    // A set is named by its schemes' declared names joined by +, in any
+    // order; a set of one scheme by that name, or by a kind no other scheme
+    // has. A name no set sends alone, an unknown name and a shared kind are
+    // refused, listing the sets.
+    test('auth.scheme names a set', (t) async {
+      final named =
+          _SETS.where((s) => '' != s['name'] && _buildable(s)).toList();
+      if (named.isEmpty) {
+        t.skip('this SDK declares no named set');
+        return;
+      }
+      final byname = <dynamic, dynamic>{};
+      for (final set in _SETS) {
+        for (final scheme in _schemesOf(set)) {
+          byname.putIfAbsent(scheme['name'], () => scheme);
+        }
+      }
+      final schemes = byname.values.toList();
+      final kinds = schemes.map((s) => s['kind']).toList();
+      var bykind = 0;
+      for (final set in named) {
+        final names = _schemesOf(set).map((s) => '${s['name']}').toList();
+        for (final name in [set['name'], names.reversed.join('+')]) {
+          equal(
+              vs.getpath(
+                  _chose({
+                    ..._keysOf(set),
+                    'auth': {'scheme': name}
+                  }),
+                  'auth.scheme'),
+              set['name'],
+              '$name');
+        }
+        final kind = _schemesOf(set)[0]['kind'];
+        if (1 == names.length &&
+            1 == kinds.where((k) => kind == k).length &&
+            !schemes.any((s) => kind == s['name'])) {
+          equal(
+              vs.getpath(
+                  _chose({
+                    ..._keysOf(set),
+                    'auth': {'scheme': kind}
+                  }),
+                  'auth.scheme'),
+              set['name'],
+              '$kind');
+          bykind++;
+        }
+      }
+      _refusedBy(
+          {
+            'auth': {'scheme': 'zznoset'}
+          },
+          'scheme_unknown',
+          ["'zznoset'", _SETS.map((s) => s['name']).join(', ')]);
+      final alone = {
+        for (final set in _SETS)
+          if (1 == _schemesOf(set).length) _schemesOf(set)[0]['name']
+      };
+      final inner =
+          schemes.where((s) => !alone.contains(s['name'])).firstOrNull;
+      if (null != inner) {
+        _refusedBy(
+            {
+              'auth': {'scheme': inner['name']}
+            },
+            'scheme_unknown',
+            [
+              "'${inner['name']}'",
+              '${_SETS.firstWhere((s) => _schemesOf(s).any((x) => inner['name'] == x['name']))['name']}'
+            ]);
+      }
+      final shared = kinds
+          .where((k) =>
+              1 < kinds.where((x) => k == x).length &&
+              !schemes.any((s) => k == s['name']))
+          .firstOrNull;
+      if (null != shared) {
+        _refusedBy(
+            {
+              'auth': {'scheme': shared}
+            },
+            'scheme_ambiguous',
+            ["'$shared'"]);
+      }
+      print('sets: named ${named.length} set(s), $bykind by kind, refused '
+          '${1 + (null == inner ? 0 : 1) + (null == shared ? 0 : 1)} name(s)');
+    });
+
+    // With none named, the server in use names the set; else the first set
+    // whose every option has a value; else the first, sent with what it has.
+    test('with no set named, the first whose every option has a value',
+        (t) async {
+      final usable = _SETS.where(_buildable).toList();
+      if (_SETS.length < 2 || usable.length < 2) {
+        t.skip('this SDK declares one set');
+        return;
+      }
+      var met = 0;
+      for (final set in usable) {
+        final given = setIds(set);
+        final expected = _SETS
+            .firstWhere((s) => setIds(s).every((id) => given.contains(id)));
+        equal(vs.getpath(_chose(_keysOf(set)), 'auth.scheme'),
+            expected['name'], '${set['name']}');
+        if (identical(expected, set)) {
+          met++;
+        }
+      }
+      equal(
+          vs.getpath(
+              _chose({
+                'test': {'active': true}
+              }),
+              'auth.scheme'),
+          _FIRSTSET['name']);
+      var byserver = 0;
+      for (final server
+          in config.servers.where((s) => null != vs.getprop(s, 'set'))) {
+        final set =
+            _SETS.where((s) => server['set'] == s['name']).firstOrNull;
+        if (null == set || !_buildable(set)) {
+          continue;
+        }
+        equal(
+            vs.getpath(
+                _chose({
+                  ..._keysOf(set),
+                  'server': {'name': server['name']}
+                }),
+                'auth.scheme'),
+            set['name']);
+        byserver++;
+      }
+      print('sets: chose $met of ${usable.length} set(s) by their values, '
+          '$byserver by the server');
+    });
+
+    // Where the project requires its credential, a client no set of which it
+    // can send is refused, naming every set that needs one, sets by or and
+    // options by and; a set the caller names is refused without its own
+    // options, by path.
+    test('refuses a client that can send no set, naming each', (t) async {
+      final required = _SETS
+          .where((s) => (s['credential'] as List).isNotEmpty)
+          .toList();
+      if (required.isEmpty || (_FIRSTSET['credential'] as List).isEmpty) {
+        t.skip("this SDK's project requires no credential of its first set");
+        return;
+      }
+      final words = 1 < required.length
+          ? 'set ' +
+              required
+                  .map((s) =>
+                      _credentialPaths(s).map((p) => '`' + p + '`').join(' and '))
+                  .join(', or ')
+          : 'set the ' + _credentialPaths(_FIRSTSET).join(' and ') + ' option';
+      _refusedBy(_quietly({}), 'auth_required',
+          [words, 'set ' + pathOf('auth.active') + ' to false']);
+      var named = 0;
+      for (final set
+          in required.where((s) => '' != s['name'] && _buildable(s))) {
+        _refusedBy({
+          ..._quietly({}),
+          'auth': {'scheme': set['name']}
+        }, 'auth_required', [
+          'set the ' + _credentialPaths(set).join(' and ') + ' option'
+        ]);
+        _chose({
+          ..._quietly(_keysOf(set)),
+          'auth': {'scheme': set['name']}
+        });
+        named++;
+      }
+      print('sets: refused naming ${required.length} set(s), and $named '
+          'named set(s) without their own options');
+    });
+
+    // auth.name and auth.prefix place the credential of a set of one scheme;
+    // a set of several places each where the API declares it, and refuses
+    // either.
+    test('a set of several schemes takes no auth.name or auth.prefix',
+        (t) async {
+      final several = _SETS
+          .where((s) => 1 < _schemesOf(s).length && _buildable(s))
+          .toList();
+      if (several.isEmpty) {
+        t.skip('every set of this SDK holds one scheme');
+        return;
+      }
+      for (final set in several) {
+        for (final key in ['name', 'prefix']) {
+          _refusedBy({
+            ..._keysOf(set),
+            'auth': {'scheme': set['name'], key: 'zz'}
+          }, 'set_placement', [
+            "'${set['name']}'",
+            pathOf('auth.' + key)
+          ]);
+        }
+      }
+      print('sets: refused auth.name and auth.prefix for ${several.length} '
+          'set(s) of several schemes');
+    });
+
+    // A set whose scheme needs a feature that is off, the signer or the
+    // secrets feature that buys a token the caller does not hold, constructs
+    // where the project does not require its credential, and an unauthorized
+    // answer names it.
+    test('a 401 names the feature a set needs that is off', (t) async {
+      final needing = _SETS
+          .where((s) =>
+              _schemesOf(s).any((x) => null != vs.getprop(x, 'feature')) &&
+              '' != s['name'])
+          .toList();
+      if (needing.isEmpty) {
+        t.skip('no set of this SDK needs a feature');
+        return;
+      }
+      var named = 0;
+      var refused = 0;
+      for (final set in needing) {
+        final signs = _signs(set);
+        final keys = signs
+            ? _holding(setIds(set).map(_idPath).toList(), 'v1')
+            : <String, dynamic>{};
+        final off = <String, dynamic>{};
+        for (final scheme in _schemesOf(set).where(
+            (x) => null != config.feature[vs.getprop(x, 'feature')])) {
+          place(off, pathOf('feature.${scheme['feature']}.active'), false);
+        }
+        final options = <String, dynamic>{
+          ...keys,
+          ...off,
+          'auth': {'scheme': set['name']}
+        };
+        if ((set['credential'] as List).isNotEmpty) {
+          _refusedBy(options, signs ? 'hmac_inactive' : 'auth_required');
+          refused++;
+          continue;
+        }
+        final said = await _answer401(options);
+        for (final scheme in _schemesOf(set)
+            .where((x) => null != vs.getprop(x, 'feature'))) {
+          ok(said.contains('the ${scheme['feature']} feature is not active'),
+              said);
+        }
+        named++;
+      }
+      print('features: $named set(s) constructed with a feature off and a '
+          '401 named it, $refused refused');
     });
   });
 }

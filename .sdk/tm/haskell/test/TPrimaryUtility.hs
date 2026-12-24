@@ -241,7 +241,7 @@ tests c alltests = do
   runTest c "primary.make_options_derives_clean_config" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
     raw <- jo =<< withCredential "SECRET-abcdef" =<< secretPairs "SECRET-abcdef"
-    writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+    writeIORef (cOptions ctx) =<< withRequired =<< unsignedAt =<< atPath raw
     o <- makeOptionsUtil ctx
     -- The registry sits on the context, beside the options, not in them.
     held <- getpathS o "__derived__.clean"
@@ -256,7 +256,7 @@ tests c alltests = do
   runTest c "primary.clean_masks_registered_and_named" $ do
     cl <- C.testSdk0; ctx <- mkCtx cl "load"
     raw <- jo =<< withCredential "SECRET-abcdef" =<< secretPairs "SECRET-abcdef"
-    writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+    writeIORef (cOptions ctx) =<< withRequired =<< unsignedAt =<< atPath raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     h <- jo [("authorization", Str "Bearer SECRET-abcdef"), ("x-custom-token", Str "tok-123456"), ("accept", Str "json")]
@@ -288,7 +288,7 @@ tests c alltests = do
     values <- ja [Str "HINT-SECRET-abcdef" | null keys]
     hc <- jo [("hint", VNum 5000000000000000000), ("values", values)]
     raw <- jo =<< withCredential "HINT-SECRET-abcdef" (keys ++ [("clean", hc)])
-    writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+    writeIORef (cOptions ctx) =<< withRequired =<< unsignedAt =<< atPath raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     s <- cleanUtil ctx (Str "k HINT-SECRET-abcdef")
@@ -533,7 +533,10 @@ tests c alltests = do
       scheme <- clone first
       setp scheme "auth" =<< jo [("prefix", Str "Bearer")]
       schemes <- ja [scheme]; eo <- emptyMap
-      writeIORef (cConfig ctx) =<< jo [("options", eo), ("schemes", schemes)]
+      name <- getp first "name"; ids <- ja (map Str firstIds); none <- emptyList
+      set <- jo [("name", name), ("scheme", schemes), ("option", ids), ("credential", none)]
+      sets <- ja [set]
+      writeIORef (cConfig ctx) =<< jo [("options", eo), ("schemes", schemes), ("sets", sets)]
       keys <- credentialPairs Nothing (Str "K") VNoval
       ap <- jo [("prefix", Str "Bearer")]; ownOptions ctx =<< jo (keys ++ [("auth", ap)])
       hm <- emptyMap; sp <- newSpec =<< jo [("headers", hm)]; writeIORef (cSpec ctx) sp

@@ -73,9 +73,14 @@ def placement (pinned : Value) : SIO (String × String × String) := do
   let place ← if isNoval chosen then pure "header" else TestUtility.whereOf chosen
   let held ← TestUtility.atHome (← Sdk.options (← Sdk.testSdk (← emptyMap) (← clone pinned)))
   let auth ← gp held "auth"
-  let (name, pfx) ← match auth with
+  let (given, pfx) ← match auth with
     | .map _ => pure (← gpS auth "name", ← gpS auth "prefix")
     | _ => pure ("", "")
+  -- The client's auth.name, else the scheme's declared name.
+  let declared ← if isNoval chosen then pure "" else do
+    let a ← gp chosen "auth"
+    if SdkUtility.isMapV a then gpS a "name" else pure ""
+  let name := if given != "" then given else declared
   pure (place, if name == "" then "authorization" else if place == "header" then name.toLower else name,
     if place == "header" then pfx else "")
 
@@ -86,6 +91,7 @@ structure Scheme where
   name : String
   kind : String
   ids : Array String
+  credential : Array String
   required : Bool
   place : String
   under : String
@@ -100,16 +106,17 @@ def computeScheme : SIO Scheme := do
     match chosen with
     | .map _ => gpS chosen k
     | _ => pure ""
-  let required ← match chosen with
-    | .map _ => match (← gp chosen "credential") with
-      | .list i => pure !(← listItems i).isEmpty
-      | _ => pure false
-    | _ => pure false
+  let credential ← match chosen with
+    | .map _ => do
+      let listed ← listItemsOf (← gp chosen "credential")
+      pure (listed.filterMap fun | .str n => some n | _ => none)
+    | _ => pure #[]
   let (place, under, pfx) ← placement (← match pinned with
     | some p => pure p
     | none => emptyMap)
   pure { pinned := pinned.isSome, name := ← field "name", kind := ← field "kind",
-         ids := ← TestUtility.slotIds chosen, required, place, under, pfx }
+         ids := ← TestUtility.slotIds chosen, credential, required := !credential.isEmpty,
+         place, under, pfx }
 
 initialize schemeRef : IO.Ref (Option Scheme) ← IO.mkRef none
 
@@ -123,6 +130,19 @@ def scheme : SIO Scheme := do
 def credKey : SIO String := do
   let id := ((← scheme).ids[0]?).getD "apikey"
   pure (String.ofList (id.toList.map fun c => if c == '.' then '_' else c.toUpper))
+
+/-- The options given, with `value` at each option of the credential the
+    project requires of the scheme these clients send that they leave unset. -/
+def schemeCredential (value : String) (opts : Array (String × Value)) :
+    SIO (Array (String × Value)) := do
+  let s ← scheme
+  if s.name == "" then TestUtility.withCredential value opts
+  else
+    let mut all := opts
+    for n in s.credential do
+      let home := TestUtility.homeOf n
+      if !(all.any (·.1 == home)) then all := all.push (home, .str value)
+    pure all
 
 /-- The credential at its options, for the scheme these clients use. -/
 def cred (value : Value) (second : Value := .noval) : SIO (Array (String × Value)) := do
@@ -404,11 +424,32 @@ def endpointFetcher (ep : Endpoint) : SdkFeature.Fetcher := fun _ u f => do
                       ("body", body), ("headers", ← emptyMap)]
   pure (resp, none)
 
-/-- A LIVE client whose base transport answers the token endpoint and hands
-    every other request to `w`. -/
-def endpointClient (ep : Endpoint) (w : Wire) (opts : Value) : SIO Value :=
+/-- A LIVE client whose base transport answers purchases at this path and
+    hands every other request to `w`. -/
+def endpointClientAt (path : String) (ep : Endpoint) (w : Wire) (opts : Value) : SIO Value :=
   keyedClientWith opts (fun c u f => do
-    if hasText u "/auth/token" then endpointFetcher ep c u f else wireFetcher w c u f)
+    if hasText u ("/" ++ path) then endpointFetcher ep c u f else wireFetcher w c u f)
+
+def endpointClient : Endpoint → Wire → Value → SIO Value := endpointClientAt "auth/token"
+
+/-- The path a stub answers purchases at: the declared exchange's own, else
+    the default. -/
+def tokenPathOf (url : Option String) : String :=
+  match url with
+  | some u =>
+    if u == "" then "auth/token" else
+    let rest := ((u.splitOn "://").drop 1).headD u
+    let path := "/".intercalate ((rest.splitOn "/").drop 1)
+    let path := ((path.splitOn "?").headD path).splitOn "#" |>.headD path
+    String.ofList (path.toList.dropWhile (· == '/'))
+  | none => "auth/token"
+
+/-- The first exchange a scheme of the set declares. -/
+def exchangeOf (set : Value) : SIO Value := do
+  for s in (← TestUtility.setSchemesOf set) do
+    let x ← gp s "exchange"
+    if SdkUtility.isMapV x then return x
+  pure .noval
 
 -- ---------------------------------------------------------------------------
 -- the cases
@@ -760,6 +801,36 @@ def queryCookieCases (ent : String) : SIO Unit := do
     check ((← carried wc "cookie") == #[pair "AT1", pair "AT2"] && (← carried wc s.under).isEmpty)
       s!"exchange: a token bought on a refusal replaces the one in the cookie ({← carried wc "cookie"})"
 
+/-- An explicit client id and secret buy with the exchange their set
+    declares, in place of the chain's. -/
+def grantPairCase (ent : String) (ep : Endpoint) (base : String) (clients : SIO Value)
+    (grantOpts : Array Value → Array (String × Value) → SIO Value)
+    (granted : String → String → SIO Bool) : SIO Unit := do
+  resetEndpoint ep
+  let w ← mkWire
+  let given : Array (String × Value) :=
+    #[("client.id", .str "EXPLICITID01"), ("client.secret", .str "EXPLICITSECRET01")]
+  -- The pair can meet a set whose scheme declares its own exchange: the
+  -- purchase goes there.
+  let exchange ← exchangeOf (← TestUtility.setOf
+    (← TestUtility.atPath (← TestUtility.nested (#[("base", .str base)] ++ given))))
+  let declared (k : String) : SIO (Option String) := do
+    match (← if SdkUtility.isMapV exchange then gp exchange k else pure .noval) with
+    | .str t => pure (some t)
+    | _ => pure none
+  let url ← declared "url"
+  let scope ← declared "scope"
+  let err ← attempt (← endpointClientAt (tokenPathOf url) ep w (← grantOpts #[← clients] given)) ent
+  let form ← granted ("grant_type=client_credentials" ++ (match scope with
+      | some sc => "&scope=" ++ SecretsFeature.formPart sc
+      | none => ""))
+    (SdkUtility.base64Encode "EXPLICITID01:EXPLICITSECRET01")
+  let urls := (← ep.bought.get).map (·.2.1)
+  check (err.isNone && urls.size == 1 && form && (match url with
+      | some u => urls == #[u]
+      | none => true))
+    s!"grant: an explicit client id and secret win over the chain ({err}, {urls})"
+
 /-- The OAuth client credentials grant: a form body with Basic client
     authentication, bought again on a refusal and on expiry, refused under
     GET-only, and nothing of the client's credentials carried out. -/
@@ -818,14 +889,7 @@ def grantCases (ent : String) : SIO Unit := do
         (← credentialIs (← lastAuth w) "AT1"))
       "grant: without a scope the body is the grant alone, and a token with a life serves the next request")
 
-  (do
-    resetEndpoint ep
-    let w ← mkWire
-    let _ ← attempt (← endpointClient ep w (← grantOpts #[← clients]
-      #[("client.id", .str "EXPLICITID01"), ("client.secret", .str "EXPLICITSECRET01")])) ent
-    let form ← granted grantBody (SdkUtility.base64Encode "EXPLICITID01:EXPLICITSECRET01")
-    check ((← sentFetchdefs ep).size == 1 && form)
-      "grant: an explicit client id and secret win over the chain")
+  grantPairCase ent ep base clients (fun ps top => grantOpts ps top) (fun body k => granted body k)
 
   (do
     resetEndpoint ep
@@ -1024,7 +1088,7 @@ def heapCases : SIO Unit := do
     (do
       let secrets ← if on then secretsOpts #[← memoryOf #[("other", .str "HEAPVAL01")]]
         else newMap #[("active", .bool false)]
-      let opts ← optsWith (← TestUtility.withCredential "HEAPKEY01" (← cred (.str "HEAPKEY01"))) secrets
+      let opts ← optsWith (← schemeCredential "HEAPKEY01" (← cred (.str "HEAPKEY01"))) secrets
       let _ ← liveClient (← mkWire) opts
       mapsMs n).run fresh
   let off ← timed false
@@ -1038,7 +1102,7 @@ def inactiveCases (ent : String) : SIO Unit := do
   -- ---- inactive: nothing changes ----------------------------------------
   (do
     let w ← mkWire
-    let top ← TestUtility.withCredential "PLAINKEY01" (← cred (.str "PLAINKEY01"))
+    let top ← schemeCredential "PLAINKEY01" (← cred (.str "PLAINKEY01"))
     let c ← liveClient w (← optsWith top)
     let _ ← listAll c ent
     check ((← w.sent.get) == 1 &&
@@ -1062,7 +1126,7 @@ def inactiveCases (ent : String) : SIO Unit := do
   (do
     let w ← mkWire
     let off ← newMap #[("active", .bool false)]
-    let top ← TestUtility.withCredential "PLAINKEY01" (← cred (.str "PLAINKEY01"))
+    let top ← schemeCredential "PLAINKEY01" (← cred (.str "PLAINKEY01"))
     let c ← liveClient w (← optsWith top off)
     let _ ← listAll c ent
     let feats ← match (← gp c "features") with
@@ -1330,8 +1394,9 @@ def exchangeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Un
   (do
     resetExchange
     let w ← mkWire
+    -- Pinned, since a scheme holding `refresh` buys where its definition says.
     let c ← xClient w (← optsWith #[("base", .str "http://api.test"), ("refresh", .str "r-explicit")]
-      (← xsecrets #[refreshChain] (← xopts)))
+      (← xsecrets #[refreshChain] (← xopts #[("url", .str "http://api.test/auth/token")])))
     let _ ← attempt c ent
     let b ← bought.get
     check (b.size == 1 && hasText b[0]!.2.2 "r-explicit")
@@ -1454,7 +1519,7 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
     endpointStatus.set 500
     let w4 ← mkWire 401.0
     let c4 ← xClient w4 (← optsWith #[("base", .str "http://api.test"), ("refresh", .str "r-held")]
-      (← xsecrets #[refreshChain] (← xopts)))
+      (← xsecrets #[refreshChain] (← xopts #[("url", .str "http://api.test/auth/token")])))
     -- resolve: no credential, so it buys - and the endpoint is down. Refused.
     let err4 ← attempt c4 ent
     check ((← w4.sent.get) == 0 && err4.isSome && (← bought.get).size == before.size + 1)
@@ -1493,6 +1558,253 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
     check (err.isNone && (← bought.get).size == 0 && (← purchases c) == 1.0)
       "exchange: test mode buys nothing and needs no token endpoint")
 
+-- ---------------------------------------------------------------------------
+-- sets of schemes
+-- ---------------------------------------------------------------------------
+
+/-- Where a scheme of a set places its credential, and under which name. -/
+def placeOf (sch : Value) : SIO (String × String) := do
+  let auth ← gp sch "auth"
+  let at' ← gpS auth "in"
+  let name ← gpS auth "name"
+  pure (if at' == "" then "header" else at', if name == "" then "Authorization" else name)
+
+/-- What a request carries under one scheme of a set, where it places it. -/
+def setCarried (url : String) (hs sch : Value) : SIO (Option String) := do
+  let (at', name) ← placeOf sch
+  placedWith at' (if at' == "header" then name.toLower else name) url hs
+
+def formed (sch : Value) (value : String) : SIO String := do
+  let (at', _) ← placeOf sch
+  let pfx ← gpS (← gp sch "auth") "prefix"
+  pure (if at' == "header" && pfx != "" then pfx ++ " " ++ value else value)
+
+/-- The name a store keyed like the environment finds an option's record under. -/
+def envKey (id : String) : String :=
+  String.ofList (id.toList.map fun c => if c == '.' then '_' else c.toUpper)
+
+/-- Options at this SDK's paths choosing the set, holding each value at its
+    option, with the secrets feature as given. -/
+def setOptions (set : Value) (held secrets : Array (String × Value)) : SIO Value := do
+  let sv ← newMap (#[("active", .bool true)] ++ secrets)
+  let opts ← TestUtility.atPath (← newMap #[("base", .str "http://grant.test/api"),
+    ("feature", ← newMap #[("secrets", sv)])])
+  TestUtility.placeAt opts (TestUtility.pathOf "auth.scheme") (← gp set "name")
+  for (id, v) in held do TestUtility.placeAt opts (TestUtility.pathOf id) v
+  pure opts
+
+/-- A live client of these options, its requests answered by the wire and
+    its purchases at this path by the endpoint. -/
+def setClient (w : Wire) (ep : Endpoint) (path : String) (opts : Value) : SIO Value := do
+  SdkRuntime.mkClientWith (← TestUtility.withRequired opts) SdkConfig.configJson (fun c u f => do
+    if hasText u ("/" ++ path) then endpointFetcher ep c u f else wireFetcher w c u f)
+
+/-- What each request carried under a scheme. -/
+def setSent (w : Wire) (sch : Value) : SIO (Array (Option String)) := do
+  let urls ← w.urls.get
+  let hss ← sentHeaders w
+  (urls.zip hss).mapM fun (u, h) => setCarried u h sch
+
+/-- The first set of this SDK the predicate holds for, with its schemes. -/
+def firstWhere (p : Value → Array Value → SIO Bool) : SIO (Option (Value × Array Value)) := do
+  for set in (← TestUtility.configSets) do
+    let schemes ← TestUtility.setSchemesOf set
+    if (← p set schemes) then return some (set, schemes)
+  pure none
+
+def kinds (schemes : Array Value) : SIO (Array String) := schemes.mapM (gpS · "kind")
+
+def skipCase (name reason : String) : SIO Unit := IO.println s!"skip: {name} ({reason})"
+
+def setCases (ent : String) : SIO Unit := do
+  let mut records := 0
+  let mut several := 0
+  let mut basics := 0
+  let signing := 0
+  let mut firsts := 0
+
+  let severalName := "secrets sets: each record of a set of several schemes is asked of the chain by its own id"
+  match (← firstWhere fun _ schemes => do
+      pure (1 < schemes.size && (← kinds schemes).all (fun k => k == "apikey" || k == "bearer"))) with
+  | none => skipCase severalName "no set of this SDK sends several schemes that each place a key"
+  | some (set, schemes) =>
+    let ids ← TestUtility.setIds set
+    let chain ← memoryOf (ids.mapIdx fun i id => (envKey id, Value.str ("CHAINED0" ++ toString i)))
+    let ep ← mkEndpoint
+    let w ← mkWire
+    let err ← attempt (← setClient w ep "auth/token"
+      (← setOptions set #[] #[("providers", ← newList #[chain])])) ent
+    let mut good := err.isNone
+    let mut shown : Array String := #[]
+    for sch in schemes do
+      let sids ← TestUtility.slotIds sch
+      let i := match sids[0]? with
+        | some sid => (ids.findIdx? (· == sid)).getD ids.size
+        | none => ids.size
+      let want ← formed sch ("CHAINED0" ++ toString i)
+      let got := ((← setSent w sch)[0]?).join
+      good := good && got == some want
+      shown := shown.push s!"{← gpS sch "name"}={got}"
+    check good s!"{severalName} ({err}, {shown})"
+    records := records + ids.size
+    several := several + 1
+
+  let nameName := "secrets sets: feature.secrets.name is refused where the chosen set asks for several records"
+  match (← firstWhere fun _ schemes => pure (1 < schemes.size)) with
+  | none => skipCase nameName "every set of this SDK holds one scheme"
+  | some (set, _) =>
+    let name ← gpS set "name"
+    let opts ← setOptions set #[] #[("name", .str "zzname"), ("providers", ← newList #[])]
+    let r ← try (do let _ ← Sdk.testSdk (← emptyMap) opts; pure none)
+      catch e => pure (some (toString e))
+    match r with
+    | some msg =>
+      check (hasText msg ("'" ++ name ++ "'") && hasText msg "asks the secrets feature for each of its credentials")
+        s!"{nameName} ({msg})"
+    | none => check false s!"{nameName}: a client naming one secret for a set of several was built"
+
+  let basicName := "secrets sets: a Basic set asks the chain for its user and its password by their ids"
+  match (← firstWhere fun _ schemes => do pure ((← kinds schemes) == #["basic"])) with
+  | none => skipCase basicName "no set of this SDK sends HTTP Basic alone"
+  | some (set, schemes) =>
+    let sch := (schemes[0]?).getD .noval
+    match (← TestUtility.slotIds sch).toList with
+    | user :: pass :: _ =>
+      let chain ← memoryOf #[(envKey user, .str "CHAINUSER01"), (envKey pass, .str "CHAINPASS01")]
+      let ep ← mkEndpoint
+      let w ← mkWire
+      let err ← attempt (← setClient w ep "auth/token"
+        (← setOptions set #[] #[("providers", ← newList #[chain])])) ent
+      let want ← formed sch (SdkUtility.base64Encode "CHAINUSER01:CHAINPASS01")
+      let got := ((← setSent w sch)[0]?).join
+      check (err.isNone && got == some want) s!"{basicName} ({err}, {got})"
+      records := records + 2
+      basics := basics + 1
+    | _ => check false s!"{basicName}: the Basic scheme binds no user and password"
+
+  let signerName := "secrets sets: the signer asks the chain for its key by each record's id"
+  let signer ← firstWhere fun _ schemes => do pure ((← kinds schemes) == #["hmac"])
+  let hmac ← gp (← gp (← SdkJson.jsonRead SdkConfig.configJson) "feature") "hmac"
+  if signer.isSome && SdkUtility.isMapV hmac then
+    check false s!"{signerName}: this SDK carries an hmac feature, which no lean secrets case drives"
+  else skipCase signerName "no set of this SDK signs alone with the hmac feature generated"
+
+  let clientName := "secrets sets: a client scheme spends the caller's token first, then buys with its declared exchange"
+  match (← firstWhere fun _ schemes => do
+      match schemes with
+      | #[sch] => pure ((← gpS sch "kind") == "client" && SdkUtility.isMapV (← gp sch "exchange"))
+      | _ => pure false) with
+  | none => skipCase clientName "no set of this SDK sends a client credentials scheme with a declared exchange"
+  | some (set, schemes) =>
+    let sch := (schemes[0]?).getD .noval
+    let exchange ← gp sch "exchange"
+    let url ← gpS exchange "url"
+    let slot ← gp sch "slot"
+    let tokenId ← gpS slot "token"
+    let idId ← gpS slot "id"
+    let secretId ← gpS slot "secret"
+    let ep ← mkEndpoint
+    ep.tokenPrefix.set "ACCESS0"
+    let w ← mkWire 401.0 (some 200.0)
+    let err ← attempt (← setClient w ep (tokenPathOf (some url))
+      (← setOptions set #[(tokenId, .str "CALLER01"), (idId, .str "CLIENT01"), (secretId, .str "SECRET01")]
+        #[("providers", ← newList #[]), ("exchange", ← xopts)])) ent
+    let sent ← setSent w sch
+    let caller ← formed sch "CALLER01"
+    let access ← formed sch "ACCESS01"
+    let bought ← ep.bought.get
+    let fds ← sentFetchdefs ep
+    let basic ← match fds[0]? with
+      | some fd => gpS (← gp fd "headers") "authorization"
+      | none => pure ""
+    let good := err.isNone && sent == #[some caller, some access] && bought.size == 1 &&
+      bought.all (fun (_, u, body) => (url == "" || u == url) && body.startsWith "\"grant_type=client_credentials") &&
+      basic == "Basic " ++ SdkUtility.base64Encode "CLIENT01:SECRET01"
+    check good s!"{clientName} ({err}, {sent}, {bought})"
+    firsts := firsts + 1
+
+  IO.println s!"secrets: sets asked the chain for {records} record(s) of {several} set(s) of several schemes, {basics} Basic set(s) and {signing} signing set(s), and spent the caller's token first in {firsts} client set(s)"
+
+/-- A refresh scheme's purchase sends the refresh token the chain holds by
+    that record's id, else under the credential's name. -/
+def setRefreshCases (ent : String) : SIO Unit := do
+  let mut refreshed := 0
+  let mut credname := 0
+  let refreshName := "secrets sets: a refresh scheme asks the chain for its refresh token by that record's id"
+  match (← firstWhere fun _ schemes => do
+      match schemes with
+      | #[sch] => pure ((← gpS sch "kind") == "refresh" && SdkUtility.isMapV (← gp sch "exchange") &&
+          (← gpS (← gp sch "slot") "refresh") != "")
+      | _ => pure false) with
+  | none => skipCase refreshName "no set of this SDK sends a refresh scheme with a declared exchange"
+  | some (set, schemes) =>
+    let sch := (schemes[0]?).getD .noval
+    let exchange ← gp sch "exchange"
+    let url ← gpS exchange "url"
+    let field := match (← gpS exchange "request") with
+      | "" => "refresh_token"
+      | f => f
+    let slot ← gp sch "slot"
+    let tokenId ← gpS slot "token"
+    let refreshId ← gpS slot "refresh"
+    let caller ← formed sch "CALLER01"
+    let access ← formed sch "ACCESS01"
+    -- The refresh token the one purchase sent, the chain holding these.
+    let sentWith (held : Array (String × Value)) : SIO (Bool × Option String × Array (String × String × String)) := do
+      let chain ← memoryOf held
+      let ep ← mkEndpoint
+      ep.tokenPrefix.set "ACCESS0"
+      let w ← mkWire 401.0 (some 200.0)
+      let err ← attempt (← setClient w ep (tokenPathOf (some url))
+        (← setOptions set #[(tokenId, .str "CALLER01")] #[("providers", ← newList #[chain]),
+          ("exchange", ← xopts)])) ent
+      let sent ← setSent w sch
+      let bought ← ep.bought.get
+      pure (err.isNone && sent == #[some caller, some access] && bought.size == 1, err, bought)
+    let carries (value : String) (r : Bool × Option String × Array (String × String × String)) : Bool :=
+      r.1 && match r.2.2.toList with
+        | [(_, u, body)] => (url == "" || u == url) && hasText body ("\"" ++ field ++ "\":\"" ++ value ++ "\"")
+        | _ => false
+    let byId ← sentWith #[(envKey refreshId, .str "CHAINREFRESH01"), (envKey tokenId, .str "WRONGREFRESH01")]
+    check (carries "CHAINREFRESH01" byId) s!"{refreshName} ({byId.2.1}, {byId.2.2})"
+    refreshed := refreshed + 1
+    -- Where the chain holds it under the credential's name alone, as 5.1.0
+    -- asked for it, the exchange still finds it.
+    let byName ← sentWith #[(envKey tokenId, .str "OLDREFRESH01")]
+    check (carries "OLDREFRESH01" byName) s!"{refreshName}: by the credential's name ({byName.2.1}, {byName.2.2})"
+    credname := credname + 1
+
+  IO.println s!"secrets: refresh sets asked the chain for the refresh token by its own id in {refreshed} set(s), and by the credential's name where that held none in {credname}"
+
+def setSignOnlyCase (ent : String) : SIO Unit := do
+  -- A set with no scheme to place a bought token buys none, with the
+  -- exchange on: its request goes out as without it.
+  let signOnlyName := "secrets sets: a set with no scheme to place a bought token buys none"
+  match (← firstWhere fun _ schemes => do
+      pure (!schemes.isEmpty && (← kinds schemes).all (· == "hmac"))) with
+  | none => skipCase signOnlyName "no set of this SDK signs alone"
+  | some (set, schemes) =>
+    let required ← match (← gp set "credential") with
+      | .list i => pure !(← listItems i).isEmpty
+      | _ => pure false
+    if required then
+      skipCase signOnlyName "no set of this SDK signs alone without requiring the hmac feature"
+    else
+      let mut held : Array (String × Value) := #[("refresh", .str "REFRESH01")]
+      for sch in schemes do
+        let sids ← TestUtility.slotIds sch
+        for i in [0:sids.size] do
+          held := held.push (sids[i]!, .str (if i == 0 then "SIGNID01" else "SIGNSECRET01"))
+      let ep ← mkEndpoint
+      let w ← mkWire
+      let err ← attempt (← setClient w ep "auth/token"
+        (← setOptions set held #[("providers", ← newList #[]), ("exchange", ← xopts)])) ent
+      let sent ← w.sent.get
+      let bought := (← ep.bought.get).size
+      check (err.isNone && sent == 1 && bought == 0)
+        s!"{signOnlyName}, and its request goes out ({err}, sent {sent}, bought {bought})"
+      IO.println s!"secrets: a set with no scheme to place a bought token sent {sent} request(s) with the exchange on and bought {bought} token(s)"
+
 def run (ent : String) : SIO Unit := do
   inactiveCases ent
   chainCases ent
@@ -1516,6 +1828,9 @@ def run (ent : String) : SIO Unit := do
   queryCookieCases ent
   grantCases ent
   bareCases ent
+  setCases ent
+  setRefreshCases ent
+  setSignOnlyCase ent
 
 def main : IO UInt32 := do
   let sctx ← mkCtx

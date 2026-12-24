@@ -223,11 +223,12 @@ dynamic atPath(dynamic opts) => _moved(opts, _TO_PATH);
 // Options this SDK hands back, where the generator sets them.
 dynamic atHome(dynamic opts) => _moved(opts, _TO_HOME);
 
-// The option ids the first scheme binds, a key or user slot before a secret.
+// The option ids the first set binds, a key or user slot before a secret.
 const List<String> _SLOTS = ['key', 'token', 'user', 'id', 'pass', 'secret'];
 
-final List<String> _BOUND =
-    slotIds(config.schemes.isEmpty ? null : config.schemes[0]);
+final List<String> _BOUND = config.sets.isNotEmpty
+    ? setIds(config.sets[0])
+    : slotIds(config.schemes.isEmpty ? null : config.schemes[0]);
 
 // Each option by its id, and each active one by each path it was set at. A
 // former path several options list names the one the first scheme binds, else
@@ -437,10 +438,22 @@ dynamic _walk(dynamic node, String path) {
   return at;
 }
 
-// The scheme a client of these options (at their paths) uses.
-dynamic schemeOf([dynamic opts]) {
+// The set a client of these options (at their paths) uses, and the scheme of
+// a set of one. A set is chosen by the values its schemes' slots hold too.
+dynamic setOf([dynamic opts]) {
   final scope = <String, dynamic>{};
-  for (final id in ['auth.active', 'auth.scheme', 'server.name', 'base']) {
+  final slots = [
+    for (final set in config.sets)
+      for (final s in (vs.getprop(set, 'scheme') as List? ?? const []))
+        ...((vs.getprop(s, 'slot') as Map?)?.values ?? const [])
+  ];
+  for (final id in <String>{
+    'auth.active',
+    'auth.scheme',
+    'server.name',
+    'base',
+    ...slots.whereType<String>()
+  }) {
     final val = _walk(opts, pathOf(id));
     if (!identical(_ABSENT, val)) {
       place(scope, pathOf(id), val);
@@ -448,35 +461,101 @@ dynamic schemeOf([dynamic opts]) {
   }
   final name =
       walk(ProjectNameSDK.test({}, scope).options(), pathOf('auth.scheme'));
-  return config.schemes
-      .where((s) => s is Map && name == s['name'])
-      .firstOrNull;
+  return config.sets.where((s) => s is Map && name == s['name']).firstOrNull;
+}
+
+dynamic schemeOf([dynamic opts]) {
+  final schemes = vs.getprop(setOf(opts), 'scheme');
+  return schemes is List && 1 == schemes.length
+      ? config.schemes
+          .where((s) => s is Map && vs.getprop(schemes[0], 'name') == s['name'])
+          .firstOrNull
+      : null;
+}
+
+// Whether a client of these options would sign.
+bool signs([dynamic opts]) {
+  final schemes = vs.getprop(setOf(opts), 'scheme');
+  return schemes is List &&
+      schemes.any((s) => 'hmac' == vs.getprop(s, 'kind'));
+}
+
+// Options whose client the project refuses for want of the hmac feature,
+// which this SDK lacks, pinned to a set placing a credential; null where none.
+dynamic unsigned(dynamic opts) {
+  final credential = vs.getprop(setOf(opts), 'credential');
+  return !config.hasFeature('hmac') &&
+          signs(opts) &&
+          credential is List &&
+          credential.isNotEmpty
+      ? keyed(opts)
+      : opts;
 }
 
 // The kinds of scheme that place a credential, and those that send it as given.
 const List<String> PLACING = ['apikey', 'bearer', 'basic'];
 const List<String> RAW = ['apikey', 'bearer'];
 
-// A test of where the credential goes needs a scheme of one of `kinds`:
-// options whose client would use another are pinned to the first such scheme
-// placing it where the primary does, each credential at the option of its
-// slot; null where none.
+// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+List<String> setIds(dynamic set) {
+  final ids = <String>[];
+  final schemes = vs.getprop(set, 'scheme');
+  for (final scheme in schemes is List ? schemes : const []) {
+    final each = ['client', 'refresh'].contains(vs.getprop(scheme, 'kind'))
+        ? [vs.getpath(scheme, 'slot.token')]
+        : slotIds(scheme);
+    for (final id in each) {
+      if (id is String && !ids.contains(id)) {
+        ids.add(id);
+      }
+    }
+  }
+  return ids;
+}
+
+// A test of where the credential goes needs a scheme of one of `kinds`, sent
+// alone: options whose client would use another set, or that give the
+// credential at another such scheme's options, are pinned to the first such
+// scheme placing it where the primary does, each credential at the option of
+// its slot; null where none.
 dynamic keyed([dynamic opts, List<String> kinds = PLACING]) {
   opts ??= <String, dynamic>{};
   final schemes = config.schemes;
+  final set = setOf(opts);
   final chosen = schemeOf(opts);
-  if (null == chosen || kinds.contains(chosen['kind'])) {
+  if (null == set) {
     return opts;
   }
+  bool held(List<String> ids) =>
+      ids.any((id) => !identical(_ABSENT, _walk(opts, OPTION[id]!.path!)));
+  final own = null == chosen ? setIds(set) : slotIds(chosen);
+  final given = held(own)
+      ? null
+      : [
+          for (final s in config.sets) ...(vs.getprop(s, 'scheme') as List)
+        ]
+          .where((s) => kinds.contains(vs.getprop(s, 'kind')) && held(slotIds(s)))
+          .firstOrNull;
+  if (null != chosen && kinds.contains(chosen['kind']) && null == given) {
+    return opts;
+  }
+  final alone = [
+    for (final s in config.sets)
+      if (1 == (vs.getprop(s, 'scheme') as List).length)
+        vs.getprop((vs.getprop(s, 'scheme') as List)[0], 'name')
+  ];
   String where(dynamic s) => (vs.getpath(s, 'auth.in') ?? 'header').toString();
   final scheme = schemes
-      .where((s) => kinds.contains(s['kind']) && where(s) == where(schemes[0]))
+      .where((s) =>
+          alone.contains(s['name']) &&
+          kinds.contains(s['kind']) &&
+          where(s) == where(schemes[0]))
       .firstOrNull;
   if (null == scheme) {
     return null;
   }
   final out = _copy(opts) as Map<String, dynamic>;
-  final from = slotIds(chosen);
+  final from = null == given ? own : slotIds(given);
   final to = slotIds(scheme);
   final values = [for (final id in from) _take(out, OPTION[id]!.path!.split('.'))];
   place(out, pathOf('auth.scheme'), scheme['name']);

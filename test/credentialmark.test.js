@@ -3,21 +3,34 @@
 // abandons with the call's context, so a mark written there would be wrong.
 
 const { test, describe } = require('node:test')
-const { ok, notDeepStrictEqual, deepStrictEqual } = require('node:assert')
+const { ok, notDeepStrictEqual, deepStrictEqual, match } = require('node:assert')
 
 const Fs = require('node:fs')
 const Path = require('node:path')
 
 const TM = Path.resolve(__dirname, '..', '.sdk', 'tm')
 
-// Where each target's auth step lives, and where its features do.
+// Where each target's auth step lives, where its features do, and where the
+// error a 401 or 403 becomes reads the mark.
 const TARGETS = {
-  dart: { step: 'lib/utility/PrepareAuthUtility.dart', features: ['lib/feature'] },
-  haskell: { step: 'src/SdkRuntime.hs', features: ['src/feature', 'src/SdkFeatures.hs'] },
+  dart: {
+    step: 'lib/utility/PrepareAuthUtility.dart', features: ['lib/feature'],
+    hint: 'lib/utility/ResultBasicUtility.dart',
+  },
+  haskell: { step: 'src/SdkRuntime.hs', features: ['src/feature', 'src/SdkFeatures.hs'], hint: 'src/SdkRuntime.hs' },
   lean: {
     step: 'src/SdkUtility.lean',
     features: ['src/feature', 'src/SdkFeature.lean', 'src/SdkFeatures.lean'],
+    hint: 'src/SdkUtility.lean',
   },
+}
+
+// Each target's spelling of the mark's `feature`: the feature the chosen set
+// needed and the client has off.
+const FEATURE = {
+  dart: /'feature':\s*feature\b/,
+  haskell: /\("feature",\s*Str\s+\w+\)/,
+  lean: /\("feature",\s*\.str\s+\w+\)/,
 }
 
 const VENDORED = /[\\/](sekreto|plugin|ffi)[\\/]/
@@ -53,6 +66,21 @@ describe('only the auth step marks a credential', () => {
         .filter((file) => !VENDORED.test(file) && /\.(dart|hs|lean)$/.test(file))
       ok(sources.some((file) => /secrets/i.test(file)), target + ': no secrets feature source was read')
       deepStrictEqual(sources.flatMap(marks), [])
+    })
+  }
+})
+
+
+describe('the mark names the feature the chosen set needed', () => {
+  for (const [target, where] of Object.entries(TARGETS)) {
+    test(target + ': the auth step names hmac or secrets, and a 401 says the feature is not active', () => {
+      const step = Fs.readFileSync(Path.join(TM, target, where.step), 'utf8')
+      match(step, FEATURE[target], target + ': the mark carries no feature')
+      for (const name of ['hmac', 'secrets']) {
+        match(step, new RegExp('["\']' + name + '["\']'), target + ': the auth step never names ' + name)
+      }
+      const hint = Fs.readFileSync(Path.join(TM, target, where.hint), 'utf8')
+      match(hint, /feature is not active/, target + ': the 401 ending does not name the feature')
     })
   }
 })

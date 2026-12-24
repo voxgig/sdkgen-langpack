@@ -17,6 +17,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, try)
 import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Char (chr, digitToInt, isHexDigit, isSpace, toUpper)
+import Numeric (showHex)
 import Data.IORef
 import Data.List (dropWhileEnd, intercalate, isInfixOf, isPrefixOf, isSuffixOf)
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -27,8 +28,8 @@ import System.IO.Unsafe (unsafePerformIO)
 import VoxgigStruct (Value (..), pattern Str, clone, emptyList, emptyMap, keysof, listItems)
 import SdkTypes
 import SdkHelpers
-import SdkRuntime (base64Encode, cleanUtil, options, lowerS)
-import SdkOption (optionPath, splitPath, walkKeys)
+import SdkRuntime (base64Encode, cleanUtil, options, lowerS, utf8Bytes)
+import SdkOption (optionPath, placeAt, splitPath, walkKeys)
 import qualified SdkClient as C
 import qualified SdkConfig as Cfg
 import qualified SdkFeatures as F
@@ -89,6 +90,16 @@ credKey = map (toUpper . (\ch -> if '.' == ch then '_' else ch)) (sId scheme)
 cred :: Value -> Value -> IO [(String, Value)]
 cred value second = credentialPairs (Just (sValue scheme)) value second
 
+-- The options given, with `value` at each option of the credential the
+-- project requires of the scheme these clients send that they leave unset.
+schemeCredential :: String -> [(String, Value)] -> IO [(String, Value)]
+schemeCredential value opts = case sValue scheme of
+  VMap _ -> do
+    listed <- getp (sValue scheme) "credential"
+    names <- case listed of VList _ -> listItems listed; _ -> pure []
+    filledAt value [n | Str n <- names] opts
+  _ -> withCredential value opts
+
 -- Options at this SDK's paths, pinned where the client would sign.
 pin :: Value -> IO Value
 pin opts = do
@@ -117,19 +128,23 @@ mkWire st next =
 -- carrying it more than once reads as every copy, joined, so one still
 -- holding the refused credential fails.
 placedIn :: String -> Value -> IO (Maybe String)
-placedIn url hs = do
+placedIn = placedAt (sIn scheme) (sName scheme)
+
+-- The same where a scheme places it in that place under that name.
+placedAt :: String -> String -> String -> Value -> IO (Maybe String)
+placedAt at under url hs = do
   let header name = case hs of
         VMap _ -> do v <- getp hs name; pure (case v of Str s -> Just s; _ -> Nothing)
         _ -> pure Nothing
-  found <- case sIn scheme of
+  found <- case at of
     "query" -> pure
       [ pctDecode (drop 1 v) | pair <- splitOn '&' (drop 1 (dropWhile (/= '?') url))
-      , let (k, v) = break (== '=') pair, pctDecode k == sName scheme ]
+      , let (k, v) = break (== '=') pair, pctDecode k == under ]
     "cookie" -> do
       cookie <- header "cookie"
       pure [ drop 1 v | piece <- splitOn ';' (fromMaybe "" cookie)
-           , let (k, v) = break (== '=') (trim piece), not (null k), not (null v), k == sName scheme ]
-    _ -> maybe [] (: []) <$> header (sName scheme)
+           , let (k, v) = break (== '=') (trim piece), not (null k), not (null v), k == under ]
+    _ -> maybe [] (: []) <$> header under
   pure (if null found then Nothing else Just (intercalate ", " found))
   where
     trim = dropWhileEnd isSpace . dropWhile isSpace
@@ -272,8 +287,36 @@ liveClient :: Wire -> Value -> IO Client
 liveClient w = withFetch (wireFetch w)
 
 endpointClient :: Endpoint -> Wire -> Value -> IO Client
-endpointClient ep w = withFetch (\u fd ->
-  if "/auth/token" `isInfixOf` u then endpointFetch ep u fd else wireFetch w u fd)
+endpointClient = endpointClientAt "auth/token"
+
+-- A client whose purchases at this path reach the endpoint.
+endpointClientAt :: String -> Endpoint -> Wire -> Value -> IO Client
+endpointClientAt path ep w = withFetch (\u fd ->
+  if ('/' : path) `isInfixOf` u then endpointFetch ep u fd else wireFetch w u fd)
+
+-- The path a stub answers purchases at: the declared exchange's own, else the default.
+tokenPathOf :: Maybe String -> String
+tokenPathOf url = case url of
+  Just u | not (null u) ->
+    let authority = drop 3 (dropWhile (/= ':') u)
+    in dropWhile (== '/') (takeWhile (`notElem` "?#") (dropWhile (/= '/') authority))
+  _ -> "auth/token"
+
+-- The first exchange a scheme of the set declares.
+exchangeOf :: Value -> IO Value
+exchangeOf set = do
+  schemes <- setSchemesOf set
+  found <- filterM (\s -> (\x -> case x of VMap _ -> True; _ -> False) <$> getp s "exchange") schemes
+  case found of (s : _) -> getp s "exchange"; [] -> pure VNoval
+
+-- A value as a form body carries it.
+formEncoded :: String -> String
+formEncoded = concatMap enc . utf8Bytes
+  where
+    enc b
+      | (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b `elem` [42, 45, 46, 95] = [toEnum b]
+      | 32 == b = "+"
+      | otherwise = '%' : map toUpper (let h = showHex b "" in if 1 == length h then '0' : h else h)
 
 clientOf :: Endpoint -> Int -> IO Value -> IO Client
 clientOf ep st mk = do w <- mkWire st Nothing; endpointClient ep w =<< mk
@@ -403,6 +446,7 @@ tests c = do
           placementCases c ent
           grantCases c ent
           bareCases c ent
+          setCases c ent
       authOffCases c ent noauth
 
 chainCases :: Counters -> String -> IO ()
@@ -410,7 +454,7 @@ chainCases c ent = do
   cf <- credForm
   do
     w <- mkWire 200 Nothing
-    top <- withCredential "PLAINKEY01" =<< cred (Str "PLAINKEY01") VNoval
+    top <- schemeCredential "PLAINKEY01" =<< cred (Str "PLAINKEY01") VNoval
     secret <- secretOf top
     cl <- liveClient w =<< optsWith top VNoval
     _ <- attempt cl ent
@@ -435,7 +479,7 @@ chainCases c ent = do
   do
     w <- mkWire 200 Nothing
     off <- jo [("active", VBool False)]
-    top <- withCredential "PLAINKEY01" =<< cred (Str "PLAINKEY01") VNoval
+    top <- schemeCredential "PLAINKEY01" =<< cred (Str "PLAINKEY01") VNoval
     secret <- secretOf top
     cl <- liveClient w =<< optsWith top off
     _ <- attempt cl ent
@@ -609,7 +653,8 @@ exchangeCases c ent = do
   do
     resetEndpoint ep
     w <- mkWire 200 Nothing
-    _ <- runWith (endpointClient ep w) =<< refreshOpts base [("refresh", Str "r-explicit")] []
+    -- Pinned, since a scheme holding `refresh` buys where its definition says.
+    _ <- runWith (endpointClient ep w) =<< refreshOpts base [("refresh", Str "r-explicit")] [pinned]
     b <- readIORef (epBought ep)
     check c "exchange: an explicit refresh option wins over the chain"
       (case b of [(_, _, body)] -> hasText body "r-explicit"; _ -> False)
@@ -690,7 +735,7 @@ exchangeCases c ent = do
     before <- length <$> readIORef (epBought ep)
     writeIORef (epStatus ep) 500
     w4 <- mkWire 401 Nothing
-    err4 <- runWith (endpointClient ep w4) =<< refreshOpts base [("refresh", Str "r-held")] []
+    err4 <- runWith (endpointClient ep w4) =<< refreshOpts base [("refresh", Str "r-held")] [pinned]
     n4 <- readIORef (wSent w4); after <- length <$> readIORef (epBought ep)
     check c "exchange: a failing token endpoint surfaces the refusal, not a spin"
       (0 == n4 && isJust err4 && before + 1 == after)
@@ -724,6 +769,7 @@ exchangeCases c ent = do
       (isNothing err && null b && 1 == p)
   where
     runWith mk x = mk x >>= \cl -> attempt cl ent
+    pinned = ("url", Str "http://api.test/auth/token")
 
 exchangeTransportCases :: Counters -> String -> IO ()
 exchangeTransportCases c ent = do
@@ -896,15 +942,27 @@ placementCases c ent = do
     resetEndpoint ep
     rw <- mkWire 401 (Just 200)
     _ <- flip attempt ent =<< endpointClient ep rw =<< refreshOpts base (keys ++ [("auth", auth)]) []
-    sent <- readIORef (wAuth rw)
     access <- credentialPairs (Just chosen) (Str "AT2") (Str "PASS01")
     auth' <- clone auth
     testopts <- emptyMap
     probe <- C.testSdk testopts =<< pin =<< jo (keys ++ [("auth", auth')] ++ access)
     fd <- F.prepare probe =<< jo [("path", Str "/")]
     url <- getStrD fd "url" ""
-    want <- placedIn url =<< getp fd "headers"
-    let got = if 1 < length sent then sent !! 1 else Nothing
+    -- Where the chosen scheme places it: under the client's auth.name, else
+    -- the scheme's declared name.
+    at <- maybe (pure (sIn scheme)) whereOf choice
+    held <- atHome =<< options probe
+    pauth <- getp held "auth"
+    pname <- case pauth of VMap _ -> getp pauth "name"; _ -> pure VNoval
+    declared <- getpathS chosen "auth.name"
+    let named v = case v of Str n | not (null n) -> [n]; _ -> []
+        under = case named pname ++ named declared of
+          (n : _) -> if "header" == at then lowerS n else n
+          [] -> "authorization"
+    want <- placedAt at under url =<< getp fd "headers"
+    hs <- readIORef (wHeaders rw)
+    us <- readIORef (wUrls rw)
+    got <- if 1 < length hs then placedAt at under (us !! 1) (hs !! 1) else pure Nothing
     shown <- jsonifyCompact auth
     check c ("exchange: auth " ++ shown ++ ": the re-placed token is prepareAuth's (" ++ show (got, want) ++ ")")
       (isJust want && want == got)
@@ -988,10 +1046,19 @@ grantCases c ent = do
     w <- mkWire 200 Nothing
     cs <- clients
     given <- client [("id", Str "EXPLICITID01"), ("secret", Str "EXPLICITSECRET01")]
-    _ <- flip attempt ent =<< endpointClient ep w =<< grantOpts [cs] given
-    form <- granted grantBody (base64Encode "EXPLICITID01:EXPLICITSECRET01")
-    n <- length <$> readIORef (epFetchdefs ep)
-    check c "grant: an explicit client id and secret win over the chain" (1 == n && form)
+    -- The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    exchange <- exchangeOf =<< setOf =<< atPath =<< jo (("base", Str base) : given)
+    let declared k = case exchange of
+          VMap _ -> (\v -> case v of Str t -> Just t; _ -> Nothing) <$> getp exchange k
+          _ -> pure Nothing
+    url <- declared "url"
+    scope <- declared "scope"
+    err <- flip attempt ent =<< endpointClientAt (tokenPathOf url) ep w =<< grantOpts [cs] given
+    form <- granted (grantBody ++ maybe "" (("&scope=" ++) . formEncoded) scope)
+      (base64Encode "EXPLICITID01:EXPLICITSECRET01")
+    bought <- boughtUrls ep
+    check c ("grant: an explicit client id and secret win over the chain (" ++ show (err, bought) ++ ")")
+      (isNothing err && 1 == length bought && form && maybe True (\u -> [u] == bought) url)
 
   do
     resetEndpoint ep
@@ -1106,6 +1173,281 @@ bareCases c ent = do
   let count ok = if ok then 1 else 0 :: Int
   putStrLn ("secrets: 401 bare with a resolved credential: " ++ show (count resolved)
     ++ ", after a purchase: " ++ show (count purchased) ++ ", with none: " ++ show (count none))
+
+-- ----- sets of schemes -----
+
+-- What a request carries under one scheme of a set, where that scheme places it.
+carried :: String -> Value -> Value -> IO (Maybe String)
+carried url hs sch = do
+  (at, name) <- placeOf sch
+  let header n = case hs of
+        VMap _ -> do v <- getp hs n; pure (case v of Str t -> Just t; _ -> Nothing)
+        _ -> pure Nothing
+  found <- case at of
+    "query" -> pure
+      [ pctDecode (drop 1 v) | pair <- splitOn '&' (drop 1 (dropWhile (/= '?') url))
+      , let (k, v) = break (== '=') pair, pctDecode k == name ]
+    "cookie" -> do
+      cookie <- header "cookie"
+      pure [ drop 1 v | piece <- splitOn ';' (fromMaybe "" cookie)
+           , let (k, v) = break (== '=') (dropWhileEnd isSpace (dropWhile isSpace piece)), not (null k), k == name ]
+    _ -> maybe [] (: []) <$> header (lowerS name)
+  pure (if null found then Nothing else Just (intercalate ", " found))
+
+placeOf :: Value -> IO (String, String)
+placeOf sch = do
+  inV <- getpathS sch "auth.in"
+  nameV <- getpathS sch "auth.name"
+  pure ( case inV of Str t | not (null t) -> t; _ -> "header"
+       , case nameV of Str t | not (null t) -> t; _ -> "Authorization" )
+
+formed :: Value -> String -> IO String
+formed sch value = do
+  (at, _) <- placeOf sch
+  prefixV <- getpathS sch "auth.prefix"
+  pure (case prefixV of Str p | "header" == at && not (null p) -> p ++ " " ++ value; _ -> value)
+
+-- The name a store keyed like the environment finds an option's record under.
+envKey :: String -> String
+envKey = map (toUpper . (\ch -> if '.' == ch then '_' else ch))
+
+-- Options at this SDK's paths choosing the set, holding each value at its
+-- option, with the secrets feature as given.
+setOptions :: Value -> [(String, Value)] -> [(String, Value)] -> IO Value
+setOptions set held secrets = do
+  name <- getp set "name"
+  sv <- jo (("active", VBool True) : secrets)
+  feature <- jo [("secrets", sv)]
+  opts <- atPath =<< jo [("base", Str "http://grant.test/api"), ("feature", feature)]
+  placeAt opts (splitPath (pathOf "auth.scheme")) name
+  forM_ held $ \(oid, v) -> placeAt opts (splitPath (pathOf oid)) v
+  pure opts
+
+-- A live client of these options, its requests answered by the wire and its
+-- purchases at this path by the endpoint.
+setClient :: Wire -> Endpoint -> String -> Value -> IO Client
+setClient w ep path opts = do
+  sys <- jo [("fetch", fetchOf (\u fd ->
+    if ('/' : path) `isInfixOf` u then endpointFetch ep u fd else wireFetch w u fd))]
+  setp opts "system" sys
+  C.newSdk =<< withRequired opts
+
+setCases :: Counters -> String -> IO ()
+setCases c ent = do
+  sets <- configSets
+  schemesOf <- mapM (\set -> (,) set <$> setSchemesOf set) sets
+  let kindOfScheme sch = vstring <$> getp sch "kind"
+      kindsOf = mapM kindOfScheme
+      firstWhere p = do
+        found <- filterM (\(set, schemes) -> p set schemes) schemesOf
+        pure (case found of (f : _) -> Just f; [] -> Nothing)
+      skipCase name reason = putStrLn ("skip: " ++ name ++ " (" ++ reason ++ ")")
+      ok res label = check c label res
+      api w = (,) <$> readIORef (wUrls w) <*> readIORef (wHeaders w)
+  records <- newIORef (0 :: Int)
+  several <- newIORef (0 :: Int)
+  basics <- newIORef (0 :: Int)
+  signing <- newIORef (0 :: Int)
+  first <- newIORef (0 :: Int)
+  refreshed <- newIORef (0 :: Int)
+  credname <- newIORef (0 :: Int)
+
+  let severalName = "secrets sets: each record of a set of several schemes is asked of the chain by its own id"
+  severalSet <- firstWhere (\_ schemes -> do
+    ks <- kindsOf schemes
+    pure (1 < length schemes && all (`elem` ["apikey", "bearer"]) ks))
+  case severalSet of
+    Nothing -> skipCase severalName "no set of this SDK sends several schemes that each place a key"
+    Just (set, schemes) -> do
+      ids <- setIds set
+      chain <- memoryOf [(envKey oid, Str ("CHAINED0" ++ show i)) | (i, oid) <- zip [0 :: Int ..] ids] "vault"
+      chainL <- ja [chain]
+      ep <- mkEndpoint
+      w <- mkWire 200 Nothing
+      err <- flip attempt ent =<< setClient w ep "auth/token" =<< setOptions set [] [("providers", chainL)]
+      (urls, hss) <- api w
+      results <- forM schemes $ \sch -> do
+        sids <- slotIds sch
+        let i = case sids of (sid : _) -> length (takeWhile (/= sid) ids); [] -> -1
+        want <- formed sch ("CHAINED0" ++ show i)
+        got <- case (urls, hss) of (u : _, h : _) -> carried u h sch; _ -> pure Nothing
+        nm <- vstring <$> getp sch "name"
+        pure (nm, Just want == got, got)
+      ok (isNothing err && all (\(_, good, _) -> good) results) (severalName ++ " (" ++ show (err, results) ++ ")")
+      modifyIORef' records (+ length ids)
+      modifyIORef' several (+ 1)
+
+  let nameName = "secrets sets: feature.secrets.name is refused where the chosen set asks for several records"
+  namedSet <- firstWhere (\_ schemes -> pure (1 < length schemes))
+  case namedSet of
+    Nothing -> skipCase nameName "every set of this SDK holds one scheme"
+    Just (set, _) -> do
+      name <- vstring <$> getp set "name"
+      none <- emptyList
+      opts <- setOptions set [] [("name", Str "zzname"), ("providers", none)]
+      testopts <- emptyMap
+      r <- try (C.testSdk testopts opts) :: IO (Either SdkException Client)
+      case r of
+        Left (SdkException e) -> do
+          code <- errCode e
+          msg <- errMsg e
+          ok ("secrets_name" == code && hasText msg ("'" ++ name ++ "'")) (nameName ++ " (" ++ code ++ ": " ++ msg ++ ")")
+        Right _ -> ok False (nameName ++ ": a client naming one secret for a set of several was built")
+
+  let basicName = "secrets sets: a Basic set asks the chain for its user and its password by their ids"
+  basicSet <- firstWhere (\_ schemes -> do
+    ks <- kindsOf schemes
+    pure (["basic"] == ks))
+  case basicSet of
+    Nothing -> skipCase basicName "no set of this SDK sends HTTP Basic alone"
+    Just (set, schemes) -> do
+      let sch = head schemes
+      sids <- slotIds sch
+      case sids of
+        (user : pass : _) -> do
+          chain <- memoryOf [(envKey user, Str "CHAINUSER01"), (envKey pass, Str "CHAINPASS01")] "vault"
+          chainL <- ja [chain]
+          ep <- mkEndpoint
+          w <- mkWire 200 Nothing
+          err <- flip attempt ent =<< setClient w ep "auth/token" =<< setOptions set [] [("providers", chainL)]
+          (urls, hss) <- api w
+          want <- formed sch (base64Encode "CHAINUSER01:CHAINPASS01")
+          got <- case (urls, hss) of (u : _, h : _) -> carried u h sch; _ -> pure Nothing
+          ok (isNothing err && Just want == got) (basicName ++ " (" ++ show (err, got) ++ ")")
+          modifyIORef' records (+ 2)
+          modifyIORef' basics (+ 1)
+        _ -> ok False (basicName ++ ": the Basic scheme binds no user and password")
+
+  let signerName = "secrets sets: the signer asks the chain for its key by each record's id"
+  signerSet <- firstWhere (\_ schemes -> do
+    ks <- kindsOf schemes
+    pure (["hmac"] == ks))
+  cfg <- Cfg.makeConfig
+  hmac <- getpathS cfg "feature.hmac"
+  case (signerSet, hmac) of
+    (Just _, VMap _) -> ok False (signerName ++ ": this SDK carries an hmac feature, which no haskell secrets case drives")
+    _ -> skipCase signerName "no set of this SDK signs alone with the hmac feature generated"
+
+  let clientName = "secrets sets: a client scheme spends the caller's token first, then buys with its declared exchange"
+  clientSet <- firstWhere (\_ schemes -> case schemes of
+    [sch] -> do
+      k <- kindOfScheme sch
+      x <- getp sch "exchange"
+      pure ("client" == k && isMap x)
+    _ -> pure False)
+  case clientSet of
+    Nothing -> skipCase clientName "no set of this SDK sends a client credentials scheme with a declared exchange"
+    Just (set, schemes) -> do
+      let sch = head schemes
+      exchange <- getp sch "exchange"
+      url <- getStr exchange "url"
+      slot <- getp sch "slot"
+      [tokenId, idId, secretId] <- mapM (\k -> vstring <$> getp slot k) ["token", "id", "secret"]
+      ep <- mkEndpoint
+      writeIORef (epPrefix ep) "ACCESS0"
+      w <- mkWire 401 (Just 200)
+      none <- emptyList
+      xon <- xActive []
+      err <- flip attempt ent =<< setClient w ep (tokenPathOf url)
+        =<< setOptions set [(tokenId, Str "CALLER01"), (idId, Str "CLIENT01"), (secretId, Str "SECRET01")]
+          [("providers", none), ("exchange", xon)]
+      (urls, hss) <- api w
+      sent <- mapM (\(u, h) -> carried u h sch) (zip urls hss)
+      caller <- formed sch "CALLER01"
+      access <- formed sch "ACCESS01"
+      bought <- readIORef (epBought ep)
+      fds <- readIORef (epFetchdefs ep)
+      basic <- case fds of (fd : _) -> getp fd "headers" >>= \h -> getStrD h "authorization" ""; [] -> pure ""
+      let good = isNothing err && [Just caller, Just access] == sent && 1 == length bought
+            && all (\(_, u, body) -> maybe True (== u) url && "grant_type=client_credentials" `isPrefixOf` body) bought
+            && ("Basic " ++ base64Encode "CLIENT01:SECRET01") == basic
+      ok good (clientName ++ " (" ++ show (err, sent, bought) ++ ")")
+      modifyIORef' first (+ 1)
+
+  let refreshName = "secrets sets: a refresh scheme asks the chain for its refresh token by that record's id"
+  refreshSet <- firstWhere (\_ schemes -> case schemes of
+    [sch] -> do
+      k <- kindOfScheme sch
+      x <- getp sch "exchange"
+      r <- getpathS sch "slot.refresh"
+      pure ("refresh" == k && isMap x && isStr r)
+    _ -> pure False)
+  case refreshSet of
+    Nothing -> skipCase refreshName "no set of this SDK sends a refresh scheme with a declared exchange"
+    Just (set, schemes) -> do
+      let sch = head schemes
+      exchange <- getp sch "exchange"
+      url <- getStr exchange "url"
+      field <- getStrD exchange "request" "refresh_token"
+      slot <- getp sch "slot"
+      [tokenId, refreshId] <- mapM (\k -> vstring <$> getp slot k) ["token", "refresh"]
+      caller <- formed sch "CALLER01"
+      access <- formed sch "ACCESS01"
+      -- The refresh token the one purchase sent, the chain holding these.
+      let sentWith held = do
+            chain <- memoryOf held "vault"
+            chainL <- ja [chain]
+            xon <- xActive []
+            ep <- mkEndpoint
+            writeIORef (epPrefix ep) "ACCESS0"
+            w <- mkWire 401 (Just 200)
+            err <- flip attempt ent =<< setClient w ep (tokenPathOf url)
+              =<< setOptions set [(tokenId, Str "CALLER01")] [("providers", chainL), ("exchange", xon)]
+            (urls, hss) <- api w
+            sent <- mapM (\(u, h) -> carried u h sch) (zip urls hss)
+            bought <- readIORef (epBought ep)
+            pure (isNothing err && [Just caller, Just access] == sent && 1 == length bought, err, bought)
+          carries value (good, _, bought) = good && case bought of
+            [(_, u, body)] -> maybe True (== u) url && hasText body ("\"" ++ field ++ "\":\"" ++ value ++ "\"")
+            _ -> False
+      byId <- sentWith [(envKey refreshId, Str "CHAINREFRESH01"), (envKey tokenId, Str "WRONGREFRESH01")]
+      ok (carries "CHAINREFRESH01" byId) (refreshName ++ " (" ++ show (byId) ++ ")")
+      modifyIORef' refreshed (+ 1)
+      -- Where the chain holds it under the credential's name alone, as 5.1.0
+      -- asked for it, the exchange still finds it.
+      byName <- sentWith [(envKey tokenId, Str "OLDREFRESH01")]
+      ok (carries "OLDREFRESH01" byName) (refreshName ++ ": by the credential's name (" ++ show byName ++ ")")
+      modifyIORef' credname (+ 1)
+
+  -- A set with no scheme to place a bought token buys none, with the
+  -- exchange on: its request goes out as without it.
+  let signOnlyName = "secrets sets: a set with no scheme to place a bought token buys none"
+  signOnly <- firstWhere (\_ schemes -> do
+    ks <- kindsOf schemes
+    pure (not (null ks) && all (== "hmac") ks))
+  case signOnly of
+    Nothing -> skipCase signOnlyName "no set of this SDK signs alone"
+    Just (set, schemes) -> do
+      credV <- getp set "credential"
+      required <- case credV of VList _ -> not . null <$> listItems credV; _ -> pure False
+      if required
+        then skipCase signOnlyName "no set of this SDK signs alone without requiring the hmac feature"
+        else do
+          held <- concat <$> forM schemes (\sch -> do
+            sids <- slotIds sch
+            pure [ (sid, Str (if 0 == i then "SIGNID01" else "SIGNSECRET01")) | (i, sid) <- zip [0 :: Int ..] sids ])
+          none <- emptyList
+          xon <- xActive []
+          ep <- mkEndpoint
+          w <- mkWire 200 Nothing
+          err <- flip attempt ent =<< setClient w ep "auth/token"
+            =<< setOptions set (("refresh", Str "REFRESH01") : held) [("providers", none), ("exchange", xon)]
+          sent <- readIORef (wSent w)
+          bought <- length <$> readIORef (epBought ep)
+          ok (isNothing err && 1 == sent && 0 == bought)
+            (signOnlyName ++ ", and its request goes out (" ++ show (err, sent, bought) ++ ")")
+          putStrLn ("secrets: a set with no scheme to place a bought token sent " ++ show sent
+            ++ " request(s) with the exchange on and bought " ++ show bought ++ " token(s)")
+
+  [r, sv, b, sg, f, rf, cn] <- mapM readIORef [records, several, basics, signing, first, refreshed, credname]
+  putStrLn ("secrets: sets asked the chain for " ++ show r ++ " record(s) of " ++ show sv
+    ++ " set(s) of several schemes, " ++ show b ++ " Basic set(s) and " ++ show sg
+    ++ " signing set(s), and spent the caller's token first in " ++ show f ++ " client set(s)")
+  putStrLn ("secrets: refresh sets asked the chain for the refresh token by its own id in " ++ show rf
+    ++ " set(s), and by the credential's name where that held none in " ++ show cn)
+  where
+    isMap v = case v of VMap _ -> True; _ -> False
+    isStr v = case v of Str _ -> True; _ -> False
 
 -- Off by the config where it declares no auth, else by the auth.active
 -- option: either way the feature places no credential, buys no token and

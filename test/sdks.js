@@ -91,6 +91,99 @@ main: kit: option: {
 }
 `
 
+// sdkgen's set models, from the same pieces its lane file builds them of.
+// apidef's `two-scheme-first-entry` row: a token, a pair of keys sent
+// together and a key of its own, each a set, in declared order.
+const SET_TWO = `
+main: kit: info: scheme: {
+  api_email: { type: 'apiKey', in: 'header', name: 'X-Auth-Email', prefix: '' }
+  api_key: { type: 'apiKey', in: 'header', name: 'X-Auth-Key', prefix: '' }
+  api_token: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+  user_service_key: { type: 'apiKey', in: 'header', name: 'X-Auth-User-Service-Key', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'api_token' ], [ 'api_email', 'api_key' ], [ 'user_service_key' ] ]
+main: kit: config: auth: active: true
+`
+
+// The same with a server naming each set.
+const SET_TWO_SERVED = SET_TWO + `
+main: kit: info: servers: [
+  { url: 'https://api.example.test', name: 'main', scheme: 'api_token' }
+  { url: 'https://pairs.example.test', name: 'pairs', scheme: 'api_email+api_key' }
+]
+`
+
+// A key, then an OAuth scheme that buys its token with the client's credentials.
+const SET_CLIENT = `
+main: kit: info: scheme: {
+  key: { type: 'apiKey', in: 'query', name: 'key' }
+  oauth: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'widgets:read'
+      url: 'https://vault.example.com/oauth/token'
+    }
+  }
+}
+main: kit: info: requirement: [ [ 'key' ], [ 'oauth' ] ]
+main: kit: config: auth: active: true
+`
+
+const SET_REFRESH = `
+main: kit: info: scheme: {
+  key: { type: 'apiKey', in: 'query', name: 'key' }
+  renew: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'refresh_token', method: 'POST', request: 'refresh_token', response: 'access_token'
+      url: 'https://vault.example.com/oauth/token'
+    }
+  }
+}
+main: kit: info: requirement: [ [ 'key' ], [ 'renew' ] ]
+main: kit: config: auth: active: true
+`
+
+const SET_REQUIRED = 'main: kit: config: auth: required: true\n'
+
+// sdkgen's hmac vector API in the apidef 9 shape: a signer beside HTTP Basic,
+// each a set, each named by a server.
+const PAYCONEX_MODEL_9 = `
+main: kit: info: scheme: {
+  hmac: {
+    type: 'hmac'
+    hmac: {
+      header: 'authorization'
+      value: 'Hmac id="{id}", nonce="{nonce}", timestamp="{timestamp}", response="{signature}"'
+      sign: '{method} {path}\\n{nonce}\\n{timestamp}\\n\\n{bodyhash}'
+      digest: 'sha256', key: 'utf8', output: 'hex'
+      body: { digest: 'sha256', output: 'hex' }
+      nonce: { bytes: 32, output: 'hex' }
+      time: 'unix', path: 'path'
+    }
+  }
+  basicAuth: { type: 'http', http: 'basic', in: 'header', name: 'Authorization', prefix: 'Basic' }
+}
+main: kit: info: requirement: [ [ 'hmac' ], [ 'basicAuth' ] ]
+main: kit: info: servers: [
+  { url: 'https://api.payconex.net/', name: 'prod', scheme: 'hmac' }
+  { url: 'https://api-cert.payconex.net', name: 'cert', scheme: 'basicAuth' }
+]
+`
+
+// Why a set test of a secrets suite skips: this SDK has no such set.
+const SET_SKIP = /\((every set of this SDK holds one scheme|no set of this SDK [^\n]+)\)$/
+
+// lean's own query and cookie case, which a header scheme skips in every model.
+const LEAN_PLACE_SKIP =
+  "skip: secrets in the query or a cookie (this SDK's scheme places its credential in the header)"
+
+// Why the primary corpus case that sends its key as given skips, where no
+// set sends one as given where the primary places one.
+const UNRAW_REASON = 'this SDK declares no scheme sending a key as given where its primary places one'
+const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) \\(' + UNRAW_REASON + '\\)$')
+
+
 // `public` declares no credential: PrepareAuth places nothing and the cases
 // that need one skip. Every other model declares one, so the suites place it:
 // `required` an `apikey` in an `api_key` header with no prefix, as petstore's
@@ -105,6 +198,13 @@ main: kit: option: {
 // them. Its corpus lane alone also requires `auth.scheme`, which would refuse
 // every live client these suites build, since none sets one. `few` is `open`
 // generating only the features in FEW, where every other model generates all.
+// The six set models are sdkgen's, one to one, each generating the secrets
+// feature alone, and `keyless` holds the lines their construction and secrets
+// suites print once every set case has run. This pack carries no hmac
+// feature, so the signer's set is built only where no credential is required,
+// and its secrets case skips: two of their lines count one set fewer than
+// sdkgen's. `sets` holds a suite to the skips sdkgen's set lanes allow, and
+// `unraw` marks the two where the corpus's key-as-given case skips.
 const MODELS = {
   open: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
@@ -223,6 +323,83 @@ const MODELS = {
       "keyless: 401 with the caller's own header: sent 2, bare 2",
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+    ],
+  },
+  'two-required': {
+    auth: SET_TWO + SET_REQUIRED,
+    features: ['secrets'],
+    sets: true,
+    keyless: [
+      'sets: named 3 set(s), 1 by kind, refused 3 name(s)',
+      'sets: chose 3 of 3 set(s) by their values, 0 by the server',
+      'sets: refused naming 3 set(s), and 3 named set(s) without their own options',
+      'sets: refused auth.name and auth.prefix for 1 set(s) of several schemes',
+      'keyless: refused without token',
+    ],
+  },
+  'two-served': {
+    auth: SET_TWO_SERVED,
+    features: ['secrets'],
+    sets: true,
+    keyless: [
+      'sets: named 3 set(s), 1 by kind, refused 3 name(s)',
+      'sets: chose 3 of 3 set(s) by their values, 2 by the server',
+      'sets: refused auth.name and auth.prefix for 1 set(s) of several schemes',
+      'keyless: sent 1 request, no credential',
+      'keyless: 401 names token',
+      'secrets: sets asked the chain for 2 record(s) of 1 set(s) of several schemes, 0 Basic set(s) ' +
+        "and 0 signing set(s), and spent the caller's token first in 0 client set(s)",
+    ],
+  },
+  signing: {
+    auth: PAYCONEX_MODEL_9 + '\nmain: kit: config: auth: active: true\n',
+    features: ['secrets'],
+    sets: true,
+    unraw: true,
+    keyless: [
+      'sets: named 2 set(s), 1 by kind, refused 1 name(s)',
+      'sets: chose 2 of 2 set(s) by their values, 2 by the server',
+      'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused',
+      'secrets: sets asked the chain for 2 record(s) of 0 set(s) of several schemes, 1 Basic set(s) ' +
+        "and 0 signing set(s), and spent the caller's token first in 0 client set(s)",
+      'secrets: a set with no scheme to place a bought token sent 1 request(s) with the exchange on ' +
+        'and bought 0 token(s)',
+    ],
+  },
+  'signing-required': {
+    auth: PAYCONEX_MODEL_9 + '\nmain: kit: config: auth: active: true\n' + SET_REQUIRED,
+    features: ['secrets'],
+    sets: true,
+    unraw: true,
+    keyless: [
+      'sets: refused naming 2 set(s), and 1 named set(s) without their own options',
+      'features: 0 set(s) constructed with a feature off and a 401 named it, 1 refused',
+    ],
+  },
+  client: {
+    auth: SET_CLIENT,
+    features: ['secrets'],
+    sets: true,
+    keyless: [
+      'sets: named 2 set(s), 2 by kind, refused 1 name(s)',
+      'sets: chose 2 of 2 set(s) by their values, 0 by the server',
+      'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused',
+      'keyless: sent 1 request, no credential',
+      'secrets: sets asked the chain for 0 record(s) of 0 set(s) of several schemes, 0 Basic set(s) ' +
+        "and 0 signing set(s), and spent the caller's token first in 1 client set(s)",
+    ],
+  },
+  refresh: {
+    auth: SET_REFRESH,
+    features: ['secrets'],
+    sets: true,
+    keyless: [
+      'sets: named 2 set(s), 2 by kind, refused 1 name(s)',
+      'sets: chose 2 of 2 set(s) by their values, 0 by the server',
+      'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused',
+      'keyless: sent 1 request, no credential',
+      'secrets: refresh sets asked the chain for the refresh token by its own id in 1 set(s), ' +
+        "and by the credential's name where that held none in 1",
     ],
   },
 }
@@ -348,8 +525,10 @@ async function generate(out, env = process.env, name = 'open') {
   Fs.copyFileSync(Path.join(csg, SCAFFOLD, 'test', 'test.json'),
     Path.join(out, '.sdk', 'test', 'test.json'))
   Fs.writeFileSync(Path.join(out, RECORD),
-    JSON.stringify({ model: name, features, keyless: spec.keyless, swept: SWEPT, without },
-      null, 2) + '\n')
+    JSON.stringify({
+      model: name, features, keyless: spec.keyless, swept: SWEPT, without,
+      ...(spec.sets ? { sets: true } : {}), ...(spec.unraw ? { unraw: true } : {}),
+    }, null, 2) + '\n')
 
   for (const target of TARGETS) {
     if (!Fs.existsSync(Path.join(out, target))) throw new Error(target + ': nothing generated')
@@ -475,6 +654,26 @@ async function run(target, out, env = process.env, held = true) {
   // lean names a section its corpus lacks as skipped, and passes without it.
   if (held && !sections.some((m) => 'makePoint' === m[1])) {
     throw new Error(target + ': the suite printed no "primary.makePoint: ran N of M case(s)" line')
+  }
+
+  // A set model's suites skip only what sdkgen's set lanes let them: a secrets
+  // test of a set this SDK lacks, which says so, and, where no set sends a key
+  // as given where the primary places one, the corpus's case that sends it so.
+  if (held && rec.sets) {
+    const skipped = lines.filter((line) => line.startsWith('skip: secrets') && !SET_SKIP.test(line) &&
+      !('lean' === target && LEAN_PLACE_SKIP === line))
+    if (0 < skipped.length) {
+      throw new Error(target + ': secrets tests were skipped with auth on: ' +
+        skipped.map((line) => JSON.stringify(line)).join(', '))
+    }
+    const unraw = lines.some((line) => UNRAW_SKIP.test(line))
+    if ((true === rec.unraw) !== unraw) {
+      throw new Error(target + ': the primary corpus ' + (rec.unraw ? 'did not skip' : 'skipped') +
+        ' prepareAuth saying "' + UNRAW_REASON + '"')
+    }
+    if (!rec.unraw && !sections.some((m) => 'prepareAuth' === m[1])) {
+      throw new Error(target + ': the suite printed no "primary.prepareAuth: ran N of M case(s)" line')
+    }
   }
 
   console.log('\n' + target + ': ' + tallies.map((t) => t.line).join('; ') +
@@ -671,7 +870,7 @@ async function main([verb, ...args]) {
     const { level, message } = await compare(args[0], out(1), out(2), args[3])
     return console.log('::' + level + '::' + message)
   }
-  throw new Error('usage: sdks.js generate <out> [open|required|public|pair|basic|query|cookie|moved|few] | ' +
+  throw new Error('usage: sdks.js generate <out> [' + Object.keys(MODELS).join('|') + '] | ' +
     'run <target> <out> | ' +
     'install <target> <out> | compare <target> <head-out> <base-out> <base-name>')
 }
@@ -686,6 +885,6 @@ if (require.main === module) {
 
 
 module.exports = {
-  SUITES, TALLY, FEATURES, GROUPS, MODELS, RECORD, generate, run, install, toolchain, compare, leanPin,
-  leanRelease, libcurl,
+  SUITES, TALLY, FEATURES, GROUPS, MODELS, RECORD, UNRAW_REASON, generate, run, install, toolchain, compare,
+  leanPin, leanRelease, libcurl,
 }

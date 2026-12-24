@@ -302,10 +302,11 @@ def featureUnknown : SIO Unit := do
   | none => let _ ← construct carrier
   | some _ => refused carrier "option_retired" #["the extend option is retired"]
 
-def keyless (auth : Value) (required : Array String) : SIO Unit := do
+def keyless (placing : Array Value) (required : Array String) : SIO Unit := do
   let opts ← optionsWith #[]
   if required.isEmpty then
-    carriesNone auth (← oneRequest opts)
+    let req ← oneRequest opts
+    for auth in placing do carriesNone auth req
     IO.println "keyless: sent 1 request, no credential"
     return
   let calls : Sent ← IO.mkRef #[]
@@ -320,11 +321,13 @@ def keylessOff (auth : Value) : SIO Unit := do
   carriesNone auth (← oneRequest (← optionsWith #[TestUtility.authOff]))
   IO.println "keyless: with auth off, sent 1 request, no credential"
 
-def partlySet (required : Array String) : SIO Unit := do
+/-- The first set named, so that the refusal names only its options. -/
+def partlySet (name : String) (required : Array String) : SIO Unit := do
   for missing in required do
     let given := required.filter (· != missing)
     let calls : Sent ← IO.mkRef #[]
-    let msg ← refusal (← optionsWith (given.map fun n => (n, Value.str "k1"))) calls
+    let named : Array (String × Value) := if name == "" then #[] else #[("auth.scheme", .str name)]
+    let msg ← refusal (← optionsWith (given.map (fun n => (n, Value.str "k1")) ++ named)) calls
     ensure (msg != "") s!"a client without {missing} was created"
     ensure (hasSub msg ("set the " ++ missing ++ " option,")) msg
     ensure ((← calls.get).isEmpty) "a request was sent"
@@ -347,7 +350,7 @@ def keyedClient (auth : Value) (required : Array String) : SIO Unit := do
     operation takes: the error names the options the scheme takes that the
     client has not set, and only those. With auth switched off it says that,
     and with a credential it reads as it always has. -/
-def keyless401 (auth : Value) (required needs : Array String) : SIO Unit := do
+def keyless401 (auth : Value) (lone : Bool) (required needs : Array String) : SIO Unit := do
   let lastSent : IO.Ref (Array (String × String)) ← IO.mkRef #[]
   let respond (pairs : Array (String × Value)) : SIO String := do
     let stub : SdkFeature.Fetcher := fun _ _ f => do
@@ -392,11 +395,11 @@ def keyless401 (auth : Value) (required needs : Array String) : SIO Unit := do
 
   -- The caller's own header under the scheme's name, its first letter upper
   -- case: where it went out, the refusal names no option. The config omits
-  -- the name where it is the default.
+  -- the name where it is the default. A set of several schemes has no one name.
   let at' ← whereOf auth
   let named ← givenOf auth
   let lower := (if named == "" then (if needs.isEmpty then "" else "authorization") else named).toLower
-  if "header" != at' || lower == "" then
+  if !lone || "header" != at' || lower == "" then
     IO.println "keyless: 401 with the caller's own header: none, the scheme places no header"
     return
   let own := lower.capitalize
@@ -721,7 +724,7 @@ def optionWrites : SIO Unit := do
     any case replaces the client's, null removes one, and a credential is
     masked. Where the scheme places its credential in a header, a call's own
     goes in its place. -/
-def callHeadersTest (auth : Value) : SIO Unit := do
+def callHeadersTest (auth : Value) (lone ready : Bool) : SIO Unit := do
   let probes (seen : Array (String × String)) : String :=
     " ".intercalate ((seen.filter (·.1.startsWith "x-probe-")).map (fun (k, v) => k ++ "=" ++ v)
       |>.qsort (· < ·)).toList
@@ -743,6 +746,12 @@ def callHeadersTest (auth : Value) : SIO Unit := do
   if "header" != (← whereOf auth) || (← bound).isEmpty then
     IO.println "construction: no scheme sends a credential header, so a call's own goes unpinned"
     return
+  if !lone then
+    IO.println "construction: the first set sends several schemes, so a call's own credential header goes unpinned"
+    return
+  if !ready then
+    IO.println "construction: a client of the first set is refused without the hmac feature, so a call's own credential header goes unpinned"
+    return
   let creds ← TestUtility.credentialPairs none (.str "client-key-q7") (.str "client-pass-q7")
   let keyedOpts ← TestUtility.withRequired (← optionsWith (creds ++
     #[("auth.name", .str "x-probe-key"), ("feature.secrets.active", .bool false)]))
@@ -750,6 +759,222 @@ def callHeadersTest (auth : Value) : SIO Unit := do
   let keyed ← SdkRuntime.mkClientWith keyedOpts SdkConfig.configJson (recorder keyedCalls)
   let (_, seen) ← requestOf keyed keyedCalls (← newMap #[("X-Probe-Key", .str "call-key-w2")])
   ensure (probes seen == "x-probe-key=call-key-w2") s!"{seen}"
+
+/-- The options a client of this SDK's own config makes, where the generator
+    sets each. A base of its own leaves the set to the caller and the values. -/
+def chose (given : Value) : SIO Value := do
+  let opts ← match given with
+    | .map _ => clone given
+    | _ => emptyMap
+  SdkUtility.sp opts "base" (.str keylessBase)
+  TestUtility.atHome (← SdkUtility.resolveOptions (← SdkJson.jsonRead SdkConfig.configJson)
+    (← TestUtility.atPath opts)).opts
+
+/-- A client of this SDK's own config refused, in these words. -/
+def refusedBy (opts : Value) (code : String) (words : Array String) : SIO Unit := do
+  let shown ← stringify opts
+  match (← thrown (do let _ ← chose opts)) with
+  | none => throw (IO.userError s!"construction was not refused ({code}): {shown}")
+  | some msg => for w in words do ensure (hasSub msg w) s!"{code}: {w}: {msg}"
+
+def choseSet (opts : Value) : SIO String := do
+  pure (SdkUtility.vs (← SdkOption.walkKeys (← chose opts) #["auth", "scheme"]))
+
+def setName (set : Value) : SIO String := gpS set "name"
+
+def setCredential (set : Value) : SIO (Array String) := do names (← gp set "credential")
+
+def setSchemeNames (set : Value) : SIO (Array String) := do
+  (← TestUtility.setSchemesOf set).mapM (gpS · "name")
+
+def setSigns (set : Value) : SIO Bool := do
+  (← TestUtility.setSchemesOf set).anyM fun s => do pure ((← gpS s "kind") == "hmac")
+
+def carries (name : String) : SIO Bool := do
+  let feature ← gp (← SdkJson.jsonRead SdkConfig.configJson) "feature"
+  pure (SdkUtility.isMapV feature && !(isNoval (← gp feature name)))
+
+/-- These options naming a set, with more of the auth option's keys. -/
+def naming (opts : Value) (name : String) (more : Array (String × Value)) : SIO Value := do
+  let out ← match opts with
+    | .map _ => clone opts
+    | _ => emptyMap
+  SdkUtility.sp out "auth" (← newMap (#[("scheme", .str name)] ++ more))
+  pure out
+
+/-- A value for each option a set's schemes read, and the signer on where the
+    set signs and this SDK carries it. -/
+def setKeys (set : Value) : SIO Value := do
+  let keys ← holding ((← TestUtility.setIds set).map SdkOption.path) (.str "v1")
+  if (← setSigns set) && (← carries "hmac") then
+    TestUtility.placeAt keys (TestUtility.pathOf "feature.hmac.active") (.bool true)
+  pure keys
+
+/-- The options with the secrets feature off, where this SDK carries it: a
+    model that switches it on exempts every client from the refusal. -/
+def quietly (opts : Value) : SIO Value := do
+  let out ← match opts with
+    | .map _ => clone opts
+    | _ => emptyMap
+  if (← carries "secrets") then
+    TestUtility.placeAt out (TestUtility.pathOf "feature.secrets.active") (.bool false)
+  pure out
+
+/-- Whether a client of a set can be built outside test mode. -/
+def buildable (set : Value) : SIO Bool := do
+  pure (!(← setSigns set) || (← carries "hmac") || (← setCredential set).isEmpty)
+
+/-- The message of a request the server refused as unauthorized, for a client
+    of these options. -/
+def answer401 (given : Value) : SIO String := do
+  let opts ← match given with
+    | .map _ => clone given
+    | _ => emptyMap
+  SdkUtility.sp opts "base" (.str keylessBase)
+  let stub : SdkFeature.Fetcher := fun _ _ _ => answer 401.0 "Unauthorized"
+  let client ← SdkRuntime.mkClientWith (← TestUtility.atPath opts) SdkConfig.configJson stub
+  let result ← gp (← listCall client) "result"
+  let msg ← gpS (← gp result "err") "message"
+  ensure ((← gp result "status") == .num 401.0) s!"status: {← stringify (← gp result "status")}: {msg}"
+  pure msg
+
+/-- A set is named by its schemes' declared names joined by +, in any order;
+    a set of one scheme by that name, or by a kind no other scheme has. A name
+    no set sends alone, an unknown name and a shared kind are refused, listing
+    the sets. -/
+def namesSet (sets named : Array Value) : SIO Unit := do
+  let mut schemes : Array (String × String) := #[]
+  for st in sets do
+    for s in (← TestUtility.setSchemesOf st) do
+      let n ← gpS s "name"
+      if !(schemes.any (·.1 == n)) then schemes := schemes.push (n, ← gpS s "kind")
+  let snames := schemes.map (·.1)
+  let kinds := schemes.map (·.2)
+  let mut bykind := 0
+  for set in named do
+    let sname ← setName set
+    let members ← setSchemeNames set
+    for name in #[sname, "+".intercalate members.reverse.toList] do
+      let got ← choseSet (← naming (← setKeys set) name #[])
+      ensure (sname == got) s!"{name}: {got}"
+    let kind ← gpS (((← TestUtility.setSchemesOf set)[0]?).getD .noval) "kind"
+    if members.size == 1 && (kinds.filter (· == kind)).size == 1 && !snames.contains kind then
+      let got ← choseSet (← naming (← setKeys set) kind #[])
+      ensure (sname == got) s!"{kind}: {got}"
+      bykind := bykind + 1
+  let setNames ← sets.mapM setName
+  refusedBy (← naming (← emptyMap) "zznoset" #[]) "scheme_unknown"
+    #["'zznoset'", ", ".intercalate setNames.toList]
+  let mut alone : Array String := #[]
+  for st in sets do
+    if let #[one] := (← setSchemeNames st) then alone := alone.push one
+  let mut inner := 0
+  if let some n := snames.find? (!alone.contains ·) then
+    let holders ← sets.filterM fun st => do pure ((← setSchemeNames st).contains n)
+    refusedBy (← naming (← emptyMap) n #[]) "scheme_unknown"
+      #["'" ++ n ++ "'", ← setName ((holders[0]?).getD .noval)]
+    inner := 1
+  let mut shared := 0
+  if let some k := kinds.find? (fun k => 1 < (kinds.filter (· == k)).size && !snames.contains k) then
+    refusedBy (← naming (← emptyMap) k #[]) "scheme_ambiguous" #["'" ++ k ++ "'"]
+    shared := 1
+  IO.println s!"sets: named {named.size} set(s), {bykind} by kind, refused {1 + inner + shared} name(s)"
+
+/-- With none named, the server in use names the set; else the first set
+    whose every option has a value; else the first, sent with what it has. -/
+def chosenSet (sets usable : Array Value) (firstSet : Value) : SIO Unit := do
+  let ids ← sets.mapM TestUtility.setIds
+  let mut met := 0
+  for set in usable do
+    let given ← TestUtility.setIds set
+    let sname ← setName set
+    let expected := ((sets.zip ids).find? (fun (_, sids) => sids.all given.contains)).map (·.1)
+    let ename ← setName (expected.getD .noval)
+    let got ← choseSet (← setKeys set)
+    ensure (ename == got) s!"{sname}: {got}"
+    if ename == sname then met := met + 1
+  let inTest ← choseSet (← TestUtility.nested #[("test.active", .bool true)])
+  let firstName ← setName firstSet
+  ensure (firstName == inTest) s!"in test mode: {inTest}"
+  let servers ← match (← gp (← SdkJson.jsonRead SdkConfig.configJson) "servers") with
+    | l@(.list _) => listItemsOf l
+    | _ => pure #[]
+  let mut byserver := 0
+  for server in servers do
+    let sset ← gp server "set"
+    let sname ← gpS server "name"
+    let found ← sets.filterM fun st => do pure ((← setName st) == SdkUtility.vs sset)
+    if let (.str _, some set) := (sset, found[0]?) then
+      if (← buildable set) then
+        let keys ← setKeys set
+        SdkUtility.sp keys "server" (← newMap #[("name", .str sname)])
+        let got ← choseSet keys
+        let want ← setName set
+        ensure (want == got) s!"{sname}: {got}"
+        byserver := byserver + 1
+  IO.println s!"sets: chose {met} of {usable.size} set(s) by their values, {byserver} by the server"
+
+/-- Where the project requires its credential, a client no set of which it
+    can send is refused, naming every set that needs one, sets by or and
+    options by and; a set the caller names is refused without its own
+    options, by path. -/
+def refusesSets (required : Array Value) (firstSet : Value) : SIO Unit := do
+  let paths ← required.mapM fun st => do pure ((← setCredential st).map SdkOption.path)
+  let firstPaths := (← setCredential firstSet).map SdkOption.path
+  let words := if 1 < required.size then
+      "set " ++ ", or ".intercalate (paths.toList.map fun ps =>
+        " and ".intercalate (ps.toList.map fun p => "`" ++ p ++ "`"))
+    else "set the " ++ " and ".intercalate firstPaths.toList ++ " option"
+  refusedBy (← quietly .noval) "auth_required"
+    #[words, "set " ++ TestUtility.pathOf "auth.active" ++ " to false"]
+  let mut named := 0
+  for set in required do
+    let sname ← setName set
+    if sname != "" && (← buildable set) then
+      let cred := (← setCredential set).map SdkOption.path
+      refusedBy (← naming (← quietly .noval) sname #[]) "auth_required"
+        #["set the " ++ " and ".intercalate cred.toList ++ " option"]
+      let _ ← chose (← naming (← quietly (← setKeys set)) sname #[])
+      named := named + 1
+  IO.println s!"sets: refused naming {required.size} set(s), and {named} named set(s) without their own options"
+
+/-- auth.name and auth.prefix place the credential of a set of one scheme; a
+    set of several places each where the API declares it, and refuses either. -/
+def severalPlaced (several : Array Value) : SIO Unit := do
+  for set in several do
+    let sname ← setName set
+    for key in #["name", "prefix"] do
+      refusedBy (← naming (← setKeys set) sname #[(key, .str "zz")]) "set_placement"
+        #["'" ++ sname ++ "'", TestUtility.pathOf ("auth." ++ key)]
+  IO.println s!"sets: refused auth.name and auth.prefix for {several.size} set(s) of several schemes"
+
+/-- A set whose scheme needs a feature that is off, the signer or the secrets
+    feature that buys a token the caller does not hold, constructs where the
+    project does not require its credential, and an unauthorized answer
+    names it. -/
+def featureNamed (needing : Array Value) : SIO Unit := do
+  let mut constructed := 0
+  let mut refusals := 0
+  for set in needing do
+    let signing ← setSigns set
+    let keys ← if signing then holding ((← TestUtility.setIds set).map SdkOption.path) (.str "v1")
+      else emptyMap
+    let mut features : Array String := #[]
+    for s in (← TestUtility.setSchemesOf set) do
+      if let .str f := (← gp s "feature") then features := features.push f
+    for f in features do
+      if (← carries f) then
+        TestUtility.placeAt keys (TestUtility.pathOf ("feature." ++ f ++ ".active")) (.bool false)
+    let opts ← naming keys (← setName set) #[]
+    if !(← setCredential set).isEmpty then
+      refusedBy opts (if signing then "hmac_inactive" else "auth_required")
+        #[if signing then "signs every request" else "requires a credential"]
+      refusals := refusals + 1
+    else
+      let said ← answer401 opts
+      for f in features do ensure (hasSub said ("the " ++ f ++ " feature is not active")) said
+      constructed := constructed + 1
+  IO.println s!"features: {constructed} set(s) constructed with a feature off and a 401 named it, {refusals} refused"
 
 def run (name : String) (act : SIO Unit) : SIO Unit := do
   try
@@ -762,14 +987,48 @@ def run (name : String) (act : SIO Unit) : SIO Unit := do
 def skipped (name why : String) : SIO Unit := do
   IO.println s!"skip: {name} ({why})"
 
+def setTests (sets : Array Value) (firstSet : Value) : SIO Unit := do
+  let named ← sets.filterM fun st => do pure ((← setName st) != "" && (← buildable st))
+  if named.isEmpty then skipped "construction.sets_named" "this SDK declares no named set"
+  else run "construction.sets_named" (namesSet sets named)
+  let usable ← sets.filterM buildable
+  if sets.size < 2 || usable.size < 2 then skipped "construction.sets_chosen" "this SDK declares one set"
+  else run "construction.sets_chosen" (chosenSet sets usable firstSet)
+  let required ← sets.filterM fun st => do pure !(← setCredential st).isEmpty
+  let firstRequired ← if isNoval firstSet then pure #[] else setCredential firstSet
+  if required.isEmpty || firstRequired.isEmpty then
+    skipped "construction.sets_refused" "this SDK's project requires no credential of its first set"
+  else run "construction.sets_refused" (refusesSets required firstSet)
+  let several ← sets.filterM fun st => do
+    pure (1 < (← TestUtility.setSchemesOf st).size && (← buildable st))
+  if several.isEmpty then skipped "construction.sets_placement" "every set of this SDK holds one scheme"
+  else run "construction.sets_placement" (severalPlaced several)
+  let needing ← sets.filterM fun st => do
+    let fs ← (← TestUtility.setSchemesOf st).mapM (gp · "feature")
+    pure ((← setName st) != "" && fs.any (!isNoval ·))
+  if needing.isEmpty then skipped "construction.sets_feature" "no set of this SDK needs a feature"
+  else run "construction.sets_feature" (featureNamed needing)
+
 def main : IO UInt32 := do
   let sctx ← mkCtx
   let go : SIO Unit := do
     let config ← SdkJson.jsonRead SdkConfig.configJson
     let first ← TestUtility.firstScheme
-    let required ← schemeNames first config "credential"
-    let needs ← schemeNames first config "needs"
-    let auth ← authOf first config
+    let sets ← TestUtility.configSets
+    let firstSet := (sets[0]?).getD .noval
+    -- What the first set is refused without, the options that set it, and
+    -- its schemes, by path.
+    let firstSchemes ← if isNoval firstSet then pure (if isNoval first then #[] else #[first])
+      else TestUtility.setSchemesOf firstSet
+    let required ← if isNoval firstSet then schemeNames first config "credential"
+      else pure ((← names (← gp firstSet "credential")).map SdkOption.path)
+    let needs ← if isNoval firstSet then schemeNames first config "needs"
+      else pure ((← names (← gp firstSet "option")).map SdkOption.path)
+    let auth ← authOf ((firstSchemes[0]?).getD .noval) config
+    let placing ← if isNoval firstSet then pure #[auth] else
+      (← firstSchemes.filterM fun s => do pure ((← gpS s "kind") != "hmac")).mapM fun s => do
+        let a ← gp s "auth"
+        if SdkUtility.isMapV a then pure a else emptyMap
     let ids ← bound
     -- Whether the config itself sets a credential the first scheme reads.
     let mut configured := false
@@ -777,10 +1036,13 @@ def main : IO UInt32 := do
       match (← SdkOption.readIn (← gp config "options") id) with
       | .str s => if s != "" then configured := true
       | _ => pure ()
-    let kind ← if SdkUtility.isMapV first then gpS first "kind" else pure ""
+    let signs ← firstSchemes.anyM fun s => do pure ((← gpS s "kind") == "hmac")
+    let lone : Bool := firstSchemes.size ≤ 1
+    let firstName ← if isNoval firstSet then pure "" else setName firstSet
+    let firstReady ← if isNoval firstSet then pure true else buildable firstSet
     let keyedWhy := "this SDK's config sets a credential"
     let keylessly (name : String) (act : SIO Unit) : SIO Unit :=
-      if kind == "hmac" then skipped name "the first scheme signs, which the hmac feature does"
+      if signs then skipped name "the first scheme signs, which the hmac feature does"
       else if configured then skipped name keyedWhy
       else run name act
     if ids.isEmpty then
@@ -791,16 +1053,17 @@ def main : IO UInt32 := do
     run "construction.server_variable" serverVariable
     run "construction.invalid_option" invalidOption
     run "construction.feature_unknown" featureUnknown
-    keylessly "construction.keyless" (keyless auth required)
+    keylessly "construction.keyless" (keyless placing required)
     if configured then skipped "construction.keyless_auth_off" keyedWhy
     else run "construction.keyless_auth_off" (keylessOff auth)
     if configured || required.size < 2 then
       skipped "construction.partly_set" "the scheme requires fewer than two options"
-    else run "construction.partly_set" (partlySet required)
+    else run "construction.partly_set" (partlySet firstName required)
     if configured || ids.isEmpty then
       skipped "construction.keyed" "this SDK's config sets a credential or no scheme reads one"
+    else if signs then skipped "construction.keyed" "the first scheme signs, which the hmac feature does"
     else run "construction.keyed" (keyedClient auth required)
-    keylessly "construction.keyless_401" (keyless401 auth required needs)
+    keylessly "construction.keyless_401" (keyless401 auth lone required needs)
     run "construction.moved" movedTest
     run "construction.retyped" retypedTest
     run "construction.retired" retiredTest
@@ -822,14 +1085,17 @@ def main : IO UInt32 := do
     run "construction.test_client" testClientTest
     run "construction.list_replaces" listTest
     run "construction.map_expected" mapTest
-    let mut placing : Array Value := #[]
-    for s in (← TestUtility.configSchemes) do
-      if TestUtility.placingKinds.contains (← gpS s "kind") then placing := placing.push s
-    if placing.isEmpty then
-      skipped "construction.scheme_credential" "this SDK declares no scheme that places a credential"
-    else run "construction.scheme_credential" (schemeTest placing)
+    let mut placingAlone : Array Value := #[]
+    for st in sets do
+      if let #[one] := (← TestUtility.setSchemesOf st) then
+        if TestUtility.placingKinds.contains (← gpS one "kind") then placingAlone := placingAlone.push one
+    if placingAlone.isEmpty then
+      skipped "construction.scheme_credential"
+        "this SDK declares no scheme placing a credential that a set sends alone"
+    else run "construction.scheme_credential" (schemeTest placingAlone)
     run "construction.option_writes" optionWrites
-    run "construction.call_headers" (callHeadersTest auth)
+    run "construction.call_headers" (callHeadersTest auth lone firstReady)
+    setTests sets firstSet
   go.run sctx
   let p ← npass.get
   let f ← nfail.get

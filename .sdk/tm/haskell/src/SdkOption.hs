@@ -7,7 +7,7 @@
 {-# LANGUAGE PatternSynonyms #-}
 module SdkOption where
 
-import Control.Monad (foldM)
+import Control.Monad (filterM, foldM)
 import Data.Array (bounds, listArray, (!))
 import Data.Char (isSpace, toUpper)
 import Data.IORef
@@ -30,10 +30,10 @@ optionEntries = sortBy (comparing oeSlot) optionTable
 optionSize :: Int
 optionSize = length optionEntries
 
-derivedFeatureorder, derivedTestmode, derivedScheme, derivedAllowmethod, derivedAllowop :: OptionEntry
+derivedFeatureorder, derivedTestmode, derivedSet, derivedAllowmethod, derivedAllowop :: OptionEntry
 derivedFeatureorder = blankOption { oeId = "featureorder", oeSlot = optionSize }
 derivedTestmode = blankOption { oeId = "testmode", oeSlot = optionSize + 1 }
-derivedScheme = blankOption { oeId = "scheme", oeSlot = optionSize + 2 }
+derivedSet = blankOption { oeId = "set", oeSlot = optionSize + 2 }
 derivedAllowmethod = blankOption { oeId = "allowmethod", oeSlot = optionSize + 3 }
 derivedAllowop = blankOption { oeId = "allowop", oeSlot = optionSize + 4 }
 
@@ -250,11 +250,11 @@ featureOptions ctx name = do
 
 -- Each option read once at its path, or its default where it is off, then the derived values.
 makeOptionTable :: Value -> [String] -> Bool -> Value -> Value -> Value -> IO OptionTable
-makeOptionTable opts featureorder testmode scheme allowmethod allowop = do
+makeOptionTable opts featureorder testmode set allowmethod allowop = do
   vals <- mapM (\e -> if oeActive e then walkKeys opts (oeKeys e)
                       else maybe (pure VNoval) buildCV (oeDefault e)) optionEntries
   order <- mkList (map Str featureorder)
-  let all' = vals ++ [order, VBool testmode, scheme, allowmethod, allowop]
+  let all' = vals ++ [order, VBool testmode, set, allowmethod, allowop]
   pure (listArray (0, length all' - 1) all')
 
 -- Why a caller's options are refused before they are validated.
@@ -321,7 +321,37 @@ kindOf v = case v of
   VBool _ -> "boolean"
   _ -> "other"
 
--- The scheme the client authenticates with: none where auth is off, the primary by hand.
+-- The client's set of schemes: none where auth is off; `declaredSet` either way.
+authSet :: Context -> IO Value
+authSet ctx = do
+  active <- option ctx (optionEntry "auth.active")
+  case active of
+    VBool False -> pure VNoval
+    _ -> declaredSet ctx
+
+-- The chosen set, else the API's first.
+declaredSet :: Context -> IO Value
+declaredSet ctx = do
+  chosen <- option ctx derivedSet
+  case chosen of
+    VMap _ -> pure chosen
+    _ -> do
+      cfg <- readIORef (cConfig ctx)
+      firstOf =<< getp cfg "sets"
+
+firstOf :: Value -> IO Value
+firstOf list = case list of
+  VList _ -> do xs <- listItems list; pure (case xs of (x : _) -> x; [] -> VNoval)
+  _ -> pure VNoval
+
+setSchemes :: Value -> IO [Value]
+setSchemes set = case set of
+  VMap _ -> do
+    schemes <- getp set "scheme"
+    case schemes of VList _ -> listItems schemes; _ -> pure []
+  _ -> pure []
+
+-- Unused here, kept for a project's own code: the set's first scheme.
 authScheme :: Context -> IO Value
 authScheme ctx = do
   active <- option ctx (optionEntry "auth.active")
@@ -329,22 +359,24 @@ authScheme ctx = do
     VBool False -> pure VNoval
     _ -> declaredScheme ctx
 
--- The client's scheme whether or not auth is off: the primary where it is.
 declaredScheme :: Context -> IO Value
 declaredScheme ctx = do
-  chosen <- option ctx derivedScheme
-  case chosen of
-    VMap _ -> pure chosen
-    _ -> do
+  schemes <- setSchemes =<< declaredSet ctx
+  case schemes of
+    [] -> pure VNoval
+    (first : _) -> do
       cfg <- readIORef (cConfig ctx)
-      schemes <- getp cfg "schemes"
-      case schemes of
-        VList _ -> do xs <- listItems schemes; pure (case xs of (s : _) -> s; [] -> VNoval)
-        _ -> pure VNoval
+      declared <- getp cfg "schemes"
+      listed <- case declared of VList _ -> listItems declared; _ -> pure []
+      name <- getp first "name"
+      named <- filterM (\s -> (\n -> vstring n == vstring name) <$> getp s "name") listed
+      pure (case named of (s : _) -> s; [] -> first)
 
--- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
+-- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`,
+-- the token a kind that buys one holds.
 credentialSlot :: String -> Maybe String
-credentialSlot kind = lookup kind [("apikey", "key"), ("bearer", "token"), ("basic", "user"), ("hmac", "id")]
+credentialSlot kind = lookup kind
+  [("apikey", "key"), ("bearer", "token"), ("basic", "user"), ("hmac", "id"), ("client", "token"), ("refresh", "token")]
 
 -- The id of the option a slot of a scheme reads; the credential's slot by default.
 slotId :: Value -> Maybe String -> IO (Maybe String)

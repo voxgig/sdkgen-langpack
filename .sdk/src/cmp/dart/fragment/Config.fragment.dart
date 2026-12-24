@@ -68,6 +68,9 @@ class Config {
   // The security schemes a client can choose, the primary first.
   final List<dynamic> schemes = 'SCHEMESLIST';
 
+  // The sets of schemes a client can send, each with its schemes' placements.
+  final List<dynamic> sets = 'SETSLIST';
+
   final Map<String, dynamic> entity = 'ENTITYMAP';
 
   // The pipeline context carries the config as a plain map.
@@ -79,6 +82,7 @@ class Config {
         'needs': needs,
         'servers': servers,
         'schemes': schemes,
+        'sets': sets,
         'entity': entity,
       };
 }

@@ -10,7 +10,7 @@ voxgig-sdkgen package add @voxgig/sdkgen-langpack
 npm run generate
 ```
 
-That installs all three targets. The pack needs `@voxgig/sdkgen` 5.0.0 or
+That installs all three targets. The pack needs `@voxgig/sdkgen` 5.4.0 or
 later, so a project updates sdkgen before it updates the pack. To take just
 one:
 
@@ -70,6 +70,14 @@ false, it is in test mode, or its `secrets` feature is active. dart and haskell 
 refusal with the code `auth_required`; lean, whose construction errors carry
 no code, throws an `IO.userError` with the same message.
 
+Where several sets of schemes carry a credential and the client names none,
+the refusal names each set in declared order, joining the sets with "or" and
+each set's options with "and": ``set `apiemail` and `apikey`, or `token` ``.
+A client whose set signs is refused with `hmac_inactive` only where the
+project requires its credential, as in sdkgen's own targets from 5.4.0. The
+pack carries no hmac feature, so elsewhere such a client is built and sends
+its requests unsigned.
+
 ## A 401 or 403 sent without a credential
 
 As in sdkgen's own targets from 4.65.0, the auth step marks the call's
@@ -85,8 +93,14 @@ feature is active, which places the credential later, at the transport,
 where the config declares no auth, or where the request goes out without a
 credential but carries a header the caller set under the scheme's header
 name in another case. No feature writes the mark. A config without `needs`,
-as an sdkgen before 4.65.0 writes it, reads as before. None of the three
-targets has a signing scheme, so none has that exit.
+as an sdkgen before 4.65.0 writes it, reads as before.
+
+A set that signs, or that buys its token and holds none while the `secrets`
+feature is off, is marked with the feature it needs, and the message ends by
+naming that feature after any options it names: `request: 401: Unauthorized:
+the hmac feature is not active`. The pack carries no hmac feature, so a
+signing set's message always ends that way. Each target's generated README
+describes the ending for `secrets` where the target carries that feature.
 
 ## Each target states its own language
 
@@ -199,7 +213,7 @@ groups' files trimmed from the tree, the secrets suite registered, and a
 the `def: dart:`, `def: haskell:` and `def: lean:` maps; packs consume core
 feature models rather than copying them. The dart and lean entries ship from
 4.10.0 on and the haskell ones from 4.60.0; `engines.sdkgen` here requires
-`>=5.0.0`. Against an sdkgen without a target's entries the feature emits no
+`>=5.4.0`. Against an sdkgen without a target's entries the feature emits no
 plugin definitions for it, and that target's secrets test says so by name.
 
 **Haskell links OpenSSL for a group that needs it.** sekreto's haskell
@@ -242,6 +256,49 @@ vendor`, not a hand copy. `make vendor-audit` lists what upstream ships, in
 a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
+
+## Moving a project from 0.15 to 0.16
+
+0.16.0 needs `@voxgig/sdkgen` 5.4.0 and `@voxgig/apidef` 9.0.0 or later.
+sdkgen 5.4.0 lists in the generated config the sets of security schemes an
+API declares, and all three targets now send a set, as sdkgen's own targets
+do from 5.4.0:
+
+- **A client sends the set it holds a credential for.** It sends the set its
+  `auth.scheme` option names, else the set the chosen server names, else the
+  first set whose every credential option holds a value, else the first set.
+  A client that sets only the option of a scheme other than the first now
+  sends that scheme, where 0.15 sent no credential. A set of several schemes
+  sends each of them.
+- **Each scheme goes where the API declares it**, under its own name and with
+  its own prefix, so `scheme_placement` is gone. `auth.name` and
+  `auth.prefix` still apply to a set of one scheme; a client whose set holds
+  several and that sets either is refused with `set_placement`.
+- **`auth.scheme` names a set**: a scheme sent alone by its declared name,
+  schemes sent together by their names joined by `+` in any order, or a kind
+  that only one scheme has. `client` and `refresh` are the new kinds of an
+  OAuth scheme that buys its token, which 0.15 called `bearer`, so a client
+  that names such a scheme `bearer` is now refused with `scheme_unknown`, or
+  sends another bearer scheme where the API declares one: name it by its
+  declared name or by its new kind. `scheme_unknown` and `scheme_ambiguous`
+  list the sets, and HTTP Basic counts as held only with both its values.
+- **`hmac_inactive` refuses only where the project requires its
+  credential.** Elsewhere a client whose set signs is built and sends its
+  requests unsigned, and a `401` or `403` names the hmac feature, as
+  [A 401 or 403 sent without a credential](#a-401-or-403-sent-without-a-credential)
+  says.
+- **The `secrets` feature asks for each credential of the set** by its
+  option's id, and a set of several schemes refuses `feature.secrets.name`
+  with `secrets_name`. A scheme that buys its token reads its own
+  `client.id`, `client.secret` and `client.scope`, spends a `token` given in
+  code first, and buys from the exchange the definition declares for it. A
+  refresh scheme asks the chain for its `refresh` record by its own id, then
+  by the credential's name. A set with no scheme to place a bought token buys
+  none, so a signing set's requests go out with the exchange on and nothing
+  bought.
+
+lean's construction errors carry the message alone, as before; dart and
+haskell raise the codes named above.
 
 ## Moving a project from 0.14 to 0.15
 
@@ -502,7 +559,15 @@ caller sets moved to a path of the model's own; or `few`, `open` with only
 `debug`, `idempotency`, `metrics`, `paging`, `ratelimit`, `retry`, `secrets`
 and `timeout` on. A client that switches on a feature its SDK does not
 generate is refused, so under `few` each test that would do so skips, naming
-the feature. The workflow runs all but `pair` and `basic`.
+the feature. Six more are sdkgen's set models, each generating the `secrets`
+feature alone: `two-required`, a token, a pair of keys sent together and a key
+of its own, each a set, that the project requires; `two-served`, the same
+API without the requirement and with servers naming two of its sets;
+`signing` and `signing-required`, a signer beside HTTP Basic, without and with
+the requirement; and `client` and `refresh`, a key beside an OAuth scheme that
+buys its token with the client's credentials or with a refresh token. Under
+these, a secrets case whose set the model lacks skips by name, and any other
+secrets skip fails the run. The workflow runs all but `pair` and `basic`.
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`

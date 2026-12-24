@@ -5,14 +5,19 @@ import 'voxgig_struct.dart' as vs;
 import 'OptionUtility.dart'
     show
         OPTION,
-        authScheme,
-        configOption,
+        declaredSet,
+        featureOption,
         option,
         optionAt,
+        optionPath,
         secretsActive,
         slotOption;
 import 'ParamUtility.dart' show callArgs;
 import 'PrepareHeadersUtility.dart' show cookieKeep;
+
+typedef _Placement = ({String where, String declared, String name, String prefix});
+
+typedef _At = ({String where, String name});
 
 dynamic prepareAuth(dynamic ctx) {
   final spec = ctx.spec;
@@ -22,158 +27,168 @@ dynamic prepareAuth(dynamic ctx) {
         'auth_no_spec', 'Expected context spec property to be defined.');
   }
 
-  // A config that declares no scheme is an SDK configured with authentication
+  // A config that declares no set is an SDK configured with authentication
   // off: it places no credential and clears none.
-  if (null == _primary(ctx)) {
+  final first = _schemes(_firstSet(ctx));
+  if (first.isEmpty) {
     return spec;
   }
 
-  // The credential travels where the primary scheme places it (a header, the
-  // query or a cookie), under its name; a header name travels lower-cased.
-  final where = _where(ctx);
-  final declared = _declaredName(ctx, where);
-  final name = _credName(option(ctx, OPTION['auth.name']), declared, where);
+  final set = declaredSet(ctx);
+  final schemes = _schemes(set);
+  final lone = 1 == schemes.length;
+  final off = false == option(ctx, OPTION['auth.active']);
+  final own = _ownHeaders(ctx, schemes);
 
-  _cleanOwn(ctx);
-
-  // A call's own header of that name, as an argument its operation declares or
-  // in its control, goes in place of the client's.
-  if (_callOwn(ctx)) {
-    _credentialMark(ctx, true);
-    return spec;
-  }
-
-  // A client with auth switched off sends no credential.
-  if (false == option(ctx, OPTION['auth.active'])) {
-    _clearCredential(spec, where, declared);
-    _credentialMark(ctx, false);
-    return spec;
-  }
-
-  final scheme = authScheme(ctx);
-
-  // A signing scheme's credential is the signature the hmac feature writes on
-  // each attempt, so nothing is placed here.
-  if ('hmac' == vs.getprop(scheme, 'kind')) {
-    _clearCredential(spec, where, declared);
-    return spec;
-  }
-
-  final prefix = option(ctx, OPTION['auth.prefix']);
-
-  // A credential left under the declared name would travel beside the renamed one.
-  if (declared != name) {
-    _clearCredential(spec, where, declared);
-  }
-
-  final cred = slotOption(ctx, scheme);
-  final sent = null != cred && '' != cred;
-
-  // HTTP Basic joins the user and the password, base64-encoded; a single
-  // token can never authenticate against an API that checks
-  // `Authorization: Basic base64(user:pass)`. Basic is a header scheme, and
-  // the password may be empty (RFC 7617).
-  if ('basic' == vs.getprop(scheme, 'kind') && 'header' == where) {
-    final pass = slotOption(ctx, scheme, 'pass');
-    if (!sent) {
-      _clearCredential(spec, where, name);
-    } else {
-      final b64 = base64Encode(
-          utf8.encode(cred.toString() + ':' + (null == pass ? '' : '$pass')));
-      // The joined, encoded pair is a wire form neither credential's own
-      // registration covers.
-      ctx.utility.cleanAdd(ctx, b64);
-      vs.setprop(spec.headers, name, _prefixed(prefix, b64));
+  // Every name the API's first set and this set send under is this step's,
+  // and what it does not send there goes: a credential left under one would
+  // travel beside the set's.
+  for (final scheme in [...first, ...schemes]) {
+    for (final at in _names(ctx, scheme, lone && schemes.contains(scheme))) {
+      if (!own.contains(at.name)) {
+        _place(spec, at.where, at.name, null);
+      }
     }
-    _credentialMark(ctx, sent);
-    return spec;
   }
 
-  if (!sent) {
-    _clearCredential(spec, where, name);
-  } else if ('query' == where) {
-    vs.setprop(spec.query, name, cred.toString());
-  } else if ('cookie' == where) {
-    _setCookie(spec.headers, name, cred.toString());
-  } else {
-    vs.setprop(spec.headers, name, _prefixed(prefix, cred));
+  final carried = _carriedHeaders(spec);
+  // A call's own header under the scheme's name is its credential.
+  bool ownCarries(dynamic scheme) => _names(ctx, scheme, lone)
+      .any((at) => 'header' == at.where && own.contains(at.name));
+
+  // A client with auth switched off sends no credential, and is marked
+  // before its set is read.
+  var marked = off;
+  final lacking = off
+      ? schemes.where((scheme) => !ownCarries(scheme)).toList()
+      : <dynamic>[];
+  String? feature;
+  for (final scheme in off ? const <dynamic>[] : schemes) {
+    if (ownCarries(scheme)) {
+      marked = true;
+      continue;
+    }
+
+    // The hmac feature writes the signature on each attempt, after this step.
+    if ('hmac' == vs.getprop(scheme, 'kind')) {
+      if (true != featureOption(ctx, 'hmac', 'active')) {
+        marked = true;
+        lacking.add(scheme);
+        feature ??= 'hmac';
+      }
+      continue;
+    }
+
+    marked = true;
+    final at = _placement(ctx, scheme, lone);
+    final cred = _credential(ctx, scheme, at.where);
+    if (null == cred || '' == cred) {
+      lacking.add(scheme);
+      // A token is bought by the secrets feature where the caller holds none.
+      feature ??= 'secrets' == vs.getprop(scheme, 'feature') ? 'secrets' : null;
+    } else {
+      // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
+      // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+      _place(spec, at.where, at.name,
+          'header' == at.where && '' != at.prefix ? at.prefix + ' ' + '$cred' : '$cred');
+    }
   }
 
-  _credentialMark(ctx, sent);
+  if (marked) {
+    _credentialMark(ctx, set, lacking, carried, feature);
+  }
   return spec;
 }
 
-// The scheme the config declares first, which places every credential.
-dynamic _primary(dynamic ctx) {
-  final schemes = vs.getprop(ctx.config, 'schemes');
-  return schemes is List && schemes.isNotEmpty ? schemes[0] : null;
+dynamic _firstSet(dynamic ctx) {
+  final sets = vs.getprop(ctx.config, 'sets');
+  return sets is List && sets.isNotEmpty ? sets[0] : null;
 }
 
-String _where(dynamic ctx) => _authIn(vs.getpath(_primary(ctx), 'auth.in'));
+List<dynamic> _schemes(dynamic set) {
+  final schemes = vs.getprop(set, 'scheme');
+  return schemes is List ? schemes : const <dynamic>[];
+}
 
-// The name the API declares, as the primary scheme or the config's options give it.
-String _declaredName(dynamic ctx, String where) => _authName(
-    vs.getpath(_primary(ctx), 'auth.name') ??
-        configOption(ctx, OPTION['auth.name']),
-    where);
+// Where a scheme sends its credential, and under what name. A set of one
+// scheme takes the client's auth.name and auth.prefix options, beneath which
+// make-options sets the scheme's own.
+_Placement _placement(dynamic ctx, dynamic scheme, bool lone) {
+  final where = _authIn(vs.getpath(scheme, 'auth.in'));
+  final declared = _authName(vs.getpath(scheme, 'auth.name'), where);
+  final asked = lone ? option(ctx, OPTION['auth.name']) : null;
+  final prefix =
+      lone ? option(ctx, OPTION['auth.prefix']) : vs.getpath(scheme, 'auth.prefix');
+  return (
+    where: where,
+    declared: declared,
+    name: asked is String && '' != asked ? _authName(asked, where) : declared,
+    prefix: prefix is String ? prefix : '',
+  );
+}
 
-// The client's `auth.name` option, when set, replaces the name the API declares.
-String _credName(dynamic name, String declared, String where) =>
-    name is String && '' != name ? _authName(name, where) : declared;
-
-// Whether a credential went onto this request under the scheme's name, kept
-// on the call's context for the error a 401 or 403 becomes. None where the
-// config declares no scheme, or where the secrets feature places the
-// credential, later and perhaps on another thread.
-void _credentialMark(dynamic ctx, bool sent) {
-  if (null == _primary(ctx) ||
-      secretsActive(ctx) ||
-      (!sent && _ownSpelled(ctx))) {
-    return;
+// The names a scheme's credential may sit under: the declared one and the
+// client's own; a signature's header, which the hmac feature writes.
+List<_At> _names(dynamic ctx, dynamic scheme, bool lone) {
+  if ('hmac' == vs.getprop(scheme, 'kind')) {
+    final name = vs.getpath(scheme, 'hmac.header');
+    return name is String && '' != name
+        ? [(where: 'header', name: name.toLowerCase())]
+        : const <_At>[];
   }
-  final listed =
-      vs.getprop(authScheme(ctx), 'needs') ?? vs.getprop(ctx.config, 'needs');
-  final needs = (listed is List ? listed : const [])
-      .map((need) => need.toString())
-      .toList();
-  ctx.out['credential'] = sent
-      ? {'sent': true}
-      : {
-          'sent': false,
-          'off': false == option(ctx, OPTION['auth.active']),
-          'needs': needs,
-          'unset': needs.where((need) {
-            final val = optionAt(ctx, need);
-            return val is! String || '' == val;
-          }).toList(),
-        };
+  final at = _placement(ctx, scheme, lone);
+  return [(where: at.where, name: at.declared), (where: at.where, name: at.name)];
 }
 
-// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
-bool _ownSpelled(dynamic ctx) {
-  final named = _headerNames(ctx);
-  final headers = ctx.spec.headers;
-  return headers is Map &&
-      headers.keys.any((key) => named.contains(key.toString().toLowerCase()));
+// What a scheme sends: the option its kind binds. The secrets feature places
+// what it resolves at the transport, after this step.
+dynamic _credential(dynamic ctx, dynamic scheme, String where) {
+  // HTTP Basic joins the user and the password, base64-encoded. The password
+  // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+  // a blank password (`curl -u key:`).
+  if ('basic' == vs.getprop(scheme, 'kind') && 'header' == where) {
+    final user = slotOption(ctx, scheme, 'user');
+    if (null == user || '' == user) {
+      return null;
+    }
+    final pass = slotOption(ctx, scheme, 'pass');
+    final b64 =
+        base64Encode(utf8.encode('$user:' + (null == pass ? '' : '$pass')));
+    // The joined, encoded pair is a wire form neither credential's own
+    // registration covers.
+    ctx.utility.cleanAdd(ctx, b64);
+    return b64;
+  }
+  return slotOption(ctx, scheme);
 }
 
-bool _callOwn(dynamic ctx) {
-  final named = _headerNames(ctx);
+// The header names of a set's schemes, declared and the client's own.
+List<String> _headerNames(dynamic ctx, List<dynamic> schemes) => [
+      for (final scheme in schemes)
+        for (final at in _names(ctx, scheme, 1 == schemes.length))
+          if ('header' == at.where) at.name
+    ];
+
+// A call's own header under a scheme's name is the caller's credential: each
+// is registered, since a redirect to another origin drops what the registry
+// knows. So is a header of that name the request carries already.
+List<String> _ownHeaders(dynamic ctx, List<dynamic> schemes) {
+  final named = _headerNames(ctx, schemes);
+  final own = <String>[];
+  void keep(String name, dynamic val) {
+    if (null != val && named.contains(name)) {
+      own.add(name);
+      ctx.utility.cleanAdd(ctx, vs.stringify(val));
+    }
+  }
+
+  for (final arg in callArgs(ctx, 'header')) {
+    keep(arg['wire'].toString().toLowerCase(), arg['val']);
+  }
   final call = vs.getprop(ctx.ctrl, 'headers');
-  return callArgs(ctx, 'header').any((arg) =>
-          null != arg['val'] &&
-          named.contains(arg['wire'].toString().toLowerCase())) ||
-      (call is Map &&
-          call.keys.any((key) =>
-              null != call[key] &&
-              named.contains(key.toString().toLowerCase())));
-}
-
-// A call's own header of the scheme's name is the caller's credential too: a
-// redirect to another origin drops what the registry knows.
-void _cleanOwn(dynamic ctx) {
-  final named = _headerNames(ctx);
+  if (call is Map) {
+    call.forEach((key, val) => keep(key.toString().toLowerCase(), val));
+  }
   final headers = ctx.spec.headers;
   if (headers is Map) {
     headers.forEach((key, val) {
@@ -182,18 +197,61 @@ void _cleanOwn(dynamic ctx) {
       }
     });
   }
+  return own;
 }
 
-// The names a header scheme travels under, declared and as the options rename
-// it. A query or cookie scheme has none.
-Set<String> _headerNames(dynamic ctx) {
-  if (null == _primary(ctx) || 'header' != _where(ctx)) {
-    return const {};
+// The header names the request carries before this step places a credential:
+// a caller's header under a scheme's name in another case is not cleared, and
+// goes out.
+List<String> _carriedHeaders(dynamic spec) {
+  final headers = spec.headers;
+  return headers is Map
+      ? headers.keys.map((key) => key.toString().toLowerCase()).toList()
+      : <String>[];
+}
+
+// Whether the set's credential went onto this request, kept on the call's
+// context for the error a 401 or 403 becomes, with the feature it needed and
+// lacked. A scheme this step did not place counts as sent where the caller's
+// own header carries it, and with every one so carried there is no mark. None
+// where the secrets feature places the credential, later and perhaps on
+// another thread.
+void _credentialMark(dynamic ctx, dynamic set, List<dynamic> lacking,
+    List<String> carried, String? feature) {
+  if (null == ctx.out || secretsActive(ctx)) {
+    return;
   }
-  final declared = _declaredName(ctx, 'header');
-  return {
-    declared,
-    _credName(option(ctx, OPTION['auth.name']), declared, 'header'),
+  final lone = 1 == _schemes(set).length;
+  final missing = lacking
+      .where((scheme) => !_names(ctx, scheme, lone)
+          .any((at) => 'header' == at.where && carried.contains(at.name)))
+      .toList();
+  if (missing.isEmpty) {
+    if (lacking.isEmpty) {
+      ctx.out['credential'] = {'sent': true};
+    }
+    return;
+  }
+  final listed = vs.getprop(set, 'option');
+  final needs = [
+    for (final id in listed is List ? listed : const []) optionPath('$id')
+  ];
+  final theirs = [
+    for (final scheme in missing)
+      for (final id in (vs.getprop(scheme, 'slot') is Map
+          ? (vs.getprop(scheme, 'slot') as Map).values
+          : const []))
+        optionPath('$id')
+  ];
+  ctx.out['credential'] = {
+    'sent': false,
+    'off': false == option(ctx, OPTION['auth.active']),
+    'needs': needs,
+    'unset': needs.where((need) {
+      final val = optionAt(ctx, need);
+      return theirs.contains(need) && (val is! String || '' == val);
+    }).toList(),
+    if (null != feature) 'feature': feature,
   };
 }
 
@@ -202,26 +260,26 @@ String _authIn(dynamic where) {
   return 'query' == lower || 'cookie' == lower ? lower : 'header';
 }
 
+// A header name travels lower-cased.
 String _authName(dynamic name, String where) {
   final given = null == name || '' == name ? 'Authorization' : name.toString();
   return 'header' == where ? given.toLowerCase() : given;
 }
 
-// A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is; only
-// a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-dynamic _prefixed(dynamic prefix, dynamic credential) {
-  return (null != prefix && '' != prefix)
-      ? prefix.toString() + ' ' + credential.toString()
-      : credential;
-}
-
-void _clearCredential(dynamic spec, String where, String name) {
+// Sets the credential under a name, or with none removes it.
+void _place(dynamic spec, String where, String name, String? value) {
   if ('query' == where) {
-    vs.delprop(spec.query, name);
+    if (null == value) {
+      vs.delprop(spec.query, name);
+    } else {
+      vs.setprop(spec.query, name, value);
+    }
   } else if ('cookie' == where) {
-    _setCookie(spec.headers, name, null);
-  } else {
+    _setCookie(spec.headers, name, value);
+  } else if (null == value) {
     vs.delprop(spec.headers, name);
+  } else {
+    vs.setprop(spec.headers, name, value);
   }
 }
 

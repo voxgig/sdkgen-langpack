@@ -19,7 +19,7 @@ def size : Int := (entries.size : Int)
 
 def derivedFeatureorder : OptionEntry := { slot := size }
 def derivedTestmode : OptionEntry := { slot := size + 1 }
-def derivedScheme : OptionEntry := { slot := size + 2 }
+def derivedSet : OptionEntry := { slot := size + 2 }
 def derivedAllowmethod : OptionEntry := { slot := size + 3 }
 def derivedAllowop : OptionEntry := { slot := size + 4 }
 
@@ -225,12 +225,12 @@ def featureOptions (ctx : Value) (name : String) : SIO Value := do
 
 /-- Each option read once at its path, or its default where it is off, then the derived values. -/
 def makeOptionTable (opts : Value) (featureorder : Array String) (testmode : Bool)
-    (scheme allowmethod allowop : Value) : SIO Value := do
+    (set allowmethod allowop : Value) : SIO Value := do
   let mut items : Array Value := #[]
   for e in entries do
     items := items.push (← if e.active then walkKeys opts e.keys else dfltOf e)
   let order ← newList (featureorder.map Value.str)
-  newList (items ++ #[order, .bool testmode, scheme, allowmethod, allowop])
+  newList (items ++ #[order, .bool testmode, set, allowmethod, allowop])
 
 /-- Why a caller's options are refused before they are validated. -/
 structure Refusal where
@@ -295,27 +295,50 @@ def refusedOption (opts : Value) : SIO (Option Refusal) := do
           found := some { code := "option_unused", at' := at', text := "is not used: " ++ why }
   return found
 
-/-- The client's scheme whether or not auth is off: the config's primary for
-    a context built by hand. -/
-def declaredScheme (ctx : Value) : SIO Value := do
-  match (← entryValue ctx derivedScheme) with
+/-- The client's set whether or not auth is off: the API's first for a
+    context built by hand. -/
+def declaredSet (ctx : Value) : SIO Value := do
+  match (← entryValue ctx derivedSet) with
   | s@(.map _) => pure s
   | _ =>
-    match (← getpropRaw (← getpropRaw ctx "config") "schemes") with
+    match (← getpropRaw (← getpropRaw ctx "config") "sets") with
     | l@(.list _) => pure (((← listItemsOf l)[0]?).getD .noval)
     | _ => pure .noval
 
-/-- The scheme a client authenticates with: none where auth is off. -/
+/-- The set a client authenticates with: none where auth is off. -/
+def authSet (ctx : Value) : SIO Value := do
+  if (← option ctx "auth.active") == .bool false then return .noval
+  declaredSet ctx
+
+def setSchemes (set : Value) : SIO (Array Value) := do
+  let .map _ := set | return #[]
+  match (← getpropRaw set "scheme") with
+  | l@(.list _) => listItemsOf l
+  | _ => pure #[]
+
+/-- Unused here, kept for a project's own code: the declared record of the
+    client's set's first scheme. -/
+def declaredScheme (ctx : Value) : SIO Value := do
+  let some first := (← setSchemes (← declaredSet ctx))[0]? | return .noval
+  let name ← getpropRaw first "name"
+  match (← getpropRaw (← getpropRaw ctx "config") "schemes") with
+  | l@(.list _) =>
+    pure ((← (← listItemsOf l).findM? fun s => do pure ((← getpropRaw s "name") == name)).getD first)
+  | _ => pure first
+
 def authScheme (ctx : Value) : SIO Value := do
   if (← option ctx "auth.active") == .bool false then return .noval
   declaredScheme ctx
 
-/-- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`. -/
+/-- The slot carrying a kind's credential: Basic's `user`, a signing key's
+    `id`, the token a kind that buys one holds. -/
 def credentialSlot : String → Option String
   | "apikey" => some "key"
   | "bearer" => some "token"
   | "basic" => some "user"
   | "hmac" => some "id"
+  | "client" => some "token"
+  | "refresh" => some "token"
   | _ => none
 
 /-- The id of the option a slot of a scheme reads; the credential's slot by default. -/

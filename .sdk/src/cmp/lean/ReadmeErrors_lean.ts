@@ -46,6 +46,11 @@ function unauthenticated(model: any, target: any): string {
   const secretsLine = secrets ? `
 Nor does a client whose \`secrets\` feature is active, since the feature
 places its credential after the step that decides the ending.` : ''
+  const bought = secrets && (fact(model.main[KIT], 'sets') as any[])
+    .some((s: any) => (s.feature ?? []).includes('secrets')) ? `
+Where the \`secrets\` feature is not active and the client holds no token, a
+request of a set that buys its token goes without one, and the message ends
+by naming the option and the feature.` : ''
 
   // Construction refuses a client without its credential.
   if (0 < (def.credential ?? []).length) {
@@ -80,7 +85,7 @@ what reached the server, so a credential added another way, such as
 another header, a cookie, a hook or the caller's own transport, does not
 change it. A request gets neither ending where the client put a credential
 on it from its options, or where it carries a header the caller set in
-the \`headers\` option under the scheme's own header name.${secretsLine}
+the \`headers\` option under the scheme's own header name.${secretsLine}${bought}
 
 `
 }

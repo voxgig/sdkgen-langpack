@@ -101,6 +101,8 @@ const Config = cmp(async function Config(props: any) {
 
         "'SCHEMESLIST'": dartValue(configDef.schemes ?? [], 1),
 
+        "'SETSLIST'": dartValue(configDef.sets ?? [], 1),
+
         '// #ImportFeatures': () => each(feature, (f: any) => {
           Line(`import 'feature/${f.name}/${nom(f, 'Name')}Feature.dart';`)
         }),
