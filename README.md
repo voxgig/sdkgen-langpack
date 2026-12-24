@@ -421,8 +421,11 @@ npm test          # the comment and dependency gates, then the suite
 ```
 
 The suite runs on `@voxgig/sdkgen/testkit`: it installs this package into a
-staged consumer through the real `package add`, compiles the components the way
-a consumer's build does, and generates.
+staged consumer through the real `package add`, compiles the components under
+the tsconfig create-sdkgen scaffolds, as a consumer's `npm run generate` does,
+and generates. `npm run build` compiles with the same options, and the suite
+fails when they, or the TypeScript range this package installs, differ from the
+scaffold's.
 
 All of that is Node and nothing else — no `dart`, no `lake`, no `ghc` is needed
 or looked for, so the suite is green on a machine that could not build a single

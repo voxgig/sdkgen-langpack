@@ -5,22 +5,43 @@ const { strictEqual } = require('node:assert')
 
 const Fs = require('node:fs')
 const Path = require('node:path')
-const { execFileSync } = require('node:child_process')
+const { spawnSync } = require('node:child_process')
 
 const { Aontu } = require('aontu')
 
 
 const PKG = Path.resolve(__dirname, '..')
 
-// Run the same npm build against the components installed in the consumer.
+// The `.sdk` a consumer project is scaffolded with, and the compiler it runs.
+const SCAFFOLD_SDK = Path.join(packageRoot('@voxgig/create-sdkgen'), 'project', 'standard', '.sdk')
+const TSC = Path.join(packageRoot('typescript'), 'bin', 'tsc')
+
+function packageRoot(name) {
+  return Path.dirname(require.resolve(name + '/package.json', { paths: [PKG] }))
+}
+
+// Compile the installed components as the consumer's `npm run generate` does,
+// under the scaffold's own tsconfig. The staged packages are links, and
+// --preserveSymlinks keeps each where an install would put it; `--build`
+// refuses that flag, so `-p` stands in for it.
 function compile(consumer) {
-  const config = Path.join(consumer.root, 'tsconfig.json')
-  const outdir = Path.join(consumer.sdk, 'dist', 'cmp')
-  Fs.copyFileSync(Path.join(PKG, 'tsconfig.json'), config)
-  execFileSync(process.execPath, [process.env.npm_execpath,
-    'run', 'build', '--', '--project', config, '--outDir', outdir,
-  ], { cwd: PKG, stdio: 'inherit' })
-  Fs.cpSync(Path.join(consumer.sdk, 'src', 'cmp'), outdir, {
+  const src = Path.join(consumer.sdk, 'src')
+  Fs.copyFileSync(Path.join(SCAFFOLD_SDK, 'src', 'tsconfig.json'), Path.join(src, 'tsconfig.json'))
+
+  const types = Path.join(consumer.sdk, 'node_modules', '@types', 'node')
+  if (!Fs.existsSync(types)) {
+    Fs.mkdirSync(Path.dirname(types), { recursive: true })
+    Fs.symlinkSync(packageRoot('@types/node'), types, 'junction')
+  }
+
+  const res = spawnSync(process.execPath, [TSC, '-p', 'src', '--preserveSymlinks'],
+    { cwd: consumer.sdk, encoding: 'utf8' })
+  if (0 !== res.status) {
+    throw new Error('the components do not compile as a scaffolded project compiles them:\n' +
+      res.stdout + res.stderr)
+  }
+
+  Fs.cpSync(Path.join(src, 'cmp'), Path.join(consumer.sdk, 'dist', 'cmp'), {
     recursive: true,
     filter: (path) => !path.endsWith('.ts') && Path.basename(path) !== 'fragment',
   })
@@ -386,4 +407,6 @@ function consumerModel(sdk, extra) {
 }
 
 
-module.exports = { PKG, TARGETS, API, CHILD, SHAPES, BINARY, PLANET_PARENT, compile, consumerModel }
+module.exports = {
+  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, BINARY, PLANET_PARENT, compile, consumerModel,
+}
