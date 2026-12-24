@@ -243,10 +243,9 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
-## Moving a project from 0.14.1 to the next release
+## Moving a project from 0.14 to 0.15
 
-Two changes in sdkgen's upgrade guide for its next release reach all three
-targets:
+Two changes in sdkgen's upgrade guide for 5.3.0 reach all three targets:
 
 - **A value given where an option takes a map refuses the client.** `allow`
   and `clean` are maps that hold options with defaults, and a value of
