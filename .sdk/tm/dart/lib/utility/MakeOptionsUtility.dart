@@ -516,12 +516,12 @@ dynamic _namedSet(ProjectNameError Function(String, String) refusal,
 }
 
 // The chosen set's exchange in the feature's options, where the model's hold
-// the primary's. A key an option of its own carries goes to that option's path.
+// the primary's. A key bound to an option of its own goes to that option.
 List<dynamic> _setExchange(dynamic config, dynamic cfgopts, dynamic set) {
-  final exchange = _list(vs.getprop(set, 'scheme'))
-      .map((s) => vs.getprop(s, 'exchange'))
-      .where((x) => x is Map)
+  final scheme = _list(vs.getprop(set, 'scheme'))
+      .where((s) => vs.getprop(s, 'exchange') is Map)
       .firstOrNull;
+  final exchange = vs.getprop(scheme, 'exchange');
   final secrets = vs.getpath(config, 'feature.secrets');
   final fopts = vs.getprop(secrets, 'options');
   if (exchange is! Map || fopts is! Map) {
@@ -531,7 +531,10 @@ List<dynamic> _setExchange(dynamic config, dynamic cfgopts, dynamic set) {
   final own = <String, dynamic>{};
   var placed = cfgopts;
   for (final key in exchange.keys) {
-    final at = featurePath('secrets', 'exchange.' + '$key');
+    final bound = 'scope' == '$key' ? vs.getpath(scheme, 'slot.scope') : null;
+    final at = bound is String
+        ? optionPath(bound)
+        : featurePath('secrets', 'exchange.' + '$key');
     if (block + '.' + '$key' == at) {
       own['$key'] = vs.clone(exchange[key]);
     } else {

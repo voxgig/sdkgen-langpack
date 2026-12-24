@@ -599,11 +599,14 @@ Map<String, dynamic> credential(dynamic value, [dynamic second, dynamic scheme])
             ? second
             : null;
     if (null != val) {
-      place(opts, ids[i], val);
+      place(opts, settingPath(ids[i]), val);
     }
   }
   return opts;
 }
+
+// Where a test sets an option: where the generator sets it, else its path.
+String settingPath(String id) => OPTION[id]?.home ?? OPTION[id]?.path ?? id;
 
 // A value at a dotted path, merged with a map already there unless it replaces it.
 void place(Map node, String path, dynamic value, [bool replace = false]) {

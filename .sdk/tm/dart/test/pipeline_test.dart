@@ -2447,6 +2447,67 @@ void tests() {
       stdutil.prepareAuth(absent);
       equal('Bearer ' + sent('K'), absent.spec.headers['authorization']);
     });
+
+    // A set whose two keys share one name, sent as a query parameter and as a
+    // header: a call's own header of that name is kept, and the parameter
+    // stays this step's to place or clear, step after step on one request.
+    test('a call header leaves a parameter of its name to this step', (t) {
+      if (null == placedAs({})) {
+        t.skip(unplaced);
+        return;
+      }
+      final id = slotIds(first)[0];
+      dynamic keyed(String name, String where) => {
+            'name': name,
+            'kind': 'apikey',
+            'slot': {'key': id},
+            'auth': {'in': where, 'name': 'key', 'prefix': ''},
+          };
+      final schemes = [keyed('qkey', 'query'), keyed('hkey', 'header')];
+      final cfg = {
+        'options': <String, dynamic>{},
+        'schemes': schemes,
+        'sets': [
+          {
+            'name': 'qkey+hkey',
+            'scheme': schemes,
+            'option': [id],
+            'credential': <String>[],
+          }
+        ],
+      };
+      final spec = Spec({
+        'headers': {'accept': 'application/json', 'key': 'OWN'},
+        'query': {'key': 'OLD', 'page': '2'},
+      });
+      final steps = [
+        (null, true, 'OWN', null),
+        ('Q', true, 'OWN', 'Q'),
+        (null, true, 'OWN', null),
+        ('Q', false, 'Q', 'Q'),
+      ];
+      for (final (i, (value, own, header, param)) in steps.indexed) {
+        final ctx = authCtx(
+            null == value ? <String, dynamic>{} : credential(value, null, first),
+            spec,
+            cfg);
+        ctx.point = {
+          'args': {
+            'header': [
+              {'name': 'key', 'orig': 'key', 'kind': 'header'}
+            ]
+          }
+        };
+        if (own) {
+          ctx.reqmatch = {'key': 'OWN'};
+        }
+        stdutil.prepareAuth(ctx);
+        deepEqual(ctx.spec.headers, {'accept': 'application/json', 'key': header},
+            'step $i headers');
+        deepEqual(ctx.spec.query, {'page': '2', if (null != param) 'key': param},
+            'step $i query');
+      }
+    });
   });
 
   describe('pipeline:result helpers', () {

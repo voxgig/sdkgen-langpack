@@ -2,7 +2,7 @@
 //
 // The contract under test: the credential OPTION keeps its exact old meaning
 // and always wins, because SecretsFeature places it FIRST in the provider
-// chain (a `memory` store named `options`) - explicit-beats-lookup falls
+// chain (a store named `options`) - explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic. With
 // the option unset, the chain (memory, env, dotenv, a vault) supplies the
 // credential instead. And a broken store FAILS the operation rather than
@@ -479,6 +479,13 @@ List<dynamic> _schemesOf(dynamic set) {
 
 const String GRANTBASE = 'http://grant.test/api';
 
+// The kinds of scheme that send a key as given, and those that buy a token.
+const List<String> _RAWKINDS = ['apikey', 'bearer'];
+const List<String> _BUYING = ['client', 'refresh'];
+
+// The name a store keyed like the environment finds a record under.
+String _envName(String id) => id.split('.').join('_').toUpperCase();
+
 // What a request carries under one scheme of a set, where that scheme places it.
 String? carried(Map<String, dynamic> call, dynamic scheme) {
   final where = '${vs.getpath(scheme, 'auth.in') ?? 'header'}';
@@ -569,9 +576,9 @@ void _authon() {
     // --- the chain --------------------------------------------------------
 
     test('an explicit credential option wins over the chain', (t) async {
-      // The explicit option seats FIRST as a `memory` store named
-      // 'options', so it wins by sekreto's own first-hit rule rather than
-      // by any special case in this feature.
+      // The explicit option seats FIRST as a store named 'options', so it
+      // wins by sekreto's own first-hit rule rather than by any special case
+      // in this feature.
       final wire = Wire();
       final chain = GoodProvider('CHAINKEY01');
       // Every record of the set given, or the chain is asked for the rest.
@@ -1996,6 +2003,9 @@ void _authon() {
       'first': 0,
       'refresh': 0,
       'credname': 0,
+      'given': 0,
+      'scope': 0,
+      'again': 0,
     };
 
     // A live client of the named set, its credentials in a store the chain asks.
@@ -2016,11 +2026,13 @@ void _authon() {
 
     test('each record of a set of several schemes is asked of the chain by '
         'its own id', (t) async {
+      // Records that meet as environment names are one variable there.
       final set = _SETS
           .where((s) =>
               1 < _schemesOf(s).length &&
-              _schemesOf(s).every(
-                  (x) => ['apikey', 'bearer'].contains(vs.getprop(x, 'kind'))))
+              _schemesOf(s)
+                  .every((x) => _RAWKINDS.contains(vs.getprop(x, 'kind'))) &&
+              setIds(s).map(_envName).toSet().length == setIds(s).length)
           .firstOrNull;
       if (null == set) {
         t.skip(
@@ -2285,6 +2297,146 @@ void _authon() {
     });
 
 
+    test('each value given in code reaches its own scheme where two records '
+        'meet as environment names', (t) async {
+      final set = _SETS
+          .where((s) =>
+              1 < _schemesOf(s).length &&
+              _schemesOf(s)
+                  .every((x) => _RAWKINDS.contains(vs.getprop(x, 'kind'))) &&
+              setIds(s).map(_envName).toSet().length < setIds(s).length)
+          .firstOrNull;
+      if (null == set) {
+        t.skip('no set of this SDK sends two keys whose records meet as '
+            'environment names');
+        return;
+      }
+      final ids = setIds(set);
+      final wire = Wire();
+      final sdk = setSdk(
+          wire,
+          set,
+          holding([
+            for (var i = 0; i < ids.length; i++) [ids[i], 'GIVEN0$i']
+          ]),
+          <String, dynamic>{'providers': []});
+
+      final res = await sdk.direct(<String, dynamic>{'path': '/thing'});
+
+      equal(true, res['ok'], '${res['err'] ?? res}');
+      for (final scheme in _schemesOf(set)) {
+        equal(formed(scheme, 'GIVEN0${ids.indexOf(slotIds(scheme)[0])}'),
+            carried(wire.api()[0], scheme), '${vs.getprop(scheme, 'name')}');
+      }
+      seen['given'] = seen['given']! + ids.length;
+    });
+
+
+    test('each client scheme asks for its token with the scope its own '
+        'exchange declares', (t) async {
+      final sets = _SETS.where((s) {
+        final scope = vs.getpath(_schemesOf(s).firstOrNull, 'exchange.scope');
+        return 1 == _schemesOf(s).length &&
+            'client' == vs.getprop(_schemesOf(s)[0], 'kind') &&
+            scope is String &&
+            scope.isNotEmpty;
+      }).toList();
+      if (sets.isEmpty) {
+        t.skip('no set of this SDK sends a client scheme whose exchange '
+            'declares a scope');
+        return;
+      }
+      for (final set in sets) {
+        final scheme = _schemesOf(set)[0];
+        final exchange = vs.getprop(scheme, 'exchange');
+        final slot = vs.getprop(scheme, 'slot');
+        final wire = Wire(tokenPath: tokenPathOf(vs.getprop(exchange, 'url')));
+        final sdk = setSdk(
+            wire,
+            set,
+            holding([
+              [slot['id'], 'CLIENT01'],
+              [slot['secret'], 'SECRET01'],
+            ]),
+            <String, dynamic>{
+              'providers': [],
+              'exchange': <String, dynamic>{'active': true},
+            });
+
+        final res = await sdk.direct(<String, dynamic>{'path': '/thing'});
+
+        equal(true, res['ok'], '${set['name']}: ${res['err'] ?? res}');
+        final bought = wire.token();
+        equal(1, bought.length, '${set['name']}: expected one purchase');
+        equal(vs.getprop(exchange, 'scope'),
+            Uri.splitQueryString('${bought[0]['body']}')['scope'],
+            '${set['name']}: ${bought[0]['body']}');
+        seen['scope'] = seen['scope']! + 1;
+      }
+    });
+
+
+    test('a set the chain resolves in part is asked again on the next '
+        'request', (t) async {
+      final sets = _SETS
+          .where((s) =>
+              2 == _schemesOf(s).length &&
+              _schemesOf(s).any((x) =>
+                  _BUYING.contains(vs.getprop(x, 'kind')) &&
+                  null != vs.getprop(x, 'exchange')) &&
+              _schemesOf(s)
+                  .any((x) => _RAWKINDS.contains(vs.getprop(x, 'kind'))))
+          .toList();
+      if (sets.isEmpty) {
+        t.skip('no set of this SDK sends a key beside a scheme that buys its '
+            'token');
+        return;
+      }
+      for (final set in sets) {
+        final buyer = _schemesOf(set)
+            .firstWhere((x) => _BUYING.contains(vs.getprop(x, 'kind')));
+        final key = _schemesOf(set)
+            .firstWhere((x) => _RAWKINDS.contains(vs.getprop(x, 'kind')));
+        final slot = vs.getprop(buyer, 'slot');
+        // The key is missing from the chain at first, and held after.
+        final store = NamedProvider(<String, String>{});
+        final wire =
+            Wire(tokenPath: tokenPathOf(vs.getpath(buyer, 'exchange.url')));
+        final sdk = setSdk(
+            wire,
+            set,
+            holding('client' == vs.getprop(buyer, 'kind')
+                ? [
+                    [slot['id'], 'CLIENT01'],
+                    [slot['secret'], 'SECRET01'],
+                  ]
+                : [
+                    [slot['refresh'], 'REFRESH01'],
+                  ]),
+            <String, dynamic>{
+              'providers': [store],
+              'exchange': <String, dynamic>{'active': true},
+            });
+
+        final first = await sdk.direct(<String, dynamic>{'path': '/one'});
+        store.values[slotIds(key)[0]] = 'LATEKEY01';
+        final second = await sdk.direct(<String, dynamic>{'path': '/two'});
+
+        equal(true, first['ok'], '${set['name']}: ${first['err'] ?? first}');
+        equal(
+            true, second['ok'], '${set['name']}: ${second['err'] ?? second}');
+        final api = wire.api();
+        equal(2, api.length, '${set['name']}: expected two requests');
+        equal(null, carried(api[0], key), '${set['name']}');
+        equal(formed(key, 'LATEKEY01'), carried(api[1], key),
+            '${set['name']}: the second request');
+        equal(formed(buyer, 'ACCESS01'), carried(api[1], buyer),
+            '${set['name']}');
+        seen['again'] = seen['again']! + 1;
+      }
+    });
+
+
     test('reports what the sets asked the chain', (t) {
       print('secrets: sets asked the chain for ${seen['records']} record(s) of '
           '${seen['several']} set(s) of several schemes, ${seen['basic']} Basic '
@@ -2293,6 +2445,10 @@ void _authon() {
       print('secrets: refresh sets asked the chain for the refresh token by its '
           'own id in ${seen['refresh']} set(s), and by the credential\'s name '
           'where that held none in ${seen['credname']}');
+      print('secrets: ${seen['given']} value(s) given in code reached their '
+          "own scheme, ${seen['scope']} token request(s) carried their "
+          "scheme's scope, and ${seen['again']} set(s) resolved in part were "
+          'asked again');
     });
   });
 }
