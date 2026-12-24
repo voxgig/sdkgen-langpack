@@ -136,7 +136,9 @@ the API model declares in `config.options` is in force from the first
 operation: its `headers`, `prefix` and `suffix`, and `base` where the model
 names none. `allow.op` and `allow.method` are defaulted there too, a list that
 is null, undefined or missing taking the default as it does in the other
-targets, and `makePoint` and `makeSpec` enforce them.
+targets, and `makePoint` and `makeSpec` enforce them. An `allow` given as
+anything but a map refuses the client, with the validation message that names
+it, as in the other targets.
 
 The transport is `curl -i`: every prepared header is sent, and the response
 status, headers and body come back for the result and for the features that
@@ -240,6 +242,34 @@ vendor`, not a hand copy. `make vendor-audit` lists what upstream ships, in
 a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
+
+## Moving a project from 0.14.1 to the next release
+
+Two changes in sdkgen's upgrade guide for its next release reach all three
+targets:
+
+- **A value given where an option takes a map refuses the client.** `allow`
+  and `clean` are maps that hold options with defaults, and a value of
+  another kind given in place of one was replaced by a map of those defaults,
+  so `allow: 123` built a client as if `allow` had not been given.
+  Construction now refuses such a value where it used to accept it with
+  defaults. dart and haskell raise `options_invalid` with the validation
+  message that names the option, `Expected field allow to be map, but found
+  integer: 123.`; lean's construction error carries the message alone.
+  Beside `test: { active: true }`, a `feature` or a `feature.test` that is
+  not a map was replaced by the switch that turns the mock on, and is now
+  refused as well. A map given there is read as before, an empty one
+  included, and `null` still reads as an option left out.
+- **The `secrets` feature names its secret by the declared scheme with auth
+  off.** With `auth: { active: false }` it named the secret `''`, so it could
+  not seat a refresh token given as the `refresh` option: a client built with
+  the refresh grant, auth off and no `name` refused every request with
+  `sekreto: invalid name:`. The secret now has the same name with auth on or
+  off. Auth off still means what it did: the feature asks the chain for
+  nothing, buys no access token and retries no refusal. An SDK whose config
+  declares no auth has no scheme to name the secret by. There an empty
+  `name` names no secret, construction goes ahead, and a `refresh` given in
+  code stays out of the chain unless `name` is set.
 
 ## Moving a project from 0.13 to 0.14
 
@@ -446,7 +476,11 @@ npm run sdks -- run haskell /tmp/sdk   # or dart, or lean
 `run` fails when a command fails, and when the suite prints no pass and fail
 counts or a count of no passes, since a suite that runs nothing exits cleanly.
 It fails too when the SDK's keyless construction and secrets tests do not
-print the lines its model names, and when its clean sweep does not print
+print the lines its model names; when its construction test does not print
+`construction: refused N value(s) given where a map is expected` with N above
+zero, or, where the SDK generates the secrets feature, its secrets test
+`secrets: auth off with an unnamed exchange: 2 client(s) built`; and when its
+clean sweep does not print
 `clean: content swept N surface(s), 0 leak(s)` and the same line for
 `response` with N above zero, for the same reason: a sweep with no operation
 to drive skips, and its suite passes. And it fails when a primary corpus
