@@ -134,8 +134,12 @@ credentialOf mscheme value second = do
   out <- emptyMap
   forM_ (zip [0 :: Int ..] ids) $ \(i, oid) -> do
     let v = case i of 0 -> value; 1 -> second; _ -> VNoval
-    unless (isNoval v) (placeAt out (splitPath oid) v)
+    unless (isNoval v) (placeAt out (splitPath (settingPath oid)) v)
   pure out
+
+-- Where a test sets an option: where the generator sets it, else its path.
+settingPath :: String -> String
+settingPath oid = let e = optionEntry oid in fromMaybe (oePath e) (oeHome e)
 
 -- The same as pairs, to sit beside a test's own.
 credentialPairs :: Maybe Value -> Value -> Value -> IO [(String, Value)]

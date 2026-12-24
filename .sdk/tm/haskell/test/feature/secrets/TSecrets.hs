@@ -19,7 +19,7 @@ import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Char (chr, digitToInt, isHexDigit, isSpace, toUpper)
 import Numeric (showHex)
 import Data.IORef
-import Data.List (dropWhileEnd, intercalate, isInfixOf, isPrefixOf, isSuffixOf)
+import Data.List (dropWhileEnd, intercalate, isInfixOf, isPrefixOf, isSuffixOf, nub)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeDirectoryRecursive, removeFile)
 import System.Environment (setEnv, unsetEnv)
@@ -447,6 +447,7 @@ tests c = do
           grantCases c ent
           bareCases c ent
           setCases c ent
+          setResolveCases c ent
       authOffCases c ent noauth
 
 chainCases :: Counters -> String -> IO ()
@@ -1253,9 +1254,11 @@ setCases c ent = do
   credname <- newIORef (0 :: Int)
 
   let severalName = "secrets sets: each record of a set of several schemes is asked of the chain by its own id"
-  severalSet <- firstWhere (\_ schemes -> do
+  -- Records that meet as environment names are one variable there.
+  severalSet <- firstWhere (\set schemes -> do
     ks <- kindsOf schemes
-    pure (1 < length schemes && all (`elem` ["apikey", "bearer"]) ks))
+    ids <- setIds set
+    pure (1 < length schemes && all (`elem` rawKinds) ks && length (nub (map envKey ids)) == length ids))
   case severalSet of
     Nothing -> skipCase severalName "no set of this SDK sends several schemes that each place a key"
     Just (set, schemes) -> do
@@ -1448,6 +1451,123 @@ setCases c ent = do
   where
     isMap v = case v of VMap _ -> True; _ -> False
     isStr v = case v of Str _ -> True; _ -> False
+
+-- The kinds of scheme that buy a token.
+buyingKinds :: [String]
+buyingKinds = ["client", "refresh"]
+
+-- Values given in code reach their own schemes where two records meet as
+-- environment names; a client scheme asks for the scope its own exchange
+-- declares; a set the chain resolves in part is asked again.
+setResolveCases :: Counters -> String -> IO ()
+setResolveCases c ent = do
+  sets <- configSets
+  schemesOf <- mapM (\set -> (,) set <$> setSchemesOf set) sets
+  let kindsOf = mapM (\sch -> vstring <$> getp sch "kind")
+      skipCase name reason = putStrLn ("skip: " ++ name ++ " (" ++ reason ++ ")")
+      ok res label = check c label res
+      api w = (,) <$> readIORef (wUrls w) <*> readIORef (wHeaders w)
+      sentUnder w sch = do
+        (urls, hss) <- api w
+        mapM (\(u, h) -> carried u h sch) (zip urls hss)
+      isMap v = case v of VMap _ -> True; _ -> False
+  none <- emptyList
+  xon <- xActive []
+
+  let givenName = "secrets sets: each value given in code reaches its own scheme where two records meet as environment names"
+  givenSets <- filterM (\(set, schemes) -> do
+    ks <- kindsOf schemes
+    ids <- setIds set
+    pure (1 < length schemes && all (`elem` rawKinds) ks && length (nub (map envKey ids)) < length ids)) schemesOf
+  given <- case givenSets of
+    [] -> do skipCase givenName "no set of this SDK sends two keys whose records meet as environment names"; pure 0
+    ((set, schemes) : _) -> do
+      ids <- setIds set
+      ep <- mkEndpoint
+      w <- mkWire 200 Nothing
+      err <- flip attempt ent =<< setClient w ep "auth/token"
+        =<< setOptions set [(oid, Str ("GIVEN0" ++ show i)) | (i, oid) <- zip [0 :: Int ..] ids] [("providers", none)]
+      results <- forM schemes $ \sch -> do
+        sids <- slotIds sch
+        let i = case sids of (sid : _) -> length (takeWhile (/= sid) ids); [] -> -1
+        want <- formed sch ("GIVEN0" ++ show i)
+        got <- take 1 <$> sentUnder w sch
+        nm <- vstring <$> getp sch "name"
+        pure (nm, [Just want] == got, got)
+      ok (isNothing err && all (\(_, good, _) -> good) results) (givenName ++ " (" ++ show (err, results) ++ ")")
+      pure (length ids)
+
+  let scopeName = "secrets sets: each client scheme asks for its token with the scope its own exchange declares"
+  scopeSets <- filterM (\(_, schemes) -> case schemes of
+    [sch] -> do
+      k <- vstring <$> getp sch "kind"
+      sc <- getpathS sch "exchange.scope"
+      pure ("client" == k && case sc of Str t -> not (null t); _ -> False)
+    _ -> pure False) schemesOf
+  when (null scopeSets) $ skipCase scopeName "no set of this SDK sends a client scheme whose exchange declares a scope"
+  scoped <- fmap length $ forM scopeSets $ \(set, schemes) -> do
+    let sch = head schemes
+    exchange <- getp sch "exchange"
+    url <- getStr exchange "url"
+    scope <- getStrD exchange "scope" ""
+    slot <- getp sch "slot"
+    [idId, secretId] <- mapM (\k -> vstring <$> getp slot k) ["id", "secret"]
+    name <- vstring <$> getp set "name"
+    ep <- mkEndpoint
+    w <- mkWire 200 Nothing
+    err <- flip attempt ent =<< setClient w ep (tokenPathOf url)
+      =<< setOptions set [(idId, Str "CLIENT01"), (secretId, Str "SECRET01")] [("providers", none), ("exchange", xon)]
+    bought <- readIORef (epBought ep)
+    let field body = [ pctDecode (map (\ch -> if '+' == ch then ' ' else ch) (drop 1 v))
+                     | pair <- splitOn '&' body, let (k, v) = break (== '=') pair, "scope" == k ]
+    ok (isNothing err && [[scope]] == [field body | (_, _, body) <- bought])
+      (scopeName ++ ": " ++ name ++ " (" ++ show (err, bought) ++ ")")
+
+  let againName = "secrets sets: a set the chain resolves in part is asked again on the next request"
+  againSets <- filterM (\(_, schemes) -> do
+    ks <- kindsOf schemes
+    xs <- mapM (\s -> isMap <$> getp s "exchange") schemes
+    pure (2 == length schemes && or [k `elem` buyingKinds && x | (k, x) <- zip ks xs]
+      && any (`elem` rawKinds) ks)) schemesOf
+  when (null againSets) $ skipCase againName "no set of this SDK sends a key beside a scheme that buys its token"
+  again <- fmap length $ forM againSets $ \(set, schemes) -> do
+    ks <- kindsOf schemes
+    let buyer = head [s | (s, k) <- zip schemes ks, k `elem` buyingKinds]
+        key = head [s | (s, k) <- zip schemes ks, k `elem` rawKinds]
+    buyerKind <- vstring <$> getp buyer "kind"
+    url <- flip getStr "url" =<< getp buyer "exchange"
+    slot <- getp buyer "slot"
+    held <- if "client" == buyerKind
+      then do
+        [idId, secretId] <- mapM (\k -> vstring <$> getp slot k) ["id", "secret"]
+        pure [(idId, Str "CLIENT01"), (secretId, Str "SECRET01")]
+      else do
+        refreshId <- vstring <$> getp slot "refresh"
+        pure [(refreshId, Str "REFRESH01")]
+    -- The key is missing from the chain at first, and held after.
+    keyFile <- envKey . head <$> slotIds key
+    name <- vstring <$> getp set "name"
+    dropSecret keyFile
+    disks <- ja . (: []) =<< fileSpec
+    ep <- mkEndpoint
+    writeIORef (epPrefix ep) "ACCESS0"
+    w <- mkWire 200 Nothing
+    cl <- setClient w ep (tokenPathOf url) =<< setOptions set held [("providers", disks), ("exchange", xon)]
+    firstErr <- attempt cl ent
+    writeSecret keyFile "LATEKEY01"
+    secondErr <- attempt cl ent
+    dropSecret keyFile
+    keySent <- sentUnder w key
+    buyerSent <- sentUnder w buyer
+    late <- formed key "LATEKEY01"
+    access <- formed buyer "ACCESS01"
+    ok (isNothing firstErr && isNothing secondErr && [Nothing, Just late] == keySent
+        && [Just access] == drop 1 buyerSent)
+      (againName ++ ": " ++ name ++ " (" ++ show (firstErr, secondErr, keySent, buyerSent) ++ ")")
+
+  putStrLn ("secrets: " ++ show (given :: Int) ++ " value(s) given in code reached their own scheme, "
+    ++ show scoped ++ " token request(s) carried their scheme's scope, and " ++ show again
+    ++ " set(s) resolved in part were asked again")
 
 -- Off by the config where it declares no auth, else by the auth.active
 -- option: either way the feature places no credential, buys no token and
