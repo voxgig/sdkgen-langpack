@@ -701,12 +701,15 @@ def chooseSet (refuse : String → String → SIO Unit) (config given opts cfgop
     | none => (first, "first")))
 
 /-- The chosen set's exchange in the feature's options, where the model's hold
-    the primary's. A key an option of its own carries goes to that option's path. -/
+    the primary's. A key bound to an option of its own goes to that option. -/
 def setExchange (config cfgopts set : Value) : SIO (Value × Value) := do
   let mut exchange : Value := .noval
+  let mut bound : Value := .noval
   for scheme in (← SdkOption.setSchemes set) do
     let x ← gp scheme "exchange"
-    if !isMapV exchange && isMapV x then exchange := x
+    if !isMapV exchange && isMapV x then
+      exchange := x
+      bound ← gp (← gp scheme "slot") "scope"
   let feature ← gp config "feature"
   let secrets ← if isMapV feature then gp feature "secrets" else pure .noval
   let fopts ← if isMapV secrets then gp secrets "options" else pure .noval
@@ -716,7 +719,9 @@ def setExchange (config cfgopts set : Value) : SIO (Value × Value) := do
   let placed ← clone cfgopts
   for k in (← keysof exchange) do
     let v ← clone (← gp exchange k)
-    let at' := SdkOption.featurePath "secrets" ("exchange." ++ k)
+    let at' := match k, bound with
+      | "scope", .str id => SdkOption.path id
+      | _, _ => SdkOption.featurePath "secrets" ("exchange." ++ k)
     if block ++ "." ++ k == at' then sp own k v
     else SdkOption.place placed (at'.splitOn ".").toArray v
   let beneath ← clone (← gp fopts "exchange")
@@ -1533,7 +1538,7 @@ def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
     -- would travel beside the set's.
     for (scheme, single) in first.map (·, false) ++ schemes.map (·, lone) do
       for (at', name) in (← schemeNames ctx scheme single) do
-        if !own.contains name then placeCredential specV at' name none
+        if !(at' == "header" && own.contains name) then placeCredential specV at' name none
     let carried ← carriedHeaders specV
     -- A call's own header under the scheme's name is its credential.
     let ownCarries (scheme : Value) : SIO Bool := do

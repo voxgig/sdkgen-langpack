@@ -185,7 +185,7 @@ sweepable opts = do
 records :: IO [(String, String)]
 records = do
   filled <- credentialOf Nothing (Str canaryApikey) (Str canarySecret)
-  others <- filterM (\\e -> isNoval <$> walkKeys filled (splitPath (oeId e)))
+  others <- filterM (\\e -> isNoval <$> walkKeys filled (splitPath (settingPath (oeId e))))
     [e | e <- optionEntries, oeActive e, oeSecret e]
   pure [ (oeId e, "CANARY-RECORD" ++ show i ++ "-" ++ filter isAlphaNum (oeId e) ++ "-q7w3e1")
        | (i, e) <- zip [0 :: Int ..] others ]
@@ -328,7 +328,7 @@ makeSdk sc sinks cleanopts extras = do
   opts <- jo =<< withCredential canaryApikey (keys ++ [ ("headers", headers), ("feature", feature), ("system", sys) ]
               ++ [("clean", cl) | Just cl <- [clean]])
   recs <- records
-  forM_ recs $ \\(oid, v) -> place opts oid (Str v) False
+  forM_ recs $ \\(oid, v) -> place opts (settingPath oid) (Str v) False
   -- Captures the serialised context from inside the pipeline: what a hook
   -- author would hand to a logger.
   capFeature <- hookFeature "capture" (\\name ctx ->

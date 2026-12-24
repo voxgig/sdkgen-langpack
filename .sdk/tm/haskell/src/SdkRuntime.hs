@@ -1336,7 +1336,8 @@ prepareAuthUtil ctx = do
       -- would travel beside the set's.
       forM_ ([(s, False) | s <- first] ++ [(s, lone) | s <- schemes]) $ \(scheme, single) -> do
         ats <- schemeNames ctx scheme single
-        forM_ ats $ \(at, name) -> unless (name `elem` own) (placeCredential specV at name Nothing)
+        forM_ ats $ \(at, name) ->
+          unless ("header" == at && name `elem` own) (placeCredential specV at name Nothing)
       carried <- carriedHeaders specV
       -- A call's own header under the scheme's name is its credential.
       let ownCarries scheme = any (\(at, name) -> "header" == at && name `elem` own)
@@ -2755,22 +2756,25 @@ namedSet refuse sets name sdkname = do
             "': the API declares " ++ (if null declared then "none" else intercalate ", " declared))
 
 -- The chosen set's exchange in the feature's options, where the model's hold
--- the primary's. A key an option of its own carries goes to that option's path.
+-- the primary's. A key bound to an option of its own goes to that option.
 setExchange :: Value -> Value -> Value -> IO (Value, Value)
 setExchange config cfgopts set = do
-  exchanges <- mapM (`getp` "exchange") =<< setSchemes set
+  exchanges <- mapM (\s -> (,) s <$> getp s "exchange") =<< setSchemes set
   feature <- getp config "feature"
   secrets <- case feature of VMap _ -> getp feature "secrets"; _ -> pure VNoval
   fopts <- case secrets of VMap _ -> getp secrets "options"; _ -> pure VNoval
-  case ([x | x@(VMap _) <- exchanges], fopts) of
-    (exchange : _, VMap _) -> do
+  case ([sx | sx@(_, VMap _) <- exchanges], fopts) of
+    ((scheme, exchange) : _, VMap _) -> do
       let block = featurePath "secrets" "exchange"
       own <- emptyMap
       placed <- clone cfgopts
       keys <- keysof exchange
+      scopeV <- getpathS scheme "slot.scope"
       forM_ keys $ \k -> do
         v <- clone =<< getp exchange k
-        let at = featurePath "secrets" ("exchange." ++ k)
+        let at = case (k, scopeV) of
+              ("scope", Str bound) -> optionPath bound
+              _ -> featurePath "secrets" ("exchange." ++ k)
         if block ++ "." ++ k == at then setp own k v else placeAt placed (splitPath at) v
       beneath <- clone =<< getp fopts "exchange"
       beneathMap <- case beneath of VMap _ -> pure beneath; _ -> emptyMap

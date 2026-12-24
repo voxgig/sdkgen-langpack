@@ -98,6 +98,7 @@ import 'utility.dart'
         place,
         setIds,
         setOf,
+        settingPath,
         walk;
 
 import '../lib/${Name}SDK.dart';
@@ -143,7 +144,8 @@ final bool SIGNS = () {
 // registers by the record's secret flag, wherever the model moves it.
 final List<String> _FILLED = OPTION.keys
     .where((id) =>
-        null != walk(credential(CANARY['apikey'], CANARY['secret']), id))
+        null !=
+        walk(credential(CANARY['apikey'], CANARY['secret']), settingPath(id)))
     .toList();
 final List<List<String>> RECORDS = () {
   final ids = OPTION.keys
@@ -447,7 +449,7 @@ ${Name}SDK makeSdk(Scenario scenario, List<Sink> sinks,
     },
   };
   for (final record in RECORDS) {
-    place(opts, record[0], record[1]);
+    place(opts, settingPath(record[0]), record[1]);
   }
   return extendedClient(offline(opts));
 }

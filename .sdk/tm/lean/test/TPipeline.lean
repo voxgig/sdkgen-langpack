@@ -490,6 +490,40 @@ def placedCases : SIO Unit := do
       let given ← argCtx (some (.str "Basic arg"))
       let absent ← argCtx none
       pure (given == .str "Basic arg" && absent == .str ("Bearer " ++ sentAs "K" ""))
+  -- A set whose two keys share one name, sent as a query parameter and as a
+  -- header: a call's own header of that name is kept, and the parameter
+  -- stays this step's to place or clear, step after step on one request.
+  withPlaced "prepareAuth: a call header leaves a parameter of its name to this step" #[] fun _ => do
+    let oid := ((← TestUtility.slotIds first)[0]?).getD ""
+    let keyed (name at' : String) : SIO Value := do
+      newMap #[("name", .str name), ("kind", .str "apikey"), ("slot", ← newMap #[("key", .str oid)]),
+        ("auth", ← newMap #[("in", .str at'), ("name", .str "key"), ("prefix", .str "")])]
+    let schemes ← newList #[← keyed "qkey" "query", ← keyed "hkey" "header"]
+    let set ← newMap #[("name", .str "qkey+hkey"), ("scheme", schemes),
+      ("option", ← newList #[.str oid]), ("credential", ← newList #[])]
+    let cfg ← newMap #[("options", ← emptyMap), ("schemes", schemes), ("sets", ← newList #[set])]
+    let spec ← newMap #[("headers", ← newMap #[("accept", .str "application/json"), ("key", .str "OWN")]),
+      ("query", ← newMap #[("key", .str "OLD"), ("page", .str "2")])]
+    let steps : Array (Option String × Bool × String × Option String) :=
+      #[(none, true, "OWN", none), (some "Q", true, "OWN", some "Q"),
+        (none, true, "OWN", none), (some "Q", false, "Q", some "Q")]
+    let mut good := true
+    for (value, own, header, param) in steps do
+      let opts ← match value with
+        | some v => TestUtility.credentialPairs (some first) (.str v) .noval
+        | none => pure #[]
+      let reqmatch : Array (String × Value) := if own then #[("key", .str "OWN")] else #[]
+      let ctx ← newMap #[("options", ← TestUtility.atPath (← TestUtility.nested opts)),
+        ("spec", spec), ("config", cfg), ("out", ← emptyMap), ("ctrl", ← emptyMap),
+        ("reqmatch", ← newMap reqmatch)]
+      SdkUtility.sp ctx "point" (← newMap #[("args", ← newMap #[("header", ← defs #[("key", "key")])])])
+      let _ ← SdkUtility.prepareAuth ctx
+      let h ← bagOf ctx "headers"
+      let q ← bagOf ctx "query"
+      good := good && (← keysof h).size == 2 && (← gpS h "accept") == "application/json" &&
+        (← gpS h "key") == header && (← gpS q "page") == "2" && (← gpS q "key") == param.getD "" &&
+        (← keysof q).size == (if param.isSome then 2 else 1)
+    pure good
 
 def prepareAuthCases : SIO Unit := do
   -- A first set of several schemes places each where the API declares it,

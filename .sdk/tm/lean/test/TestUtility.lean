@@ -271,8 +271,13 @@ def boundIds : SIO (Array String) := do
   | some first => setIds first
   | none => slotIds (← firstScheme)
 
+/-- Where a test sets an option: where the generator sets it, else its path. -/
+def settingPath (id : String) : String :=
+  let e := SdkOption.entry id
+  e.home.getD e.path
+
 /-- Pairs giving a scheme (the first by default) `value` and `second` by
-    slot, each at its option's id, where the generator sets it. -/
+    slot, each where a test sets it. -/
 def credentialPairs (scheme : Option Value) (value second : Value) :
     SIO (Array (String × Value)) := do
   let ids ← match scheme with
@@ -281,7 +286,7 @@ def credentialPairs (scheme : Option Value) (value second : Value) :
   let mut out : Array (String × Value) := #[]
   for i in [0:ids.size] do
     let v := if i == 0 then value else if i == 1 then second else .noval
-    if !(isNoval v) then out := out.push (ids[i]!, v)
+    if !(isNoval v) then out := out.push (settingPath ids[i]!, v)
   pure out
 
 /-- The pair switching auth off, where the generator sets it. -/

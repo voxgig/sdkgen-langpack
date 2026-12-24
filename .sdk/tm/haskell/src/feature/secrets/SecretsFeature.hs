@@ -3,11 +3,11 @@
 -- require on top of it. The go feature's contract, seam for seam.
 --
 -- The options the client's set binds keep their meaning: they are the FIRST
--- store in the chain (a `memory` store named `options`), so an explicit value
--- wins by sekreto's first-hit rule. The chain is asked once for each record
--- the set reads. The feature wraps the transport and writes each resolved
--- credential into each request there, as prepareAuth would; nothing is
--- written back into the options.
+-- store in the chain (a store named `options`, holding each value under its
+-- record's own name), so an explicit value wins by sekreto's first-hit rule.
+-- The chain is asked once for each record the set reads. The feature wraps
+-- the transport and writes each resolved credential into each request
+-- there, as prepareAuth would; nothing is written back into the options.
 --
 -- A provider MISS lets the request go; a provider ERROR, a chain that could
 -- not be built and a malformed `providers` entry refuse it. The wrapper is
@@ -45,10 +45,21 @@ import SdkFeatures
 import SdkJson (jsonRead)
 import Defs (Definition)
 import Provider (SekretoError (..), forced)
-import Providers (ProviderSpec (..), emptyspec, specof)
+import qualified Provider as KP
+import Providers (ProviderSpec (..), emptyspec, providerplugin, specof)
 import qualified Sekreto as K
 import qualified Value as P
 -- #SecretsPluginImports
+
+-- The values given in code, each under its record's own name: two records
+-- that meet as environment names keep a value each.
+givenKind :: String
+givenKind = "options"
+
+givenPlugin :: [(String, String)] -> Definition
+givenPlugin given = providerplugin givenKind $ \_ -> pure KP.Provider
+  { KP.lookupsecret = \name -> pure (Map.lookup name held), KP.describe = givenKind }
+  where held = Map.fromList given
 
 -- The `def: haskell:` entries of the active plugin groups. A kind not passed
 -- here is unknown to the chain, so the model's groups are the vocabulary.
@@ -466,8 +477,9 @@ secretsFeature = do
             | Just (SdkException ev) <- fromException e -> pure (Left ev)
             | otherwise -> Left <$> refusal (whyOf e)
 
-      -- A held access token is spent before one is bought.
-      hold cl = do
+      -- A held access token is spent before one is bought. The resolution
+      -- settles only where every credential the set sends was found.
+      hold cl hit = do
         cred <- readIORef credR
         r <- if not (null cred) then pure Nothing else do
           given <- idString cl =<< readIORef tokenidR
@@ -476,7 +488,7 @@ secretsFeature = do
             else either Just (const Nothing) <$> buy cl
         case r of
           Just e -> pure (Just e)
-          Nothing -> do writeIORef settledR True; pure Nothing
+          Nothing -> do writeIORef settledR hit; pure Nothing
 
       resolveonce cl sek = do
         -- Each record the set reads, once; a credential each scheme sends
@@ -496,7 +508,7 @@ secretsFeature = do
         mx <- readIORef exchangeR
         case (asked, mx) of
           (Left e, _) -> pure (Just e)
-          (Right _, Just x) | grantClient == xGrant x -> do
+          (Right hit, Just x) | grantClient == xGrant x -> do
             (idName, secName) <- readIORef clientnamesR
             r1 <- lookupS cl sek idName
             case r1 of
@@ -506,7 +518,7 @@ secretsFeature = do
                 r2 <- lookupS cl sek secName
                 case r2 of
                   Left e -> pure (Just e)
-                  Right csec -> do writeIORef clientsecretR (fromMaybe "" csec); hold cl
+                  Right csec -> do writeIORef clientsecretR (fromMaybe "" csec); hold cl hit
           -- An uncached miss after a hit is a revocation: the old value stops
           -- going out.
           (Right hit, Nothing) -> do
@@ -518,7 +530,7 @@ secretsFeature = do
           -- A refresh token is asked for by its record's id, else by the
           -- credential's name. A missing one is not fatal: a held access
           -- token may still serve, and the API decides.
-          (Right _, Just _) -> do
+          (Right hit, Just _) -> do
             rn <- readIORef refreshnameR
             nm <- readIORef nameR
             r <- lookupS cl sek rn
@@ -529,7 +541,7 @@ secretsFeature = do
               Left e -> pure (Just e)
               Right f -> do
                 writeIORef refreshR (fromMaybe "" f)
-                hold cl
+                hold cl hit
 
       -- A failed renewal leaves the held token for the API to judge.
       renew cl = do
@@ -721,12 +733,8 @@ secretsFeature = do
           let seats = schemeSeats ++ exchangeSeats
           given <- fmap concat $ forM [s | s@(_, v) <- seats, not (null v)] $ \(seat, value) -> do
             register cl value
-            if null seat then pure [] else do
-              r <- try (forced (K.envkey seat "")) :: IO (Either SomeException String)
-              case r of
-                Right key -> pure [(key, value)]
-                Left e -> do writeIORef initerrR (Just (whyOf e)); pure []
-          let memory = [emptyspec { speckind = "memory", specname = "options", specvalues = given } | not (null given)]
+            pure [(seat, value) | not (null seat)]
+          let givenSpecs = [emptyspec { speckind = givenKind } | not (null given)]
 
           -- Every entry must be a spec map. Anything else is refused, never
           -- dropped: a shorter chain sends unauthenticated requests.
@@ -748,7 +756,7 @@ secretsFeature = do
           when (isNothing ie) $ do
             cache <- readIORef cacheR
             built <- try (K.sekreto K.emptyoptions
-              { K.optplugins = featurePlugins, K.optproviders = memory ++ specs
+              { K.optplugins = givenPlugin given : featurePlugins, K.optproviders = givenSpecs ++ specs
               , K.optcache = cache, K.optrefuse = Just refuse }) :: IO (Either SomeException K.Sekreto)
             case built of
               Right s -> writeIORef sekR (Just s)

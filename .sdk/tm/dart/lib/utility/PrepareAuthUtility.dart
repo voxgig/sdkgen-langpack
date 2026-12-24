@@ -45,7 +45,7 @@ dynamic prepareAuth(dynamic ctx) {
   // travel beside the set's.
   for (final scheme in [...first, ...schemes]) {
     for (final at in _names(ctx, scheme, lone && schemes.contains(scheme))) {
-      if (!own.contains(at.name)) {
+      if (!('header' == at.where && own.contains(at.name))) {
         _place(spec, at.where, at.name, null);
       }
     }

@@ -9,7 +9,7 @@ import Control.Exception (SomeException, try)
 import Control.Monad (filterM, forM, forM_, when)
 import Data.IORef
 import System.Environment (setEnv, unsetEnv)
-import Data.List (isInfixOf, isPrefixOf, isSuffixOf, nub)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf, nub, sort)
 import Data.Maybe (catMaybes, isJust, isNothing, listToMaybe)
 
 import VoxgigStruct (Value (..), pattern Str, InjArg (INone), clone, emptyMap, emptyList, mkList, size, ismap, isNoval, vint, listItems, transform, jsonEncode, keysof)
@@ -333,6 +333,45 @@ prepareAuthTests c = do
       given <- argCtx (Just (Str "Basic arg"))
       absent <- argCtx Nothing
       pure (vstring given == "Basic arg" && vstring absent == "Bearer " ++ sentAs "K" "")
+
+  -- A set whose two keys share one name, sent as a query parameter and as a
+  -- header: a call's own header of that name is kept, and the parameter
+  -- stays this step's to place or clear, step after step on one request.
+  withPlaced "prepare_auth.call_header_leaves_a_parameter_of_its_name" [] $ \_ -> do
+    let oid = head firstIds
+        keyed (name, at) = do
+          slot <- jo [("key", Str oid)]
+          auth <- jo [("in", Str at), ("name", Str "key"), ("prefix", Str "")]
+          jo [("name", Str name), ("kind", Str "apikey"), ("slot", slot), ("auth", auth)]
+    schemes <- ja =<< mapM keyed [("qkey", "query"), ("hkey", "header")]
+    ids <- ja [Str oid]
+    none <- emptyList
+    set <- jo [("name", Str "qkey+hkey"), ("scheme", schemes), ("option", ids), ("credential", none)]
+    o <- emptyMap
+    sets <- ja [set]
+    cfg <- jo [("options", o), ("schemes", schemes), ("sets", sets)]
+    hs <- jo [("accept", Str "application/json"), ("key", Str "OWN")]
+    qs <- jo [("key", Str "OLD"), ("page", Str "2")]
+    sp <- newSpec =<< jo [("headers", hs), ("query", qs)]
+    let steps = [ (Nothing, True, "OWN", Nothing), (Just "Q", True, "OWN", Just "Q")
+                , (Nothing, True, "OWN", Nothing), (Just "Q", False, "Q", Just "Q") ]
+    results <- forM steps $ \(value, own, header, param) -> do
+      cl <- client; ctx <- mkCtx cl "load"
+      writeIORef (cConfig ctx) cfg
+      ownOptions ctx =<< jo =<< maybe (pure []) (\v -> credentialPairs (Just first) (Str v) VNoval) value
+      ad <- jo [("name", Str "key"), ("orig", Str "key")]
+      hl <- mkList [ad]; args <- jo [("header", hl)]
+      writeIORef (cPoint ctx) =<< jo [("args", args)]
+      writeIORef (cReqmatch ctx) =<< jo [("key", Str "OWN") | own]
+      writeIORef (cSpec ctx) sp
+      _ <- prepareAuthUtil ctx
+      h <- bagOf ctx "headers"; q <- bagOf ctx "query"
+      hks <- keysof h; qks <- keysof q
+      hv <- mapM (\k -> (,) k . vstring <$> getp h k) hks
+      qv <- mapM (\k -> (,) k . vstring <$> getp q k) qks
+      pure (sort hv == sort [("accept", "application/json"), ("key", header)]
+        && sort qv == sort (("page", "2") : [("key", p) | Just p <- [param]]))
+    pure (and results)
 
 tests :: Counters -> IO ()
 tests c = do

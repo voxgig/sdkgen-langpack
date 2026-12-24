@@ -57,6 +57,21 @@ String _requery(String url, String name, String token) {
 }
 
 
+// The values given in code, each under its record's own name: two records
+// that meet as environment names keep a value each.
+class _Given extends Provider {
+  final Map<String, String> values;
+
+  _Given(this.values);
+
+  @override
+  String? lookup(String name) => values[name];
+
+  @override
+  String describe() => 'options';
+}
+
+
 // Secret access via a vendored @voxgig/sekreto provider chain, and the
 // access-token exchange some APIs require on top of it. The dart port of
 // tm/ts/src/feature/secrets/SecretsFeature.ts - same contract, dart idiom,
@@ -66,8 +81,9 @@ String _requery(String url, String name, String token) {
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
-// wins, by sekreto's own first-hit rule rather than by special-case logic.
+// provider - a store named `options`, holding each value under its record's
+// own name - so an explicit value always wins, by sekreto's own first-hit
+// rule rather than by special-case logic.
 // When the option is unset, the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
 // a configuration change.
@@ -245,7 +261,7 @@ class SecretsFeature extends BaseFeature {
       if (value is String && value.isNotEmpty) {
         _register(value);
         if (name.isNotEmpty) {
-          given[envkey(name)] = value;
+          given[name] = value;
         }
       }
     }
@@ -254,56 +270,49 @@ class SecretsFeature extends BaseFeature {
 
     dynamic value(dynamic id) => id is String ? option(ctx, OPTION[id]) : null;
 
-    // `envkey` raises on a bad name. Held rather than thrown: the transport
-    // gate refuses with sekreto's own message, as for a broken store.
-    try {
-      for (final scheme in schemes) {
-        if (null != _exchange && identical(scheme, target)) {
-          continue;
-        }
-        final slot = vs.getprop(scheme, 'slot');
-        final ids = name == vs.getprop(scheme, 'feature')
-            ? [slotId(scheme)]
-            : (slot is Map ? slot.values.toList() : const []);
-        for (final id in ids) {
-          if (id is String && !_names.containsKey(id)) {
-            _names[id] = nameOf(scheme, id);
-            give(nameOf(scheme, id), value(id));
-            if (id == slotId(scheme)) {
-              _sends.add(id);
-            }
+    for (final scheme in schemes) {
+      if (null != _exchange && identical(scheme, target)) {
+        continue;
+      }
+      final slot = vs.getprop(scheme, 'slot');
+      final ids = name == vs.getprop(scheme, 'feature')
+          ? [slotId(scheme)]
+          : (slot is Map ? slot.values.toList() : const []);
+      for (final id in ids) {
+        if (id is String && !_names.containsKey(id)) {
+          _names[id] = nameOf(scheme, id);
+          give(nameOf(scheme, id), value(id));
+          if (id == slotId(scheme)) {
+            _sends.add(id);
           }
         }
       }
+    }
 
-      // The exchange reads the records of the scheme it buys for, where the
-      // set has one, else the feature's own options.
-      final records = name == vs.getprop(target, 'feature')
-          ? vs.getprop(target, 'slot')
-          : null;
-      final slot = records is Map ? records : const {};
-      if (null != _exchange && GRANT_CLIENT == _exchange!.grant) {
-        _clientnames = [
-          '${slot['id'] ?? CLIENT_ID}',
-          '${slot['secret'] ?? CLIENT_SECRET}'
-        ];
-        give(_clientnames[0],
-            null != slot['id'] ? value(slot['id']) : (xopts as Map)['clientid']);
-        give(_clientnames[1],
-            null != slot['secret'] ? value(slot['secret']) : (xopts as Map)['clientsecret']);
-        if (null != slot['scope']) {
-          _exchange!.scope = '${value(slot['scope']) ?? ''}';
-        }
-      } else if (null != _exchange) {
-        give(_refreshname,
-            null != slot['refresh'] ? value(slot['refresh']) : (xopts as Map)['refresh']);
+    // The exchange reads the records of the scheme it buys for, where the
+    // set has one, else the feature's own options.
+    final records = name == vs.getprop(target, 'feature')
+        ? vs.getprop(target, 'slot')
+        : null;
+    final slot = records is Map ? records : const {};
+    if (null != _exchange && GRANT_CLIENT == _exchange!.grant) {
+      _clientnames = [
+        '${slot['id'] ?? CLIENT_ID}',
+        '${slot['secret'] ?? CLIENT_SECRET}'
+      ];
+      give(_clientnames[0],
+          null != slot['id'] ? value(slot['id']) : (xopts as Map)['clientid']);
+      give(_clientnames[1],
+          null != slot['secret'] ? value(slot['secret']) : (xopts as Map)['clientsecret']);
+      if (null != slot['scope']) {
+        _exchange!.scope = '${value(slot['scope']) ?? ''}';
       }
-      if (given.isNotEmpty) {
-        providers.add(
-            ProviderSpec(kind: 'memory', name: 'options', values: given));
-      }
-    } catch (err) {
-      _initerr = err;
+    } else if (null != _exchange) {
+      give(_refreshname,
+          null != slot['refresh'] ? value(slot['refresh']) : (xopts as Map)['refresh']);
+    }
+    if (given.isNotEmpty) {
+      providers.add(_Given(given));
     }
 
     final listed = options['providers'];
@@ -449,7 +458,7 @@ class SecretsFeature extends BaseFeature {
     if (null != _exchange && GRANT_CLIENT == _exchange!.grant) {
       _clientid = await _secret(_clientnames[0]);
       _clientsecret = await _secret(_clientnames[1]);
-      return _hold();
+      return (await _hold()) && hit;
     }
 
     if (null == _exchange) {
@@ -469,7 +478,7 @@ class SecretsFeature extends BaseFeature {
     // gets to say whether it does.
     _refresh = found ?? '';
 
-    return _hold();
+    return (await _hold()) && hit;
   }
 
   Future<String> _secret(String name) async {

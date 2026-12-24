@@ -7,8 +7,9 @@
    credentials given in code. This feature makes them ONE SOURCE among several
    rather than the only one: when active, each credential is resolved through
    a sekreto chain in which the explicit options (when set) are the FIRST
-   provider - a `memory` store named `options` - so an explicit value always
-   wins, by sekreto's own first-hit rule rather than by special-case logic.
+   provider - a store named `options`, holding each value under its record's
+   own name - so an explicit value always wins, by sekreto's own first-hit
+   rule rather than by special-case logic.
    The chain is asked once for each record the set reads.
 
    WHERE THE SEAM IS. lean has ONE wire path: every entity operation crosses
@@ -75,6 +76,14 @@ def gpS := SdkUtility.gpS
 def featurePlugins : List Plugin.Definition := [
   -- #SecretsPluginDefs
   ]
+
+/-- The values given in code, each under its record's own name: two records
+    that meet as environment names keep a value each. -/
+def givenKind : String := "options"
+
+def givenPlugin (given : Sekreto.Pairs String) : Plugin.Definition :=
+  Sekreto.providerplugin givenKind fun _ =>
+    pure { lookup := fun name => pure (Sekreto.Pairs.find? given name), describe := givenKind }
 
 /-- The exchange, normalised once at init. -/
 structure Exchange where
@@ -477,8 +486,9 @@ def secretsFeature : SIO Feature := do
       | none => pure (.error (← refusal msg))
 
   -- A starting access token is spent before one is bought: if it is stale
-  -- the API answers 401 and the transport wrapper buys another.
-  let hold (client : Value) : SIO (Option Value) := do
+  -- the API answers 401 and the transport wrapper buys another. The
+  -- resolution settles only where every credential the set sends was found.
+  let hold (client : Value) (hit : Bool) : SIO (Option Value) := do
     if (← credR.get) == "" then
       let given ← idString client (← tokenidR.get)
       if given != "" then
@@ -487,7 +497,7 @@ def secretsFeature : SIO Feature := do
         match ← buy client with
         | .ok _ => pure ()
         | .error e => return some e
-    settledR.set true
+    settledR.set hit
     return none
 
   -- One resolution. A provider ERROR answers `some error` and the
@@ -514,7 +524,7 @@ def secretsFeature : SIO Feature := do
         match ← lookup client sek secName with
         | .error e => return some e
         | .ok secret => clientsecretR.set (secret.getD "")
-        return ← hold client
+        return ← hold client hit
       -- Exchanging: the chain resolves the REFRESH token, by its record's id,
       -- else by the credential's name. A miss is not fatal here - an
       -- explicit credential may already hold a usable access token, and the
@@ -528,12 +538,12 @@ def secretsFeature : SIO Feature := do
       | .error e => return some e
       | .ok f =>
         refreshR.set (f.getD "")
-        hold client
+        hold client hit
     | none =>
       -- An UNCACHED miss after an earlier hit is a revocation: the chain now
       -- says no provider has the secret, so the resolved value must not keep
       -- going out on the wire. (An explicit credential OPTION is never lost
-      -- here - it seats FIRST in the chain as a memory provider, so the chain
+      -- here - it seats FIRST in the chain as the options store, so the chain
       -- HITS while one is set.) A miss is asked again, as a failure is.
       credR.set ((heldFor (← heldR.get) (← tokenidR.get)).getD "")
       settledR.set hit
@@ -730,13 +740,10 @@ def secretsFeature : SIO Feature := do
            for (seat, value) in seats do
              if value != "" then
                SdkUtility.cleanAddClient client (.str value)
-               if seat != "" then
-                 match Sekreto.envkey seat with
-                 | .ok key => given := given ++ [(key, value)]
-                 | .error msg => initerrR.set (some msg)
+               if seat != "" then given := Sekreto.Pairs.put given seat value
            let mut specs : List Sekreto.ProviderSpec := []
            if !given.isEmpty then
-             specs := [{ kind := "memory", name := "options", values := given }]
+             specs := [{ kind := givenKind }]
 
            -- The configured chain. Every entry must be a spec map: lean's
            -- Value cannot carry a live Provider (a closure), so ts's
@@ -780,7 +787,7 @@ def secretsFeature : SIO Feature := do
                | none => pure none
              let built ← try (do
                  pure (Except.ok (← Sekreto.sekreto {
-                   providers := specs, plugins := featurePlugins,
+                   providers := specs, plugins := givenPlugin given :: featurePlugins,
                    cache := ← cacheR.get, refuse := some refuse })))
                catch e => pure (Except.error (Sekreto.why e))
              match built with
