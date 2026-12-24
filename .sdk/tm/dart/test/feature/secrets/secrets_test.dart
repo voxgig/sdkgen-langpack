@@ -1891,6 +1891,7 @@ void _authoff() {
     const SECRETS = ['OFFKEY01', 'OFFKEY02', 'OFFREFRESH01', 'ACCESS01'];
     final sent = <Map<String, dynamic>>[];
     var bought = 0;
+    var unnamed = 0;
 
     // The credential prepareAuth places, or a header or URL holding one of
     // the secrets.
@@ -1958,10 +1959,40 @@ void _authoff() {
     });
 
 
+    // The secret is named as with auth on, by the scheme's credential option,
+    // or not at all where the API declares no scheme: either way the client
+    // is built.
+    test('an unnamed exchange builds a client that sends no credential',
+        (t) async {
+      for (final given in [
+        [
+          <String, dynamic>{'refresh': 'OFFREFRESH01'},
+          <String, dynamic>{'active': true},
+        ],
+        [
+          <String, dynamic>{
+            'client': <String, dynamic>{'id': 'OFFKEY01', 'secret': 'OFFKEY02'},
+          },
+          <String, dynamic>{'active': true, 'grant': 'client_credentials'},
+        ],
+      ]) {
+        final wire = Wire(apiStatus: [401]);
+        await offsdk(wire, given[0], <String, dynamic>{'exchange': given[1]});
+        unnamed++;
+
+        equal(0, wire.token().length, 'a token was bought with auth off');
+        equal(1, wire.api().length, 'a refusal was retried with auth off');
+        ok(!carries(wire.api()[0]), 'a credential was sent with auth off');
+      }
+    });
+
+
     test('reports what auth off sent', (t) async {
       print('secrets: auth off by ${null == _noauth ? 'option' : 'config'}: '
           '${sent.length} request(s), '
           '${sent.where(carries).length} credential(s), $bought token(s)');
+      print('secrets: auth off with an unnamed exchange: $unnamed client(s) '
+          'built');
       ok(0 < sent.length && 0 == sent.where(carries).length && 0 == bought);
     });
   });

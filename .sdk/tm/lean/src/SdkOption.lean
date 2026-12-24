@@ -295,16 +295,20 @@ def refusedOption (opts : Value) : SIO (Option Refusal) := do
           found := some { code := "option_unused", at' := at', text := "is not used: " ++ why }
   return found
 
-/-- The scheme a client authenticates with: none where auth is off, the
-    config's primary for a context built by hand. -/
-def authScheme (ctx : Value) : SIO Value := do
-  if (← option ctx "auth.active") == .bool false then return .noval
+/-- The client's scheme whether or not auth is off: the config's primary for
+    a context built by hand. -/
+def declaredScheme (ctx : Value) : SIO Value := do
   match (← entryValue ctx derivedScheme) with
   | s@(.map _) => pure s
   | _ =>
     match (← getpropRaw (← getpropRaw ctx "config") "schemes") with
     | l@(.list _) => pure (((← listItemsOf l)[0]?).getD .noval)
     | _ => pure .noval
+
+/-- The scheme a client authenticates with: none where auth is off. -/
+def authScheme (ctx : Value) : SIO Value := do
+  if (← option ctx "auth.active") == .bool false then return .noval
+  declaredScheme ctx
 
 /-- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`. -/
 def credentialSlot : String → Option String

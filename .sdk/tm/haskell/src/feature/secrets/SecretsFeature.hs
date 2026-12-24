@@ -35,7 +35,7 @@ import SdkTypes
 import SdkHelpers
 import SdkRuntime
   (authDeclared, base64Encode, cleanAddUtil, cookieKeep, escurlS, fetcherUtil, getOnlyRefusal, utf8Bytes)
-import SdkOption (authScheme, configOption, featurePath, optionEntry, slotId, slotOption)
+import SdkOption (authScheme, configOption, declaredScheme, featurePath, optionEntry, slotId, slotOption)
 import SdkFeatures
   ( clientOption, defaultNowMs, featureBase, hasScheme, isAsyncException, optActive, optInt, optStr
   , orNoval, originOf, resolveLink, toOptsMap, urlOrigin )
@@ -187,6 +187,10 @@ authOn cl = do
 -- The scheme the client authenticates with, as prepareAuth chooses it.
 clientScheme :: Client -> IO Value
 clientScheme cl = maybe (pure VNoval) authScheme =<< readIORef (clRootctx cl)
+
+-- The client's scheme whether or not auth is off.
+clientDeclared :: Client -> IO Value
+clientDeclared cl = maybe (pure VNoval) declaredScheme =<< readIORef (clRootctx cl)
 
 -- The option a slot of the client's scheme reads; "" where it is not a string.
 slotString :: Client -> Maybe String -> IO String
@@ -521,9 +525,10 @@ secretsFeature = do
         when a $ do
           cl <- cc ctx
           om <- toOptsMap opts
-          -- The provider chain is asked for the credential by its option's id.
+          -- The provider chain is asked for the credential by its option's id, which
+          -- the declared scheme names with auth on or off. An API with none names none.
           named <- optStr om "name" ""
-          bound <- flip slotId Nothing =<< clientScheme cl
+          bound <- flip slotId Nothing =<< clientDeclared cl
           let name = if null named then fromMaybe "" bound else named
           writeIORef nameR name
           cacheV <- getp om "cache"
@@ -568,10 +573,11 @@ secretsFeature = do
             Just _ -> do rt <- getStrD xopts "refresh" ""; pure [(name, rt)]
           given <- fmap concat $ forM [s | s@(_, v) <- seats, not (null v)] $ \(seat, value) -> do
             register cl value
-            r <- try (forced (K.envkey seat "")) :: IO (Either SomeException String)
-            case r of
-              Right key -> pure [(key, value)]
-              Left e -> do writeIORef initerrR (Just (whyOf e)); pure []
+            if null seat then pure [] else do
+              r <- try (forced (K.envkey seat "")) :: IO (Either SomeException String)
+              case r of
+                Right key -> pure [(key, value)]
+                Left e -> do writeIORef initerrR (Just (whyOf e)); pure []
           let memory = [emptyspec { speckind = "memory", specname = "options", specvalues = given } | not (null given)]
 
           -- Every entry must be a spec map. Anything else is refused, never

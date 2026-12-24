@@ -1169,6 +1169,30 @@ authOffCases c ent byConfig = do
     b <- readIORef (epBought ep); n <- readIORef (wSent w)
     check c "auth off: a refusal buys no token and is not retried" (null b && 1 == n)
 
+  -- The secret is named as with auth on, by the scheme's credential option, or
+  -- not at all where the API declares no scheme: either way the client is built.
+  unnamedR <- newIORef (0 :: Int)
+  do
+    pair <- jo [("id", Str "OFFKEY01"), ("secret", Str "OFFKEY02")]
+    plain <- xActive []
+    grant <- xActive [("grant", Str "client_credentials")]
+    forM_ [([("refresh", Str "OFFREFRESH01")], plain), ([("client", pair)], grant)] $ \(given, x) -> do
+      resetEndpoint ep
+      w <- mkWire 401 Nothing
+      before <- readIORef carried
+      built <- try (endpointClient ep w =<< off given =<< secretsOpts [] [("exchange", x)])
+      case built of
+        Left (e :: SomeException) -> check c ("auth off: an unnamed exchange builds a client (" ++ show e ++ ")") False
+        Right cl -> do
+          err <- attempt cl ent
+          tally w
+          modifyIORef' unnamedR (+ 1)
+          b <- readIORef (epBought ep); n <- readIORef (wSent w); after <- readIORef carried
+          check c ("auth off: an unnamed exchange builds a client that sends no credential (" ++ show err ++ ")")
+            (null b && 1 == n && before == after)
+
   s <- readIORef sentR; cr <- readIORef carried; t <- length <$> readIORef (epBought ep)
   putStrLn ("secrets: auth off by " ++ (if byConfig then "config" else "option") ++ ": " ++ show s ++ " request(s), " ++ show cr ++ " credential(s), " ++ show t ++ " token(s)")
+  unnamed <- readIORef unnamedR
+  putStrLn ("secrets: auth off with an unnamed exchange: " ++ show unnamed ++ " client(s) built")
   check c "auth off: no request carried a credential, and no token was bought" (0 < s && 0 == cr && 0 == t)

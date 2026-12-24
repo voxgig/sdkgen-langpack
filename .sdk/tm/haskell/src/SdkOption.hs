@@ -327,16 +327,20 @@ authScheme ctx = do
   active <- option ctx (optionEntry "auth.active")
   case active of
     VBool False -> pure VNoval
+    _ -> declaredScheme ctx
+
+-- The client's scheme whether or not auth is off: the primary where it is.
+declaredScheme :: Context -> IO Value
+declaredScheme ctx = do
+  chosen <- option ctx derivedScheme
+  case chosen of
+    VMap _ -> pure chosen
     _ -> do
-      chosen <- option ctx derivedScheme
-      case chosen of
-        VMap _ -> pure chosen
-        _ -> do
-          cfg <- readIORef (cConfig ctx)
-          schemes <- getp cfg "schemes"
-          case schemes of
-            VList _ -> do xs <- listItems schemes; pure (case xs of (s : _) -> s; [] -> VNoval)
-            _ -> pure VNoval
+      cfg <- readIORef (cConfig ctx)
+      schemes <- getp cfg "schemes"
+      case schemes of
+        VList _ -> do xs <- listItems schemes; pure (case xs of (s : _) -> s; [] -> VNoval)
+        _ -> pure VNoval
 
 -- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 credentialSlot :: String -> Maybe String

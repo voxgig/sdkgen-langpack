@@ -322,6 +322,11 @@ dynamic authScheme(dynamic ctx) {
   if (false == option(ctx, OPTION['auth.active'])) {
     return null;
   }
+  return declaredScheme(ctx);
+}
+
+// The client's scheme whether or not auth is off: the primary where it is.
+dynamic declaredScheme(dynamic ctx) {
   final chosen = option(ctx, DERIVED['scheme']);
   if (null != chosen) {
     return chosen;

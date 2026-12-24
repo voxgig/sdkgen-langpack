@@ -980,8 +980,29 @@ def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
     check ((← ep.bought.get).size == 0 && (← w.sent.get) == 1)
       "auth off: a refusal buys no token and is not retried")
 
+  -- The secret is named as with auth on, by the scheme's credential option, or
+  -- not at all where the API declares no scheme: either way the client is built.
+  let unnamed ← IO.mkRef 0
+  for (given, exchange) in #[
+      (#[("refresh", Value.str "OFFREFRESH01")], #[("active", Value.bool true)]),
+      (#[("client.id", .str "OFFKEY01"), ("client.secret", .str "OFFKEY02")],
+        #[("active", .bool true), ("grant", .str "client_credentials")])] do
+    resetEndpoint ep
+    let w ← mkWire 401.0
+    let before ← carried.get
+    try
+      let c ← endpointClient ep w (← off given
+        (← secretsOpts #[] #[("exchange", ← newMap exchange)]))
+      let err ← attempt c ent
+      tally w
+      unnamed.modify (· + 1)
+      check ((← ep.bought.get).size == 0 && (← w.sent.get) == 1 && (← carried.get) == before)
+        s!"auth off: an unnamed exchange builds a client that sends no credential ({err})"
+    catch e => check false s!"auth off: an unnamed exchange builds a client ({e})"
+
   let how := if byConfig then "config" else "option"
   IO.println s!"secrets: auth off by {how}: {← sent.get} request(s), {← carried.get} credential(s), {(← ep.bought.get).size} token(s)"
+  IO.println s!"secrets: auth off with an unnamed exchange: {← unnamed.get} client(s) built"
   check (0 < (← sent.get) && (← carried.get) == 0 && (← ep.bought.get).size == 0)
     "auth off: no request carried a credential, and no token was bought"
 
