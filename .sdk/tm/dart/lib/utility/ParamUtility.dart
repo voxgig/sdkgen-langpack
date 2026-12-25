@@ -172,6 +172,8 @@ dynamic pointProp(dynamic point, String key) {
   if (null == point) return null;
   if (point is Map) return vs.getprop(point, key);
   switch (key) {
+    case 'orig':
+      return point.orig;
     case 'args':
       return point.args;
     case 'params':

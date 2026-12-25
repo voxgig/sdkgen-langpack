@@ -132,6 +132,12 @@ root = "TPipeline"
 moreLeancArgs = ["-O0"]
 
 [[lean_exe]]
+name = "call"
+srcDir = "test"
+root = "TCall"
+moreLeancArgs = ["-O0"]
+
+[[lean_exe]]
 name = "construction"
 srcDir = "test"
 root = "TConstruction"

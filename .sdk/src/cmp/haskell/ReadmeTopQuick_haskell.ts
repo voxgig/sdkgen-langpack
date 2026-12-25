@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, entityIdField, entityOps, opRequestShape, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, entityIdField, entityOps, entityPrimaryOp, exampleParts, fact, opRequestShape, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -27,7 +27,11 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  // A generator that names no entity for this page leaves the first active
+  // one, and its page shows a list and a load alone.
+  const { entity: named } = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[named] ?? Object.values(entity).find((e: any) => e.active !== false) as any
+  const primary = null == named ? undefined : entityPrimaryOp(exampleEntity)
 
   const client = hsClient(model)
 
@@ -77,6 +81,25 @@ ${client.lines}`)
   putStrLn =<< stringify =<< Sdk.eDataGet ${eFn}
 `)
     }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const Op = primary.charAt(0).toUpperCase() + primary.slice(1)
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      Content(`
+  -- ${Op} ${'create' === primary ? 'a new' : 'a specific'} ${eName.toLowerCase()} (returns the entity, raises on error)
+  ent <- ${factory}
+  arg <- ${arg}
+  ctrl <- emptyMap
+  ${v} <- Sdk.e${Op} ent arg ctrl
+  putStrLn =<< stringify =<< Sdk.eDataGet ${v}
+`)
+    }
+  }
+
+  // A `do` block ends in an expression.
+  if (null === primary) {
+    Content(`  putStrLn "client ready"
+`)
   }
 
   Content(`\`\`\`

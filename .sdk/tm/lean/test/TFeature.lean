@@ -845,8 +845,8 @@ def exitCases : SIO Unit := do
   check (hasSub msg "late boom") s!"pipeline: what a late PreDone throws replaces the error ({msg})"
   let ctrl ← newMap #[("throw", .bool false)]
   let quiet ← thrown (SdkRuntime.opLoad c2 "gadget" m ctrl)
-  check (quiet == "" && hasSub (← gpS (← gp ctrl "err") "message") "is not valid")
-    s!"pipeline: under throw false a late PreDone's throw is dropped ({quiet})"
+  check (quiet == "" && hasSub (← gpS (← gp ctrl "err") "message") "late boom")
+    s!"pipeline: under throw false a late PreDone's throw is left on ctrl.err ({quiet})"
 
 def mockRouteConfig : String := r#"{
   "main": {"name": "Pipe"},

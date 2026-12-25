@@ -9,7 +9,8 @@ const Os = require('node:os')
 const Path = require('node:path')
 
 const {
-  run, install, toolchain, compare, leanRelease, generate, libcurl, FEATURES, MODELS, RECORD, UNRAW_REASON,
+  run, install, toolchain, compare, leanRelease, generate, libcurl, FEATURES, MODELS, RECORD, SUITES,
+  UNRAW_REASON,
 } = require('./sdks')
 
 const SET_MODELS = ['two-required', 'two-served', 'signing', 'signing-required', 'client', 'refresh', 'bound']
@@ -75,8 +76,10 @@ const MEMORY_LINES = [
     'memory: C ' + name + ': N=108, +108 slots (exactly 108), funcs +0, injections +0'),
 ]
 
-// What a primary corpus prints for a section that ran every case.
+// What a primary corpus prints for the two sections a run requires.
 const PRIMARY_LINE = 'primary.makePoint: ran 22 of 22 case(s)'
+const CLEAN_LINE = 'primary.clean: ran 4 of 4 case(s)'
+const PRIMARY_LINES = [PRIMARY_LINE, CLEAN_LINE]
 
 // What every suite's construction and secrets tests print once they pass.
 const CONTRACT_LINES = [
@@ -84,7 +87,7 @@ const CONTRACT_LINES = [
   'secrets: auth off with an unnamed exchange: 2 client(s) built',
 ]
 
-function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, PRIMARY_LINE]) {
+function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LINES]) {
   const out = Path.join(tmp, name)
   for (const target of ['dart', 'haskell', 'lean']) {
     Fs.mkdirSync(Path.join(out, target), { recursive: true })
@@ -102,15 +105,16 @@ function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, PRIMARY_LINE])
 }
 
 // An SDK root whose <target> suite prints the given lines, after what sdks.js
-// requires of lean alone and the construction and secrets lines, then a tally
-// that passes.
-function suiteSdk(name, target, lines, contract = CONTRACT_LINES) {
+// requires of lean or haskell alone and the construction and secrets lines,
+// then a tally that passes.
+function suiteSdk(name, target, lines, contract = CONTRACT_LINES, alloc = ['SDK    ALLOC 20 MB a test']) {
   const out = Path.join(tmp, name + '-' + target)
   const dir = Path.join(out, target)
   Fs.mkdirSync(dir, { recursive: true })
   Fs.writeFileSync(Path.join(dir, 'lean-toolchain'), 'leanprover/lean4:v4.32.1\n')
   Fs.writeFileSync(Path.join(dir, 'suite.sh'),
-    [...('lean' === target ? MEMORY_LINES : []), ...contract, ...lines, 'PASS 3  FAIL 0']
+    [...('lean' === target ? MEMORY_LINES : []), ...('haskell' === target ? alloc : []), ...contract, ...lines,
+      'PASS 3  FAIL 0']
       .map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join(''))
   Fs.writeFileSync(Path.join(dir, 'Makefile'), 'test:\n\t@sh suite.sh\n')
   return out
@@ -375,7 +379,7 @@ describe('sdks.js requires the lines lean\'s memory suite prints', () => {
 
   test('a record naming fewer features asks only for the lines of those it names', async () => {
     const recorded = (name, features, lines) => {
-      const out = fakeSdk(name, 'leanprover/lean4:v4.32.1', undefined, [...lines, PRIMARY_LINE])
+      const out = fakeSdk(name, 'leanprover/lean4:v4.32.1', undefined, [...lines, ...PRIMARY_LINES])
       Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
       Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features }))
       return out
@@ -541,7 +545,7 @@ describe('sdks.js reads the line each primary corpus section prints', () => {
   for (const target of ['dart', 'haskell', 'lean']) {
 
     test(target + ' passes where each section ran every case it declares', async () => {
-      const out = suiteSdk('corpus-ran', target, [URL_LINE, PRIMARY_LINE])
+      const out = suiteSdk('corpus-ran', target, [URL_LINE, ...PRIMARY_LINES])
       strictEqual((await run(target, out, env())).tallies.length, 1)
     })
 
@@ -559,11 +563,16 @@ describe('sdks.js reads the line each primary corpus section prints', () => {
       }
     })
 
-    test(target + ' fails without the makePoint line, unless it is a base branch\'s', async () => {
-      for (const [name, lines] of [['corpus-silent', []], ['corpus-skipped', [URL_LINE]]]) {
+    test(target + ' fails without the makePoint and clean lines, unless it is a base branch\'s', async () => {
+      const line = (name) => '"primary.' + name + ': ran N of M case(s)"'
+      for (const [name, lines, missing] of [
+        ['corpus-silent', [], line('makePoint') + ' or ' + line('clean')],
+        ['corpus-skipped', [URL_LINE, CLEAN_LINE], line('makePoint')],
+        ['corpus-unclean', [URL_LINE, PRIMARY_LINE], line('clean')],
+      ]) {
         const out = suiteSdk(name, target, lines)
         await rejects(run(target, out, env()), {
-          message: target + ': the suite printed no "primary.makePoint: ran N of M case(s)" line',
+          message: target + ': the suite printed no ' + missing + ' line',
         })
         strictEqual((await run(target, out, env(), false)).tallies.length, 1)
       }
@@ -586,7 +595,7 @@ describe('sdks.js holds a set model\'s suites to the skips sdkgen\'s set lanes a
   }
 
   function setSdk(name, target, rec, lines) {
-    const out = suiteSdk(name, target, [PRIMARY_LINE, ...lines])
+    const out = suiteSdk(name, target, [...PRIMARY_LINES, ...lines])
     Fs.mkdirSync(Path.dirname(Path.join(out, RECORD)), { recursive: true })
     Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ keyless: [], without: {}, ...rec }))
     return out
@@ -647,9 +656,9 @@ describe('sdks.js requires the lines the map refusal and an unnamed exchange pri
   for (const target of ['dart', 'haskell', 'lean']) {
 
     test(target + ' passes where both print, and a base branch run is held to neither', async () => {
-      strictEqual((await run(target, suiteSdk('contract-all', target, [PRIMARY_LINE]), env()))
+      strictEqual((await run(target, suiteSdk('contract-all', target, PRIMARY_LINES), env()))
         .tallies.length, 1)
-      strictEqual((await run(target, suiteSdk('contract-base', target, [PRIMARY_LINE], []), env(),
+      strictEqual((await run(target, suiteSdk('contract-base', target, PRIMARY_LINES, []), env(),
         false)).tallies.length, 1)
     })
 
@@ -661,14 +670,14 @@ describe('sdks.js requires the lines the map refusal and an unnamed exchange pri
         ['contract-one-built', [MAP_LINE, UNNAMED_LINE.replace('2', '1')],
           'secrets: auth off with an unnamed exchange'],
       ]) {
-        await rejects(run(target, suiteSdk(name, target, [PRIMARY_LINE], contract), env()),
+        await rejects(run(target, suiteSdk(name, target, PRIMARY_LINES, contract), env()),
           new RegExp('^Error: ' + target + ': the suite printed no line matching \\^' + wanted))
       }
     })
   }
 
   test('a record without the secrets feature asks for the map refusal alone', async () => {
-    const out = suiteSdk('contract-nosecrets', 'haskell', [PRIMARY_LINE], [MAP_LINE])
+    const out = suiteSdk('contract-nosecrets', 'haskell', PRIMARY_LINES, [MAP_LINE])
     Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
     Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: ['retry'] }))
     strictEqual((await run('haskell', out, env())).tallies.length, 1)
@@ -676,5 +685,27 @@ describe('sdks.js requires the lines the map refusal and an unnamed exchange pri
     Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: ['retry', 'secrets'] }))
     await rejects(run('haskell', out, env()),
       /no line matching \^secrets: auth off with an unnamed exchange/)
+  })
+})
+
+
+describe('sdks.js bounds what a haskell test allocates', () => {
+
+  test('a run passes at the bound and fails over it, or with no figure', async () => {
+    const at = (name, alloc) => suiteSdk('alloc-' + name, 'haskell', PRIMARY_LINES, CONTRACT_LINES, alloc)
+    const max = SUITES.haskell.alloc
+    ok(0 < max)
+
+    strictEqual((await run('haskell', at('held', ['SDK    ALLOC ' + max + ' MB a test']), env())).tallies.length, 1)
+
+    const over = at('over', ['SDK    ALLOC ' + (max + 1) + ' MB a test'])
+    await rejects(run('haskell', over, env()), {
+      message: 'haskell: a test allocates ' + (max + 1) + ' MB on average, over the ' + max + ' MB it may',
+    })
+    strictEqual((await run('haskell', over, env(), false)).tallies.length, 1)
+
+    await rejects(run('haskell', at('silent', []), env()), {
+      message: 'haskell: the suite printed no "SDK ALLOC N MB a test" line',
+    })
   })
 })

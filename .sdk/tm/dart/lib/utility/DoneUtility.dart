@@ -23,13 +23,17 @@ void cleanExplain(dynamic ctx) {
   dynamic record = explain;
   final cleaned = clean(ctx, explain);
   if (!identical(cleaned, explain) && cleaned is Map) {
-    try {
-      explain.addAll(cleaned);
-      explain.removeWhere((k, _) => !cleaned.containsKey(k));
-    } on TypeError {
-      // A record typed too narrowly to take the cleaned values is swapped out.
-      ctx.ctrl['explain'] = record = cleaned;
-    }
+    explain.removeWhere((k, _) => !cleaned.containsKey(k));
+    cleaned.forEach((k, v) {
+      try {
+        explain[k] = v;
+      } on TypeError {
+        // The record is typed too narrowly for the masked value: it loses the
+        // raw one, and the call goes on with the masked copy.
+        explain.remove(k);
+        ctx.ctrl['explain'] = record = cleaned;
+      }
+    });
   }
   // With clean off, result is the live Result, which delprop leaves alone.
   vs.delprop(record['result'], 'err');

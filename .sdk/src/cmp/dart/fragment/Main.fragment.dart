@@ -10,7 +10,7 @@ import 'Spec.dart';
 // unused_import. Keep only the imports actually referenced in this file.
 import 'utility/ErrUtility.dart';
 import 'utility/FetcherUtility.dart' show closeConnections;
-import 'utility/MediaUtility.dart' show headerValue, isBinaryResponse;
+import 'utility/MediaUtility.dart' show headerValue, holdBody, isBinaryResponse;
 import 'utility/OptionUtility.dart'
     show
         DERIVED,
@@ -245,6 +245,7 @@ class ProjectNameSDK {
     }, rootctx);
 
     try {
+      await holdBody(fetchdef);
       final dynamic fetched =
           await Future.value(fetcher(ctx, fetchdef['url'], fetchdef));
 

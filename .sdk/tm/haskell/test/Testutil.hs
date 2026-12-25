@@ -26,6 +26,7 @@ import VoxgigStruct (Value (..), pattern Str, clone, delprop, emptyMap, getpropR
 import SdkHelpers (CV (..), OptionEarlier (..), OptionEntry (..), errCode, errMsg, getp, getpathS, jo, setp, vstring)
 import SdkTypes (Client (..), Context (..), Feature (..), SdkException (..))
 import SdkConfig (makeConfig)
+import SdkFeatures (seedKey)
 import SdkJson (jsonRead)
 import SdkOption (kindOf, optionEntries, optionEntry, placeAt, splitPath, walkKeys)
 import SdkRuntime (options, featureAddUtil)
@@ -609,6 +610,13 @@ newRefData fixture entName = do
   case refs of
     [] -> emptyMap
     (r0 : _) -> do d <- getp newEnts r0; clone d
+
+-- A seeded record as test mode holds it: its key also stands under each name
+-- the entity's own route gives it.
+seededRecord :: Client -> String -> Value -> String -> IO Value
+seededRecord sdk entName entmap key = do
+  record <- clone =<< getp entmap key
+  record <$ seedKey (clConfig sdk) entName (Str key) record
 
 newCounters :: IO Counters
 newCounters = Counters <$> newIORef 0 <*> newIORef 0 <*> newIORef []

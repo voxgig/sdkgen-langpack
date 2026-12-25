@@ -183,7 +183,7 @@ def bodyFitsConfig (body : String) : Bool :=
     the headers the pipeline prepared. `globoff` sends a bracket or a brace
     in the URL as written, where curl would expand it into several requests. -/
 def curlConfig (method url : String) (secs : Float) (headers : Array (String × String))
-    (body : CurlBody) (proxy : String) : String :=
+    (body : CurlBody) (proxy : String) (noproxy : String := "") : String :=
   let bodyLines : Array String := match body with
     | .none => #[]
     | .inline b => #["data-raw = " ++ curlQuote b]
@@ -194,6 +194,7 @@ def curlConfig (method url : String) (secs : Float) (headers : Array (String × 
   let lines := #["globoff", "url = " ++ curlQuote url, "request = " ++ curlQuote method,
       "max-time = " ++ curlQuote (numToString secs)]
     ++ (if proxy == "" then #[] else #["proxy = " ++ curlQuote proxy])
+    ++ (if noproxy == "" then #[] else #["noproxy = " ++ curlQuote noproxy])
     ++ curlHeaderLines headers
     ++ bodyLines
   String.join (lines.toList.map (· ++ "\n"))
@@ -216,9 +217,10 @@ def curlRun (config : String) : IO CurlResponse := do
 /-- A body the config cannot carry travels in a temporary file, removed
     however the request ends. -/
 def curlFetch (method url : String) (headers : Array (String × String))
-    (body : Option String) (timeoutSec : Float) (proxy : String) : IO CurlResponse := do
+    (body : Option String) (timeoutSec : Float) (proxy : String) (noproxy : String := "") :
+    IO CurlResponse := do
   let secs := if timeoutSec > 0.0 then timeoutSec else 20.0
-  let send (b : CurlBody) := curlRun (curlConfig method url secs headers b proxy)
+  let send (b : CurlBody) := curlRun (curlConfig method url secs headers b proxy noproxy)
   match body with
   | none => send .none
   | some b =>
@@ -274,9 +276,9 @@ def readBody (headers : Value) (body : String) : SIO Value := do
     SdkJson.jsonRead body
   else pure (.str body)
 
-/-- The base transport: curl for a live client. `timeout` and `proxy` are
-    the fetchdef fields the timeout and proxy features set. A failed curl is
-    a transport error, not a thrown exception, so retry sees it. -/
+/-- The base transport: curl for a live client. `timeout`, `proxy` and
+    `noproxy` are the fetchdef fields the timeout and proxy features set. A
+    failed curl is a transport error, not a thrown exception, so retry sees it. -/
 def liveFetcher : SdkFeature.Fetcher := fun ctx url fetchdef => do
   let method := asStr (← gp fetchdef "method")
   if let some refusal := (← SdkUtility.getOnlyRefusal url method) then
@@ -285,8 +287,10 @@ def liveFetcher : SdkFeature.Fetcher := fun ctx url fetchdef => do
   let headers ← sentHeaders fetchdef
   let timeout := match (← gp fetchdef "timeout") with | .num n => n | _ => 0.0
   let proxy ← gpS fetchdef "proxy"
+  let noproxy ← gpS fetchdef "noproxy"
   try
     let r ← curlFetch (if method == "" then "GET" else method) url headers bodyStr timeout proxy
+      noproxy
     let hmap ← emptyMap
     for (k, v) in r.headers do
       SdkUtility.sp hmap k (.str v)
@@ -309,6 +313,16 @@ def liveFetcher : SdkFeature.Fetcher := fun ctx url fetchdef => do
 -- store is `client.store.<entity>` : a map of id -> entity.
 -- ---------------------------------------------------------------------------
 
+/-- A record's id is its map key, so a number reads as its text. -/
+def idText : Value → String
+  | .num n => numToString n
+  | v => asStr v
+
+/-- Whether a record holds a value, or a number's text. -/
+def holds (ent : Value) (key : String) (want : Value) : SIO Bool := do
+  let held ← gp ent key
+  pure (held == want || (match want with | .num _ => held == .str (idText want) | _ => false))
+
 /-- Every field of `matchV` must equal the entity's field. -/
 def entMatches (ent matchV : Value) : SIO Bool := do
   match matchV with
@@ -317,7 +331,7 @@ def entMatches (ent matchV : Value) : SIO Bool := do
     for k in (← keysof (.map i)) do
       let want ← gp (.map i) k
       if !(isNv want) then
-        if !((← gp ent k) == want) then ok := false
+        if !(← holds ent k want) then ok := false
     pure ok
   | _ => pure true
 
@@ -367,13 +381,24 @@ def ownIdFields (config : Value) (entName : String) : SIO (Array String) := do
   let own := if declared != "" && declared != "id" then declared else route
   pure ((if own == route then #[own] else #[own, route]).filter (· != "id"))
 
+/-- Whether a route takes this parameter beside `{id}`. The key then stands for
+    `id` alone, and the seed says what the parameter holds. -/
+def besideId (config : Value) (entName field : String) : SIO Bool := do
+  let entity ← gp (← gp config "entity") entName
+  if (← gpS (← gp entity "id") "field") == field then return false
+  for opname in #["load", "remove", "update", "patch"] do
+    for pt in (← listItemsOf (← gp (← gp (← gp entity "op") opname) "points")) do
+      let parts := (← listItemsOf (← gp pt "parts")).map asStr
+      if parts.contains "{id}" && parts.contains ("{" ++ field ++ "}") then return true
+  pure false
+
 def mockOp (client : Value) (entityName opName : String)
     (matchV dataV : Value) : SIO Value := do
   let store ← gp client "store"
   let entmap ← (match (← gp store entityName) with
     | .map i => pure (Value.map i)
     | _ => do let m ← emptyMap; let _ ← setprop store (.str entityName) m; pure m)
-  let idOf (v : Value) : SIO String := do pure (asStr (← gp v "id"))
+  let idOf (v : Value) : SIO String := do pure (idText (← gp v "id"))
   match opName with
   | "list" => do
     let mut out : Array Value := #[]
@@ -390,12 +415,12 @@ def mockOp (client : Value) (entityName opName : String)
     emptyMap
   | "create" => do
     let ent ← clone dataV
-    let given ← idOf dataV
-    let eid ← if given != "" then pure given else nextTestId store
-    let _ ← setprop ent (.str "id") (.str eid)
+    let given ← gp dataV "id"
+    let eid ← if idText given != "" then pure given else Value.str <$> nextTestId store
+    let _ ← setprop ent (.str "id") eid
     for f in (← ownIdFields (← gp client "config") entityName) do
-      if isNv (← gp ent f) then SdkUtility.sp ent f (.str eid)
-    let _ ← setprop entmap (.str eid) ent
+      if isNv (← gp ent f) then SdkUtility.sp ent f eid
+    let _ ← setprop entmap (.str (idText eid)) ent
     pure ent
   | "update" | "patch" => do
     let wid0 ← idOf dataV
@@ -425,7 +450,7 @@ def routedRecord (ctx row : Value) : SIO Bool := do
   let dataV ← gp ctx "reqdata"
   for k in (← requiredParams ctx) do
     let want ← gp dataV k
-    if k != "id" && !(isNv want) && !((← gp row k) == want) then return false
+    if k != "id" && !(isNv want) && !(← holds row k want) then return false
   pure true
 
 /-- The key a list's response transform
@@ -473,8 +498,8 @@ def testFetcher : SdkFeature.Fetcher := fun ctx _url _fetchdef => do
   if opName == "update" || opName == "patch" then
     let store ← gp client "store"
     let entmap ← gp store entityName
-    let wid0 ← gpS dataV "id"
-    let wid ← if wid0 != "" then pure wid0 else gpS matchV "id"
+    let wid0 := idText (← gp dataV "id")
+    let wid ← if wid0 != "" then pure wid0 else pure (idText (← gp matchV "id"))
     if !(← routedRecord ctx (← gp entmap wid)) then
       let resp ← newMap #[("status", .num 404.0), ("statusText", .str "Not found"),
                           ("headers", ← emptyMap)]
@@ -495,11 +520,17 @@ def testFetcher : SdkFeature.Fetcher := fun ctx _url _fetchdef => do
 -- is outermost; the base of the chain is the mock (test mode) or curl (live).
 -- ---------------------------------------------------------------------------
 
+/-- What a fetcher throws, carried as an error it returns: that is the shape
+    the features around a transport and the stages after it read. -/
+def carried (fetch : SdkFeature.Fetcher) : SdkFeature.Fetcher := fun ctx url fetchdef => do
+  try fetch ctx url fetchdef
+  catch e => pure (.noval, some (← SdkUtility.mkErr "request_fetch" (toString e)))
+
 /-- Construct and initialise every configured feature for this client, over
     the given BASE transport (the innermost fetcher every feature wraps). -/
 def initFeaturesWith (client : Value) (baseF : SdkFeature.Fetcher) : SIO Unit := do
-  SdkFeature.setFetcher client baseF
-  SdkFeature.setBaseFetcher client baseF
+  SdkFeature.setFetcher client (carried baseF)
+  SdkFeature.setBaseFetcher client (carried baseF)
   let ctx ← newMap #[("client", client)]
   let fo ← emptyMap
   let mut ids : Array Value := #[]
@@ -561,8 +592,7 @@ def failOp (client ctx : Value) (errv : Value) : SIO Value := do
     and the failure is priced, logged and measured like any other. -/
 def fetchResponse (fetch : SdkFeature.Fetcher) (ctx : Value) (url : String)
     (fetchdef : Value) : SIO Value := do
-  let (resp, ferr) ← (try fetch ctx url fetchdef
-    catch e => do pure (.noval, some (← SdkUtility.mkErr "request_fetch" (toString e))))
+  let (resp, ferr) ← carried fetch ctx url fetchdef
   let response ← match resp with
     | .map i => pure (Value.map i)
     | _ => newMap #[("status", .num (-1.0)), ("statusText", .str ""), ("headers", ← emptyMap)]
@@ -653,38 +683,42 @@ def runOpStages (client ctx : Value) (predone : IO.Ref Bool) : SIO Value := do
   if SdkUtility.truthy (← gp result "ok") then gp result "resdata"
   else failOp client ctx .noval
 
-/-- An error a hook threw never passed through makeError, so its message and
-    the explain record are cleaned on the way out, and it fires
-    PreUnexpected; failOp's are clean already and have fired it. PreDone runs
-    on every exit, as a `finally` does: a refusal, a failed step or a throw
-    leaves before it, so it runs late, after PreUnexpected. What a late
-    PreDone throws replaces the error on its way out, cleaned, and is dropped
-    under `throw: false`. -/
+/-- What an operation raises of an error that escaped its stages. One a hook
+    threw never passed through makeError: it is cleaned, with the explain
+    record, and left on `ctrl.err`, where failOp left its own. Under
+    `throw: false` nothing is raised. -/
+def raised (ctx : Value) (e : IO.Error) : SIO (Option IO.Error) := do
+  let ctrl ← gp ctx "ctrl"
+  SdkUtility.doneExplain ctx
+  let message := SdkUtility.vs (← SdkUtility.clean ctx (.str (toString e)))
+  if (← gpS (← gp ctrl "err") "message") != message then
+    SdkUtility.sp ctrl "err" (← SdkUtility.mkErr "unexpected" message)
+  match (← getpropRaw ctrl "throw") with
+  | .bool false => pure none
+  | _ => pure (some (IO.userError message))
+
+/-- PreUnexpected fires once for an error that escaped the stages, unless
+    failOp has fired it, and what its hook throws replaces the error. PreDone
+    runs on every exit, as a `finally` does: a refusal, a failed step or a
+    throw leaves before it, so it runs late, and what it throws replaces the
+    error too. -/
 def runOpBody (client : Value) (entityName opName : String)
     (matchV dataV callopts : Value) : SIO Value := do
   let ctx ← opContext client entityName opName matchV dataV callopts
-  let ctrl ← gp ctx "ctrl"
   let predone ← IO.mkRef false
-  let cleaned (e : IO.Error) : SIO IO.Error := do
-    SdkUtility.doneExplain ctx
-    pure (IO.userError (SdkUtility.vs (← SdkUtility.clean ctx (.str (toString e)))))
-  let outcome ← try (do pure (Except.ok (← runOpStages client ctx predone)))
+  let (out, failed) ← try (do pure (← runOpStages client ctx predone, none))
     catch e => do
-      let err ← cleaned e
+      let mut err ← raised ctx e
       if !(SdkUtility.truthy (← gp ctx "unexpected")) then
         SdkUtility.sp ctx "unexpected" (.bool true)
-        SdkUtility.sp ctrl "err" (← SdkUtility.mkErr "unexpected" (toString err))
-        try SdkFeature.dispatch client "PreUnexpected" ctx catch _ => pure ()
-      pure (Except.error err)
+        try SdkFeature.dispatch client "PreUnexpected" ctx
+        catch e => err ← raised ctx e
+      pure (.noval, err)
   if !(← predone.get) then
     try SdkFeature.dispatch client "PreDone" ctx
-    catch e =>
-      match (← getpropRaw ctrl "throw") with
-      | .bool false => pure ()
-      | _ => throw (← cleaned e)
-  match outcome with
-  | .ok v => pure v
-  | .error e => throw e
+    catch e => if let some err ← raised ctx e then throw err
+  if let some err := failed then throw err
+  pure out
 
 /-- One operation, in a `scope`: the nodes it made are released when it
     returns, except those its result holds and those it wrote into older
@@ -750,7 +784,10 @@ def seedStore (c existing : Value) : SIO Unit := do
     for key in (← keysof recs) do
       let r ← gp recs key
       if SdkUtility.isMapV r then
-        for f in #["id"] ++ own do SdkUtility.sp r f (.str key)
+        SdkUtility.sp r "id" (.str key)
+        for f in own do
+          if isNv (← gp r f) || !(← besideId (← gp c "config") entName f) then
+            SdkUtility.sp r f (.str key)
   SdkUtility.sp c "store" store
 
 /-- A client of these options over `base`, else the SDK's own transport.

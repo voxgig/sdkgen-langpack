@@ -499,7 +499,9 @@ const SUITES = {
     version: ['dart', '--version'],
     steps: [['dart', 'pub', 'get'], ['dart', 'analyze'], ['dart', 'run', 'test/main.dart']],
   },
-  haskell: { version: ['ghc', '--version'], steps: [['make', 'test']] },
+  // What a test may allocate on average, in MB. Building a client is most of
+  // it, and a client that checks each option it leaves unset costs 2000.
+  haskell: { version: ['ghc', '--version'], steps: [['make', 'test']], alloc: 200 },
   lean: { version: ['lean', '--version'], steps: [['make', 'test']], printed: leanMemory },
 }
 
@@ -507,6 +509,9 @@ const SUITES = {
 // dart `pass: 141  fail: 0`, haskell `TOTAL  PASS 1420  FAIL 0`, lean one
 // `PASS n  FAIL m` per executable.
 const TALLY = /\bpass:?[ \t]+(\d+)[ \t]+fail:?[ \t]+(\d+)/gi
+
+// What haskell's runner prints of the memory its SDK tests allocate.
+const ALLOC_LINE = /^SDK[ \t]+ALLOC (\d+) MB a test$/
 
 // What a suite prints for each primary corpus section it runs.
 const CORPUS_LINE = /^primary\.(\w+): ran (\d+) of (\d+) case\(s\)$/
@@ -693,6 +698,12 @@ async function run(target, out, env = process.env, held = true) {
       unmatched.map((re) => re.source).join(', '))
   }
 
+  const alloc = held && null != suite.alloc ? lines.map((line) => ALLOC_LINE.exec(line)).find(Boolean) : null
+  if (held && null != suite.alloc && !(Number(alloc?.[1]) <= suite.alloc)) {
+    throw new Error(target + ': ' + (null == alloc ? 'the suite printed no "SDK ALLOC N MB a test" line' :
+      'a test allocates ' + alloc[1] + ' MB on average, over the ' + suite.alloc + ' MB it may'))
+  }
+
   const unswept = (held ? record(out).swept || [] : []).filter((name) => !lines.some((line) =>
     new RegExp('^clean: ' + name + ' swept [1-9]\\d* surface\\(s\\), 0 leak\\(s\\)$').test(line)))
   if (0 < unswept.length) {
@@ -707,8 +718,10 @@ async function run(target, out, env = process.env, held = true) {
       short.map((m) => JSON.stringify(m[0])).join(', '))
   }
   // lean names a section its corpus lacks as skipped, and passes without it.
-  if (held && !sections.some((m) => 'makePoint' === m[1])) {
-    throw new Error(target + ': the suite printed no "primary.makePoint: ran N of M case(s)" line')
+  const unrun = ['makePoint', 'clean'].filter((name) => held && !sections.some((m) => name === m[1]))
+  if (0 < unrun.length) {
+    throw new Error(target + ': the suite printed no ' +
+      unrun.map((name) => '"primary.' + name + ': ran N of M case(s)"').join(' or ') + ' line')
   }
 
   // A set model's suites skip only what sdkgen's set lanes let them: a secrets

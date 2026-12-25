@@ -4,6 +4,7 @@ import '../Response.dart';
 import '../Result.dart';
 
 import 'ErrUtility.dart';
+import 'MediaUtility.dart' show holdBody;
 
 Future<dynamic> makeRequest(dynamic ctx) async {
   // PreRequest feature hook has already provided a result.
@@ -32,6 +33,7 @@ Future<dynamic> makeRequest(dynamic ctx) async {
     if (iserr(fetchdef)) {
       throw fetchdef;
     }
+    await holdBody(fetchdef);
 
     if (null != ctx.ctrl['explain']) {
       ctx.ctrl['explain']['fetchdef'] = fetchdef;

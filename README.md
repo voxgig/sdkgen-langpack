@@ -257,6 +257,108 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
+## Moving a project from 0.16 to 0.17
+
+0.17.0 needs no newer generator: `@voxgig/sdkgen` 5.4.0 and `@voxgig/apidef`
+9.0.0 or later still serve. A caller, a project's own code and a test run can
+see these changes, each in the targets it names:
+
+- **`dart`: a request body is sent in UTF-8**, or in the charset its content type
+  names. It was sent in Latin-1, so a body with a character outside that, such as
+  `€`, failed with `Contains invalid characters`, and an `é` arrived as a byte
+  that is no UTF-8. The `$body` of a raw request and the `body` of `direct` can
+  also be a `Uint8List`, a `ByteBuffer` or a stream of bytes, sent as the bytes
+  they hold. A `Uint8List` went out as a JSON list of numbers.
+- **`haskell`: a client takes less time to create.** Its options were checked
+  against every option a client can set, and are now checked against the ones
+  this client sets. What is accepted and what is refused stay as they were.
+- **`dart`, `haskell` and `lean`: a path parameter travels in the URL alone.**
+  The body of a `create`, an `update` or a `patch` leaves out each parameter
+  its path carries and the field that holds the record's identity, unless the
+  definition's JSON body declares the name. Where the model does not say what
+  the body declares, a parameter that is also a field of the record is still
+  sent. A test that compares the whole body of such a call expects those
+  properties gone.
+- **`dart`, `haskell` and `lean`: the `log` feature honours its `level`.** Every
+  hook logs at `info`, so `trace`, `debug` and `info` write one line per hook,
+  and `warn`, `error`, `fatal` and `silent` write none. Any other name reads as
+  `info`. The level was a label in `dart`, whose lines now all start with
+  `[info]`, and the other two did not read it. It is the built-in logger's: a
+  `logger` the caller supplies takes every record, whatever the level.
+- **`haskell` and `lean`: the `log` feature has a built-in logger.** With the
+  feature on and no `logger` supplied, `haskell` recorded nothing, and `lean`,
+  whose options cannot carry one, kept the last record in `track.log`, as it
+  still does. Both now write
+  `name=log hook=<hook> op=<operation> spec=<method and path>` to stderr. Set
+  `level` to `silent` where those lines are not wanted.
+- **`dart` and `haskell`: `log` reports `SetMatch`.** It reported every other
+  hook of an entity.
+- **`dart`, `haskell` and `lean`: a route's trailing slash reaches the server.**
+  Where an operation's route ends in a slash, as the routes of a Django API do,
+  the path of its request ends in one too, unless the client sets
+  `path.suffix`. The slash was dropped. A path given to `direct`, which `dart`
+  and `haskell` have, keeps its own in the same way.
+- **`dart`, `haskell` and `lean`: a followed link's path is sent as the server
+  wrote it.** In the path of a next link that the `paging` feature follows, a
+  double slash was sent as a single one, so `/v1//items?page=2` was asked for as
+  `/v1/items?page=2`, and a slash at the end was dropped. Where the client's
+  `base` names no host, as `/api` names none, the path now starts with one
+  slash. In `lean` it could start with two, which reads as a URL on another
+  host, and in `dart` and `haskell` it started with none.
+- **`haskell`: what a transport throws is the operation's error.** An exception
+  that a `system.fetch` raises fails the call with the code `request_fetch` and
+  the operation's name in the message, and the `retry` feature tries the request
+  again, as it does one the transport reports as failed. Such a call failed at
+  once, with the code `unexpected` and no name. An asynchronous exception, such
+  as the one `System.Timeout.timeout` sends, ends the call as before.
+- **`lean`: `retry` tries again what a transport throws.** An error that the
+  transport given to `SdkRuntime.mkClientWith` throws was caught outside the
+  features, so `retry` did not see it.
+- **`haskell` and `lean`: `throw: false` holds for every error.** With `throw`
+  set to `false` in its control map, a call returns after an error that a hook
+  threw, as it does after the SDK's own, and the map's `err` holds the error.
+  Such an error was raised whatever the map said.
+- **`haskell`: the caller can read that `err`.** It was left on a copy of the
+  control map, so a call that failed under `throw: false` looked like one that
+  found nothing. A `remove` that failed so marked its entity as deleted, and no
+  longer does.
+- **`haskell`: `eStream` reads the stream of a failed result.** Where a project's
+  own feature puts a stream on such a result, its items are now yielded and no
+  error is raised. The error came first. The `streaming` feature puts none on a
+  failed result, which raises its error as before.
+- **`dart`: an explain record of any map type is masked in place.** A record
+  typed more narrowly than `Map<String, dynamic>`, such as `<String, Object>{}`,
+  kept what the pipeline wrote in it, the credential included, and only the
+  copy that replaced it on the control map was masked. The caller's own record
+  is now masked too. It loses an entry whose masked value its type has no room
+  for, and the control map then holds the whole masked copy.
+- **`haskell` and `lean`: the `proxy` feature follows its options.** With
+  `env` on, a `url` or a `bypass` left empty is read from `HTTPS_PROXY`,
+  `HTTP_PROXY` and `NO_PROXY`, or from their lower-case spellings. `lean` read
+  neither `env` nor `bypass`, and `haskell` took an empty `url`, the default,
+  for a proxy: it never asked the environment for one, and marked each request
+  handed to a `system.fetch` with an empty `proxy`. A client that sets `env`
+  and reached its server directly now goes through the environment's proxy. In
+  `lean`, which sends a request with curl, a host that the environment's
+  `NO_PROXY` names no longer bypasses the `url` a client sets.
+- **`lean`: the README says which options do nothing.** No feature of a `lean`
+  SDK calls a function that an option holds, such as the `agent` of `proxy`, a
+  clock or a sink. The options table lists them, and the text now says so.
+- **`dart`, `haskell` and `lean`: test mode finds a record by a number.** A seed's
+  keys are text, so `load({ id: 8 })` found no record seeded under `8`. A number
+  is now also compared by its text. A record created with a number as its id is
+  kept under it, where `haskell` did not keep it and `lean` gave it another id.
+- **`dart`, `haskell` and `lean`: a seed keeps what it says beside the id.** The
+  mock writes a record's key over the parameter that ends its route. It now
+  leaves the seed's own value in place where the route takes `{id}` as well, as
+  with `filename` in `/files/{id}/{filename}`.
+- **`dart`, `haskell` and `lean`: the root README calls the entity sdkgen
+  names.** Its quick starts call the first entity with a `list`, else the first
+  with a `load`, else the first with any other operation. They called the first
+  entity of all, so a quick start can move to another one, and it shows a
+  `create`, an `update`, a `patch` or a `remove` where that entity does not
+  read. `lean`'s stopped at the client it made, and now shows the calls.
+
 ## Moving a project from 0.16.0 to 0.16.1
 
 0.16.1 needs no newer generator: `@voxgig/sdkgen` 5.4.0 and `@voxgig/apidef`
@@ -572,8 +674,11 @@ clean sweep does not print
 `response` with N above zero, for the same reason: a sweep with no operation
 to drive skips, and its suite passes. And it fails when a primary corpus
 section prints `primary.<section>: ran N of M case(s)` with N other than M, or
-with none to run, and when `makePoint` prints no such line, since `lean` skips
-by name a section its corpus lacks. It reports the toolchain it ran under.
+with none to run, and when `makePoint` or `clean` prints no such line, since
+`lean` skips by name a section its corpus lacks. `run haskell` fails as well when
+its tests allocate more memory on average than the harness allows, because that
+figure rises first when a client takes longer to create. It reports the
+toolchain it ran under.
 
 `generate` turns every secrets plugin group on, and every feature unless the
 model names fewer, so each suite compiles the vendored sekreto and plugin

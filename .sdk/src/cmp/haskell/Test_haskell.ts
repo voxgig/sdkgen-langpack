@@ -166,7 +166,7 @@ ${parents('list').length ? `    entmap <- getp existing "${e.name}"
       [] -> pure True
       (id0 : _) -> do
         m <- jo [("id", Str id0)]; ctrl <- emptyMap
-${parents('load').length ? '        rec0 <- getp entmap id0\n' + fill('m', 'rec0', 'load', '        ') : ''}        loaded <- eLoad ent m ctrl
+${parents('load').length ? `        rec0 <- seededRecord sdk "${e.name}" entmap id0\n` + fill('m', 'rec0', 'load', '        ') : ''}        loaded <- eLoad ent m ctrl
         ld <- eDataGet loaded
         lid <- getp ld "id"
         pure (ismap ld && vstring lid == id0)

@@ -18,6 +18,7 @@ import 'dart:io'
         Process,
         ServerSocket,
         Socket;
+import 'dart:typed_data';
 
 import 'harness.dart';
 import 'utility.dart'
@@ -1510,6 +1511,25 @@ void tests() {
       ok(null != ctx.ctrl['explain']['fetchdef']);
     });
 
+    test('a stream reaches the transport as the bytes it holds', (t) async {
+      dynamic sent;
+      final ctx = base({
+        'utility': utilWith((c, u, f) async {
+          sent = f['body'];
+          return resp(200, {});
+        }),
+        'spec': {
+          'step': 's',
+          'method': 'POST',
+          'headers': {},
+          'body': Stream<List<int>>.fromIterable([[1, 2], [3]]),
+        },
+      });
+      await stdutil.makeRequest(ctx);
+      ok(sent is Uint8List, '$sent');
+      deepEqual([1, 2, 3], sent);
+    });
+
     test('a fetchdef error surfaces as a response error', (t) async {
       final u = Utility();
       u.makeFetchDef = (dynamic c) => ProjectNameError('fetchdef_boom', 'boom', null);
@@ -1559,6 +1579,37 @@ void tests() {
       ok(fd['body'] is String);
       ok(fd['url'].toString().contains('http://h'));
       ok(null != ctx.result); // result was lazily created
+    });
+
+    test('bytes go out as they are, and a list of numbers as JSON unless the request is raw',
+        (t) {
+      dynamic sent(dynamic body, [Map<String, dynamic>? point]) {
+        final ctx = base({
+          'spec': {
+            'step': 's',
+            'method': 'POST',
+            'headers': {},
+            'base': 'http://h',
+            'prefix': '',
+            'suffix': '',
+            'parts': ['a'],
+            'path': 'a',
+            'body': body,
+          },
+        });
+        ctx.point = point;
+        return stdutil.makeFetchDef(ctx)['body'];
+      }
+
+      final raw = <String, dynamic>{
+        'body': {'kind': 'raw', 'media': 'image/png', 'binary': true},
+      };
+      final numbers = <int>[1, 2];
+      final bytes = Uint8List.fromList(numbers);
+      ok(identical(bytes, sent(bytes)));
+      ok(identical(bytes, sent(bytes, raw)));
+      ok(identical(numbers, sent(numbers, raw)));
+      equal('[1,2]', sent(numbers));
     });
   });
 
@@ -2024,25 +2075,107 @@ void tests() {
       }
     };
 
-    Future<Map<String, dynamic>> run(String op, Map<String, dynamic> seed,
-        {Map<String, dynamic>? reqmatch, Map<String, dynamic>? reqdata}) async {
+    // A mock over the seed, for an entity routed as `cfg` says.
+    Future<Map<String, dynamic>> Function(String,
+            {Map<String, dynamic>? reqmatch, Map<String, dynamic>? reqdata})
+        mock(Map<String, dynamic> seed, [Map<String, dynamic>? routed]) {
+      final cfg = routed ?? config;
       final u = Utility();
-      final f = TestFeature();
-      f.init(base({'utility': u, 'client': _ModeClient(), 'config': config}),
+      TestFeature().init(base({'utility': u, 'client': _ModeClient(), 'config': cfg}),
           {'active': true, 'entity': seed});
-      final ctx = base({
-        'utility': u,
-        'op': {'name': op, 'entity': 'star'},
-        'entity': {'name': 'star'},
-      });
-      ctx.config = config;
-      ctx.reqmatch = reqmatch ?? {};
-      ctx.reqdata = reqdata ?? {};
-      ctx.match = {};
-      ctx.data = {};
-      final dynamic res = await Future.value(u.fetcher(ctx, 'http://x/', {}));
-      return {'status': res['status'], 'data': res['json']()};
+      return (op, {reqmatch, reqdata}) async {
+        final ctx = base({
+          'utility': u,
+          'op': {'name': op, 'entity': 'star'},
+          'entity': {'name': 'star'},
+        });
+        ctx.config = cfg;
+        ctx.reqmatch = reqmatch ?? {};
+        ctx.reqdata = reqdata ?? {};
+        ctx.match = {};
+        ctx.data = {};
+        final dynamic res = await Future.value(u.fetcher(ctx, 'http://x/', {}));
+        return {'status': res['status'], 'data': res['json']?.call()};
+      };
     }
+
+    Future<Map<String, dynamic>> run(String op, Map<String, dynamic> seed,
+            {Map<String, dynamic>? reqmatch, Map<String, dynamic>? reqdata}) =>
+        mock(seed)(op, reqmatch: reqmatch, reqdata: reqdata);
+
+    // The config of a star whose operation takes these parameters.
+    Map<String, dynamic> routed(String op, List<String> path, [List<String> query = const []]) {
+      List<dynamic> required(List<String> names) => [
+            for (final name in names) {'name': name, 'reqd': true}
+          ];
+      return {
+        'entity': {
+          'star': {
+            'op': {
+              op: {
+                'points': [
+                  {
+                    'parts': ['star', for (final name in path) '{$name}'],
+                    'args': {'params': required(path), 'query': required(query)},
+                  }
+                ]
+              }
+            }
+          }
+        }
+      };
+    }
+
+    test('a number finds the record its text names', (t) async {
+      final call = mock({
+        'star': {
+          '7': {'title': 'seven'},
+          '8': {'title': 'eight'},
+        }
+      });
+      Future<dynamic> title(dynamic id) async =>
+          (await call('load', reqmatch: {'id': id}))['data']?['title'];
+
+      deepEqual(['eight', 'eight', null], [await title(8), await title('8'), await title(9)]);
+      await call('update', reqdata: {'id': 7, 'title': 'sept'});
+      equal('sept', await title(7));
+      await call('create', reqdata: {'id': 5, 'title': 'five'});
+      equal('five', await title(5));
+      await call('remove', reqmatch: {'id': 7});
+      equal(null, await title(7));
+    });
+
+    test('a number matches itself and its text, and text only text', (t) async {
+      final call = mock({
+        'star': {
+          'a': {'size': 2},
+          'b': {'size': '2'},
+          'c': {'size': 3},
+        }
+      }, routed('list', [], ['size']));
+      Future<List<dynamic>> ids(dynamic size) async => [
+            for (final record in (await call('list', reqmatch: {'size': size}))['data'])
+              record['id']
+          ];
+      deepEqual(['a', 'b'], await ids(2));
+      deepEqual(['b'], await ids('2'));
+      deepEqual([], await ids(4));
+    });
+
+    test('a parameter beside {id} keeps the value its seed gives', (t) async {
+      final call = mock({
+        'star': {
+          's1': {'planet_id': 'p1', 'filename': 'one.txt', 'title': 'one'},
+          's2': {'planet_id': 'p2', 'title': 'two'},
+        }
+      }, routed('load', ['planet_id', 'id', 'filename']));
+      Future<dynamic> title(String id, String planet, String filename) async =>
+          (await call('load', reqmatch: {'id': id, 'planet_id': planet, 'filename': filename}))['data']
+              ?['title'];
+      equal('one', await title('s1', 'p1', 'one.txt'));
+      equal(null, await title('s1', 'p1', 's1'));
+      equal('two', await title('s2', 'p2', 's2'));
+    });
 
     test('a seeded record is removed by the id its route names', (t) async {
       final seed = <String, dynamic>{
@@ -2796,6 +2929,80 @@ void tests() {
       }
     });
 
+    test('text goes out as UTF-8, or in the charset its content type names, and bytes as they are',
+        (t) async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final got = <List<int>>[];
+      final lengths = <int>[];
+      server.listen((req) async {
+        lengths.add(req.contentLength);
+        got.add(await req.fold<List<int>>(<int>[], (all, part) => all..addAll(part)));
+        await req.response.close();
+      });
+      final url = 'http://127.0.0.1:${server.port}';
+      final client = _live(url);
+      Future<List<int>> sent(dynamic body, [String? type]) async {
+        await httpFetch('$url/', <String, dynamic>{
+          'method': 'POST',
+          'headers': <String, dynamic>{if (null != type) 'content-type': type},
+          'body': body,
+        });
+        equal(got.last.length, lengths.last);
+        return got.last;
+      }
+
+      try {
+        const text = '{"name": "caf\u00e9 \u20ac \u2603 \u{1f389}"}';
+        for (final type in [null, 'application/json', 'application/json; charset=utf-8']) {
+          deepEqual(utf8.encode(text), await sent(text, type), '$type');
+        }
+        deepEqual([0x63, 0xe9], await sent('c\u00e9', 'text/plain; charset=ISO-8859-1'));
+
+        final bytes = Uint8List.fromList([0x89, 0x50, 0x00, 0xff]);
+        for (final body in <dynamic>[bytes, bytes.toList(), bytes.buffer]) {
+          deepEqual(bytes.toList(), await sent(body, 'image/png'), '${body.runtimeType}');
+        }
+
+        client.rootctx.config = <String, dynamic>{
+          ...client.rootctx.config as Map,
+          'entity': {
+            'zzmoon': {
+              'op': {
+                'create': {
+                  'points': [
+                    <String, dynamic>{
+                      'method': 'POST',
+                      'orig': '/moon',
+                      'parts': ['moon'],
+                      'args': <String, dynamic>{},
+                      'transform': {'req': r'`reqdata`', 'res': r'`body`'},
+                    }
+                  ]
+                }
+              }
+            }
+          },
+        };
+        final entity = ProjectNameEntityBase(client, null)..name = 'zzmoon';
+        const name = 'caf\u00e9 \u20ac \u2603 \u{1f389}';
+        final record = <String, dynamic>{'name': name};
+        await entity.stream('create', {'reqdata': record}).toList();
+        deepEqual(utf8.encode('{"name":"$name"}'), got.last);
+        final res = await client.direct(
+            <String, dynamic>{'path': '/', 'method': 'PUT', 'body': record});
+        equal(true, res['ok'], '$res');
+        deepEqual(record, jsonDecode(utf8.decode(got.last)));
+
+        final streamed = await client.direct(<String, dynamic>{
+          'path': '/', 'method': 'POST', 'body': Stream<List<int>>.fromIterable([[0x89, 0x50], [0xff]])});
+        equal(true, streamed['ok'], '$streamed');
+        deepEqual([0x89, 0x50, 0xff], got.last);
+      } finally {
+        client.close();
+        await server.close(force: true);
+      }
+    });
+
     test('marks a body that is not JSON and sends the default agent', (t) async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((req) {
@@ -3324,13 +3531,26 @@ void tests() {
       }
       final local = await _Local.start();
       final proxy = await _Proxy.start();
+      final own = await _Proxy.start();
       final routed = 'http://localhost:${local.server.port}';
       try {
         // HTTP_PROXY, not HTTPS_PROXY, which the dart tool's own https
         // requests in the child would also take.
         final probe = await Process.run(
             Platform.resolvedExecutable,
-            ['run', resolveTestPath('test/proxy_probe.dart'), routed, local.url],
+            [
+              'run',
+              resolveTestPath('test/proxy_probe.dart'),
+              jsonEncode({'base': routed}),
+              jsonEncode({'base': local.url}),
+              jsonEncode({
+                'base': local.url,
+                'proxy': {
+                  'url': 'http://${own.address}',
+                  'bypass': ['localhost']
+                }
+              }),
+            ],
             environment: {
               'HTTPS_PROXY': '',
               'https_proxy': '',
@@ -3342,7 +3562,7 @@ void tests() {
             .where((line) => line.startsWith('{'))
             .map(jsonDecode)
             .toList();
-        equal(2, reads.length, '${probe.stdout}');
+        equal(3, reads.length, '${probe.stdout}');
         deepEqual({'via': 'proxy'}, reads[0]['data']);
         equal(1, reads[0]['proxy']['routed']);
         ok(reads[0]['proxy']['url'].toString().endsWith('@${proxy.address}'),
@@ -3356,7 +3576,12 @@ void tests() {
         ok(!proxy.requests.any((line) => line.contains(local.url)),
             'a NO_PROXY host went through the proxy: ${proxy.requests}');
         deepEqual(['/env'], local.paths);
+
+        // An option that is set wins over the environment.
+        deepEqual({'via': 'proxy'}, reads[2]['data']);
+        deepEqual(['GET ${local.url}/env HTTP/1.1'], own.requests);
       } finally {
+        await own.stop();
         await proxy.stop();
         await local.server.close(force: true);
       }
@@ -3586,7 +3811,10 @@ void tests() {
           }
         });
         final err = probe.stderr.transform(utf8.decoder).join();
-        final code = await probe.exitCode.timeout(Duration(seconds: 120));
+        final code = await probe.exitCode.timeout(Duration(seconds: 120), onTimeout: () {
+          probe.kill();
+          return -1;
+        });
         equal(0, code, 'the probe failed: ${lines.join('\n')} ${await err}');
         ok(done.isRunning, 'the probe printed no done line: $lines');
         ok(done.elapsedMilliseconds < 5000,
