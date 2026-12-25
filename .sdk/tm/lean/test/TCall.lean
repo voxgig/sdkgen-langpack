@@ -226,7 +226,7 @@ def quietErrorCases : SIO Unit := do
 
 /-- Sends one live request to port 1 of this machine under these proxy options,
     given as JSON, in the environment this process was started with. Nothing
-    listens on the ports used, so curl's error names the one it went to. -/
+    listens there, so curl's error names the host it went to. -/
 def proxyProbe (options : String) : SIO Unit := do
   let feature ← newMap #[("proxy", ← SdkJson.jsonRead options)]
   let client ← clientOver SdkRuntime.liveFetcher "list" moonPoint
@@ -238,34 +238,35 @@ def proxyProbe (options : String) : SIO Unit := do
 def proxyCases : SIO Unit := do
   let names := #["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
     "NO_PROXY", "no_proxy"]
-  -- The port that a request went to: 1 the server's, 2 the environment's
-  -- proxy's, 3 the option's.
-  let port (env : List (String × String)) (options : String) : SIO String := do
+  -- curl's error can name the server beside the proxy, so a proxy is looked
+  -- for first.
+  let reached (env : List (String × String)) (options : String) : SIO String := do
     let out ← IO.Process.output {
       cmd := (← IO.appPath).toString
       args := #["proxy-probe", "{\"active\": true, " ++ options ++ "}"]
       env := names.map fun name => (name, env.lookup name) }
-    match out.stdout.splitOn "127.0.0.1 port " with
-    | _ :: rest :: _ => pure (String.ofList (rest.toList.takeWhile Char.isDigit))
-    | _ => pure (out.stdout ++ out.stderr)
-  let ownProxy := "\"url\": \"http://127.0.0.1:3\""
-  let upper := ("HTTP_PROXY", "http://127.0.0.1:2")
-  let lower := ("http_proxy", "http://127.0.0.1:2")
+    let named := ["env.localhost", "own.localhost", "127.0.0.1"].find? fun host =>
+      (out.stdout.splitOn host).length > 1
+    pure (named.getD (out.stdout ++ out.stderr))
+  let ownProxy := "\"url\": \"http://own.localhost:1\""
+  let upper := ("HTTP_PROXY", "http://env.localhost:1")
+  let lower := ("http_proxy", "http://env.localhost:1")
   let unset := "\"url\": \"\", \"bypass\": []"
   for (env, options, want, msg) in [
-      ([upper, ("no_proxy", "other.test")], unset ++ ", \"env\": true", "2",
+      ([upper, ("no_proxy", "other.test")], unset ++ ", \"env\": true", "env.localhost",
         "env reads the proxy from the environment"),
-      ([upper, ("NO_PROXY", "other.test, 127.0.0.1")], unset ++ ", \"env\": true", "1",
+      ([upper, ("NO_PROXY", "other.test, 127.0.0.1")], unset ++ ", \"env\": true", "127.0.0.1",
         "and the hosts that bypass it"),
-      ([upper], ownProxy ++ ", \"env\": true", "3", "a url that is set wins over the environment"),
-      ([lower, ("NO_PROXY", "127.0.0.1")], "\"bypass\": [\"other.test\"], \"env\": true", "2",
-        "and so does a bypass that is set"),
-      ([lower], "\"bypass\": [\"127.0.0.1\"], \"env\": true", "1",
+      ([upper], ownProxy ++ ", \"env\": true", "own.localhost",
+        "a url that is set wins over the environment"),
+      ([lower, ("NO_PROXY", "127.0.0.1")], "\"bypass\": [\"other.test\"], \"env\": true",
+        "env.localhost", "and so does a bypass that is set"),
+      ([lower], "\"bypass\": [\"127.0.0.1\"], \"env\": true", "127.0.0.1",
         "a host that bypass names is reached directly, whatever curl reads"),
-      ([("NO_PROXY", "127.0.0.1")], ownProxy, "3",
+      ([("NO_PROXY", "127.0.0.1")], ownProxy, "own.localhost",
         "and any other through the proxy, whatever curl reads"),
-      ([upper], unset, "1", "an empty url is no proxy")] do
-    let got ← port env options
+      ([upper], unset, "127.0.0.1", "an empty url is no proxy")] do
+    let got ← reached env options
     check (got == want) s!"{msg} ({got})"
   for (host, named) in [("api.test", true), ("test", true), (".test", true), ("*", true),
       ("pi.test", false), ("other.test", false)] do
