@@ -35,8 +35,9 @@ entityOf action point options setup = do
   mapM_ (uncurry (setp pt)) point
   setp cfg "entity" =<< nest ["zzmoon", "op", action, "points"] =<< ja [pt]
   off <- authOff
-  sdk <- F.makeClientBase cfg makeFeature =<< withRequired =<< atPath
-    =<< jo ([("base", Str "http://api.test"), ("auth", off)] ++ options)
+  opts <- jo [("base", Str "http://api.test"), ("auth", off)]
+  mapM_ (uncurry (setp opts)) options
+  sdk <- F.makeClientBase cfg makeFeature =<< withRequired =<< atPath opts
   setup sdk
   F.makeEntity sdk "zzmoon" VNoval
   where nest keys inner = foldr (\k made -> jo . (: []) . (,) k =<< made) (pure inner) keys
