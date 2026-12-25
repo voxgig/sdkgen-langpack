@@ -307,7 +307,7 @@ def seededRecordCases : SIO Unit := do
   let sized ← seeded ["id"] "{\"a\": {\"size\": 2}, \"b\": {\"size\": \"2\"}, \"c\": {\"size\": 3}}"
   let ids (size : Value) : SIO (Array String) := do
     let records ← SdkRuntime.opList sized "zzmoon" (← newMap #[("size", size)]) (← emptyMap)
-    (← SdkRuntime.listItemsOf records).mapM fun record => SdkUtility.gpS record "id"
+    (← listItemsOf records).mapM fun record => SdkUtility.gpS record "id"
   let listed := #[← ids (.num 2.0), ← ids (.str "2"), ← ids (.num 4.0)]
   check (listed == #[#["a", "b"], #["b"], #[]]) s!"a number matches itself and its text, and text only text ({listed})"
 
