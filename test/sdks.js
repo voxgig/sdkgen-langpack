@@ -500,7 +500,7 @@ const SUITES = {
     steps: [['dart', 'pub', 'get'], ['dart', 'analyze'], ['dart', 'run', 'test/main.dart']],
   },
   // What a test may allocate on average, in MB. Building a client is most of
-  // it, and a client that checks each option it leaves unset costs 2000.
+  // it, and takes far more where it checks every option left unset.
   haskell: { version: ['ghc', '--version'], steps: [['make', 'test']], alloc: 200 },
   lean: { version: ['lean', '--version'], steps: [['make', 'test']], printed: leanMemory },
 }
