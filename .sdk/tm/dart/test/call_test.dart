@@ -245,9 +245,11 @@ void tests() {
             },
           });
           calls.links.addAll(links);
-          final ctrl = <String, dynamic>{};
+          // A stream copies its control, so the walk hands its record on.
+          dynamic paging;
           for (final _ in ['', ...links]) {
-            await calls.call({}, ctrl);
+            await calls.call({}, {'paging': paging});
+            paging = calls.client.track['paging']['last'];
           }
           deepEqual([for (final req in calls.sent.skip(1)) req['line']], lines);
         });

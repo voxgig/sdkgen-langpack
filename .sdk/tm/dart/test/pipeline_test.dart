@@ -2128,7 +2128,7 @@ void tests() {
 
     test('a number finds the record its text names', (t) async {
       final call = mock({
-        'star': {
+        'star': <String, Map<String, dynamic>>{
           '7': {'title': 'seven'},
           '8': {'title': 'eight'},
         }
@@ -2147,7 +2147,7 @@ void tests() {
 
     test('a number matches itself and its text, and text only text', (t) async {
       final call = mock({
-        'star': {
+        'star': <String, Map<String, dynamic>>{
           'a': {'size': 2},
           'b': {'size': '2'},
           'c': {'size': 3},
