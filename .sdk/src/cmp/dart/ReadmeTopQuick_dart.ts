@@ -34,10 +34,8 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const entity = getModelPath(model, `main.${KIT}.entity`)
   const pkg = dartPackageName(model, target.name)
 
-  // Where the generator names no entity, the page shows a list and a load alone.
-  const { entity: named } = fact(model.main[KIT], 'quick').top
-  const exampleEntity = entity[named] ?? Object.values(entity).find((e: any) => e.active !== false) as any
-  const primary = null == named ? undefined : entityPrimaryOp(exampleEntity)
+  const exampleEntity = entity[fact(model.main[KIT], 'quick').top.entity]
+  const primary = entityPrimaryOp(exampleEntity)
 
   const { imports, ctor } = dartClient(model, '  ')
 

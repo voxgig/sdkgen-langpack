@@ -37,9 +37,8 @@ function quickCalls(model: any, ent: any): string {
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const { target, ctx$: { model } } = props
 
-  // A generator that names no entity for this page leaves the client alone.
-  const named = getModelPath(model, `main.${KIT}.entity`)[fact(model.main[KIT], 'quick').top.entity]
-  const calls = null == named ? '' : quickCalls(model, named)
+  const exampleEntity = getModelPath(model, `main.${KIT}.entity`)[fact(model.main[KIT], 'quick').top.entity]
+  const calls = null == exampleEntity ? '' : quickCalls(model, exampleEntity)
 
   Content(`\`\`\`lean
 import SdkClient

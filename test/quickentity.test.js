@@ -1,11 +1,11 @@
-// Which entity the root README's quick starts call, and with which operation:
-// the entity the generator names in `quick.top.entity`, else the first active
-// one.
+// The root README's quick starts call the entity that the generator's
+// `quick.top.entity` fact names: its list and load, or else its primary
+// operation.
 
 const { test, describe, before, after } = require('node:test')
 const { deepStrictEqual, ok, strictEqual } = require('node:assert')
 
-const { cmp, names, fact, Project, ReadmeTop } = require('@voxgig/sdkgen')
+const { cmp, names, Project, ReadmeTop } = require('@voxgig/sdkgen')
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 
 const { PKG, TARGETS, compile, consumerModel } = require('./stage')
@@ -62,13 +62,8 @@ describe('sdkgen-langpack: the entity the root README calls', () => {
     if (null != consumer) consumer.cleanup()
   })
 
-  // The root README from a generator that names `named`, or from one that
-  // names no entity.
-  async function rootReadme(extra, named) {
+  async function rootReadme(extra) {
     const root = cmp(function Root({ model, ctx$ }) {
-      const top = fact(model.main.kit, 'quick').top
-      delete top.entity
-      if (null != named) top.entity = named
       model.const = { name: model.name }
       names(model.const, model.name)
       names(model, model.name)
@@ -82,8 +77,8 @@ describe('sdkgen-langpack: the entity the root README calls', () => {
   }
 
   // Each target's block under the quick start headings.
-  async function quickStarts(extra, named) {
-    const starts = (await rootReadme(extra, named)).split(/^(?=## )/m)
+  async function quickStarts(extra) {
+    const starts = (await rootReadme(extra)).split(/^(?=## )/m)
       .filter((part) => part.startsWith('## Quickstart')).join('')
     return Object.fromEntries(TARGETS.map((t) => {
       const code = new RegExp('^```' + t + '\\n([\\s\\S]*?)\\n```$', 'm').exec(starts)
@@ -98,15 +93,16 @@ describe('sdkgen-langpack: the entity the root README calls', () => {
 
 
   test('the one the generator names, past the first', async () => {
-    const extra = entity('acid', ['create']) + entity('base', ['load']) + entity('cell', ['list', 'load'])
-    deepStrictEqual(calls(await quickStarts(extra, 'cell')), all(['Cell.list', 'Cell.load']))
-    deepStrictEqual(calls(await quickStarts(extra, 'base')), all(['Base.load']))
+    const extra = OFF + entity('acid', ['create']) + entity('base', ['load'])
+    deepStrictEqual(calls(await quickStarts(extra)), all(['Base.load']))
+    deepStrictEqual(calls(await quickStarts(extra + entity('cell', ['list', 'load']))),
+      all(['Cell.list', 'Cell.load']))
   })
 
 
   for (const op of ['create', 'update', 'patch', 'remove']) {
     test('its ' + op + ', where it neither lists nor loads', async () => {
-      const starts = await quickStarts(OFF + entity('acid', [op]), 'acid')
+      const starts = await quickStarts(OFF + entity('acid', [op]))
       deepStrictEqual(calls(starts), all(['Acid.' + op]))
       for (const target of TARGETS) {
         strictEqual(/\btitle\b/.test(starts[target]), 'remove' !== op,
@@ -116,22 +112,13 @@ describe('sdkgen-langpack: the entity the root README calls', () => {
   }
 
 
-  test('from a generator that names none, the first active one, and lean the client alone', async () => {
-    deepStrictEqual(calls(await quickStarts(OFF + entity('base', ['list', 'load']) + entity('cell', ['list']))),
-      { ...all(['Base.list', 'Base.load']), lean: [] })
-    deepStrictEqual(calls(await quickStarts(OFF + entity('acid', ['create']) + entity('base', ['list']))),
-      all([]))
-  })
-
-
-  for (const [name, extra, named] of [['active entity', OFF, ''],
-    ['operation', OFF + entity('acid', []), 'acid']]) {
+  for (const [name, extra] of [['active entity', OFF], ['operation', OFF + entity('acid', [])]]) {
     test('the client alone, where the API has no ' + name, async () => {
-      deepStrictEqual(calls(await quickStarts(extra, named)), all([]))
+      deepStrictEqual(calls(await quickStarts(extra)), all([]))
     })
 
     test('haskell: no program ends at a binding, where the API has no ' + name, async () => {
-      const programs = [...(await rootReadme(extra, named)).matchAll(/^```haskell\n([\s\S]*?)\n```$/gm)]
+      const programs = [...(await rootReadme(extra)).matchAll(/^```haskell\n([\s\S]*?)\n```$/gm)]
         .map((m) => m[1])
       ok(1 < programs.length, 'the root README has no haskell program')
       deepStrictEqual(programs.filter((code) => code.split('\n').at(-1).includes(' <- ')), [])

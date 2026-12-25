@@ -27,11 +27,8 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  // A generator that names no entity for this page leaves the first active
-  // one, and its page shows a list and a load alone.
-  const { entity: named } = fact(model.main[KIT], 'quick').top
-  const exampleEntity = entity[named] ?? Object.values(entity).find((e: any) => e.active !== false) as any
-  const primary = null == named ? undefined : entityPrimaryOp(exampleEntity)
+  const exampleEntity = entity[fact(model.main[KIT], 'quick').top.entity]
+  const primary = entityPrimaryOp(exampleEntity)
 
   const client = hsClient(model)
 
@@ -97,7 +94,7 @@ ${client.lines}`)
   }
 
   // A `do` block ends in an expression.
-  if (null === primary) {
+  if (null == primary) {
     Content(`  putStrLn "client ready"
 `)
   }
