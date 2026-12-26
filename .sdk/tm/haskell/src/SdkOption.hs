@@ -225,9 +225,10 @@ featurePath :: String -> String -> String
 featurePath name key = maybe (optionPath "feature" ++ "." ++ name ++ "." ++ key) oePath
   (featureEntry name key)
 
--- One predicate for the constructor's credential check and the mark a call carries.
+-- One predicate for the constructor's credential check and the mark a call
+-- carries: whether the secrets or station feature supplies the credential.
 secretsActive :: Context -> IO Bool
-secretsActive ctx = isTrueV <$> featureOption ctx "secrets" "active"
+secretsActive ctx = or <$> mapM (\name -> isTrueV <$> featureOption ctx name "active") ["secrets", "station"]
 
 -- A feature's options by the keys its source reads, a dotted key as a member.
 featureOptions :: Context -> String -> IO Value

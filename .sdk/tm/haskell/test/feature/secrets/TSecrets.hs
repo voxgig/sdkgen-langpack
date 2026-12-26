@@ -28,7 +28,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import VoxgigStruct (Value (..), pattern Str, clone, emptyList, emptyMap, keysof, listItems)
 import SdkTypes
 import SdkHelpers
-import SdkRuntime (base64Encode, cleanUtil, options, lowerS, utf8Bytes)
+import SdkRuntime (base64Encode, cleanUtil, makeContextImpl, options, lowerS, utf8Bytes)
 import SdkOption (optionPath, placeAt, splitPath, walkKeys)
 import qualified SdkClient as C
 import qualified SdkConfig as Cfg
@@ -334,6 +334,15 @@ secretsOpts providers extra = do
   ps <- ja providers
   jo ([("active", VBool True), ("providers", ps)] ++ extra)
 
+-- No options for the feature, or it switched off where the project's own model
+-- starts it.
+unstarted :: IO Value
+unstarted = do
+  testopts <- emptyMap
+  sdkopts <- emptyMap
+  started <- resolver =<< options =<< C.testSdk testopts sdkopts
+  if isJust started then jo [("active", VBool False)] else pure VNoval
+
 memoryOf :: [(String, Value)] -> String -> IO Value
 memoryOf values name = do
   vs <- jo values
@@ -446,6 +455,7 @@ tests c = do
           placementCases c ent
           grantCases c ent
           bareCases c ent
+          ownHeaderCases c
           setCases c ent
           setResolveCases c ent
       authOffCases c ent noauth
@@ -457,7 +467,7 @@ chainCases c ent = do
     w <- mkWire 200 Nothing
     top <- schemeCredential "PLAINKEY01" =<< cred (Str "PLAINKEY01") VNoval
     secret <- secretOf top
-    cl <- liveClient w =<< optsWith top VNoval
+    cl <- liveClient w =<< optsWith top =<< unstarted
     _ <- attempt cl ent
     n <- readIORef (wSent w); a <- lastAuth w
     check c "inactive: the credential option behaves exactly as before" (1 == n && credentialWith cf a "PLAINKEY01" secret)
@@ -466,7 +476,7 @@ chainCases c ent = do
     w <- mkWire 200 Nothing
     listed <- case sValue scheme of VMap _ -> getp (sValue scheme) "credential"; _ -> pure VNoval
     required <- case listed of VList _ -> not . null <$> listItems listed; _ -> pure False
-    r <- try (liveClient w =<< optsWith [] VNoval) :: IO (Either SdkException Client)
+    r <- try (liveClient w =<< optsWith [] =<< unstarted) :: IO (Either SdkException Client)
     case r of
       Left (SdkException e) -> do
         code <- errCode e
@@ -1175,6 +1185,88 @@ bareCases c ent = do
   putStrLn ("secrets: 401 bare with a resolved credential: " ++ show (count resolved)
     ++ ", after a purchase: " ++ show (count purchased) ++ ", with none: " ++ show (count none))
 
+-- ----- the caller's own header under the credential's name -----
+
+-- One that a call passes is kept, and one of the client's headers option gives
+-- way to a credential the client holds. A query or cookie credential has no
+-- header to set.
+ownHeaderCases :: Counters -> IO ()
+ownHeaderCases c = do
+  cf <- credForm
+  [asked, kept, sent, replaced] <- mapM newIORef [0, 0, 0, 0 :: Int]
+  let owned = if "header" == sIn scheme then spellings (sName scheme) else []
+      states = ["option", "empty", "key", "token"]
+      base = "http://own.test/api"
+      count ref n = modifyIORef' ref (+ n)
+      -- The key as the client's option with the feature off, or the feature on
+      -- with a chain that resolves nothing, the key, or a refresh token that
+      -- buys one.
+      ownSdk ep w state extra = do
+        held <- if "option" == state then cred (Str "HELDKEY01") (Str "PASS01") else pure []
+        chain <- memoryOf ([(credKey, Str "HELDKEY01") | "key" == state]
+          ++ [("REFRESH_TOKEN", Str "REFRESH01") | "token" == state]) "vault"
+        providers <- ja [chain]
+        exchange <- xActive []
+        secrets <- jo ([("active", VBool ("option" /= state)), ("providers", providers)]
+          ++ (if "token" == state then [("name", Str "refresh_token"), ("exchange", exchange)] else []))
+        endpointClient ep w =<< optsWith (("base", Str base) : extra ++ held) secrets
+      -- A call giving the header as an argument that its operation declares.
+      byArgument cl name = do
+        root <- readIORef (clRootctx cl)
+        ctx <- makeContextImpl (defaultCtxSpec
+          { csOpname = Just "load", csClient = Just cl, csUtility = Just (clUtility cl) }) root
+        declared <- ja . (: []) =<< jo [("name", Str "own"), ("orig", Str name)]
+        args <- jo [("header", declared)]
+        writeIORef (cPoint ctx) =<< jo [("args", args)]
+        writeIORef (cReqmatch ctx) =<< jo [("own", Str "OWN01")]
+        headers <- jo [(name, Str "OWN01")]
+        fetcher <- readIORef (uFetcher (clUtility cl))
+        fetcher ctx (base ++ "/thing") =<< jo [("method", Str "GET"), ("headers", headers)]
+
+  forM_ states $ \state -> forM_ owned $ \name -> do
+    ep <- mkEndpoint
+    w <- mkWire 401 Nothing
+    cl <- ownSdk ep w state []
+    own <- jo [(name, Str "OWN01")]
+    ctrl <- jo [("headers", own)]
+    _ <- F.direct cl =<< jo [("path", Str "/thing"), ("ctrl", ctrl)]
+    _ <- F.direct cl =<< jo [("path", Str "/thing"), ("headers", own)]
+    _ <- byArgument cl name
+    bought <- length <$> readIORef (epBought ep)
+    values <- mapM (`valuesOf` name) =<< readIORef (wHeaders w)
+    check c ("own header: a call's own goes out as passed, and its refusal buys nothing: " ++ state ++ ", " ++ name
+        ++ " (" ++ show bought ++ " bought, sent " ++ show values ++ ")")
+      (0 == bought && 3 == length values && all (["OWN01"] ==) values)
+    count asked (length values)
+    count kept (length (filter (["OWN01"] ==) values))
+
+  forM_ [True, False] $ \on -> forM_ states $ \state -> forM_ owned $ \name -> do
+    ep <- mkEndpoint
+    w <- mkWire 401 Nothing
+    own <- jo [(name, Str "OWN01")]
+    auth <- authOff
+    cl <- ownSdk ep w state (("headers", own) : [("auth", auth) | not on])
+    _ <- F.direct cl =<< jo [("path", Str "/thing")]
+    bought <- length <$> readIORef (epBought ep)
+    values <- mapM (`valuesOf` name) =<< readIORef (wHeaders w)
+    let holds = on && "empty" /= state
+        again = holds && "token" == state
+        right (i, got) = case got of
+          [v] | holds -> credentialWith cf (Just v) (if again then "AT" ++ show i else "HELDKEY01")
+                           (if "option" == state then "PASS01" else "")
+              | otherwise -> "OWN01" == v
+          _ -> False
+    check c ("own header: the client's gives way to a credential the client holds, and to nothing else: "
+        ++ (if on then "on, " else "off, ") ++ state ++ ", " ++ name ++ " (" ++ show bought ++ " bought, sent "
+        ++ show values ++ ")")
+      ((if again then 2 else 0) == bought && (if again then 2 else 1) == length values
+        && all right (zip [1 :: Int ..] values))
+    count (if holds then replaced else sent) (length values)
+
+  [a, k, s, r] <- mapM readIORef [asked, kept, sent, replaced]
+  putStrLn ("secrets: the call's own header kept on " ++ show k ++ " of " ++ show a ++ " request(s)")
+  putStrLn ("secrets: the client's header sent on " ++ show s ++ " request(s), replaced on " ++ show r)
+
 -- ----- sets of schemes -----
 
 -- What a request carries under one scheme of a set, where that scheme places it.
@@ -1565,9 +1657,64 @@ setResolveCases c ent = do
         && [Just access] == drop 1 buyerSent)
       (againName ++ ": " ++ name ++ " (" ++ show (firstErr, secondErr, keySent, buyerSent) ++ ")")
 
+  -- As the auth step has it for the options' own credentials: the caller's
+  -- header stands in for the scheme it names, and under the first set's name
+  -- gives way to another set the chain resolves.
+  let callerName = "secrets sets: the caller's header goes out beside a set the chain resolves in part, and not beside another"
+      headerOf sch = do
+        kind <- vstring <$> getp sch "kind"
+        (at, name) <- placeOf sch
+        pure (if "hmac" == kind || "header" /= at then "" else name)
+      send set own ids = do
+        chain <- memoryOf [(envKey oid, Str "CHAINED01") | oid <- ids] "vault"
+        chainL <- ja [chain]
+        headers <- jo [(own, Str "CALLER01")]
+        ep <- mkEndpoint
+        w <- mkWire 200 Nothing
+        cl <- setClient w ep "auth/token" =<< setOptions set [("headers", headers)] [("providers", chainL)]
+        _ <- F.direct cl =<< jo [("path", Str "/thing")]
+        (urls, hss) <- api w
+        setname <- vstring <$> getp set "name"
+        let seen = callerName ++ ": " ++ setname ++ ", " ++ own
+        case (urls, hss) of
+          ([u], [h]) -> (,,) (seen ++ " (" ++ u ++ ")") u <$> ((,) h <$> valuesOf h own)
+          _ -> pure (seen ++ " (" ++ show (length urls) ++ " requests)", "", (VNoval, ["?"]))
+  placed <- filterM (\(set, schemes) -> do
+    ks <- kindsOf schemes
+    ids <- setIds set
+    pure (all (`elem` rawKinds) ks && length (nub (map envKey ids)) == length ids)) schemesOf
+  let several = filter ((1 <) . length . snd) placed
+  firstName <- case schemesOf of ((set, _) : _) -> vstring <$> getp set "name"; [] -> pure ""
+  firstHeaders <- filter (not . null) <$> mapM headerOf (concatMap snd (take 1 schemesOf))
+  others <- filterM (\(set, schemes) -> do
+    name <- vstring <$> getp set "name"
+    headers <- map lowerS <$> mapM headerOf schemes
+    pure (name /= firstName && not (null firstHeaders) && not (any (`elem` map lowerS firstHeaders) headers))) placed
+  when (null several && null others) $ skipCase callerName "no set of this SDK leaves a header for the caller to set"
+  beside <- fmap (length . concat) $ forM several $ \(set, schemes) ->
+    fmap concat $ forM (zip [0 :: Int ..] schemes) $ \(i, sch) -> do
+      under <- headerOf sch
+      let rest = [s | (j, s) <- zip [0 ..] schemes, i /= j]
+      ids <- concat <$> mapM slotIds rest
+      forM (spellings under) $ \own -> do
+        (seen, u, (h, values)) <- send set own ids
+        wanted <- mapM (\s -> Just <$> formed s "CHAINED01") rest
+        got <- mapM (carried u h) rest
+        ok (["CALLER01"] == values && wanted == got) (seen ++ ": " ++ show (values, got))
+  gave <- fmap (length . concat) $ forM others $ \(set, _) -> do
+    ids <- setIds set
+    forM (concatMap spellings firstHeaders) $ \own -> do
+      (seen, _, (_, none')) <- send set own ids
+      ok (null none') (seen ++ ": resolved, " ++ show none')
+      (seen', _, (_, values)) <- send set own []
+      ok (["CALLER01"] == values) (seen' ++ ": none resolved, " ++ show values)
+
   putStrLn ("secrets: " ++ show (given :: Int) ++ " value(s) given in code reached their own scheme, "
     ++ show scoped ++ " token request(s) carried their scheme's scope, and " ++ show again
     ++ " set(s) resolved in part were asked again")
+  putStrLn ("secrets: the caller's header went out beside " ++ show beside
+    ++ " set(s) resolved in part, gave way to " ++ show gave ++ " other set(s), and went out for "
+    ++ show gave ++ " that resolved none")
 
 -- Off by the config where it declares no auth, else by the auth.active
 -- option: either way the feature places no credential, buys no token and

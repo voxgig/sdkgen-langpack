@@ -10,7 +10,7 @@ module Testutil where
 
 import Control.Exception (SomeException, evaluate, fromException, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
-import Data.Char (isAlphaNum, isSpace, isUpper)
+import Data.Char (isAlphaNum, isSpace, isUpper, toLower, toUpper)
 import Data.IORef
 import Data.List (dropWhileEnd, elemIndex, isPrefixOf, maximumBy, nub, sortBy, sortOn)
 import qualified Data.Map.Strict as Map
@@ -22,13 +22,13 @@ import System.IO (IOMode (ReadMode), hGetContents, hSetEncoding, utf8, withFile)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
 
-import VoxgigStruct (Value (..), pattern Str, clone, delprop, emptyMap, getpropRaw, isNoval, keysof, listItems, mkList)
-import SdkHelpers (CV (..), OptionEarlier (..), OptionEntry (..), errCode, errMsg, getp, getpathS, jo, setp, vstring)
+import VoxgigStruct (Value (..), pattern Str, clone, delprop, emptyMap, getpropRaw, isNoval, isNullish, keysof, listItems, mkList)
+import SdkHelpers (CV (..), OptionEarlier (..), OptionEntry (..), errCode, errMsg, getp, getpathS, isTrueV, jo, setp, vstring)
 import SdkTypes (Client (..), Context (..), Feature (..), SdkException (..))
 import SdkConfig (makeConfig)
 import SdkFeatures (seedKey)
 import SdkJson (jsonRead)
-import SdkOption (kindOf, optionEntries, optionEntry, placeAt, splitPath, walkKeys)
+import SdkOption (featurePath, kindOf, optionEntries, optionEntry, placeAt, splitPath, walkKeys)
 import SdkRuntime (options, featureAddUtil)
 import SdkSchema (optSpec)
 import qualified SdkClient as C
@@ -366,6 +366,26 @@ place node path value replace = do
       pure m
     _ -> pure value
   setp parent (last keys) merged
+
+-- The values a request carries under a header name, however it is spelled.
+valuesOf :: Value -> String -> IO [String]
+valuesOf headers name = case headers of
+  VMap _ -> do
+    ks <- filter ((map toLower name ==) . map toLower) <$> keysof headers
+    vals <- mapM (getpropRaw headers) ks
+    pure [vstring v | v <- vals, not (isNullish v)]
+  _ -> pure []
+
+-- A header name in lower case, and with its first letter upper case.
+spellings :: String -> [String]
+spellings name = case map toLower name of
+  [] -> []
+  low@(first : rest) -> [low, toUpper first : rest]
+
+-- The active feature that resolves the credential, in these options.
+resolver :: Value -> IO (Maybe String)
+resolver opts = listToMaybe <$> filterM'
+  (\name -> isTrueV <$> walkKeys opts (splitPath (featurePath name "active"))) ["secrets", "station"]
 
 -- The options a corpus case writes, where this SDK sets them: by id or former
 -- path, in today's form, less any it does not take, a retired one among them.

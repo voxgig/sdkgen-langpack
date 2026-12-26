@@ -1841,8 +1841,7 @@ prepare :: Client -> Value -> IO Value
 prepare client fetchargs = do
   let u = clUtility client
   fa <- case fetchargs of VNoval -> emptyMap; _ -> pure fetchargs
-  ctrlV <- toMap <$> getp fa "ctrl"
-  ctrl <- case ctrlV of VMap _ -> pure ctrlV; _ -> emptyMap
+  ctrl <- directCtrl fa
   root <- readIORef (clRootctx client)
   ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "prepare", csCtrl = Just ctrl }) root
   path <- getStrD fa "path" ""
@@ -1863,8 +1862,6 @@ prepare client fetchargs = do
   specm <- jo [("base", Str base), ("prefix", Str prefix), ("suffix", Str suffix), ("path", Str path), ("method", Str method), ("params", params), ("query", query), ("headers", headers), ("body", body), ("step", Str "start")]
   sp <- newSpec specm
   writeIORef (cSpec ctx) sp
-  uh <- getp fa "headers"
-  case uh of VMap _ -> do { spH <- getp sp "headers"; ks <- keysof uh; forM_ ks (\k -> do { v <- getp uh k; setp spH k v }) }; _ -> pure ()
   (_, merr) <- prepareAuthUtil ctx
   case merr of Just e -> throwIO (SdkException e); Nothing -> pure ()
   (fd, merr2) <- makeFetchDefUtil ctx
@@ -1947,7 +1944,7 @@ rawRequest client fetchargs = do
   case res of
     Left (SdkException e) -> do ev <- errToValue e; jo [("ok", VBool False), ("err", ev)]
     Right fetchdef -> do
-      ctrlV <- toMap <$> getp fa "ctrl"; ctrl <- case ctrlV of VMap _ -> pure ctrlV; _ -> emptyMap
+      ctrl <- directCtrl fa
       root <- readIORef (clRootctx client)
       ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "direct", csCtrl = Just ctrl }) root
       url <- getStrD fetchdef "url" ""

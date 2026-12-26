@@ -36,9 +36,11 @@ import VoxgigStruct (Value (..), pattern Str, keysof, listItems, readMap)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime
-  (authDeclared, base64Encode, cleanAddUtil, cookieKeep, escurlS, fetcherUtil, findM, getOnlyRefusal, utf8Bytes)
+  ( authDeclared, base64Encode, cleanAddUtil, cookieKeep, dropCallerHeaders, dropHeaders, escurlS
+  , fetcherUtil, findM, getOnlyRefusal, ownHeaders, schemeHeaders, utf8Bytes )
 import SdkOption
-  (byId, configOption, declaredSet, featurePath, optionEntry, optionPath, setSchemes, slotId)
+  ( byId, configOption, declaredSet, featureOption, featurePath, optionEntry, optionPath, setSchemes
+  , slotId )
 import SdkFeatures
   ( clientOption, defaultNowMs, featureBase, hasScheme, isAsyncException, optActive, optInt, optStr
   , orNoval, originOf, resolveLink, toOptsMap, urlOrigin )
@@ -243,14 +245,13 @@ clientString cl oid = do
 -- scheme places it: a header, the query of the URL sent, or the cookie. The
 -- URL comes back, holding the token in its query where the scheme places it
 -- there. A set of one scheme takes the client's auth.name and auth.prefix, a
--- set of several its declared ones; under Basic `pass` is the other half.
+-- set of several its declared ones; under Basic `pass` is the other half. With
+-- auth off it touches nothing.
 reauth :: Client -> Bool -> String -> Value -> String -> Value -> String -> IO String
 reauth cl lone pass scheme url fetchdef token = do
   headers <- getp fetchdef "headers"
   on <- authOn cl
-  if not on then do
-    case headers of VMap _ -> delp headers "authorization"; _ -> pure ()
-    pure url
+  if not on then pure url
   else do
     kind <- getp scheme "kind"
     inV <- case scheme of VMap _ -> getpathS scheme "auth.in"; _ -> pure VNoval
@@ -280,6 +281,7 @@ reauth cl lone pass scheme url fetchdef token = do
             register cl pair
             pure pair
           else pure token
+        dropHeaders headers [lower name]
         setp headers (lower name) (Str (if null pfx then value else pfx ++ " " ++ value))
         pure url
       _ -> pure url
@@ -562,6 +564,40 @@ secretsFeature = do
               Nothing -> do renew cl; pure Nothing
           _ -> pure Nothing
 
+      -- Whether a call's own headers hold the one a scheme's credential goes in.
+      owns ctx own scheme = case scheme of
+        VMap _ -> do
+          lone <- readIORef loneR
+          any (`elem` own) <$> schemeHeaders ctx [scheme] lone
+        _ -> pure False
+
+      -- Writes what the chain resolved where prepareAuth places each scheme's
+      -- credential, over the caller's headers under a scheme's name and beside
+      -- the call's own. The hmac feature reads a signing scheme's records itself.
+      place cl ctx own u f = do
+        signing <- isTrueV <$> featureOption ctx "hmac" "active"
+        cred <- readIORef credR
+        held <- readIORef heldR
+        schemes <- readIORef schemesR
+        targetName <- schemeName =<< readIORef targetR
+        (sends, lacking) <- foldM (\(ss, lk) scheme -> do
+            kind <- vstring <$> getp scheme "kind"
+            sname <- schemeName scheme
+            sid <- slotId scheme Nothing
+            mine <- owns ctx own scheme
+            let signs = "hmac" == kind
+                token | signs = ""
+                      | sname == targetName = cred
+                      | otherwise = fromMaybe "" (join (flip Map.lookup held =<< sid))
+            pure (if (signs && signing) || mine then (ss, lk)
+                  else if null token then (ss, lk ++ [scheme])
+                  else (ss ++ [(scheme, token)], lk)))
+          ([], []) schemes
+        headers <- getp f "headers"
+        on <- authOn cl
+        when (on && not (null sends)) (dropCallerHeaders ctx headers own lacking)
+        foldM (\url (scheme, token) -> placeAs cl scheme url f token) u sends
+
       -- Under `auth: null` a refusal is not an expired token, and a retry
       -- would send the credential the caller suppressed.
       withrefresh x ctx u f inner = do
@@ -594,29 +630,23 @@ secretsFeature = do
           Just msg -> do e <- refusal msg; pure (VNoval, Just e)
           Nothing -> do
             cl <- cc ctx
-            r <- resolve cl
-            case r of
-              Just e -> pure (VNoval, Just e)
-              Nothing -> do
-                -- Each resolved credential goes onto THIS request, where its
-                -- scheme places it: prepareAuth placed them from the options,
-                -- and what the chain resolved lives here instead.
-                cred <- readIORef credR
-                held <- readIORef heldR
-                schemes <- readIORef schemesR
-                targetName <- schemeName =<< readIORef targetR
-                at <- foldM (\url scheme -> do
-                    kind <- vstring <$> getp scheme "kind"
-                    sname <- schemeName scheme
-                    sid <- slotId scheme Nothing
-                    let token = if sname == targetName then cred
-                          else fromMaybe "" (join (flip Map.lookup held =<< sid))
-                    if "hmac" /= kind && not (null token) then placeAs cl scheme url f token else pure url)
-                  u schemes
-                mx <- readIORef exchangeR
-                case mx of
-                  Nothing -> inner ctx at f
-                  Just x -> withrefresh x ctx at f inner
+            own <- ownHeaders ctx
+            lone <- readIORef loneR
+            owned <- owns ctx own =<< readIORef targetR
+            -- A call that passes the client's one credential itself needs none
+            -- resolved or bought.
+            if lone && owned then inner ctx u f else do
+              r <- resolve cl
+              case r of
+                Just e -> pure (VNoval, Just e)
+                Nothing -> do
+                  at <- place cl ctx own u f
+                  mx <- readIORef exchangeR
+                  case mx of
+                    -- A refusal of the call's own credential is not one of an
+                    -- expired token.
+                    Just x | not owned -> withrefresh x ctx at f inner
+                    _ -> inner ctx at f
 
       refuse method url = do
         fd <- jo [("method", Str method)]

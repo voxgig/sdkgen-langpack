@@ -186,6 +186,11 @@ prepareAuthTests c = do
         set <- jo [("name", name), ("scheme", schemes), ("option", ids), ("credential", none)]
         sets <- ja [set]
         Just <$> jo [("options", o), ("schemes", schemes), ("sets", sets)]
+      -- Where no credential is placed, a header under the scheme's name is the
+      -- caller's and goes out; a query or cookie credential is dropped.
+      left = case cred of
+        Just ("headers", _, _, "") -> Just "stale"
+        _ -> Nothing
       unplaced = "this SDK declares no scheme that places a credential"
       withPlaced name auth body = do
         cfg <- placedAs auth
@@ -219,14 +224,14 @@ prepareAuthTests c = do
     got <- placed Nothing =<< withAuth [("prefix", Str "")] =<< credOf "K"
     pure (got == fmap (\(_, _, _, pair) -> pair ++ sentAs "K" "") cred)
 
-  runTest c "prepare_auth.empty_credential_drops_it" $
-    isNothing <$> (placed (Just "stale") =<< bearer =<< credOf "")
+  runTest c "prepare_auth.empty_credential_places_none" $
+    (left ==) <$> (placed (Just "stale") =<< bearer =<< credOf "")
 
-  runTest c "prepare_auth.auth_off_drops_the_credential" $
-    isNothing <$> (placed (Just "stale") =<< withAuth [("active", VBool False)] =<< credOf "K")
+  runTest c "prepare_auth.auth_off_places_no_credential" $
+    (left ==) <$> (placed (Just "stale") =<< withAuth [("active", VBool False)] =<< credOf "K")
 
-  runTest c "prepare_auth.missing_credential_option_drops_the_credential" $
-    isNothing <$> (placed (Just "stale") =<< bearer [])
+  runTest c "prepare_auth.missing_credential_option_places_no_credential" $
+    (left ==) <$> (placed (Just "stale") =<< bearer [])
 
   -- HTTP Basic joins the user with a password, which may be empty (RFC
   -- 7617): Lob documents its key as the user with a blank password.
@@ -243,7 +248,7 @@ prepareAuthTests c = do
       blank <- placed Nothing =<< auth =<< credOf2 "K" ""
       nouser <- placed (Just "stale") =<< auth =<< credOf2 "" "S"
       pure (isJust cred && full == encoded "K:S" && lone == encoded "K:" && blank == encoded "K:"
-            && isNothing nouser)
+            && nouser == Just "stale")
 
   runTest c "prepare_auth.undeclared_auth_places_no_credential" $ do
     eo <- emptyMap; cfg <- jo [("options", eo)]
