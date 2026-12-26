@@ -20,13 +20,13 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const exampleEntity = entity[fact(model.main[KIT], 'quick').top.entity]
   const primary = entityPrimaryOp(exampleEntity)
 
-  const client = hsClient(model)
+  const client = hsClient(model, target)
 
   Content(`\`\`\`haskell
 {-# LANGUAGE PatternSynonyms #-}
 ${client.imports}import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..), pattern Str, emptyMap, stringify)
-import SdkHelpers (jo)
+import SdkHelpers (jo${client.helpers})
 
 main :: IO ()
 main = do

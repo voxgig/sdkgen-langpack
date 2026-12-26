@@ -94,6 +94,7 @@ import 'utility.dart'
         extendedClient,
         homeOf,
         live,
+        mocked,
         pathOf,
         place,
         setIds,
@@ -850,7 +851,7 @@ void tests() {
       final ctx = utility.makeContext(<String, dynamic>{
         'utility': utility,
         'config': <String, dynamic>{'options': <String, dynamic>{}},
-        'options': live(<String, dynamic>{
+        'options': mocked(<String, dynamic>{
           'clean': {
             'keys': ['key', 'pass']
           }

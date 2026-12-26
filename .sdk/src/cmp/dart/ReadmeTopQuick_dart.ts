@@ -22,7 +22,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const exampleEntity = entity[fact(model.main[KIT], 'quick').top.entity]
   const primary = entityPrimaryOp(exampleEntity)
 
-  const { imports, ctor } = dartClient(model, '  ')
+  const { imports, ctor } = dartClient(model, target, '  ')
 
   Content(`\`\`\`dart
 ${imports}import 'package:${pkg}/${model.const.Name}SDK.dart';

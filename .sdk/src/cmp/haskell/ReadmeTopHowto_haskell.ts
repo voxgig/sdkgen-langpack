@@ -5,9 +5,9 @@ import { hsClient, hsString } from './utility_haskell'
 
 
 const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
-  const { ctx$: { model } } = props
+  const { target, ctx$: { model } } = props
   const dx = directRoute(model)
-  const client = hsClient(model)
+  const client = hsClient(model, target)
 
   Content(`**Haskell:**
 \`\`\`haskell
@@ -15,7 +15,7 @@ const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
 ${client.imports}import qualified SdkClient as Sdk
 import qualified SdkFeatures as F
 import VoxgigStruct (Value (..), pattern Str, stringify)
-import SdkHelpers (jo)
+import SdkHelpers (jo${client.helpers})
 
 main :: IO ()
 main = do

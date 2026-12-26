@@ -18,6 +18,7 @@ import {
   requiredItems,
   serverVariableOption,
 } from '@voxgig/sdkgen'
+import * as Sdkgen from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
@@ -207,14 +208,36 @@ function credentialPairs(model: any): [string, any][] {
 }
 
 
+// A JSON value as a Dart literal on one line.
+function dartInline(val: any): string {
+  if (Array.isArray(val)) {
+    return '[' + val.map(dartInline).join(', ') + ']'
+  }
+  return null != val && 'object' === typeof val ? '{' + Object.entries(val)
+    .map(([k, v]) => dartString(k) + ': ' + dartInline(v)).join(', ') + '}' : dartValue(val)
+}
+
+
+// `given`, and an example of each other option the project requires.
+function clientPairs(model: any, target: any, given: [string, any][]): any[] {
+  const nested = (val: any): any =>
+    null != val && 'object' === typeof val && !Array.isArray(val) && 0 < Object.keys(val).length ?
+      Object.entries(val).map(([k, v]) => [k, nested(v)]) : dartInline(val)
+  const required: [string, any][] = (Sdkgen as any).requiredOptions?.(model, target) ?? []
+  return optionPairs(model, [...given, ...required
+    .filter(([id]) => !given.some(([have]) => id === have))
+    .map(([id, val]): [string, any] => [id, nested(val)])])
+}
+
+
 // The client a quick start constructs: what the API needs from its caller.
-function dartClient(model: any, pad: string): { imports: string, ctor: string } {
+function dartClient(model: any, target: any, pad: string): { imports: string, ctor: string } {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
   const svars = fact(kit, 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = optionPairs(model, [
+  const pairs = clientPairs(model, target, [
     ...(auth.apikey && null != credId ?
       [[credId, `Platform.environment['${env.apikey}']`]] : []),
     ...(auth.secret && null != secretId ?
@@ -232,10 +255,16 @@ function dartClient(model: any, pad: string): { imports: string, ctor: string } 
 
 
 // Options this runtime does not read, left out of its tables: TLS trust, the
-// buffer limit, signing seams, and a server option with no URL variables.
+// buffer limit, signing seams, and a server option with no URL variables. One
+// the project requires stays, since a client is refused without it.
 function unreadOptions(model: any): string[] {
-  return ['limit.buffer', 'system.nonce', 'system.now', 'tls',
-    ...(0 === fact(model.main[KIT], 'server').length ? ['server'] : [])]
+  const kit = model.main[KIT]
+  const unread = ['limit.buffer', 'system.nonce', 'system.now', 'tls',
+    ...(0 === fact(kit, 'server').length ? ['server'] : [])]
+  const required: string[] = kit.fact.required ?? []
+  return Object.values(fact(kit, 'optdoc')).map((row: any): string => row.id ?? row.name)
+    .filter((id) => unread.some((name) => id === name || id.startsWith(name + '.')) &&
+      !required.some((name) => name === id || name.startsWith(id + '.')))
 }
 
 
@@ -254,6 +283,7 @@ const DART_FETCH_EXAMPLE = `Future<dynamic> mockFetch(dynamic url, dynamic init)
 
 export {
   DART_FETCH_EXAMPLE,
+  clientPairs,
   credentialPairs,
   dartClient,
   dartEntries,

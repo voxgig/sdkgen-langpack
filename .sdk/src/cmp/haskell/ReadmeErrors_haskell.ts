@@ -96,7 +96,7 @@ scheme's own header name.${placed}${bought}
 // answers with the result Value instead.
 const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
   const { entity, op, route, target, ctx$: { model } } = props
-  const { imports, lines } = hsClient(model)
+  const { imports, helpers, lines } = hsClient(model, target)
 
   if (null != entity && null != op) {
     const eFn = hsVarName(entity.name)
@@ -114,7 +114,7 @@ catch the exception with \`Control.Exception.try\`:
 import Control.Exception (SomeException, try)
 ${imports}import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..), pattern Str, emptyMap, stringify)
-import SdkHelpers (jo)
+import SdkHelpers (jo${helpers})
 
 main :: IO ()
 main = do
@@ -140,7 +140,7 @@ ${lines}  ent <- Sdk.${eFn} sdk VNoval
 ${imports}import qualified SdkClient as Sdk
 import qualified SdkFeatures as F
 import VoxgigStruct (Value (..), pattern Str, stringify)
-import SdkHelpers (jo, getp)
+import SdkHelpers (jo${helpers}, getp)
 
 main :: IO ()
 main = do

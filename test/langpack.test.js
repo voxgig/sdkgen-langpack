@@ -26,10 +26,11 @@ const Path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
+const { requiredOptions } = require('@voxgig/sdkgen')
 
 const { OFFLINE, codeBlocks, offlineExamples, runExamples } = require('./examples')
 const {
-  PKG, TARGETS, CHILD, SHAPES, NUMBERED, PLANET_PARENT, compile, consumerModel, docsRoot, only,
+  PKG, TARGETS, CHILD, SHAPES, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS, compile, consumerModel, docsRoot, only,
 } = require('./stage')
 
 
@@ -997,6 +998,46 @@ describe('sdkgen-langpack', () => {
       }
     }
   })
+
+
+  // Outside test mode a client made without one of them is refused, so each
+  // documented one gives them all, and the tables say which they are.
+  test('each documented client sets the options its project requires, where the generator gives examples',
+    { skip: null == requiredOptions && 'the installed sdkgen gives no example of a required option' }, async () => {
+      const READY = "main: kit: feature: ready: { active: true, title: 'Ready', " +
+        "config: { options: { active: false }, optspec: level: '`$STRING`' }, option: level: desc: 'How much.' }\n"
+      const MAKES = { dart: /\bDemoSDK\(/, haskell: /\bSdk\.newSdk\b/, lean: /\bSdk\.newSdk\b/ }
+      const LIVE = { dart: 3, haskell: 10, lean: 4 }
+      const SET = ['buffer', '16777216', 'ratio', '0.5', 'region', 'eu-west-1', 'sandbox', 'shard', 'span', 'count',
+        'from', 'tags', 'zones', 'west', 'east', 'weight']
+      const make = async (extra) => (await generateInto(consumer, {
+        model: consumerModel(consumer.sdk, AUTH_MODELS.server + '\n' + READY + extra), root: docsRoot(),
+      })).files
+      const live = (files, target) => ['README.md', target + '/README.md', target + '/REFERENCE.md']
+        .flatMap((path) => codeBlocks(files[path], target))
+        .filter((code) => MAKES[target].test(code) && !/[( ]options(?:\)| :)/.test(code) && !/\btest\b/.test(code))
+
+      const plain = await make('')
+      const asked = await make(REQUIRED_OPTIONS + "main: kit: option: 'feature.ready.level': required: true\n")
+      for (const target of TARGETS) {
+        const [without, shown] = [live(plain, target), live(asked, target)]
+        deepStrictEqual([without.length, shown.length], [LIVE[target], LIVE[target]], target + ': the live clients')
+        for (const code of shown) {
+          deepStrictEqual(SET.filter((word) => !code.includes(word)), [], target + ': a client is refused:\n' + code)
+        }
+        deepStrictEqual(without.filter((code) => /16777216|eu-west-1/.test(code)), [], target)
+
+        for (const path of [target + '/README.md', target + '/REFERENCE.md']) {
+          const marked = [...String(asked[path]).matchAll(/^\| `([^`]+)` \|.* \*\*Required\.\*\*/gm)].map((m) => m[1])
+          // lean lists its client options in the README alone.
+          deepStrictEqual(marked, 'lean/REFERENCE.md' === path ? [] : ['server.variable', 'limit.buffer', 'ratio',
+            'region', 'sandbox', 'shard', 'span', 'tags', 'zones'], path)
+          const note = '\nWith `ready` on, a client made without `level` is refused, except in test mode.\n'
+          ok(String(asked[path]).includes(note), path + ' does not say when `level` is required')
+          ok(!String(plain[path]).includes('is refused, except in test mode'), path)
+        }
+      }
+    })
 
 
   // A project installs one target alone, so each carries its own copy.

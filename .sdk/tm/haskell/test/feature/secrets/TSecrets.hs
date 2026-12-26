@@ -1305,14 +1305,15 @@ envKey :: String -> String
 envKey = map (toUpper . (\ch -> if '.' == ch then '_' else ch))
 
 -- Options at this SDK's paths choosing the set, holding each value at its
--- option, with the secrets feature as given.
+-- option, with the secrets feature as given. A lone scheme can have no name to
+-- choose it by.
 setOptions :: Value -> [(String, Value)] -> [(String, Value)] -> IO Value
 setOptions set held secrets = do
-  name <- getp set "name"
+  name <- vstring <$> getp set "name"
   sv <- jo (("active", VBool True) : secrets)
   feature <- jo [("secrets", sv)]
   opts <- atPath =<< jo [("base", Str "http://grant.test/api"), ("feature", feature)]
-  placeAt opts (splitPath (pathOf "auth.scheme")) name
+  unless (null name) (placeAt opts (splitPath (pathOf "auth.scheme")) (Str name))
   forM_ held $ \(oid, v) -> placeAt opts (splitPath (pathOf oid)) v
   pure opts
 

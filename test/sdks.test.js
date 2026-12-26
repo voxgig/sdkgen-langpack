@@ -464,7 +464,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
         ...SET_MODELS])
     ok(!MODELS.open.auth.includes('required'))
     ok(MODELS.moved.auth.startsWith(MODELS.open.auth))
-    ok(!MODELS.moved.keyless.some((line) => line.includes('refused')))
+    ok(!MODELS.moved.keyless.some((line) => line.startsWith('keyless: refused')))
     ok(!MODELS.basic.auth.includes('required'))
     strictEqual(MODELS.public.auth, '')
     match(MODELS.required.auth, /\brequired: true\b/)
@@ -478,7 +478,16 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     ok(!MODELS.basic.keyless.some((line) => line.includes('refused')))
     for (const name of ['query', 'cookie']) {
       ok(!MODELS[name].auth.includes('required'), name)
-      ok(!MODELS[name].keyless.some((line) => line.includes('refused')), name)
+      ok(!MODELS[name].keyless.some((line) => line.startsWith('keyless: refused')), name)
+    }
+  })
+
+  test('a model that requires an option names the clients its construction test judged', () => {
+    const asks = Object.keys(MODELS).filter((name) => (MODELS[name].option || '').includes('required: true'))
+    deepStrictEqual(asks, ['cookie', 'moved'])
+    for (const name of Object.keys(MODELS)) {
+      strictEqual(MODELS[name].keyless.some((line) => line.startsWith('required: refused ')),
+        asks.includes(name), name)
     }
   })
 
@@ -507,8 +516,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('few is open with fewer features, among them none of proxy, cost and audit, and starts secrets', () => {
     strictEqual(MODELS.few.auth, MODELS.open.auth +
       'main: kit: feature: secrets: config: options: active: true\n')
-    ok(MODELS.few.started)
-    deepStrictEqual(Object.keys(MODELS).filter((name) => MODELS[name].started), ['few'])
+    deepStrictEqual(Object.keys(MODELS).filter((name) => 'secrets' === MODELS[name].started), ['few'])
     deepStrictEqual(MODELS.few.keyless, MODELS.open.keyless.filter((line) =>
       !/^(keyless: (sent|401)|renamed:)/.test(line)))
     ok(MODELS.few.features.every((name) => FEATURES.includes(name)))
@@ -526,7 +534,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     const started = (name, printed) => {
       const out = keylessSdk('started-' + name, [], printed)
       const file = Path.join(out, RECORD)
-      Fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(Fs.readFileSync(file, 'utf8')), started: true }))
+      Fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(Fs.readFileSync(file, 'utf8')), started: 'secrets' }))
       return out
     }
 
@@ -859,13 +867,11 @@ describe('sdks.js bounds what a haskell test allocates', () => {
   })
 
   test('a model that starts a feature has a bound of its own', async () => {
-    const skips = ['keyless', 'keyless_401'].map((name) => 'skip: construction.' + name +
-      ' (keyless: skipped, the secrets feature resolves the credential)')
     const at = (name, mb) => {
-      const out = suiteSdk('alloc-started-' + name, 'haskell', [...PRIMARY_LINES, ...skips],
+      const out = suiteSdk('alloc-started-' + name, 'haskell', PRIMARY_LINES,
         CONTRACT_LINES, ['SDK    ALLOC ' + mb + ' MB a test'])
       Fs.mkdirSync(Path.dirname(Path.join(out, RECORD)), { recursive: true })
-      Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ started: true }))
+      Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ started: 'rbac' }))
       return out
     }
     const max = SUITES.haskell.startedAlloc

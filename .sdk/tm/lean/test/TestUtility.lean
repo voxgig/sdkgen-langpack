@@ -119,10 +119,8 @@ def nameOf (item : Value) : SIO (Option String) := do
     | _ => pure none
   | _ => pure none
 
-/-- Deepest first, each value leaves the maps it emptied and merges into a
-    map already at its new path. A feature list is moved as the map it names. -/
-def moved (opts : Value) (ms : Array (String × String)) : SIO Value := do
-  if ms.isEmpty then return opts
+/-- A copy of options, changed while a feature list is the map it names. -/
+def changed (opts : Value) (change : Value → SIO Unit) : SIO Value := do
   let .map _ := opts | return opts
   let out ← clone opts
   let list ← match (← getpropRaw out "feature") with
@@ -134,9 +132,7 @@ def moved (opts : Value) (ms : Array (String × String)) : SIO Value := do
       if let some n := (← nameOf item) then
         let _ ← setprop fmap (.str n) (← newMap ((← mapEntriesOf item).filter (·.1 != "name")))
     let _ ← setprop out (.str "feature") fmap
-  for (src, dst) in ms do
-    let v ← take out (keysOf src)
-    if !(isNoval v) then put out (keysOf dst) v
+  change out
   if let some items := list then
     let fmap ← getpropRaw out "feature"
     let mut back : Array Value := #[]
@@ -152,6 +148,15 @@ def moved (opts : Value) (ms : Array (String × String)) : SIO Value := do
         back := back.push (← newMap (#[("name", .str n)] ++ (← mapEntriesOf x)))
     let _ ← setprop out (.str "feature") (← newList back)
   pure out
+
+/-- Deepest first, each value leaves the maps it emptied and merges into a
+    map already at its new path. -/
+def moved (opts : Value) (ms : Array (String × String)) : SIO Value := do
+  if ms.isEmpty then return opts
+  changed opts fun out => do
+    for (src, dst) in ms do
+      let v ← take out (keysOf src)
+      if !(isNoval v) then put out (keysOf dst) v
 
 /-- Options a test writes at the generator's paths, at this SDK's model paths. -/
 def atPath (opts : Value) : SIO Value := moved opts toPathMoves
@@ -337,7 +342,8 @@ def setOf (opts : Value) : SIO Value := do
     let keys := keysOf (pathOf id)
     let v ← SdkOption.walkKeys opts keys
     if !(isNoval v) then SdkOption.place scope keys v
-  let held ← Sdk.options (← Sdk.testSdk (← emptyMap) scope)
+  -- Options no client takes use no set; building the client says why.
+  let held ← try (do Sdk.options (← Sdk.testSdk (← emptyMap) scope)) catch _ => pure Value.noval
   let name ← SdkOption.walkKeys held (keysOf (pathOf "auth.scheme"))
   for s in sets do
     if name != .noval && (← getpropRaw s "name") == name then return s
@@ -430,32 +436,89 @@ def unsignedHome (opts : Value) : SIO Value := do
   | some pinned => atHome pinned
   | none => pure opts
 
-/-- Each option the model requires, where these options leave it unset, set
-    to a value its spec takes: the suite's live clients are not what the
-    refusal is about, and the construction test pins it. Where the options
-    switch off the map that holds it, the client is put in test mode instead. -/
-def withRequired (opts : Value) : SIO Value := do
-  let out ← match opts with
-    | .map _ => clone opts
+-- ---- the options this SDK requires ----
+
+def asked : Array OptionEntry := SdkOption.entries.filter (·.required)
+
+/-- The value a test gives a required option: the model's example, else one
+    its spec takes. -/
+def sampleOf (e : OptionEntry) : SIO Value := do
+  if let some json := e.sample then return ← SdkJson.jsonRead json
+  match (← SdkOption.walkKeys (← SdkUtility.optSpec) e.keys) with
+  | .num _ => pure (.num 1.0)
+  | .bool _ => pure (.bool true)
+  | .str t => pure (if t == "`$NUMBER`" || t == "`$INTEGER`" then .num 1.0
+      else if t == "`$BOOLEAN`" then .bool true else .str "required")
+  | _ => pure (.str "required")
+
+/-- Whether a value put at these keys would replace none. -/
+def vacant (opts : Value) (keys : Array String) : SIO Bool := do
+  let mut node := opts
+  for key in keys do
+    let .map _ := node | return false
+    node ← getpropRaw node key
+    if isNoval node then return true
+  pure false
+
+initialize modelOn : IO.Ref (Option (Array String)) ← IO.mkRef none
+
+/-- The features of required options that a client given nothing has on. -/
+def modelFeatures : SIO (Array String) := do
+  if let some names := (← modelOn.get) then return names
+  let held ← Sdk.options (← Sdk.testSdk (← emptyMap) (← emptyMap))
+  let names ← (asked.filterMap (·.feature)).filterM fun name => do
+    pure ((← SdkOption.walkKeys held (keysOf (SdkOption.featurePath name "active"))) == .bool true)
+  modelOn.set (some names)
+  pure names
+
+/-- Whether options at this SDK's paths, or its model, turn a feature on. -/
+def turnedOn (opts : Value) (name : String) : SIO Bool := do
+  let own ← SdkOption.walkKeys opts (keysOf (SdkOption.featurePath name "active"))
+  if isNullish own then pure ((← modelFeatures).contains name) else pure (own == .bool true)
+
+/-- Sets each required option a live client of these options lacks, but for
+    the paths in `left`: a feature's only where they, or the model, turn the
+    feature on, and for the scheme the set their own credential chooses. -/
+def fill (out : Value) (left : Array String) : SIO Unit := do
+  for id in #["test.active", "feature.test.active"] do
+    if (← SdkOption.walkKeys out (keysOf (pathOf id))) == .bool true then return
+  for e in asked do
+    if left.contains e.path then continue
+    if !(← vacant out e.keys) then continue
+    if let some name := e.feature then
+      if !(← turnedOn out name) then continue
+    let chosen ← if e.id == "auth.scheme" then do SdkUtility.gpS (← setOf out) "name" else pure ""
+    let v ← if chosen == "" then sampleOf e else pure (Value.str chosen)
+    SdkOption.place out e.keys v
+
+/-- Options at this SDK's paths, with what `fill` adds. -/
+def filled (opts : Value) (left : Array String := #[]) : SIO Value := do
+  if asked.isEmpty then return opts
+  let given ← match opts with
+    | .map _ => pure opts
     | _ => emptyMap
-  let spec ← SdkUtility.optSpec
-  for e in SdkOption.entries do
-    if e.required then
-      let v ← SdkOption.walkKeys out e.keys
-      if isNullish v || v == .str "" then
-        let mut off := false
-        for n in [1:e.keys.size] do
-          if (← SdkOption.walkKeys out (e.keys.extract 0 n)) == .null then off := true
-        if off then SdkOption.place out (SdkOption.entry "test.active").keys (.bool true)
-        else
-          let typed ← SdkOption.walkKeys spec e.keys
-          SdkOption.place out e.keys (match typed with
-            | .num _ => .num 1.0
-            | .bool _ => .bool true
-            | .str t => if t == "`$NUMBER`" || t == "`$INTEGER`" then .num 1.0
-              else if t == "`$BOOLEAN`" then .bool true else .str "required"
-            | _ => .str "required")
-  pure out
+  changed given (fill · left)
+
+/-- A live client's options, filled. Where one that is required still reads
+    blank, here and in the model, the client is in test mode, which asks for
+    none. -/
+def withRequired (opts : Value) : SIO Value := do
+  let given ← match opts with
+    | .map _ => pure opts
+    | _ => emptyMap
+  changed given fun out => do
+    fill out #[]
+    if asked.isEmpty then return
+    let own ← getpropRaw (← SdkJson.jsonRead SdkConfig.configJson) "options"
+    for e in asked do
+      let on ← match e.feature with
+        | some name => turnedOn out name
+        | none => pure true
+      let blank ← #[out, own].allM fun node => do
+        let v ← SdkOption.walkKeys node e.keys
+        pure (isNullish v || v == .str "")
+      if on && blank then
+        SdkOption.place out (SdkOption.entry "test.active").keys (.bool true)
 
 -- ---- a corpus case's options, in today's names and forms ----
 
@@ -573,41 +636,55 @@ def renamedText (text : String) : String := Id.run do
     out := String.ofList acc
   return out
 
+/-- The options that choose a base, a server or a set. In a client's own, one
+    filled in could name what a test's config lacks; in that config's, it
+    chooses nothing. -/
+def choosing : Array String := #["base", "server.name", "auth.scheme"].map pathOf
+
 /-- A config a test writes itself sets its options where the generator does;
     the SDK's own config sets them where its model does. -/
-def configAtPath (configJson : String) : SIO String := do
-  if configJson == SdkConfig.configJson || toPathMoves.isEmpty then return configJson
-  let config ← SdkJson.jsonRead configJson
-  let options ← getpropRaw config "options"
-  if isNoval options then return configJson
-  let _ ← setprop config (.str "options") (← atPath options)
-  jsonEncode config
-
-/-- A config value a test builds itself, its options moved as `configAtPath` moves them. -/
 def configValueAtPath (config : Value) : SIO Value := do
   let options ← getpropRaw config "options"
-  if toPathMoves.isEmpty || isNoval options then return config
+  let picks := asked.filter fun e => choosing.contains e.path
+  if picks.isEmpty && (toPathMoves.isEmpty || isNoval options) then return config
+  let given ← match options with
+    | .map _ => atPath options
+    | _ => emptyMap
+  let placed ← changed given fun out => do
+    for e in picks do
+      if (← vacant out e.keys) then SdkOption.place out e.keys (← sampleOf e)
   let out ← newMap (← mapEntriesOf config)
-  let _ ← setprop out (.str "options") (← atPath options)
+  let _ ← setprop out (.str "options") placed
   pure out
 
+/-- What a client over a config is built from. -/
+def ready (opts : Value) (configJson : String) : SIO (Value × String) := do
+  let placed ← atPath opts
+  if configJson == SdkConfig.configJson then return (← withRequired placed, configJson)
+  let given ← filled placed choosing
+  if asked.isEmpty && toPathMoves.isEmpty then return (given, configJson)
+  pure (given, ← jsonEncode (← configValueAtPath (← SdkJson.jsonRead configJson)))
+
 def mkClientWith (opts : Value) (configJson : String) (base : SdkFeature.Fetcher) : SIO Value := do
-  SdkRuntime.mkClientWith (← atPath opts) (← configAtPath configJson) base
+  let (given, config) ← ready opts configJson
+  SdkRuntime.mkClientWith given config base
 
 def mkClientV (opts : Value) (configJson : String) : SIO Value := do
-  SdkRuntime.mkClientV (← atPath opts) (← configAtPath configJson)
+  let (given, config) ← ready opts configJson
+  SdkRuntime.mkClientV given config
 
 def mkTestClientV (opts : Value) (configJson : String) (seed : Value) : SIO Value := do
-  SdkRuntime.mkTestClientV (← atPath opts) (← configAtPath configJson) seed
+  SdkRuntime.mkTestClientV (← atPath opts) (← ready opts configJson).2 seed
 
 def testSdk (seed opts : Value) : SIO Value := do Sdk.testSdk seed (← atPath opts)
 
 /-- Options resolved from a test's own, read back where the generator sets them. -/
 def makeOptions (config opts : Value) : SIO Value := do
-  atHome (← SdkUtility.makeOptions (← configValueAtPath config) (← atPath opts))
+  atHome (← SdkUtility.makeOptions (← configValueAtPath config) (← filled (← atPath opts) choosing))
 
 def makeOptionsCfg (config opts : Value) : SIO (Value × Value) := do
-  let (out, cfg) ← SdkUtility.makeOptionsCfg (← configValueAtPath config) (← atPath opts)
+  let (out, cfg) ← SdkUtility.makeOptionsCfg (← configValueAtPath config)
+    (← filled (← atPath opts) choosing)
   pure (← atHome out, cfg)
 
 /-- Features of a test's own, each joining a built client after its own

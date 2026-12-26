@@ -482,6 +482,21 @@ main: kit: flow: BasicCometFlow: {
 `
 
 
+// sdkgen's own model of required options, one of each kind of value.
+const REQUIRED_OPTIONS = `
+main: kit: option: {
+  'limit.buffer': required: true
+  ratio: { type: '\`$NUMBER\`', required: true, example: 0.5 }
+  region: { type: '\`$STRING\`', required: true, example: 'eu-west-1' }
+  sandbox: { type: '\`$BOOLEAN\`', required: true }
+  shard: { type: '\`$INTEGER\`', required: true }
+  span: { type: { from: '\`$STRING\`', count: '\`$INTEGER\`' }, required: true }
+  tags: { type: '\`$MAP\`', required: true }
+  zones: { type: '\`$LIST\`', required: true, example: ['west', { name: 'east', weight: 2 }] }
+}
+`
+
+
 function consumerModel(sdk, extra) {
   const src = [
     '@"@voxgig/apidef/model/apidef.aontu"',
@@ -554,6 +569,6 @@ function docsRoot() {
 
 
 module.exports = {
-  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, BINARY, NUMBERED, PLANET_PARENT, compile, consumerModel,
-  docsRoot, only,
+  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, BINARY, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS,
+  compile, consumerModel, docsRoot, only,
 }

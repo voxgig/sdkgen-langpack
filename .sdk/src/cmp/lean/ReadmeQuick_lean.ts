@@ -17,7 +17,7 @@ function firstCall(model: any): string {
 }
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
-  const { ctx$: { model } } = props
+  const { target, ctx$: { model } } = props
 
   Content(`Construct a client with \`Sdk.newSdk\` and call an entity op. Everything runs
 in struct's \`SIO\` monad, so wrap your calls and \`.run\` them on a fresh \`mkCtx\`:
@@ -30,7 +30,7 @@ open VoxgigStruct
 def main : IO Unit := do
   let ctx ← mkCtx
   (do
-    let sdk ← Sdk.newSdk ${leanClientOptions(model)}
+    let sdk ← Sdk.newSdk ${leanClientOptions(model, target, '    ')}
     let result ← ${firstCall(model)} (← emptyMap)
     IO.println s!"result: {← stringify result}"
   ).run ctx

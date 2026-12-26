@@ -29,7 +29,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   }
   const opRows = ['load', 'list', 'create', 'update', 'patch', 'remove']
     .filter((o) => opUnion.has(o)).map((o) => opRowDefs[o] + '\n').join('')
-  const client = hsCredential(model, [['base', 'Str "https://api.example.com"']])
+  const client = hsCredential(model, target, [['base', 'Str "https://api.example.com"']])
 
   Content(`### Client constructors
 
@@ -37,7 +37,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
 {-# LANGUAGE PatternSynonyms #-}
 import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..), pattern Str)
-import SdkHelpers (jo)
+import SdkHelpers (jo${client.helpers})
 ${client.imports}
 makeClient :: IO Sdk.Client
 makeClient = do

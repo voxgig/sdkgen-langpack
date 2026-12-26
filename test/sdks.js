@@ -14,7 +14,9 @@ const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { cmp, Project } = require('@voxgig/sdkgen')
 
 const { OFFLINE, offlineExamples, runExamples } = require('./examples')
-const { PKG, TARGETS, CHILD, SHAPES, BINARY, NUMBERED, compile, consumerModel, docsRoot, only } = require('./stage')
+const {
+  PKG, TARGETS, CHILD, SHAPES, BINARY, NUMBERED, REQUIRED_OPTIONS, compile, consumerModel, docsRoot, only,
+} = require('./stage')
 
 
 const SCAFFOLD = Path.join('project', 'standard', '.sdk')
@@ -101,6 +103,25 @@ main: kit: option: {
   'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
 }
 `
+
+// What sdkgen's moved-options lanes require as well: the choice of a scheme, and
+// an option of four features, one of which the model starts.
+const MOVED_REQUIRED = REQUIRED_OPTIONS + `
+main: kit: option: {
+  'auth.scheme': required: true
+  'feature.clienttrack.headers': required: true
+  'feature.log.level': required: true
+  'feature.rbac.realm': required: true
+  'feature.retry.jitter': required: true
+}
+main: kit: feature: rbac: {
+  config: { options: active: true, optspec: realm: '\`$STRING\`' }
+  option: realm: desc: 'The realm the permissions belong to.'
+}
+`
+
+// A required option of a feature that no client starts with.
+const RETRY_REQUIRED = "main: kit: option: 'feature.retry.jitter': required: true\n"
 
 // sdkgen's set models, from the same pieces its lane file builds them of.
 // apidef's `two-scheme-first-entry` row: a token, a pair of keys sent
@@ -265,12 +286,12 @@ const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) 
 // print `prints`. `required` numbers the records of one entity more, which its
 // README shows, and `shown` adds an example of each call.
 // `pair` needs both options, and `basic` neither. `moved` is `open` with every
-// option a caller sets moved, as sdkgen's whole-suite moved-options lane moves
-// them. Its corpus lane alone also requires `auth.scheme`, which would refuse
-// every live client these suites build, since none sets one. `few` is `open`
-// generating only the features in FEW, where every other model generates all,
-// and `started`: its clients start the secrets feature, so its suites, the
-// clean sweep among them, run with it and their keyless cases skip.
+// option a caller sets moved and `option` added to it, options its project
+// requires, as sdkgen's whole-suite moved-options lane moves and requires them.
+// `cookie` requires one of a feature alone. `few` is `open` generating only the
+// features in FEW, where every other model generates all. `started` names a
+// feature the model starts every client with: where it is secrets, the suites,
+// the clean sweep among them, run with it and their keyless cases skip.
 // The seven set models are sdkgen's, one to one, each generating the secrets
 // feature alone, and `keyless` holds the lines their construction and secrets
 // suites print once every set case has run. This pack carries no hmac
@@ -369,7 +390,9 @@ const MODELS = {
   },
   cookie: {
     auth: "main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'session' }\n",
+    option: RETRY_REQUIRED,
     keyless: [
+      'required: refused 3 client(s), created 3 with its feature off',
       'keyless: sent 1 request, no credential',
       'keyless: with auth off, sent 1 request, no credential',
       'keyed: apikey set, sent 1 request with cookie: session=k1',
@@ -382,7 +405,10 @@ const MODELS = {
   },
   moved: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + MOVED_OPTIONS,
+    option: MOVED_REQUIRED,
+    started: 'rbac',
     keyless: [
+      'required: refused 21 client(s), created 0 with its feature off',
       'keyless: sent 1 request, no credential',
       'keyless: with auth off, sent 1 request, no credential',
       'keyed: token set, sent 1 request with authorization: Bearer k1',
@@ -399,7 +425,7 @@ const MODELS = {
   few: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + SECRETS_STARTED,
     features: FEW,
-    started: true,
+    started: 'secrets',
     keyless: [
       'keyless: with auth off, sent 1 request, no credential',
       'keyed: token set, sent 1 request with authorization: Bearer k1',
@@ -625,7 +651,8 @@ async function generate(out, env = process.env, name = 'open') {
     compile(consumer)
 
     const model = (plugins) => consumerModel(consumer.sdk,
-      CHILD + SHAPES + BINARY + (spec.entity || '') + active(features) + spec.auth + (plugins ? PLUGINS : ''))
+      CHILD + SHAPES + BINARY + (spec.entity || '') + active(features) + spec.auth + (spec.option || '') +
+      (plugins ? PLUGINS : ''))
 
     const files = await sdkFiles(consumer, model(true))
     if (0 < Object.keys(without).length) {
@@ -666,7 +693,7 @@ async function generate(out, env = process.env, name = 'open') {
     JSON.stringify({
       model: name, features, keyless: spec.keyless, swept: SWEPT, without,
       ...(spec.sets ? { sets: true } : {}), ...(spec.unraw ? { unraw: true } : {}),
-      ...(spec.started ? { started: true } : {}),
+      ...(spec.started ? { started: spec.started } : {}),
       examples: [{ dir: '.', prints: spec.prints || 'id: test01' },
         ...(spec.shown || []).map(([entity, op, prints]) =>
           ({ dir: Path.join(PAGES, entity + '-' + op), prints }))],
@@ -775,7 +802,7 @@ async function run(target, out, env = process.env, held = true) {
   }
 
   const rec = record(out)
-  if (held && rec.started) {
+  if (held && 'secrets' === rec.started) {
     const ran = lines.filter((line) => /^keyless: (sent|refused|401)\b/.test(line))
     const resolved = lines.filter((line) => line.includes(KEYLESS_RESOLVED)).length
     if (0 < ran.length || resolved < 2) {

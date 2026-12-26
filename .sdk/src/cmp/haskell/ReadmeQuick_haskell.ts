@@ -35,7 +35,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const ioref = exampleEntity && entityOps(exampleEntity).includes('remove')
     ? 'import Data.IORef (readIORef)\n' : ''
 
-  const client = hsClient(model)
+  const client = hsClient(model, target)
 
   Content(`### ${++step}. Create a client
 
@@ -43,7 +43,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 {-# LANGUAGE PatternSynonyms #-}
 ${client.imports}${ioref}import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..), pattern Str, emptyMap, stringify)
-import SdkHelpers (jo)
+import SdkHelpers (jo${client.helpers})
 
 main :: IO ()
 main = do

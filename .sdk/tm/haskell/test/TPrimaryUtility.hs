@@ -333,7 +333,7 @@ tests c alltests = do
     writeIORef (cConfig ctx) config
     callerV <- ja [Str "CALLER-SEEDED-2"]
     uclean <- jo [("values", callerV)]
-    raw <- jo [("clean", uclean)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+    raw <- jo [("clean", uclean)]; writeIORef (cOptions ctx) =<< mocked raw
     o <- makeOptionsUtil ctx
     writeIORef (cOptions ctx) o
     s <- cleanUtil ctx (Str "a CONFIG-SEEDED-1 b CALLER-SEEDED-2")
@@ -355,7 +355,7 @@ tests c alltests = do
     writeIORef (cConfig ctx) =<< jo [("options", cfgopts)]
     names <- ja [Str "key", Str "pass"]
     uclean <- jo [("keys", names)]
-    raw <- jo [("clean", uclean)]; writeIORef (cOptions ctx) =<< withRequired =<< atPath raw
+    raw <- jo [("clean", uclean)]; writeIORef (cOptions ctx) =<< mocked raw
     _ <- makeOptionsUtil ctx
     kept <- cleanUtil ctx (Str "a key,pass b")
     named <- cleanUtil ctx =<< jo [("pass", Str "v")]

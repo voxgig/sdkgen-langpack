@@ -30,6 +30,7 @@ import 'utility.dart'
         extendedClient,
         homeOf,
         live,
+        mocked,
         pathOf,
         place,
         resolveTestPath,
@@ -51,7 +52,7 @@ import '../lib/utility/ErrUtility.dart';
 import '../lib/utility/FetcherUtility.dart'
     show defaultUserAgent, httpFetch, proxyRoute;
 import '../lib/utility/OptionUtility.dart'
-    show DERIVED, OPTION, option;
+    show DERIVED, OPTION, featureOption, option;
 import '../lib/utility/ParamUtility.dart' show directParams;
 import '../lib/utility/Utility.dart';
 import '../lib/utility/voxgig_struct.dart' as vs;
@@ -1087,7 +1088,7 @@ void tests() {
       dynamic over(dynamic cfgallow, dynamic allow) =>
           stdutil.makeOptions(stdutil.makeContext({
             'utility': stdutil,
-            'options': live({'allow': allow}),
+            'options': mocked({'allow': allow}),
             'config': {
               'options': at.reversed.skip(1).fold(cfgallow,
                   (inner, key) => <String, dynamic>{key: inner})
@@ -1751,18 +1752,29 @@ void tests() {
   });
 
   describe('pipeline:feature order', () {
-    // The config declares each feature named here: makeOptions refuses any other.
+    // The config declares each feature named here, and the server the options
+    // name: makeOptions refuses any other. The order is of the active ones, as
+    // the constructor reads it: an option filled in names its feature too.
     dynamic resolve(dynamic feature) {
+      final options = live({'feature': feature});
       final ctx = stdutil.makeContext({
         'utility': stdutil,
-        'options': live({'feature': feature}),
+        'options': options,
         'config': {
           'options': {},
+          'servers': [
+            {
+              'name': vs.getpath(options, pathOf('server.name')),
+              'url': 'https://order.example.test'
+            }
+          ],
           'feature': {'cache': {}, 'metrics': {}, 'retry': {}, 'test': {}},
         },
       });
       final o = stdutil.makeOptions(ctx);
-      return {'o': atHome(o), 'order': option(ctx, DERIVED['featureorder']).join(',')};
+      final order = (option(ctx, DERIVED['featureorder']) as List)
+          .where((name) => true == featureOption(ctx, '$name', 'active'));
+      return {'o': atHome(o), 'order': order.join(',')};
     }
 
     test('map form is ordered test-first (test is the base transport)', (t) {
@@ -1798,7 +1810,7 @@ void tests() {
     dynamic options(dynamic feature, Map<String, dynamic> cfgfeature) {
       final ctx = stdutil.makeContext({
         'utility': stdutil,
-        'options': live({'feature': feature}),
+        'options': mocked({'feature': feature}),
         'config': {'options': {}, 'feature': cfgfeature},
       });
       final opts = stdutil.makeOptions(ctx);

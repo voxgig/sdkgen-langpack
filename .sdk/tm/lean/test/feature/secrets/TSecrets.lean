@@ -1674,12 +1674,14 @@ def envKey (id : String) : String :=
   String.ofList (id.toList.map fun c => if c == '.' then '_' else c.toUpper)
 
 /-- Options at this SDK's paths choosing the set, holding each value at its
-    option, with the secrets feature as given. -/
+    option, with the secrets feature as given. A lone scheme can have no name
+    to choose it by. -/
 def setOptions (set : Value) (held secrets : Array (String × Value)) : SIO Value := do
   let sv ← newMap (#[("active", .bool true)] ++ secrets)
   let opts ← TestUtility.atPath (← newMap #[("base", .str "http://grant.test/api"),
     ("feature", ← newMap #[("secrets", sv)])])
-  TestUtility.placeAt opts (TestUtility.pathOf "auth.scheme") (← gp set "name")
+  let name ← gpS set "name"
+  if name != "" then TestUtility.placeAt opts (TestUtility.pathOf "auth.scheme") (.str name)
   for (id, v) in held do TestUtility.placeAt opts (TestUtility.pathOf id) v
   pure opts
 

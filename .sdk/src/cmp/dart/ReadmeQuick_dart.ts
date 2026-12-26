@@ -33,7 +33,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
       !it.optional && it.name !== entityIdField(e))
   ) as any
 
-  const { imports, ctor } = dartClient(model, '')
+  const { imports, ctor } = dartClient(model, target, '')
 
   Content(`### ${++step}. Create a client
 

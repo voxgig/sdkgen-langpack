@@ -164,10 +164,12 @@ def makeSections (r : Run) (config opts : Value) : SIO Unit := do
     let e ← SdkUtility.makeError ctx (arg vals 1)
     throw (IO.userError (← SdkUtility.gpS e "message")))
 
+  -- Test mode, so a case may leave out an option this SDK requires.
   runsetArgs r "makeOptions" (getset r ["makeOptions", "basic"]) (fun vals => do
     let inv := arg vals 0
-    SdkUtility.makeOptions (← getp inv "config")
-      (← TestUtility.withRequired (← getp inv "options")))
+    let given ← clone (← getp inv "options")
+    TestUtility.placeAt given (TestUtility.pathOf "test.active") (.bool true)
+    SdkUtility.makeOptions (← getp inv "config") given)
 
   runsetArgs r "makeRequest" (getset r ["makeRequest", "basic"]) (fun vals => do
     unwrap (← SdkUtility.makeRequest (← ctxOf vals opts config)))
@@ -180,7 +182,7 @@ def makeSections (r : Run) (config opts : Value) : SIO Unit := do
   -- does via client.options(), so a section's setup cannot reach it
   -- through ctx.options.
   let specOpts := (← SdkUtility.resolveOptions config
-    (← TestUtility.withRequired (← tostruct (getset r ["makeSpec", "DEF", "setup", "a"]))) "test").opts
+    (← tostruct (getset r ["makeSpec", "DEF", "setup", "a"])) "test").opts
   runsetArgs r "makeSpec" (getset r ["makeSpec", "basic"]) (fun vals => do
     unwrap (← SdkUtility.makeSpec (← ctxOf vals specOpts config)))
 
@@ -207,7 +209,7 @@ def prepareSections (r : Run) (config opts : Value) : SIO Unit := do
   | none => IO.println s!"skip: prepareAuth ({if placing.isNone then TestUtility.unkeyedReason
       else "this SDK declares no scheme sending a key as given where its primary places one"})"
   | some sdkopts =>
-    let clAuth ← Sdk.testSdk (← emptyMap) (← TestUtility.withRequired sdkopts)
+    let clAuth ← Sdk.testSdk (← emptyMap) sdkopts
     match (← credentialSlot clAuth config) with
     | none => r.failures.modify (·.push "prepareAuth: placed no credential in headers or query")
     | some (place, name) =>

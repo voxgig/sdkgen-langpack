@@ -117,7 +117,7 @@ open VoxgigStruct
 def main : IO Unit := do
   let ctx ← mkCtx
   (do
-    let sdk ← Sdk.newSdk ${leanClientOptions(model)}
+    let sdk ← Sdk.newSdk ${leanClientOptions(model, target, '    ')}
     try
       let result ← ${ns}.${op} sdk ${args} (← emptyMap)
       IO.println s!"result: {← stringify result}"

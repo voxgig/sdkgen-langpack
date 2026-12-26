@@ -19,7 +19,7 @@ import SdkRuntime
 import qualified SdkFeatures as F
 import qualified SdkClient as C
 import SdkConfig (makeConfig, makeFeature)
-import SdkOption (derivedFeatureorder, featureOption, featurePath, option, optionEntries, optionEntry, optionPath, placeAt, splitPath)
+import SdkOption (derivedFeatureorder, featureOption, featurePath, option, optionEntries, optionEntry, optionPath, placeAt, splitPath, walkKeys)
 import SdkSchema (optSpec)
 import Testutil
 
@@ -396,19 +396,26 @@ tests c = do
   -- into the derived featureorder. A map defaults test-first (so the test mock
   -- is the base transport), an explicit array preserves the developer order,
   -- and a map without test is deterministic (names sorted).
+  -- The order is of the active ones, as the constructor reads it: an option
+  -- filled in names its feature too.
   let orderNames ctx = do
         fo <- option ctx derivedFeatureorder
-        case fo of
+        names <- case fo of
           VList ref -> do { xs <- readIORef ref; pure [s | Str s <- xs] }
           _ -> pure []
+        filterM (\name -> isTrueV <$> featureOption ctx name "active") names
       resolveOrder feature = do
         cl <- client
         ctx <- mkCtx cl "load"
         o <- withRequired =<< atPath =<< jo [("feature", feature)]; writeIORef (cOptions ctx) o
-        -- The config declares each feature named here: makeOptions refuses any other.
+        -- The config declares each feature named here, and the server the
+        -- options name: makeOptions refuses any other.
         declared <- mapM (\name -> (,) name <$> emptyMap) ["cache", "metrics", "retry", "test"]
         cfgo <- emptyMap; cff <- jo declared
-        cf <- jo [("options", cfgo), ("feature", cff)]; writeIORef (cConfig ctx) cf
+        named <- walkKeys o (splitPath (pathOf "server.name"))
+        server <- jo [("name", named), ("url", Str "https://order.example.test")]
+        servers <- ja [server]
+        cf <- jo [("options", cfgo), ("servers", servers), ("feature", cff)]; writeIORef (cConfig ctx) cf
         _ <- makeOptionsUtil ctx
         pure ctx
 
@@ -1252,7 +1259,7 @@ tests c = do
     cfgfeat <- jo [("zzon", zon), ("zzoff", zoff), ("zzopen", zopen)]
     eo <- emptyMap
     writeIORef (cConfig ctx) =<< jo [("options", eo), ("feature", cfgfeat)]
-    let opts fm = do raw <- withRequired =<< atPath =<< jo [("feature", fm)]; writeIORef (cOptions ctx) raw; try (makeOptionsUtil ctx) :: IO (Either SomeException Value)
+    let opts fm = do raw <- mocked =<< jo [("feature", fm)]; writeIORef (cOptions ctx) raw; try (makeOptionsUtil ctx) :: IO (Either SomeException Value)
     given <- jo [("x", VNum 2)]
     r1 <- opts =<< jo [("zzon", given)]
     ok1 <- case r1 of

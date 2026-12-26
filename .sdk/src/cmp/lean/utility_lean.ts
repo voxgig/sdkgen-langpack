@@ -16,6 +16,7 @@ import {
   serverVariableOption,
   targetFeatures,
 } from '@voxgig/sdkgen'
+import * as Sdkgen from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
@@ -165,10 +166,17 @@ function leanCommands(model: any, target: any): {
 
 
 // The options a README lists: none a Lean value cannot carry (a function), and
-// no TLS or buffer setting, which the transport does not read.
+// no TLS or buffer setting, which the transport does not read. One the project
+// requires stays, since a client is refused without it.
 function leanOptionDocs(model: any, target: any): any[] {
-  return optionDocs(model, ['extend', 'limit.buffer', 'system', 'tls', 'utility',
-    ...(0 === fact(model.main[KIT], 'server').length ? ['server'] : [])], target)
+  const kit = model.main[KIT]
+  const unread = ['extend', 'limit.buffer', 'system', 'tls', 'utility',
+    ...(0 === fact(kit, 'server').length ? ['server'] : [])]
+  const required: string[] = kit.fact.required ?? []
+  const omit = Object.values(fact(kit, 'optdoc')).map((row: any): string => row.id ?? row.name)
+    .filter((id) => unread.some((name) => id === name || id.startsWith(name + '.')) &&
+      !required.some((name) => name === id || name.startsWith(id + '.')))
+  return optionDocs(model, omit, target)
 }
 
 const LEAN_OPTION_DESC: Record<string, string> = {
@@ -192,16 +200,37 @@ function leanDottedNote(model: any, target: any): string {
 }
 
 
-// Pairs as the action that makes a Lean map, a block as a map of its own.
+// An entry of a Lean map, a block as a map of its own.
+function leanEntry([key, value]: [string, any]): string {
+  return '(' + leanString(key) + ', ' + (Array.isArray(value) ? '← ' + leanMap(value) : value) + ')'
+}
+
+// Pairs as the action that makes a Lean map.
 function leanMap(pairs: any[]): string {
-  return 'newMap #[' + pairs.map(([key, value]: [string, any]) => '(' + leanString(key) + ', ' +
-    (Array.isArray(value) ? '← ' + leanMap(value) : value) + ')').join(', ') + ']'
+  return 'newMap #[' + pairs.map(leanEntry).join(', ') + ']'
 }
 
 
-// Pairs as a map a call takes in place.
-function leanOptions(pairs: any[]): string {
-  return 0 === pairs.length ? '(← emptyMap)' : '(← ' + leanMap(pairs) + ')'
+// Pairs as a map a call takes in place, one a line where one line runs long.
+function leanOptions(pairs: any[], indent?: string): string {
+  const line = 0 === pairs.length ? '(← emptyMap)' : '(← ' + leanMap(pairs) + ')'
+  return null == indent || 100 >= line.length ? line :
+    '(← newMap #[\n' + pairs.map((pair) => indent + '  ' + leanEntry(pair)).join(',\n') + '])'
+}
+
+
+// A JSON value as a Lean `Value`, inside a do block.
+function leanValue(val: any): string {
+  if (Array.isArray(val)) {
+    return 0 === val.length ? '← emptyList' : '← newList #[' + val.map(leanValue).join(', ') + ']'
+  }
+  if (null != val && 'object' === typeof val) {
+    const pairs = Object.entries(val).map(([key, one]) => [key, leanValue(one)])
+    return 0 === pairs.length ? '← emptyMap' : '← ' + leanMap(pairs)
+  }
+  return 'string' === typeof val ? '.str ' + leanString(val) :
+    'boolean' === typeof val ? '.bool ' + val :
+      'number' === typeof val ? '.num ' + (0 > val ? '(' + val + ')' : val) : '.null'
 }
 
 // A Lean `Value` literal for a field's canonical type, inside a do block.
@@ -239,20 +268,29 @@ function leanEnv(name: string): string {
 }
 
 
+// `given`, and an example of each other option the project requires.
+function leanLiveOptions(model: any, target: any, given: [string, any][], indent: string): string {
+  const required: [string, any][] = (Sdkgen as any).requiredOptions?.(model, target) ?? []
+  return leanOptions(optionPairs(model, [...given, ...required
+    .filter(([id]) => !given.some(([have]) => id === have))
+    .map(([id, val]): [string, any] => [id, leanValue(val)])]), indent)
+}
+
+
 // The options an example constructs its client with: what the API needs
 // from the caller, read from the environment, each at its path.
-function leanClientOptions(model: any): string {
+function leanClientOptions(model: any, target: any, indent: string): string {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
   const [credId, secretId] = credentialIds(model)
   const svars = fact(kit, 'server').filter((v: any) => v.required)
-  return leanOptions(optionPairs(model, [
+  return leanLiveOptions(model, target, [
     ...(auth.apikey && null != credId ? [[credId, leanEnv(env.apikey)] as [string, any]] : []),
     ...(auth.secret && null != secretId ? [[secretId, leanEnv(env.secret)] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model), svars.map((v: any) =>
       [v.name, '.str ' + leanString('<' + v.name + '>')])] as [string, any]]),
-  ]))
+  ], indent)
 }
 
 
@@ -273,17 +311,16 @@ function pointParams(op: any): string[] {
 }
 
 
-// The options of a client outside test mode where the project refuses one
-// without its credential: each option the credential needs, read from the
-// environment as the quick start reads it.
-function leanCredentialOptions(model: any): string {
+// The options a client outside test mode is refused without: what the credential
+// needs, read from the environment, and each other one the project requires.
+function leanCredentialOptions(model: any, target: any, indent: string): string {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
   const required: string[] = fact(kit, 'auth').credential
   const [credId, secretId] = credentialIds(model)
-  return leanOptions(optionPairs(model, ([[credId, env.apikey], [secretId, env.secret]] as
+  return leanLiveOptions(model, target, ([[credId, env.apikey], [secretId, env.secret]] as
     [string, string][]).filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
-    .map(([id, name]) => [id, leanEnv(name)] as [string, any])))
+    .map(([id, name]) => [id, leanEnv(name)] as [string, any]), indent)
 }
 
 

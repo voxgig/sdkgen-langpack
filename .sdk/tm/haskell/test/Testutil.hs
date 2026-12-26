@@ -23,7 +23,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
 
 import VoxgigStruct (Value (..), pattern Str, clone, delprop, emptyMap, getpropRaw, isNoval, isNullish, keysof, listItems, mkList)
-import SdkHelpers (CV (..), OptionEarlier (..), OptionEntry (..), errCode, errMsg, getp, getpathS, isTrueV, jo, setp, vstring)
+import SdkHelpers (CV (..), OptionEarlier (..), OptionEntry (..), buildCV, errCode, errMsg, getp, getpathS, isTrueV, jo, setp, vstring)
 import SdkTypes (Client (..), Context (..), Feature (..), SdkException (..))
 import SdkConfig (makeConfig)
 import SdkFeatures (seedKey)
@@ -164,7 +164,8 @@ secretPairs value = do
     pure [("clean", clean)]
 
 -- The set a client of these options, at this SDK's paths, uses. A set is
--- chosen by the values its schemes' slots hold too.
+-- chosen by the values its schemes' slots hold too. Options no client takes
+-- use no set; building the client says why.
 setOf :: Value -> IO Value
 setOf opts = do
   sets <- configSets
@@ -180,8 +181,8 @@ setOf opts = do
     let keys = splitPath (pathOf oid)
     v <- walkKeys opts keys
     unless (isNoval v) (placeAt scope keys v)
-  held <- options =<< C.testSdk VNoval scope
-  name <- walkKeys held (splitPath (pathOf "auth.scheme"))
+  held <- try (options =<< C.testSdk VNoval scope) :: IO (Either SomeException Value)
+  name <- either (const (pure VNoval)) (`walkKeys` splitPath (pathOf "auth.scheme")) held
   found <- filterM' (\s -> do n <- getp s "name"; pure (isStr name && vstring n == vstring name)) sets
   pure (case found of (s : _) -> s; [] -> VNoval)
   where isStr v = case v of Str _ -> True; _ -> False
@@ -485,10 +486,9 @@ putAt node@(VMap _) (key : rest) v = do
   putAt next rest v
 putAt _ _ _ = pure ()
 
--- Deepest first, each value leaves the maps it emptied and merges into a map
--- already at its new path. A feature list is moved as the map it names.
-moved :: Value -> [(String, String)] -> IO Value
-moved opts@(VMap _) ms@(_ : _) = do
+-- A copy of options, changed while a feature list is the map it names.
+changed :: Value -> (Value -> IO ()) -> IO Value
+changed opts change = do
   out <- clone opts
   listed <- getpropRaw out "feature"
   items <- case listed of VList _ -> Just <$> listItems listed; _ -> pure Nothing
@@ -502,7 +502,7 @@ moved opts@(VMap _) ms@(_ : _) = do
       _ <- delprop rest (Str "name")
       setp fmap' name rest)
     setp out "feature" fmap'
-  forM_ ms $ \(from, to) -> takeAt out (splitPath from) >>= mapM_ (putAt out (splitPath to))
+  change out
   forM_ items $ \list -> do
     fm <- getpropRaw out "feature"
     fmap' <- case fm of VMap _ -> pure fm; _ -> emptyMap
@@ -519,9 +519,16 @@ moved opts@(VMap _) ms@(_ : _) = do
     rest <- mapM held others
     setp out "feature" =<< mkList (kept ++ rest)
   pure out
+
+-- Deepest first, each value leaves the maps it emptied and merges into a map
+-- already at its new path.
+moved :: Value -> [(String, String)] -> IO Value
+moved opts@(VMap _) ms@(_ : _) = changed opts $ \out ->
+  forM_ ms $ \(from, to) -> takeAt out (splitPath from) >>= mapM_ (putAt out (splitPath to))
 moved opts _ = pure opts
 
--- Options a test writes where the generator sets them, at this SDK's model paths.
+-- Options a test writes where the generator sets them, at this SDK's model
+-- paths, with nothing added.
 atPath :: Value -> IO Value
 atPath opts = moved opts (moves True)
 
@@ -529,32 +536,89 @@ atPath opts = moved opts (moves True)
 atHome :: Value -> IO Value
 atHome opts = moved opts (moves False)
 
--- Each option the model requires, where these options leave it unset, set to
--- a value its spec takes: the suite's live clients are not what the refusal
--- is about, and the construction test pins it. Where the options switch off
--- the map that holds it, as `auth: null` does, nothing can set it, and the
--- client is put in test mode instead, which no requirement binds.
+-- The options the model requires.
+asked :: [OptionEntry]
+asked = filter oeRequired optionEntries
+
+-- What a test client of this SDK holds, which shows each feature the model
+-- turns on, read once.
+{-# NOINLINE modelOptions #-}
+modelOptions :: Value
+modelOptions = unsafePerformIO (options =<< C.testSdk0)
+
+-- Whether options at their paths, or the model, turn a feature on.
+turnedOn :: Value -> String -> IO Bool
+turnedOn opts name = do
+  let keys = splitPath (featurePath name "active")
+  own <- walkKeys opts keys
+  isTrueV <$> if isNullish own then walkKeys modelOptions keys else pure own
+
+-- Whether a value put at these keys would replace none.
+vacant :: Value -> [String] -> IO Bool
+vacant node@(VMap _) (key : rest) = do
+  held <- getpropRaw node key
+  case held of
+    VNoval -> pure True
+    _ -> if null rest then pure False else vacant held rest
+vacant _ _ = pure False
+
+-- Gives each option the model requires that a live client lacks its example,
+-- but for the paths in `left`: a feature's only where these options, or the
+-- model, turn the feature on, and for the scheme the set their own credential
+-- chooses. A table that names no example gets a value the option's spec takes.
+fill :: [String] -> Value -> IO ()
+fill left out = do
+  exempt <- or <$> mapM (\oid -> isTrueV <$> walkKeys out (oeKeys (optionEntry oid)))
+    ["test.active", "feature.test.active"]
+  unless exempt $ forM_ [e | e <- asked, oePath e `notElem` left] $ \e -> do
+    open <- vacant out (oeKeys e)
+    wanted <- if open then maybe (pure True) (turnedOn out) (oeFeature e) else pure False
+    when wanted $ do
+      set <- if "auth.scheme" == oeId e then setOf out else pure VNoval
+      name <- case set of VMap _ -> getp set "name"; _ -> pure VNoval
+      placeAt out (oeKeys e) =<< case (name, oeExample e) of
+        (Str n, _) | not (null n) -> pure name
+        (_, Just example) -> buildCV example
+        _ -> do spec <- optSpec; typed <$> walkKeys spec (oeKeys e)
+  where
+    typed v = case v of
+      VNum _ -> VNum 1
+      VBool _ -> VBool True
+      Str t | "`$NUMBER`" == t || "`$INTEGER`" == t -> VNum 1
+            | "`$BOOLEAN`" == t -> VBool True
+      _ -> Str "required"
+
+-- Options at their paths, so filled.
+filled :: [String] -> Value -> IO Value
+filled left opts
+  | null asked = pure opts
+  | otherwise = do
+      given <- case opts of VMap _ -> pure opts; _ -> emptyMap
+      changed given (fill left)
+
+-- The same for a live client. One still unset, since the options switch off
+-- the map that holds it as `auth: null` does, puts the client in test mode,
+-- which no requirement binds.
 withRequired :: Value -> IO Value
 withRequired opts = do
-  out <- case opts of VMap _ -> clone opts; _ -> emptyMap
-  spec <- optSpec
-  forM_ [e | e <- optionEntries, oeRequired e] $ \e -> do
-    v <- walkKeys out (oeKeys e)
-    let unset = case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False
-        keys = oeKeys e
-    held <- mapM (\n -> walkKeys out (take n keys)) [1 .. length keys - 1]
-    let switchedOff = not (null [() | VNull <- held])
-    when unset $ if switchedOff
-      then placeAt out (oeKeys (optionEntry "test.active")) (VBool True)
-      else do
-        typed <- walkKeys spec keys
-        placeAt out keys (case typed of
-          VNum _ -> VNum 1
-          VBool _ -> VBool True
-          Str t | "`$NUMBER`" == t || "`$INTEGER`" == t -> VNum 1
-                | "`$BOOLEAN`" == t -> VBool True
-          _ -> Str "required")
-  pure out
+  given <- case opts of VMap _ -> pure opts; _ -> emptyMap
+  held <- flip getp "options" =<< makeConfig
+  let blank v = case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False
+  changed given $ \out -> do
+    fill [] out
+    unset <- filterM' (\e -> do
+        vals <- mapM (`walkKeys` oeKeys e) [out, held]
+        on <- maybe (pure True) (turnedOn out) (oeFeature e)
+        pure (on && all blank vals)) asked
+    unless (null unset) (placeAt out (oeKeys (optionEntry "test.active")) (VBool True))
+
+-- Options a test writes where the generator sets them, for a client in test
+-- mode, which asks for none: for a config of the test's own, which has no
+-- server a name filled in would be of.
+mocked :: Value -> IO Value
+mocked opts = do
+  placed <- atPath =<< case opts of VMap _ -> pure opts; _ -> emptyMap
+  changed placed $ \out -> placeAt out (oeKeys (optionEntry "test.active")) (VBool True)
 
 -- A live client of options a test writes where the generator sets them.
 newSdkAt :: Value -> IO Client

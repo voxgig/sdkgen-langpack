@@ -217,8 +217,17 @@ final List<List<String>> _TO_HOME = [
   for (final entry in _MOVED) [entry.path!, entry.home!]
 ]..sort(_deepest);
 
-// Options a test writes at the generator's paths, at this SDK's model paths.
-dynamic atPath(dynamic opts) => _moved(opts, _TO_PATH);
+// Options a test writes at the generator's paths, at this SDK's model paths,
+// with each one this SDK requires that the test leaves out.
+dynamic atPath(dynamic opts) => filled(asGiven(opts));
+
+// The same with nothing added: for a test whose subject is an option left out.
+dynamic asGiven(dynamic opts) => _moved(opts, _TO_PATH);
+
+// The same in test mode, which asks for none: for a config of the test's own,
+// which has no server a name filled in would be of.
+dynamic mocked(dynamic opts) => _changed(asGiven(opts) ?? <String, dynamic>{},
+    (out) => place(out, pathOf('test.active'), true));
 
 // Options this SDK hands back, where the generator sets them.
 dynamic atHome(dynamic opts) => _moved(opts, _TO_HOME);
@@ -459,8 +468,14 @@ dynamic setOf([dynamic opts]) {
       place(scope, pathOf(id), val);
     }
   }
-  final name =
-      walk(ProjectNameSDK.test({}, scope).options(), pathOf('auth.scheme'));
+  dynamic held;
+  try {
+    held = ProjectNameSDK.test({}, scope).options();
+  } catch (_) {
+    // Options no client takes use no set; building the client says why.
+    return null;
+  }
+  final name = walk(held, pathOf('auth.scheme'));
   return config.sets.where((s) => s is Map && name == s['name']).firstOrNull;
 }
 
@@ -650,23 +665,103 @@ String _renamed(String path, List<List<String>> moves) {
   return null == move ? path : move[1] + path.substring(move[0].length);
 }
 
-// A live client's options at their paths. Where the model requires an option
-// they leave unset, the client is in test mode, which exempts it, as the
-// shared corpus runner builds its clients.
+// A live client's options at their paths. Where one the model requires is
+// still unset, since its table names no example, the client is in test mode,
+// which exempts it.
 dynamic live(dynamic opts) {
   final placed = atPath(opts ?? <String, dynamic>{});
-  final unset = OPTION.values.any((entry) =>
-      entry.required && [null, ''].contains(vs.getpath(placed, entry.path)));
-  if (unset && placed is Map) {
-    _put(placed, OPTION['test.active']!.path!.split('.'), true);
-  }
-  return placed;
+  return OPTION.values.any((entry) => entry.required)
+      ? _changed(placed, (out) {
+          if (unsetOptions(out).isNotEmpty) {
+            _put(out, OPTION['test.active']!.path!.split('.'), true);
+          }
+        })
+      : placed;
 }
 
 // Deepest first, each value leaves the maps it emptied and merges into a map
-// already at its new path. A feature list is moved as the map it names.
-dynamic _moved(dynamic opts, List<List<String>> moves) {
-  if (moves.isEmpty || opts is! Map) {
+// already at its new path.
+dynamic _moved(dynamic opts, List<List<String>> moves) => moves.isEmpty
+    ? opts
+    : _changed(opts, (out) {
+        for (final move in moves) {
+          final val = _take(out, move[0].split('.'));
+          if (!identical(_ABSENT, val)) {
+            _put(out, move[1].split('.'), val);
+          }
+        }
+      });
+
+// The options the model requires, each with the value a test that leaves it
+// out gives.
+final _ASKED =
+    OPTION.entries.where((asked) => null != asked.value.example).toList();
+
+// Options at their paths, with the example of each required one a live client
+// lacks, but for the paths in `left`: a feature's only where they, or the
+// model, turn the feature on, and for the scheme the set their own credential
+// chooses.
+dynamic filled(dynamic opts, [List<String> left = const <String>[]]) {
+  if (_ASKED.isEmpty) {
+    return opts;
+  }
+  return _changed(opts ?? <String, dynamic>{}, (out) {
+    if (true == walk(out, pathOf('test.active')) ||
+        true == walk(out, pathOf('feature.test.active'))) {
+      return;
+    }
+    for (final asked in _ASKED) {
+      final entry = asked.value;
+      if (left.contains(entry.path) ||
+          !_vacant(out, entry.path!) ||
+          (null != entry.feature && !turnedOn(out, entry.feature!))) {
+        continue;
+      }
+      final name =
+          'auth.scheme' == asked.key ? vs.getprop(setOf(out), 'name') : null;
+      _put(out, entry.path!.split('.'),
+          vs.clone(name is String && '' != name ? name : entry.example));
+    }
+  });
+}
+
+// The paths of the required options that these, and the config, leave unset.
+List<String> unsetOptions(dynamic opts) => [
+      for (final entry in OPTION.values)
+        if (entry.required &&
+            [null, ''].contains(vs.getpath(opts, entry.path)) &&
+            [null, ''].contains(vs.getpath(config.options, entry.path)) &&
+            (null == entry.feature || turnedOn(opts, entry.feature!)))
+          entry.path!
+    ];
+
+// Whether a value put at a path would replace none.
+bool _vacant(dynamic opts, String path) {
+  dynamic node = opts;
+  for (final key in path.split('.')) {
+    if (node is! Map) {
+      return false;
+    }
+    if (!node.containsKey(key)) {
+      return true;
+    }
+    node = node[key];
+  }
+  return false;
+}
+
+// The options of a client that sets none, read once.
+final dynamic _STARTED = ProjectNameSDK.test().options();
+
+// Whether options at their paths, or the model, turn a feature on.
+bool turnedOn(dynamic opts, String name) {
+  final path = pathOf('feature.' + name + '.active');
+  return true == (walk(opts, path) ?? walk(_STARTED, path));
+}
+
+// A copy of options, changed while a feature list is the map it names.
+dynamic _changed(dynamic opts, void Function(Map<String, dynamic>) change) {
+  if (opts is! Map) {
     return opts;
   }
   final out = _copy(opts) as Map<String, dynamic>;
@@ -678,12 +773,7 @@ dynamic _moved(dynamic opts, List<List<String>> moves) {
         item['name'] as String: _copy(Map.of(item as Map)..remove('name')),
     };
   }
-  for (final move in moves) {
-    final val = _take(out, move[0].split('.'));
-    if (!identical(_ABSENT, val)) {
-      _put(out, move[1].split('.'), val);
-    }
-  }
+  change(out);
   if (null != list) {
     final fmap = out['feature'] is Map ? out['feature'] as Map : {};
     out['feature'] = [

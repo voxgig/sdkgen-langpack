@@ -903,8 +903,13 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
   if !testmode then
     for e in SdkOption.entries do
       if e.required then
+        -- A feature's option is asked for only where that feature is on.
+        let on ← match e.feature with
+          | some name => do
+            pure ((← SdkOption.readIn opts ("feature." ++ name ++ ".active")) == .bool true)
+          | none => pure true
         let v ← SdkOption.walkKeys opts e.keys
-        if isNullish v || v == .str "" then
+        if on && (isNullish v || v == .str "") then
           refuse "option_required" (sdkname ++ ": the " ++ e.path ++ " option is required")
   -- A server named by the caller gives the base URL, unless the caller gave
   -- one, and its variables' defaults, beneath the caller's.

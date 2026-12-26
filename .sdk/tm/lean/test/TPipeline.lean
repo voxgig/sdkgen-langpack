@@ -857,9 +857,9 @@ def makeUrlCases : SIO Unit := do
 def resolveOptionsCases : SIO Unit := do
   (do
     let config ← newMap #[("main", ← newMap #[("name", .str "Demo")]),
-      ("options", ← TestUtility.atPath (← TestUtility.nested #[
+      ("options", ← TestUtility.filled (← TestUtility.atPath (← TestUtility.nested #[
         ("base", .str "https://{tenant}.example.com/{version}"),
-        ("server.variable", ← newMap #[("tenant", .str ""), ("version", .str "v1")])]))]
+        ("server.variable", ← newMap #[("tenant", .str ""), ("version", .str "v1")])])))]
     let baseOf (r : SdkUtility.Resolved) : SIO String := do
       pure (SdkUtility.vs (← SdkOption.readIn r.opts "base"))
     let test ← SdkUtility.resolveOptions config (← emptyMap) "test"

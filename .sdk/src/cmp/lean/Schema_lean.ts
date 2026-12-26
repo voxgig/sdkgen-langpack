@@ -68,6 +68,7 @@ function optionEntry(entry: any): string {
       .map(([field, key]) => field + ' := ' + leanString(String(entry.earlier[key]))).join(', ') + ' }')
   if (null != entry.unused) fields.push('unused := ' + some(entry.unused))
   if (undefined !== entry.default) fields.push('dflt := ' + some(JSON.stringify(entry.default)))
+  if (undefined !== entry.example) fields.push('sample := ' + some(JSON.stringify(entry.example)))
   if (null != entry.feature) fields.push('feature := ' + some(entry.feature))
   if (null != entry.key) fields.push('key := ' + some(entry.key))
   return '  { ' + fields.join(', ') + ' }'

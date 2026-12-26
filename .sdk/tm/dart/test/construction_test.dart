@@ -11,15 +11,18 @@ import 'harness.dart';
 import 'utility.dart'
     show
         PLACING,
+        asGiven,
         atHome,
         atPath,
         credential,
+        filled,
         live,
         pathOf,
         place,
         setIds,
         slotIds,
         spellings,
+        unsetOptions,
         valuesOf;
 
 import '../lib/ProjectNameSDK.dart';
@@ -59,6 +62,10 @@ Map<String, dynamic> _off([Map<String, dynamic> options = const {}]) {
   return out;
 }
 
+// The first of the servers the tests declare, by the name this SDK's own has
+// where it requires one.
+final dynamic _NAMED = OPTION['server.name']?.example ?? 'production';
+
 // A config of its own: a credential required, two servers, one templated.
 final Map<String, dynamic> _CONFIG = {
   'main': {'name': 'Probe'},
@@ -71,7 +78,7 @@ final Map<String, dynamic> _CONFIG = {
   }),
   'servers': [
     {
-      'name': 'production',
+      'name': _NAMED,
       'url': 'https://{region}.api.example.test',
       'variables': {'region': 'eu'}
     },
@@ -101,8 +108,10 @@ dynamic _made(dynamic options, [Map<String, dynamic>? cfg]) {
   return utility.makeOptions(ctx);
 }
 
-// The same for options a test writes where the generator sets them.
-dynamic _construct(Map<String, dynamic> options) => atHome(_made(atPath(options)));
+// The same for options a test writes where the generator sets them. A base or
+// a scheme filled in here would replace the config's.
+dynamic _construct(Map<String, dynamic> options) => atHome(_made(
+    filled(asGiven(options), [pathOf('base'), pathOf('auth.scheme')])));
 
 Object? _thrown(void Function() build) {
   try {
@@ -173,18 +182,12 @@ String? _resolved() {
       : 'keyless: skipped, the ' + name + ' feature resolves the credential';
 }
 
-bool _unset(dynamic val) => null == val || '' == val;
-
-// Options at their paths, with each option the model requires and they and
-// the config leave unset given, so that only the credential can refuse them.
+// Options at their paths, with each option the model requires given, so that
+// only the credential can refuse them.
 dynamic _withRequired(Map<String, dynamic> options) {
   final placed = atPath(options);
-  for (final entry in OPTION.values) {
-    if (entry.required &&
-        _unset(vs.getpath(placed, entry.path)) &&
-        _unset(vs.getpath(config.options, entry.path))) {
-      vs.setpath(placed, entry.path, 'k1');
-    }
+  for (final path in unsetOptions(placed)) {
+    vs.setpath(placed, path, 'k1');
   }
   return placed;
 }
@@ -379,8 +382,9 @@ List<_Case> _unusedCases() {
   return cases.values.toList();
 }
 
-({String code, String message}) _refusedAs(Map<String, dynamic> options) {
-  final err = _thrown(() => _made(options));
+({String code, String message}) _refusedAs(Map<String, dynamic> options,
+    [Map<String, dynamic>? cfg]) {
+  final err = _thrown(() => _made(options, cfg));
   return (code: errcode(err), message: errmsg(err));
 }
 
@@ -641,7 +645,7 @@ void tests() {
         ],
         [
           {
-            'server': {'name': 'production'}
+            'server': {'name': _NAMED}
           },
           'https://eu.api.example.test'
         ],
@@ -670,7 +674,7 @@ void tests() {
             'server': {'name': 'prod'}
           }),
           'server_unknown',
-          ["'prod'", 'production, sandbox']);
+          ["'prod'", '$_NAMED, sandbox']);
       _refused(
           _off({
             'server': {'name': 'prod'},
@@ -1155,25 +1159,95 @@ void tests() {
           got.message);
     });
 
-    test('refuses an option the model requires', (t) async {
-      final sdkname = (config.main['name'] ?? 'SDK').toString();
-      final unset = OPTION.values
-          .where((entry) =>
-              entry.required &&
-              _unset(vs.getpath(config.options, entry.path)))
-          .toList();
-      if (unset.isEmpty) {
-        t.skip('this SDK requires no option its config leaves unset');
+    // A client outside test mode has to set a required option, and one of a
+    // feature only while the feature is on, by the caller or by the model.
+    test('a required option', (t) async {
+      final required = OPTION.values.where((e) => e.required).toList();
+      if (required.isEmpty) {
+        t.skip('this SDK requires no option');
         return;
       }
-      final err = _thrown(() => ProjectNameSDK(atPath(_off({'base': _BASE}))));
-      equal(errcode(err), 'option_required', errmsg(err));
-      equal(errmsg(err),
-          sdkname + ': the ' + unset[0].path! + ' option is required');
-      equal(null,
-          _thrown(() => ProjectNameSDK(live(_off({'base': _BASE})))));
-      ProjectNameSDK.test();
-      print('required: refused ${unset.length} option(s) left unset');
+      String at(String name) => pathOf('feature.' + name + '.active');
+      Map<String, dynamic> given(List<String> on, [bool testmode = false]) {
+        final Map<String, dynamic> opts = asGiven(_off({'base': _BASE}));
+        for (final path in [
+          ...on.map(at),
+          if (testmode) OPTION['test.active']!.path!
+        ]) {
+          place(opts, path, true);
+        }
+        return opts;
+      }
+
+      // The config as a model that turns the feature on leaves it.
+      Map<String, dynamic> switched(String name) {
+        final Map<String, dynamic> cfg = vs.clone(config.toMap());
+        final inside = pathOf('feature') + '.' + name + '.';
+        final path = at(name);
+        place(
+            cfg,
+            path.startsWith(inside)
+                ? 'feature.' + name + '.options.' + path.substring(inside.length)
+                : 'options.' + path,
+            true);
+        return cfg;
+      }
+
+      // A test client is refused for none, and shows which start with no value.
+      bool unsetIn(dynamic opts, String? path) =>
+          [null, ''].contains(vs.getpath(opts, path));
+      final names = <String>{
+        for (final e in required)
+          if (null != e.feature && 'test' != e.feature) e.feature!
+      }.toList();
+      final held = _made(given(names, true), config.toMap());
+      final unset = required.where((e) => unsetIn(held, e.path)).toList();
+      final started = _made(given([], true), config.toMap());
+      final own =
+          names.where((name) => true == vs.getpath(started, at(name))).toList();
+
+      var refused = 0;
+      var created = 0;
+      void judge(Map<String, dynamic> options, List<String> on,
+          [Map<String, dynamic>? cfg]) {
+        final want = unset
+            .where((e) => null == e.feature || on.contains(e.feature))
+            .firstOrNull;
+        final got = _refusedAs(options, cfg ?? config.toMap());
+        if (null == want) {
+          equal(got.code, '', got.message);
+          created++;
+          return;
+        }
+        equal(got.code, 'option_required', got.message);
+        ok(got.message.endsWith(': the ' + want.path! + ' option is required'),
+            got.message);
+        refused++;
+      }
+
+      judge(given([]), own);
+      for (final name in names) {
+        final others = own.where((n) => n != name).toList();
+        final off = given([]);
+        place(off, at(name), false);
+        judge(given([name]), [...others, name]);
+        judge(given([]), [...others, name], switched(name));
+        judge(off, others);
+        judge(off, others, switched(name));
+        if (pathOf('feature') + '.' + name + '.active' == at(name)) {
+          final listed = given([]);
+          place(
+              listed,
+              pathOf('feature'),
+              [
+                {'name': name, 'active': true}
+              ],
+              true);
+          judge(listed, [...others, name]);
+        }
+      }
+      print('required: refused $refused client(s), created $created with its '
+          'feature off');
     });
 
     test('test.active puts the client in test mode', (t) async {

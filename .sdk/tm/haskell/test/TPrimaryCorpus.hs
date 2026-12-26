@@ -33,10 +33,10 @@ import Data.Maybe (catMaybes, listToMaybe)
 import qualified Omni as O
 import OmniResolver
 
-import VoxgigStruct (Value (..), pattern Str, emptyMap, ismap, isNoval, isNullish, keysof, listItems)
+import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, ismap, isNoval, isNullish, keysof, listItems)
 import SdkTypes
 import SdkHelpers
-import SdkOption (walkKeys)
+import SdkOption (placeAt, splitPath, walkKeys)
 import SdkRuntime
 import qualified SdkClient as C
 import Testutil
@@ -329,7 +329,11 @@ tests c alltests = do
     em <- emptyMap
     ctx <- ctxFrom cl em
     writeIORef (cConfig ctx) =<< getp inv "config"
-    opt <- getp inv "options"; writeIORef (cOptions ctx) =<< withRequired opt
+    -- Test mode, so a case may leave out an option this SDK requires.
+    opt <- getp inv "options"
+    given <- case opt of VMap _ -> clone opt; _ -> emptyMap
+    placeAt given (splitPath (pathOf "test.active")) (VBool True)
+    writeIORef (cOptions ctx) given
     makeOptionsUtil ctx
 
   runsetVals "makeError" $ \args -> do

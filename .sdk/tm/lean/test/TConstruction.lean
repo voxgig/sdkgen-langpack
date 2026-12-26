@@ -91,11 +91,20 @@ def featureSwitch (name : String) (on : Bool) : SIO Value :=
 
 def secretsSwitch : Bool → SIO Value := featureSwitch "secrets"
 
+/-- The name of the probe config's first server: the example of a required
+    `server.name`, which the suite fills in. -/
+def firstServer : SIO String := do
+  let e := SdkOption.entry "server.name"
+  if !e.required then return "production"
+  match (← TestUtility.sampleOf e) with
+  | .str name => pure name
+  | _ => pure "production"
+
 /-- A config of its own: a credential required, two servers, one templated. -/
 def probeConfig : SIO Value := do
-  let options ← TestUtility.atPath (← TestUtility.nested #[
-    ("base", .str "https://{region}.api.example.test"), ("server.variable.region", .str "eu")])
-  let production ← newMap #[("name", .str "production"),
+  let options ← TestUtility.filled (← TestUtility.atPath (← TestUtility.nested #[
+    ("base", .str "https://{region}.api.example.test"), ("server.variable.region", .str "eu")]))
+  let production ← newMap #[("name", .str (← firstServer)),
     ("url", .str "https://{region}.api.example.test"), ("variables", ← newMap #[("region", .str "eu")])]
   let sandbox ← newMap #[("name", .str "sandbox"), ("url", .str "https://sandbox.example.test")]
   newMap #[("main", ← newMap #[("name", .str "Probe")]),
@@ -113,9 +122,11 @@ def stationConfig : SIO Value := do
 def made (opts : Value) : SIO Value := do
   pure (← SdkUtility.resolveOptions (← probeConfig) opts).opts
 
-/-- The same for options a test writes where the generator sets them. -/
+/-- The same for options a test writes where the generator sets them. A base or
+    a scheme filled in here would replace the config's. -/
 def construct (opts : Value) : SIO Value := do
-  TestUtility.atHome (← made (← TestUtility.atPath opts))
+  let left := #["base", "auth.scheme"].map TestUtility.pathOf
+  TestUtility.atHome (← made (← TestUtility.filled (← TestUtility.atPath opts) left))
 
 /-- The refusal's message, or none where nothing was refused. -/
 def thrown (act : SIO Unit) : SIO (Option String) := do
@@ -139,10 +150,14 @@ def refused (opts : Value) (code : String) (words : Array String) : SIO Unit := 
 def optionsWith (extra : Array (String × Value)) : SIO Value := do
   TestUtility.atPath (← TestUtility.nested (#[("base", .str keylessBase)] ++ extra))
 
+/-- A live client of options at this SDK's paths, over a transport of the
+    test's own. -/
+def liveOver (opts : Value) (base : SdkFeature.Fetcher) : SIO Value := do
+  SdkRuntime.mkClientWith (← TestUtility.withRequired opts) SdkConfig.configJson base
+
 /-- The refusal's message, or "" where the client was created. -/
 def refusal (opts : Value) (calls : Sent) : SIO String := do
-  let made ← thrown (do let _ ← SdkRuntime.mkClientWith opts SdkConfig.configJson (recorder calls))
-  pure (made.getD "")
+  pure ((← thrown (do let _ ← liveOver opts (recorder calls))).getD "")
 
 /-- A `list` over a point of its own, through every stage an operation takes,
     with its failure kept on the call's context rather than thrown, and the
@@ -170,7 +185,7 @@ def requestOf (client : Value) (calls : Sent) (headers : Value := .noval) :
 
 def oneRequest (opts : Value) : SIO (String × Array (String × String)) := do
   let calls : Sent ← IO.mkRef #[]
-  requestOf (← SdkRuntime.mkClientWith opts SdkConfig.configJson (recorder calls)) calls
+  requestOf (← liveOver opts (recorder calls)) calls
 
 /-- What one request of a client of these pairs carried. -/
 def sentWith (pairs : Array (String × Value)) : SIO (String × Array (String × String)) := do
@@ -189,8 +204,7 @@ def headersGiven (opts : Value) (own : Value := .noval) : SIO (Value × Value) :
     keyless tests nothing to prove. -/
 def resolvedWhy : SIO (Option String) := do
   let calls : Sent ← IO.mkRef #[]
-  let opts ← TestUtility.withRequired (← optionsWith #[TestUtility.authOff])
-  let client ← SdkRuntime.mkClientWith opts SdkConfig.configJson (recorder calls)
+  let client ← liveOver (← optionsWith #[TestUtility.authOff]) (recorder calls)
   let found ← TestUtility.resolver (← Sdk.options client)
   pure (found.map fun name => "keyless: skipped, the " ++ name ++ " feature resolves the credential")
 
@@ -287,8 +301,8 @@ def exemptions : SIO Unit := do
 def stationExempts : SIO Unit := do
   let resolved (opts : Value) : SIO Unit := do
     let _ ← SdkUtility.resolveOptions (← stationConfig) opts
-  let on ← TestUtility.atPath (← featureSwitch "station" true)
-  let sleeping ← TestUtility.atPath (← featureSwitch "station" false)
+  let on ← TestUtility.filled (← TestUtility.atPath (← featureSwitch "station" true))
+  let sleeping ← TestUtility.filled (← TestUtility.atPath (← featureSwitch "station" false))
   resolved on
   let msg := (← thrown (resolved sleeping)).getD "no refusal"
   ensure (hasSub msg "the API requires a credential") msg
@@ -303,13 +317,14 @@ def namesServer : SIO Unit := do
     let shown ← stringify opts
     let base ← gpS (← construct opts) "base"
     ensure (want == base) s!"{shown}: {base}"
+  let first ← firstServer
   expect #[("server.name", .str "sandbox")] "https://sandbox.example.test"
-  expect #[("server.name", .str "production")] "https://eu.api.example.test"
+  expect #[("server.name", .str first)] "https://eu.api.example.test"
   expect #[("server.name", .str "sandbox"), ("base", .str "http://localhost:9000")] "http://localhost:9000"
   expect #[] "https://eu.api.example.test"
   expect #[("server.variable", ← newMap #[("region", .str "us")])] "https://us.api.example.test"
   refused (← offWith (← TestUtility.nested #[("server.name", .str "prod")])) "server_unknown"
-    #["'prod'", "production, sandbox"]
+    #["'prod'", first ++ ", sandbox"]
   refused (← offWith (← TestUtility.nested #[("server.name", .str "prod"), ("test.active", .bool true)]))
     "server_unknown" #[]
 
@@ -385,11 +400,11 @@ def keyedClient (auth : Value) (required : Array String) : SIO Unit := do
   let ids ← bound
   let set := if required.isEmpty then (ids.extract 0 1).map SdkOption.path else required
   let second := ids[1]?.map SdkOption.path
-  let placed ← TestUtility.withRequired (← optionsWith #[])
+  let placed ← optionsWith #[]
   for n in set do
     TestUtility.placeAt placed n (.str (if second == some n then "s1" else "k1"))
   let calls : Sent ← IO.mkRef #[]
-  let req ← requestOf (← SdkRuntime.mkClientWith placed SdkConfig.configJson (recorder calls)) calls
+  let req ← requestOf (← liveOver placed (recorder calls)) calls
   let what ← carried auth req
   ensure (what != "") s!"no credential was sent: {req.1} {req.2}"
   IO.println ("keyed: " ++ ", ".intercalate set.toList ++ " set, sent 1 request with " ++ what)
@@ -404,9 +419,9 @@ def keyless401 (auth : Value) (lone : Bool) (required needs : Array String) : SI
     let stub : SdkFeature.Fetcher := fun _ _ f => do
       lastSent.set (← gp f "headers")
       answer 401.0 "Unauthorized"
-    let placed ← TestUtility.withRequired (← optionsWith #[])
+    let placed ← optionsWith #[]
     for (p, v) in pairs do TestUtility.placeAt placed p v
-    let client ← SdkRuntime.mkClientWith placed SdkConfig.configJson stub
+    let client ← liveOver placed stub
     let result ← gp (← listCall client) "result"
     let err ← gp result "err"
     let code ← gpS err "code"
@@ -615,19 +630,67 @@ def deepestTest : SIO Unit := do
   let msg3 ← refusedMsg (← TestUtility.nested #[("suffix", .str "y"), ("prefix", .str "x")])
   ensure (msg3.endsWith (ending firstOne)) msg3
 
-def requiredTest (config : Value) (unset : Array OptionEntry) : SIO Unit := do
-  let sdkname ← SdkUtility.sdkLabel config
-  let calls : Sent ← IO.mkRef #[]
-  let msg ← refusal (← TestUtility.atPath (← offWith (← TestUtility.nested #[("base", .str keylessBase)])))
-    calls
-  ensure (msg != "") "a client without a required option was created"
-  let want := sdkname ++ ": the " ++ unset[0]!.path ++ " option is required"
-  ensure (want == msg) s!"expected: {want}\n  actual:   {msg}"
-  let inTest ← refusal (← TestUtility.atPath (← offWith (← TestUtility.nested
-    #[("base", .str keylessBase), ("test.active", .bool true)]))) calls
-  ensure (inTest == "") s!"a test client was refused: {inTest}"
-  let _ ← SdkRuntime.mkTestClientV (← emptyMap) SdkConfig.configJson (← emptyMap)
-  IO.println s!"required: refused {unset.size} option(s) left unset"
+def activeAt (name : String) : String := TestUtility.pathOf ("feature." ++ name ++ ".active")
+
+/-- The config as a model that turns a feature on leaves it. -/
+def switchedOn (name : String) : SIO Value := do
+  let config ← SdkJson.jsonRead SdkConfig.configJson
+  let inside := TestUtility.pathOf "feature" ++ "." ++ name ++ "."
+  let path := activeAt name
+  TestUtility.placeAt config (if path.startsWith inside
+    then "feature." ++ name ++ ".options." ++ (path.drop inside.length).toString
+    else "options." ++ path) (.bool true)
+  pure config
+
+/-- A client outside test mode has to set a required option, and one of a
+    feature only while the feature is on, by the caller or by the model. -/
+def requiredTest : SIO Unit := do
+  let config ← SdkJson.jsonRead SdkConfig.configJson
+  let given (paths : Array String) : SIO Value := do
+    let opts ← TestUtility.atPath (← offWith (← TestUtility.nested #[("base", .str keylessBase)]))
+    for path in paths do TestUtility.placeAt opts path (.bool true)
+    pure opts
+  let resolve (cfg opts : Value) : SIO Value := do pure (← SdkUtility.resolveOptions cfg opts).opts
+  let mut names : Array String := #[]
+  for e in TestUtility.asked do
+    if let some name := e.feature then
+      if name != "test" && !names.contains name then names := names.push name
+  -- A test client is refused for none, and shows which start with no value.
+  let testAt := SdkOption.path "test.active"
+  let held ← resolve config (← given ((names.map activeAt).push testAt))
+  let unset ← TestUtility.asked.filterM fun e => do
+    let v ← SdkOption.walkKeys held e.keys
+    pure (isNullish v || v == .str "")
+  let started ← resolve config (← given #[testAt])
+  let own ← names.filterM fun name => do
+    pure ((← SdkOption.walkKeys started (TestUtility.keysOf (activeAt name))) == .bool true)
+  let counts : IO.Ref (Nat × Nat) ← IO.mkRef (0, 0)
+  let judge (cfg opts : Value) (on : Array String) : SIO Unit := do
+    let msg := (← thrown (do let _ ← resolve cfg opts)).getD ""
+    match unset.find? (fun e => e.feature.all on.contains) with
+    | none =>
+      ensure (msg == "") msg
+      counts.modify fun (refusals, built) => (refusals, built + 1)
+    | some e =>
+      ensure (msg.endsWith (": the " ++ e.path ++ " option is required")) s!"{e.path}: {msg}"
+      counts.modify fun (refusals, built) => (refusals + 1, built)
+  judge config (← given #[]) own
+  for name in names do
+    let others := own.filter (· != name)
+    let switched ← switchedOn name
+    let sleeping ← given #[]
+    TestUtility.placeAt sleeping (activeAt name) (.bool false)
+    judge config (← given #[activeAt name]) (others.push name)
+    judge switched (← given #[]) (others.push name)
+    judge config sleeping others
+    judge switched sleeping others
+    if TestUtility.pathOf "feature" ++ "." ++ name ++ ".active" == activeAt name then
+      let listed ← given #[]
+      let item ← newMap #[("name", .str name), ("active", .bool true)]
+      TestUtility.placeAt listed (TestUtility.pathOf "feature") (← newList #[item]) (replace := true)
+      judge config listed (others.push name)
+  let (refusals, built) ← counts.get
+  IO.println s!"required: refused {refusals} client(s), created {built} with its feature off"
 
 /-- `test.active` is kept, and switches on the test feature where the model
     has one, in what resolving gives and in the client's copy. -/
@@ -755,7 +818,7 @@ def optionWrites : SIO Unit := do
     let calls : Sent ← IO.mkRef #[]
     let opts ← TestUtility.atPath (← TestUtility.nested #[TestUtility.authOff, ("base", .str before),
       ("headers", ← newMap #[("x-kept", .str "kept")])])
-    let client ← SdkRuntime.mkClientWith opts SdkConfig.configJson (recorder calls)
+    let client ← liveOver opts (recorder calls)
     act client
     let (url, headers) ← requestOf client calls
     ensure (url.startsWith (before ++ "/")) s!"{label}: the request went to {url}"
@@ -778,9 +841,9 @@ def callHeadersTest (auth : Value) (lone ready : Bool) : SIO Unit := do
     " ".intercalate ((seen.filter (·.1.startsWith "x-probe-")).map (fun (k, v) => k ++ "=" ++ v)
       |>.qsort (· < ·)).toList
   let calls : Sent ← IO.mkRef #[]
-  let opts ← TestUtility.withRequired (← optionsWith #[TestUtility.authOff,
-    ("headers", ← newMap #[("x-probe-a", .str "1"), ("x-probe-b", .str "2")])])
-  let client ← SdkRuntime.mkClientWith opts SdkConfig.configJson (recorder calls)
+  let opts ← optionsWith #[TestUtility.authOff,
+    ("headers", ← newMap #[("x-probe-a", .str "1"), ("x-probe-b", .str "2")])]
+  let client ← liveOver opts (recorder calls)
   let token := "call-token-k3v8"
   let mut got : Array String := #[]
   for headers in #[← newMap #[("X-Probe-A", .str "9"), ("x-probe-b", .null), ("x-probe-c", .str "3")],
@@ -802,10 +865,10 @@ def callHeadersTest (auth : Value) (lone ready : Bool) : SIO Unit := do
     IO.println "construction: a client of the first set is refused without the hmac feature, so a call's own credential header goes unpinned"
     return
   let creds ← TestUtility.credentialPairs none (.str "client-key-q7") (.str "client-pass-q7")
-  let keyedOpts ← TestUtility.withRequired (← optionsWith (creds ++
-    #[("auth.name", .str "x-probe-key"), ("feature.secrets.active", .bool false)]))
+  let keyedOpts ← optionsWith (creds ++
+    #[("auth.name", .str "x-probe-key"), ("feature.secrets.active", .bool false)])
   let keyedCalls : Sent ← IO.mkRef #[]
-  let keyed ← SdkRuntime.mkClientWith keyedOpts SdkConfig.configJson (recorder keyedCalls)
+  let keyed ← liveOver keyedOpts (recorder keyedCalls)
   let (_, seen) ← requestOf keyed keyedCalls (← newMap #[("X-Probe-Key", .str "call-key-w2")])
   ensure (probes seen == "x-probe-key=call-key-w2") s!"{seen}"
 
@@ -855,7 +918,7 @@ def chose (given : Value) : SIO Value := do
     | _ => emptyMap
   SdkUtility.sp opts "base" (.str keylessBase)
   TestUtility.atHome (← SdkUtility.resolveOptions (← SdkJson.jsonRead SdkConfig.configJson)
-    (← TestUtility.atPath opts)).opts
+    (← TestUtility.filled (← TestUtility.atPath opts))).opts
 
 /-- A client of this SDK's own config refused, in these words. -/
 def refusedBy (opts : Value) (code : String) (words : Array String) : SIO Unit := do
@@ -940,7 +1003,7 @@ def answer401 (given : Value) : SIO (String × Value) := do
   let stub : SdkFeature.Fetcher := fun _ _ f => do
     sent.set (← gp f "headers")
     answer 401.0 "Unauthorized"
-  let client ← SdkRuntime.mkClientWith (← TestUtility.atPath opts) SdkConfig.configJson stub
+  let client ← liveOver (← TestUtility.atPath opts) stub
   let result ← gp (← listCall client) "result"
   let msg ← gpS (← gp result "err") "message"
   ensure ((← gp result "status") == .num 401.0) s!"status: {← stringify (← gp result "status")}: {msg}"
@@ -1273,16 +1336,9 @@ def main : IO UInt32 := do
       skipped "construction.unused" "this SDK reads every credential its table holds"
     else run "construction.unused" unusedTest
     run "construction.deepest" deepestTest
-    let mut unset : Array OptionEntry := #[]
-    for e in SdkOption.entries do
-      if e.required && (← SdkOption.isSet (← gp config "options") e.keys) == false then
-        unset := unset.push e
-      else if e.required then
-        let v ← SdkOption.walkKeys (← gp config "options") e.keys
-        if isNullish v || v == .str "" then unset := unset.push e
-    if unset.isEmpty then
-      skipped "construction.required" "this SDK requires no option its config leaves unset"
-    else run "construction.required" (requiredTest config unset)
+    if TestUtility.asked.isEmpty then
+      skipped "construction.required" "this SDK requires no option"
+    else run "construction.required" requiredTest
     run "construction.test_active" testActiveTest
     run "construction.test_client" testClientTest
     run "construction.list_replaces" listTest

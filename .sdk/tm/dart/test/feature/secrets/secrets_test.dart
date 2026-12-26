@@ -2142,14 +2142,16 @@ void _authon() {
       'alone': 0,
     };
 
-    // A live client of the named set, its credentials in a store the chain asks.
+    // A live client of the set, its credentials in a store the chain asks. A
+    // lone scheme can have no name to choose it by.
     ProjectNameSDK setSdk(Wire wire, dynamic set, Map<String, dynamic> extra,
         Map<String, dynamic> secrets) {
       return ProjectNameSDK(live(<String, dynamic>{
         ...extra,
         'base': GRANTBASE,
         'allow': _RAWOPS,
-        'auth': <String, dynamic>{'scheme': set['name']},
+        if ('' != (set['name'] ?? ''))
+          'auth': <String, dynamic>{'scheme': set['name']},
         'system': <String, dynamic>{'fetch': wire.fetch},
         'feature': <String, dynamic>{
           'secrets': <String, dynamic>{'active': true, ...secrets},

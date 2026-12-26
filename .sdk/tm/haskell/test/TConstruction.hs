@@ -110,29 +110,25 @@ givenOf auth = case auth of
   VMap _ -> do v <- getp auth "name"; pure (case v of Str s -> s; _ -> "")
   _ -> pure ""
 
--- A live client's options at their paths. Where the model requires an option
--- they leave unset, the client is in test mode, which exempts it.
-live :: Value -> IO Value
-live opts = do
-  placed <- atPath opts
-  unset <- or <$> forM [e | e <- optionEntries, oeRequired e] (\e -> do
-    v <- walkKeys placed (oeKeys e)
-    pure (case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False))
-  when unset (placeAt placed (oeKeys (optionEntry "test.active")) (VBool True))
-  pure placed
+-- The first of the servers the tests declare, by the name this SDK's own has
+-- where it requires one.
+firstServer :: IO String
+firstServer = maybe (pure "production") (fmap vstring . buildCV) (oeExample (optionEntry "server.name"))
 
 -- A config of its own: a credential required, two servers, one templated.
 probeConfig :: IO Value
 probeConfig = do
+  named <- firstServer
   mainV <- jo [("name", Str "Probe")]
   secrets <- emptyMap
   test <- emptyMap
   feature <- jo [("secrets", secrets), ("test", test)]
   region <- jo [("region", Str "eu")]
   server <- jo [("variable", region)]
-  options <- atPath =<< jo [("base", Str "https://{region}.api.example.test"), ("server", server)]
+  options <- filled [] =<< atPath =<< jo
+    [("base", Str "https://{region}.api.example.test"), ("server", server)]
   variables <- jo [("region", Str "eu")]
-  production <- jo [ ("name", Str "production"), ("url", Str "https://{region}.api.example.test")
+  production <- jo [ ("name", Str named), ("url", Str "https://{region}.api.example.test")
                    , ("variables", variables) ]
   sandbox <- jo [("name", Str "sandbox"), ("url", Str "https://sandbox.example.test")]
   servers <- mkList [production, sandbox]
@@ -161,9 +157,10 @@ madeUnder config opts = do
   writeIORef (cOptions ctx) opts
   makeOptionsUtil ctx
 
--- The same for options a test writes where the generator sets them.
+-- The same for options a test writes where the generator sets them. A base or
+-- a scheme filled in here would replace the config's.
 construct :: Value -> IO Value
-construct opts = atHome =<< made =<< atPath opts
+construct opts = atHome =<< made =<< filled [pathOf "base", pathOf "auth.scheme"] =<< atPath opts
 
 -- The refusal's code and message, or Nothing where nothing was refused. An
 -- error other than the SDK's own fails the test.
@@ -250,7 +247,7 @@ oneRequest sent opts = do
 sentWith :: Value -> IO (String, [(String, String)])
 sentWith given = do
   sent <- newIORef []
-  cl <- C.newSdk =<< atPath =<< optionsWith sent given
+  cl <- newSdkAt =<< optionsWith sent given
   res <- F.direct cl =<< jo [("path", Str "/probe"), ("method", Str "GET")]
   okv <- getp res "ok"
   ensure (isTrueV okv) "the request failed"
@@ -395,13 +392,9 @@ tests c = do
     then skipTest c "construction.unused" "this SDK reads every credential its table holds"
     else runAction c "construction.unused" unusedTest
   runAction c "construction.deepest" deepestTest
-  unsetRequired <- filterM (\e -> do
-      v <- configAt cfg (oeId e)
-      pure (case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False))
-    [e | e <- optionEntries, oeRequired e]
-  if null unsetRequired
-    then skipTest c "construction.required" "this SDK requires no option its config leaves unset"
-    else runAction c "construction.required" (requiredTest cfg unsetRequired)
+  if null asked
+    then skipTest c "construction.required" "this SDK requires no option"
+    else runAction c "construction.required" requiredTest
   runAction c "construction.test_active" testActiveTest
   runAction c "construction.list_replaces" listTest
   runAction c "construction.map_expected" mapTest
@@ -456,8 +449,8 @@ exemptions = do
 -- Station places the credential at the transport, as secrets does.
 stationExempts :: IO ()
 stationExempts = do
-  on <- atPath =<< featureSwitch "station" True
-  sleeping <- atPath =<< featureSwitch "station" False
+  on <- filled [] =<< atPath =<< featureSwitch "station" True
+  sleeping <- filled [] =<< atPath =<< featureSwitch "station" False
   _ <- madeUnder stationConfig on
   r <- thrown (madeUnder stationConfig sleeping)
   ensure (Just "auth_required" == (fst <$> r)) (show r)
@@ -470,6 +463,7 @@ stationExempts = do
 
 namesServer :: IO ()
 namesServer = do
+  named <- firstServer
   let server pairs = do s <- jo pairs; pure ("server", s)
       expect pairs want = do
         opts <- offWith =<< jo pairs
@@ -479,7 +473,7 @@ namesServer = do
         ensure (want == vstring base) (shown ++ ": " ++ vstring base)
   sandbox <- server [("name", Str "sandbox")]
   expect [sandbox] "https://sandbox.example.test"
-  production <- server [("name", Str "production")]
+  production <- server [("name", Str named)]
   expect [production] "https://eu.api.example.test"
   sandbox' <- server [("name", Str "sandbox")]
   expect [sandbox', ("base", Str "http://localhost:9000")] "http://localhost:9000"
@@ -489,7 +483,7 @@ namesServer = do
   expect [variable] "https://us.api.example.test"
   prod <- server [("name", Str "prod")]
   refused' <- offWith =<< jo [prod]
-  refused refused' "server_unknown" ["'prod'", "production, sandbox"]
+  refused refused' "server_unknown" ["'prod'", named ++ ", sandbox"]
   prod' <- server [("name", Str "prod")]
   testOn <- jo [("active", VBool True)]
   inTest <- offWith =<< jo [prod', ("test", testOn)]
@@ -883,21 +877,63 @@ deepestTest = do
   (code3, msg3) <- refusedAs =<< jo [("suffix", Str "y"), ("prefix", Str "x")]
   ensure ("option_moved" == code3 && ending (movedAt Map.! firstOne) `isSuffixOf` msg3) msg3
 
-requiredTest :: Value -> [OptionEntry] -> IO ()
-requiredTest cfg unset = do
-  nameV <- getpathS cfg "main.name"
-  let sdkname = case nameV of Str s | not (null s) -> s; _ -> "SDK"
-  r <- thrown (C.newSdk =<< atPath =<< offWith =<< jo [("base", Str keylessBase)])
-  case r of
-    Nothing -> ioError (userError "a client without a required option was created")
-    Just (code, msg) -> do
-      ensure ("option_required" == code) (code ++ ": " ++ msg)
-      let want = sdkname ++ ": the " ++ oePath (head unset) ++ " option is required"
-      ensure (want == msg) ("expected: " ++ want ++ "\n  actual:   " ++ msg)
-  inTest <- thrown (C.newSdk =<< live =<< offWith =<< jo [("base", Str keylessBase)])
-  ensure (isNothing inTest) ("a test client was refused: " ++ show inTest)
-  _ <- C.testSdk VNoval VNoval
-  putStrLn ("required: refused " ++ show (length unset) ++ " option(s) left unset")
+-- A client outside test mode has to set a required option, and one of a
+-- feature only while the feature is on, by the caller or by the model.
+requiredTest :: IO ()
+requiredTest = do
+  counts <- newIORef (0 :: Int, 0 :: Int)
+  let at name = pathOf ("feature." ++ name ++ ".active")
+      inside name = pathOf "feature" ++ "." ++ name ++ "."
+      given names testmode = do
+        opts <- atPath =<< offWith =<< jo [("base", Str keylessBase)]
+        forM_ (map at names ++ [oePath (optionEntry "test.active") | testmode]) $ \path ->
+          place opts path (VBool True) False
+        pure opts
+      -- The config as a model that turns the feature on leaves it.
+      switched name = do
+        cfg <- clone =<< makeConfig
+        place cfg (if inside name `isPrefixOf` at name
+          then "feature." ++ name ++ ".options." ++ drop (length (inside name)) (at name)
+          else "options." ++ at name) (VBool True) False
+        pure cfg
+      names = nub [f | e <- asked, Just f <- [oeFeature e], "test" /= f]
+  -- A test client is refused for none, and shows which start with no value.
+  held <- madeUnder makeConfig =<< given names True
+  unset <- filterM (\e -> do
+    v <- walkKeys held (oeKeys e)
+    pure (case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False)) asked
+  started <- madeUnder makeConfig =<< given [] True
+  own <- filterM (\name -> isTrueV <$> walkKeys started (splitPath (at name))) names
+  let judge opts on config = do
+        (code, msg) <- maybe ("", "") id <$> thrown (madeUnder config opts)
+        case [e | e <- unset, maybe True (`elem` on) (oeFeature e)] of
+          [] -> do
+            ensure (null code) (code ++ ": " ++ msg)
+            modifyIORef counts (\(refusals, built) -> (refusals, built + 1))
+          (e : _) -> do
+            ensure ("option_required" == code && (": the " ++ oePath e ++ " option is required") `isSuffixOf` msg)
+              (code ++ ": " ++ msg)
+            modifyIORef counts (\(refusals, built) -> (refusals + 1, built))
+  bare <- given [] False
+  judge bare own makeConfig
+  forM_ names $ \name -> do
+    let others = filter (/= name) own
+    on <- given [name] False
+    sleeping <- given [] False
+    place sleeping (at name) (VBool False) False
+    judge on (name : others) makeConfig
+    judge bare (name : others) (switched name)
+    judge sleeping others makeConfig
+    judge sleeping others (switched name)
+    when (inside name ++ "active" == at name) $ do
+      item <- jo [("name", Str name), ("active", VBool True)]
+      listed <- given [] False
+      list <- mkList [item]
+      place listed (pathOf "feature") list True
+      judge listed (name : others) makeConfig
+  (refusals, built) <- readIORef counts
+  putStrLn ("required: refused " ++ show refusals ++ " client(s), created " ++ show built
+    ++ " with its feature off")
 
 testActiveTest :: IO ()
 testActiveTest = do
@@ -1058,7 +1094,7 @@ callHeadersTest auth lone ready = do
         ensure (isTrueV okv) "the probe request failed"
   sys <- jo [("fetch", fetch)]
   probes <- jo [("x-probe-a", Str "1"), ("x-probe-b", Str "2")]
-  cl <- C.newSdk =<< live =<< offWith =<< jo [("base", Str keylessBase), ("headers", probes), ("system", sys)]
+  cl <- newSdkAt =<< offWith =<< jo [("base", Str keylessBase), ("headers", probes), ("system", sys)]
   let token = "call-token-k3v8"
   call cl . Just =<< jo [("X-Probe-A", Str "9"), ("x-probe-b", VNull), ("x-probe-c", Str "3")]
   call cl Nothing
@@ -1083,10 +1119,9 @@ callHeadersTest auth lone ready = do
       secrets <- secretsSwitch False
       feature <- getp secrets "feature"
       sys' <- jo [("fetch", fetch)]
-      opts <- live =<< jo ([("base", Str keylessBase)] ++ creds
-        ++ [("auth", named), ("feature", feature), ("system", sys')])
       writeIORef sent []
-      keyedCl <- C.newSdk opts
+      keyedCl <- newSdkAt =<< jo ([("base", Str keylessBase)] ++ creds
+        ++ [("auth", named), ("feature", feature), ("system", sys')])
       call keyedCl . Just =<< jo [("X-Probe-Key", Str "call-key-w2")]
       got' <- readIORef sent
       ensure (["x-probe-key=call-key-w2"] == got') (show got')
@@ -1154,7 +1189,7 @@ chose given = do
   writeIORef (cConfig ctx) =<< makeConfig
   opts <- case given of VMap _ -> clone given; _ -> emptyMap
   setp opts "base" (Str keylessBase)
-  writeIORef (cOptions ctx) =<< atPath opts
+  writeIORef (cOptions ctx) =<< filled [] =<< atPath opts
   atHome =<< makeOptionsUtil ctx
 
 refusedBy :: Value -> String -> [String] -> IO ()
@@ -1229,7 +1264,7 @@ answer401 given = do
   opts <- case given of VMap _ -> clone given; _ -> emptyMap
   setp opts "base" (Str keylessBase)
   setp opts "system" sys
-  cl <- C.newSdk =<< atPath opts
+  cl <- newSdkAt opts
   root <- readIORef (clRootctx cl)
   ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "list", csClient = Just cl
                                          , csUtility = Just (clUtility cl) }) root

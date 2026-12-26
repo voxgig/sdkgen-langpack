@@ -2617,10 +2617,12 @@ makeOptionsUtil ctx = do
   unless (isNoval sysFetch) (placeAt opts (oeKeys (optionEntry "system.fetch")) sysFetch)
   authoff <- (\v -> case v of VBool False -> True; _ -> False) <$> readAt opts "auth.active"
   testmode <- (\a b -> isTrueB a || isTrueB b) <$> readAt opts "test.active" <*> readAt opts "feature.test.active"
+  -- A feature's option is asked for only where that feature is on.
   unless testmode $ do
     unset <- filterM (\e -> do
         v <- walkKeys opts (oeKeys e)
-        pure (case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False))
+        on <- maybe (pure True) (\name -> isTrueV <$> featureOptionIn opts name "active") (oeFeature e)
+        pure (on && (case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False)))
       (filter oeRequired optionEntries)
     case unset of
       (e : _) -> refuse "option_required" (sdkname ++ ": the " ++ oePath e ++ " option is required")

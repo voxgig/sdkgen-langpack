@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, bodyNote, canonKey, codecTier, File, entityIdField, opRequestShape, opTypeShape, featureDocs, fact, entityOps, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, bodyNote, canonKey, codecTier, File, entityIdField, opRequestShape, opTypeShape, featureDocs, fact, entityOps, ReadmeRefFeatures, requiredItems } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -95,7 +95,7 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
   const publishedEntities = each(entity).filter((e: any) => e.active !== false)
-  const client = hsCredential(model, [['base', 'Str "https://api.example.com"']])
+  const client = hsCredential(model, target, [['base', 'Str "https://api.example.com"']])
 
 
   File({ name: 'REFERENCE.md' }, () => {
@@ -113,7 +113,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 {-# LANGUAGE PatternSynonyms #-}
 import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..), pattern Str)
-import SdkHelpers (jo)
+import SdkHelpers (jo${client.helpers})
 ${client.imports}
 makeClient :: IO Sdk.Client
 makeClient = do
@@ -402,6 +402,7 @@ Features are activated via the \`feature\` option:
 
 `)
       }
+      ReadmeRefFeatures({ target })
     }
 
   })
