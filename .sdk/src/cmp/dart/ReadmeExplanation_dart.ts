@@ -64,7 +64,7 @@ stores the returned data and match criteria internally.
 
 \`\`\`dart
 final ${eVar} = client.${eName}();
-await ${eVar}.${primaryOp}(${dartTestCall(ex, primaryOp, '').arg});
+await ${eVar}.${primaryOp}(${dartTestCall(model, ex, primaryOp, '').arg});
 
 // ${eVar}.data() now returns the ${eVar} data from the last ${primaryOp}
 // ${eVar}.match() returns the last match criteria

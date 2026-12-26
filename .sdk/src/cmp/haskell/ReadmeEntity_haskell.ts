@@ -6,19 +6,9 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { hsVarName } from './utility_haskell'
+import { hsLit, hsVarName } from './utility_haskell'
 
 import { LANG } from './Language_haskell'
-
-
-// A type-correct Haskell `Value` literal for a field's canonical type.
-function hsLit(type: any, placeholder: string = 'example'): string {
-  const k = canonKey(type)
-  if ('INTEGER' === k || 'NUMBER' === k) return 'VNum 1'
-  if ('BOOLEAN' === k) return 'VBool True'
-  if ('ARRAY' === k || 'OBJECT' === k) return 'VNoval'
-  return `Str "${placeholder}"`
-}
 
 
 // A readable Haskell type name for a field's canonical type. The runtime

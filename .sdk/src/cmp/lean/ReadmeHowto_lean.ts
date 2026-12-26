@@ -1,12 +1,16 @@
-import { cmp, Content, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, entityListVar, entityOps, fact, pickExampleEntity } from '@voxgig/sdkgen'
 import { KIT, getModelPath, nom } from '@voxgig/apidef'
+
+import { leanTestCall, leanVarName } from './utility_lean'
+
+import { LANG } from './Language_lean'
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$ } = props
   const { model } = ctx$
 
-  const active = Object.values(getModelPath(model, `main.${KIT}.entity`) || {})
-    .filter((e: any) => e.active !== false) as any[]
+  const entity = getModelPath(model, `main.${KIT}.entity`) || {}
+  const active = Object.values(entity).filter((e: any) => e.active !== false) as any[]
   const ns = (e: any) => e.name.charAt(0).toUpperCase() + e.name.slice(1)
 
   const loader = active.find((e: any) => entityOps(e).includes('load'))
@@ -43,15 +47,40 @@ Build \`sdk\` before the loop, outside every scope.
 `)
   }
 
+  const { entity: example, primaryOp } = pickExampleEntity(entity)
+  if (null != example && null != primaryOp) {
+    const { client, args } = leanTestCall(example, primaryOp, '    ')
+    const one = leanVarName(example.name)
+    const got = 'list' === primaryOp ? entityListVar(one, LANG) : one
+
+    Content(`**Test without a server.** \`Sdk.testSdk0\` takes seed data and answers
+operations from an in-memory store, so entity behaviour can be exercised
+offline:
+
+\`\`\`lean
+import SdkClient
+
+open VoxgigStruct
+
+def main : IO Unit := do
+  let ctx ← mkCtx
+  (do
+${client}
+    let ${got} ← ${ns(example)}.${primaryOp} sdk ${args} (← emptyMap)
+    IO.println (← stringify ${got})
+  ).run ctx
+\`\`\`
+
+`)
+  }
+
   // The build phase writes the per-entity test data under `.sdk/test/entity/`.
   if (fact(model.main[KIT], 'build') && 0 < active.length) {
     const sdkrel = null != ctx$.sdkrelpath ? ctx$.sdkrelpath : fact(target, 'sdkrel')
     const seed = ('.' === sdkrel ? '' : sdkrel + '/') + '.sdk/test/entity/' +
       active[0].name + '/' + nom(active[0], 'Name') + 'TestData.json'
 
-    Content(`**Test without a server.** \`Sdk.testSdk0\` takes seed data (the shape of the
-generated test data) and answers operations from an in-memory store, so entity
-behaviour can be exercised offline:
+    Content(`The generated test data has the shape of a seed, so one of its files serves too:
 
 \`\`\`lean
 let seed ← SdkJson.jsonRead (← IO.FS.readFile "${seed}")

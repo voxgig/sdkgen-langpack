@@ -6,6 +6,7 @@ import {
 } from '@voxgig/struct'
 
 import {
+  canonScalarKey,
   credentialIds,
   each,
   fact,
@@ -17,6 +18,8 @@ import {
 } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { mockExample } from './mockExample_lean'
 
 
 function projectPath(suffix?: string): string {
@@ -189,13 +192,47 @@ function leanDottedNote(model: any, target: any): string {
 }
 
 
-// Option pairs as a Lean options map, a block as a map of its own.
-function leanOptions(pairs: any[]): string {
-  const items = (list: any[]): string => '#[' + list.map(([key, value]: [string, any]) =>
-    '(' + leanString(key) + ', ' + (Array.isArray(value) ? '← newMap ' + items(value) : value) +
-    ')').join(', ') + ']'
-  return 0 === pairs.length ? '(← emptyMap)' : '(← newMap ' + items(pairs) + ')'
+// Pairs as the action that makes a Lean map, a block as a map of its own.
+function leanMap(pairs: any[]): string {
+  return 'newMap #[' + pairs.map(([key, value]: [string, any]) => '(' + leanString(key) + ', ' +
+    (Array.isArray(value) ? '← ' + leanMap(value) : value) + ')').join(', ') + ']'
 }
+
+
+// Pairs as a map a call takes in place.
+function leanOptions(pairs: any[]): string {
+  return 0 === pairs.length ? '(← emptyMap)' : '(← ' + leanMap(pairs) + ')'
+}
+
+// A Lean `Value` literal for a field's canonical type, inside a do block.
+function leanLit(type: any, text: string = 'example'): string {
+  const k = canonScalarKey(type)
+  if ('NULL' === k) return '.null'
+  if ('INTEGER' === k || 'NUMBER' === k) return '.num 1'
+  if ('BOOLEAN' === k) return '.bool true'
+  if ('ARRAY' === k) return '← emptyList'
+  if ('OBJECT' === k) return '← emptyMap'
+  return '.str ' + leanString(text)
+}
+
+
+// The lines that bind `sdk` to a test-mode example's client, seeded with the
+// record its call reads, and what the call takes before its control map.
+function leanTestCall(ent: any, op: string, indent: string): { client: string, args: string } {
+  const { key, record, call } = mockExample(ent, op, (it) => leanLit(it.type, it.text))
+  const arg = leanOptions(call ?? [])
+
+  return {
+    client: (null == record ? ['let sdk ← Sdk.testSdk0 (← emptyMap)'] : [
+      '-- The offline mock starts empty: seed the record the call reads.',
+      'let record ← ' + leanMap(record),
+      'let seed ← ' + leanMap([['existing', [[ent.name, [[key, 'record']]]]]]),
+      'let sdk ← Sdk.testSdk0 seed',
+    ]).map((line) => indent + line).join('\n'),
+    args: 'update' === op || 'patch' === op ? '(← emptyMap) ' + arg : arg,
+  }
+}
+
 
 function leanEnv(name: string): string {
   return `.str ((← IO.getEnv ${leanString(name)}).getD "")`
@@ -255,10 +292,13 @@ export {
   leanClientOptions,
   leanCredentialOptions,
   leanDottedNote,
+  leanLit,
   leanOptionRows,
+  leanOptions,
   leanCommands,
   leanSecrets,
   leanString,
+  leanTestCall,
   leanVarName,
   pkgName,
   pointParams,

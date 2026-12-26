@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, opRequestShape, entityIdField, entityOps, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, opRequestShape, entityIdField, entityOps, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,21 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { hasParamAncestors, hsClient, hsVarName } from './utility_haskell'
+import { hasParamAncestors, hsClient, hsLit, hsVarName } from './utility_haskell'
 
 import { LANG } from './Language_haskell'
-
-
-// A type-correct Haskell `Value` literal for a param. List/object params fall
-// back to VNoval (they cannot be built as a pure literal inside `jo`); scalars
-// use the matching constructor.
-function hsLit(type: any, placeholder: string = 'example'): string {
-  const k = canonKey(type)
-  if ('INTEGER' === k || 'NUMBER' === k) return 'VNum 1'
-  if ('BOOLEAN' === k) return 'VBool True'
-  if ('ARRAY' === k || 'OBJECT' === k) return 'VNoval'
-  return `Str "${placeholder}"`
-}
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {

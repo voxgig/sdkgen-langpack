@@ -31,11 +31,10 @@ Future<void> main() async {
 
   if (exampleEntity && primaryOp) {
     const eName = nom(exampleEntity, 'Name')
-    const { arg, seed } = dartTestCall(exampleEntity, primaryOp, '  ')
+    const { client, arg } = dartTestCall(model, exampleEntity, primaryOp, '  ')
     const one = exampleVarName(eName.toLowerCase(), LANG)
     const eVar = 'list' === primaryOp ? entityListVar(one, LANG) : one
-    Content(`  // The offline mock starts empty: seed the record the call reads.
-  final client = ${model.const.Name}SDK.test(${seed});
+    Content(`${client}
   final ${eVar} = await client.${eName}().${primaryOp}(${arg});
 ${'list' === primaryOp
     ? `  for (final item in ${eVar}) {

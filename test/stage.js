@@ -9,6 +9,8 @@ const { spawnSync } = require('node:child_process')
 
 const { Aontu } = require('aontu')
 
+const { cmp, each, names, fact, Project, Folder, Entity, Readme, ReadmeTop } = require('@voxgig/sdkgen')
+
 
 const PKG = Path.resolve(__dirname, '..')
 
@@ -422,6 +424,64 @@ main: kit: flow: BasicScanFlow: {
 `
 
 
+// An entity whose id is a number, as many APIs number their records.
+const NUMBERED = `
+main: kit: entity: comet: {
+  alias: field: {}
+  name: "comet"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$INTEGER\`", required: true }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$INTEGER\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/comet", s: [{ lit: "comet" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "id", or: "id", r: true, t: "\`$INTEGER\`" }
+        ] }
+        m: "GET", o: "/comet/{id}", s: [{ lit: "comet" }, { var: "id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "id", or: "id", r: true, t: "\`$INTEGER\`" }
+        ] }
+        m: "PUT", o: "/comet/{id}", s: [{ lit: "comet" }, { var: "id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicCometFlow: {
+  entity: "comet", kind: "basic", name: "BasicCometFlow"
+  step: [
+    { o: "list" }
+    { o: "update", i: { ref: "comet_ref01", srcdatavar: "comet_ref01_data", suffix: "_up0",
+        textfield: "title" }, s: [{ apply: "TextFieldMark", def: { mark: "Mark01-comet_ref01" } }] }
+    { o: "load", i: { ref: "comet_ref01", srcdatavar: "comet_ref01_data", suffix: "_dt0" },
+        v: [{ apply: "TextFieldMark", def: { mark: "Mark01-comet_ref01" } }] }
+  ]
+}
+`
+
+
 function consumerModel(sdk, extra) {
   const src = [
     '@"@voxgig/apidef/model/apidef.aontu"',
@@ -445,6 +505,55 @@ function consumerModel(sdk, extra) {
 }
 
 
+// The same API with one operation of one entity, so its pages show that call.
+function only(model, entity, op) {
+  const entities = model.main.kit.entity
+  for (const ent of Object.values(entities)) {
+    ent.active = entity === ent.name
+  }
+  entities[entity].op = { [op]: entities[entity].op[op] }
+  return model
+}
+
+
+// The pages a reader sees, written where the root plan facts place them, as
+// the standard Root does. ReadmeTop is the only route to each target's
+// ReadmeTopQuick and ReadmeTopTest.
+function docsRoot() {
+  return cmp(function Root(props) {
+    const { model, ctx$ } = props
+    model.const = model.const || { name: model.name }
+    names(model.const, model.name)
+    names(model, model.name)
+    ctx$.model = model
+    ctx$.stdrep = ctx$.stdrep || {}
+    names(ctx$.stdrep, model.Name, 'ProjectName')
+
+    const kit = model.main.kit
+    Project({}, () => {
+      if (fact(kit, 'top')) ReadmeTop({})
+      for (const name of fact(kit, 'active')) {
+        const t = kit.target[name]
+        names(t, t.name)
+        const phase = fact(t, 'phase')
+        const pages = () => {
+          if (phase.entity) {
+            each(kit.entity).filter((e) => false !== e.active).map((e) => {
+              names(e, e.name)
+              Entity({ target: t, entity: e })
+            })
+          }
+          if (phase.readme) Readme({ target: t })
+        }
+        if ('root' === fact(t, 'place')) pages()
+        else Folder({ name: t.name }, pages)
+      }
+    })
+  })
+}
+
+
 module.exports = {
-  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, BINARY, PLANET_PARENT, compile, consumerModel,
+  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, BINARY, NUMBERED, PLANET_PARENT, compile, consumerModel,
+  docsRoot, only,
 }

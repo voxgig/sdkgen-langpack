@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, entityIdField, entityOps, entityPrimaryOp, exampleParts, fact, opRequestShape, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, entityPrimaryOp, exampleParts, fact, opRequestShape, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,19 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { hsClient, hsVarName } from './utility_haskell'
+import { hsClient, hsLit, hsVarName } from './utility_haskell'
 
 import { LANG } from './Language_haskell'
-
-
-// A type-correct Haskell `Value` literal for a param.
-function hsLit(type: any, placeholder: string = 'example'): string {
-  const k = canonKey(type)
-  if ('INTEGER' === k || 'NUMBER' === k) return 'VNum 1'
-  if ('BOOLEAN' === k) return 'VBool True'
-  if ('ARRAY' === k || 'OBJECT' === k) return 'VNoval'
-  return `Str "${placeholder}"`
-}
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {

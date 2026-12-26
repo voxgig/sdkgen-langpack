@@ -6,16 +6,13 @@ import {
 } from '@voxgig/struct'
 
 import {
-  canonKey,
+  canonScalarKey,
   credentialIds,
   each,
-  entityIdField,
   fact,
-  opRequestShape,
   optionDocs,
   optionPairs,
   optionPath,
-  requiredItems,
   serverVariableOption,
   targetFeatures,
 } from '@voxgig/sdkgen'
@@ -23,6 +20,9 @@ import {
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { mockExample } from './mockExample_haskell'
+import type { MockPairs } from './mockExample_haskell'
 
 
 function projectPath(suffix?: string): string {
@@ -209,59 +209,40 @@ function hasParamAncestors(ent: any): boolean {
 }
 
 
-// A type-correct Haskell `Value` literal for a field's canonical type.
-function hsLit(type: any): string {
-  const k = canonKey(type)
+// A type-correct Haskell `Value` literal for a field's canonical type. No
+// list or map can be built inside `jo`, so either is left without a value.
+function hsLit(type: any, text: string = 'example'): string {
+  const k = canonScalarKey(type)
+  if ('NULL' === k) return 'VNull'
   if ('INTEGER' === k || 'NUMBER' === k) return 'VNum 1'
   if ('BOOLEAN' === k) return 'VBool True'
   if ('ARRAY' === k || 'OBJECT' === k) return 'VNoval'
-  return 'Str "example"'
+  return 'Str ' + hsString(text)
 }
 
 
-const TEST_ID = 'test01'
+// The do-block lines that bind `sdk` to a test-mode example's client, seeded
+// with the record its call reads where it reads one, and the call's argument:
+// testSdk0 starts with an empty mock.
+function hsTestCall(ent: any, op: string, indent: string): { client: string, argExpr: string } {
+  const { key, record, call } = mockExample(ent, op, (it) => {
+    const value = hsLit(it.type, it.text)
+    return 'VNoval' === value ? null : value
+  })
+  const jo = (pairs: MockPairs) =>
+    'jo [' + pairs.map(([name, value]) => '(' + hsString(name) + ', ' + value + ')').join(', ') + ']'
 
-
-// A test-mode example's call argument, and the do-block lines that bind
-// `seed` to a mock seed holding the record that call reads: testSdk0 starts
-// with an empty mock.
-function hsTestCall(ent: any, op: string, indent: string): { argExpr: string, seedLines: string } {
-  const idF = entityIdField(ent)
-  const isId = (it: any) => it.name === idF || 'id' === it.name
-  const idLit = 'Str ' + hsString(TEST_ID)
-  const lit = (it: any) => isId(it) ? idLit : hsLit(it.type)
-
-  const data = 'create' === op || 'update' === op || 'patch' === op
-  let items: any[] = []
-  if ('load' === op || 'remove' === op) {
-    items = opRequestShape(ent, op).items.filter((it: any) => !it.optional || it.name === idF)
+  return {
+    client: (null == record ? ['sdk <- Sdk.testSdk0'] : [
+      '-- The offline mock starts empty: seed the record the call reads.',
+      'seedRecord <- ' + jo(record),
+      'seedRecords <- ' + jo([[key, 'seedRecord']]),
+      'seedEntities <- ' + jo([[ent.name, 'seedRecords']]),
+      'seed <- ' + jo([['entity', 'seedEntities']]),
+      'sdk <- Sdk.testSdk seed VNoval',
+    ]).map((line) => indent + line).join('\n'),
+    argExpr: null == call ? 'emptyMap' : jo(call),
   }
-  else if ('list' === op) {
-    items = requiredItems(ent, 'list')
-  }
-  else if (data) {
-    const own = opRequestShape(ent, op).items.filter((it: any) => !isId(it))
-    const required = own.filter((it: any) => !it.optional)
-    items = required.length ? required : own.slice(0, 3)
-  }
-  items = [...items].sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-
-  const jo = (entries: [string, string][]) =>
-    'jo [' + entries.map(([name, value]) => '(' + hsString(name) + ', ' + value + ')').join(', ') + ']'
-  const call: [string, string][] = items.map((it: any) => [it.name, lit(it)])
-
-  const record = new Map<string, string>([['id', idLit]])
-  if (null != idF) record.set(idF, idLit)
-  if (!data) call.forEach(([name, value]) => record.set(name, value))
-
-  const seedLines = [
-    'seedRecord <- ' + jo([...record]),
-    'seedRecords <- ' + jo([[TEST_ID, 'seedRecord']]),
-    'seedEntities <- ' + jo([[ent.name, 'seedRecords']]),
-    'seed <- ' + jo([['entity', 'seedEntities']]),
-  ].map((line) => indent + line).join('\n')
-
-  return { argExpr: 0 < call.length ? jo(call) : 'emptyMap', seedLines }
 }
 
 

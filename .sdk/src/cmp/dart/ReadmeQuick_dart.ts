@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,11 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { dartPackageName } from './Package_dart'
-import { dartClient, dartOpArg, hasParamAncestors } from './utility_dart'
+import { dartClient, dartLit, dartOpArg, hasParamAncestors } from './utility_dart'
 
 import { LANG } from './Language_dart'
-
-
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -57,16 +55,6 @@ final client = ${ctor};
     // type — an entity can key its match on an id it does not carry as data.
     const idF = entityIdField(exampleEntity)
     const dataIdF = entityDataIdField(exampleEntity)
-
-    // A type-correct, executable Dart literal for a param.
-    const dartLit = (type: any, placeholder: string = 'example'): string => {
-      const k = canonScalarKey(type)
-      if ('INTEGER' === k || 'NUMBER' === k) return '1'
-      if ('BOOLEAN' === k) return 'true'
-      if ('ARRAY' === k) return '<dynamic>[]'
-      if ('OBJECT' === k) return '<String, dynamic>{}'
-      return `'${placeholder}'`
-    }
 
     if (opnames.includes('list')) {
       Content(`### ${++step}. List ${eName.toLowerCase()} records

@@ -115,11 +115,7 @@ import SdkHelpers (jo)
 
 main :: IO ()
 main = do
-${testCall
-    ? `  -- The offline mock starts empty: seed the record the call reads.
-${testCall.seedLines}
-  sdk <- Sdk.testSdk seed VNoval`
-    : '  sdk <- Sdk.testSdk0'}
+${testCall ? testCall.client : '  sdk <- Sdk.testSdk0'}
 ${testModeExample}
 \`\`\`
 

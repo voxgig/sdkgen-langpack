@@ -26,9 +26,11 @@ const Path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
-const { cmp, each, names, fact, Project, Folder, ReadmeTop, Entity, Readme } = require('@voxgig/sdkgen')
 
-const { PKG, TARGETS, CHILD, PLANET_PARENT, compile, consumerModel } = require('./stage')
+const { OFFLINE, codeBlocks, offlineExamples, runExamples } = require('./examples')
+const {
+  PKG, TARGETS, CHILD, SHAPES, NUMBERED, PLANET_PARENT, compile, consumerModel, docsRoot, only,
+} = require('./stage')
 
 
 const PLANET_REMOVE = `
@@ -256,42 +258,6 @@ const DOC_MODEL_SHOWS = {
     ['haskell/README.md', '### 3. Load a satellite']],
 }
 
-// The pages a reader sees, written where the root plan facts place them, as
-// the standard Root does. ReadmeTop is the only route to each target's
-// ReadmeTopQuick and ReadmeTopTest.
-function docsRoot() {
-  return cmp(function Root(props) {
-    const { model, ctx$ } = props
-    model.const = model.const || { name: model.name }
-    names(model.const, model.name)
-    names(model, model.name)
-    ctx$.model = model
-    ctx$.stdrep = ctx$.stdrep || {}
-    names(ctx$.stdrep, model.Name, 'ProjectName')
-
-    const kit = model.main.kit
-    Project({}, () => {
-      if (fact(kit, 'top')) ReadmeTop({})
-      for (const name of fact(kit, 'active')) {
-        const t = kit.target[name]
-        names(t, t.name)
-        const phase = fact(t, 'phase')
-        const pages = () => {
-          if (phase.entity) {
-            each(kit.entity).filter((e) => false !== e.active).map((e) => {
-              names(e, e.name)
-              Entity({ target: t, entity: e })
-            })
-          }
-          if (phase.readme) Readme({ target: t })
-        }
-        if ('root' === fact(t, 'place')) pages()
-        else Folder({ name: t.name }, pages)
-      }
-    })
-  })
-}
-
 // Each heading under a reference's `### Operations`, with the paragraph below it.
 function operationDocs(ref) {
   const docs = []
@@ -309,11 +275,6 @@ function operationDocs(ref) {
     }
   })
   return docs
-}
-
-function codeBlocks(text, fence) {
-  return [...text.matchAll(/^```(\w+)\n([\s\S]*?)^```$/gm)]
-    .filter((m) => fence === m[1]).map((m) => m[2])
 }
 
 // How each target's examples call an operation, read a record, print, and bind
@@ -376,66 +337,43 @@ function entityPrints(target, code) {
   return found
 }
 
-// The offline examples: the root README's test section and the README's
-// test-mode how-to, each a test client and an operation on it.
-const OFFLINE = {
-  dart: {
-    client: /SDK\.test\(/,
-    call: /\bawait client\.\w+\(\)\.(?:load|list|create|update|patch|remove)\(/,
-    seeds: (name) => new RegExp("SDK\\.test\\(\\{\\s*'entity': \\{\\s*'" + name +
-      "': \\{\\s*'test01': \\{"),
-  },
-  haskell: {
-    client: /\bSdk\.testSdk/,
-    call: /\bSdk\.e(?:Load|List|Create|Update|Patch|Remove)\b/,
-    seeds: (name) => new RegExp('jo \\[\\("' + name + '", \\w+\\)\\][\\s\\S]*' +
-      'jo \\[\\("entity", \\w+\\)\\][\\s\\S]*\\bSdk\\.testSdk seed VNoval\\b'),
-  },
-}
-
 // The entity each documentation model's examples lead with.
 const DOC_MODEL_LEADS = { crud: 'planet', singleton: 'ambient', nested: 'planet' }
 
-function offlineExamples(out, target) {
-  const { client, call } = OFFLINE[target]
-  return ['README.md', target + '/README.md'].flatMap((path) =>
-    codeBlocks(String(out[path]), target)
-      .filter((code) => client.test(code) && call.test(code))
-      .map((code) => ({ path, code })))
-}
+// What an offline example calls where an entity has one operation alone, and
+// the key its record is seeded under: an update or a patch names the record it
+// changes, a number id is a number, and a child names its parent.
+const OFFLINE_CALLS = [
+  ['ring', 'load', 'test01', {
+    dart: "client.Ring().load({'planet_id': 'test01'})",
+    haskell: 'arg <- jo [("planet_id", Str "test01")]',
+    lean: 'Ring.load sdk (← newMap #[("planet_id", .str "test01")]) (← emptyMap)',
+  }],
+  ['moon', 'list', 'test01', {
+    dart: "client.Moon().list({'planet_id': 'example'})",
+    haskell: 'arg <- jo [("planet_id", Str "example")]',
+    lean: 'Moon.list sdk (← newMap #[("planet_id", .str "example")]) (← emptyMap)',
+  }],
+  ['moon', 'patch', 'test01', {
+    dart: "client.Moon().patch({'id': 'test01', 'planet_id': 'example', 'title': 'example'})",
+    haskell: 'arg <- jo [("id", Str "test01"), ("planet_id", Str "example"), ("title", Str "example")]',
+    lean: 'Moon.patch sdk (← emptyMap) (← newMap #[("id", .str "test01"), ' +
+      '("planet_id", .str "example"), ("title", .str "example")]) (← emptyMap)',
+  }],
+  ['comet', 'load', '1', {
+    dart: "client.Comet().load({'id': 1})",
+    haskell: 'arg <- jo [("id", VNum 1)]',
+    lean: 'Comet.load sdk (← newMap #[("id", .num 1)]) (← emptyMap)',
+  }],
+  ['comet', 'update', '1', {
+    dart: "client.Comet().update({'id': 1, 'title': 'example'})",
+    haskell: 'arg <- jo [("id", VNum 1), ("title", Str "example")]',
+    lean: 'Comet.update sdk (← emptyMap) (← newMap #[("id", .num 1), ("title", .str "example")]) (← emptyMap)',
+  }],
+]
 
 function onPath(cmd) {
   return 0 === spawnSync('sh', ['-c', 'command -v ' + cmd], { stdio: 'ignore' }).status
-}
-
-function run(cmd, args, cwd) {
-  const res = spawnSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-  return { status: res.status, out: String(res.stdout) + String(res.stderr) }
-}
-
-// Builds each offline example against the SDK the same model generates, runs
-// it, and returns what it printed.
-const RUN_EXAMPLE = {
-  dart: (dir, examples) => {
-    const pkg = /^name: (\S+)$/m.exec(Fs.readFileSync(Path.join(dir, 'pubspec.yaml'), 'utf8'))[1]
-    const got = run('dart', ['pub', 'get', '--offline'], dir)
-    strictEqual(got.status, 0, 'dart pub get failed:\n' + got.out)
-    return examples.map(({ path, code }, i) => {
-      const main = /\bmain\(\)/.test(code) ? code :
-        "import 'package:" + pkg + "/DemoSDK.dart';\n\nFuture<void> main() async {\n" + code + '}\n'
-      const file = Path.join('example', 'readme_' + i + '.dart')
-      Fs.mkdirSync(Path.join(dir, 'example'), { recursive: true })
-      Fs.writeFileSync(Path.join(dir, file), main)
-      return { path, ...run('dart', ['run', file], dir) }
-    })
-  },
-  haskell: (dir, examples) => examples.map(({ path, code }, i) => {
-    const file = 'Readme' + i + '.hs'
-    Fs.writeFileSync(Path.join(dir, file), code)
-    const built = run('ghc', ['-O0', '-isrc', '-outputdir', '.readmebuild', '-o', 'readme' + i, file], dir)
-    if (0 !== built.status) return { path, ...built }
-    return { path, ...run(Path.join(dir, 'readme' + i), [], dir) }
-  }),
 }
 
 const TOOL = { dart: 'dart', haskell: 'ghc' }
@@ -1028,10 +966,10 @@ describe('sdkgen-langpack', () => {
       const out = await docs(shape)
       for (const target of Object.keys(OFFLINE)) {
         const found = offlineExamples(out, target)
-        deepStrictEqual(found.map((f) => f.path), ['README.md', target + '/README.md'],
+        deepStrictEqual(found.map((f) => f.path), OFFLINE[target].pages,
           shape + ' ' + target + ': the offline examples')
         for (const { path, code } of found) {
-          ok(OFFLINE[target].seeds(DOC_MODEL_LEADS[shape]).test(code),
+          ok(OFFLINE[target].seeds(DOC_MODEL_LEADS[shape], 'test01').test(code),
             shape + ' ' + path + ' ' + target + ': the example does not seed the mock with ' +
             DOC_MODEL_LEADS[shape] + ':\n' + code)
         }
@@ -1040,9 +978,30 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // The mock finds a record by its key, by its id and by the parameter its own
+  // route is named by, so a call that gives none of them finds nothing.
+  test('each offline example names the record it seeds, a number id by a number', async () => {
+    for (const [entity, op, key, call] of OFFLINE_CALLS) {
+      const { files } = await generateInto(consumer, {
+        model: only(consumerModel(consumer.sdk, CHILD + SHAPES + NUMBERED), entity, op), root: docsRoot(),
+      })
+      for (const target of TARGETS) {
+        const found = offlineExamples(files, target)
+        const which = entity + ' ' + op + ' ' + target
+        deepStrictEqual(found.map((f) => f.path), OFFLINE[target].pages, which + ': the offline examples')
+        for (const { path, code } of found) {
+          ok(OFFLINE[target].seeds(entity, key).test(code),
+            which + ' ' + path + ': no record under ' + key + ':\n' + code)
+          ok(code.includes(call[target]), which + ' ' + path + ': the call is not ' + call[target] + ':\n' + code)
+        }
+      }
+    }
+  })
+
+
   // Run where the toolchain is: a load-led and a list-led model, each example
   // built against its own generated SDK, printing the record seeded for it.
-  for (const target of Object.keys(OFFLINE)) {
+  for (const target of Object.keys(TOOL)) {
     test(target + ': each offline example runs and prints its seeded record',
       { skip: !onPath(TOOL[target]) && TOOL[target] + ' is not on PATH' }, async () => {
         const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'langpack-readme-'))
@@ -1059,11 +1018,20 @@ describe('sdkgen-langpack', () => {
             }
             const examples = offlineExamples(await docs(shape), target)
             ok(0 < examples.length, shape + ' ' + target + ': no offline example')
-            for (const res of RUN_EXAMPLE[target](Path.join(dir, target), examples)) {
-              strictEqual(res.status, 0, shape + ' ' + res.path + ' ' + target +
-                ': the example failed:\n' + res.out)
-              ok(/\btest01\b/.test(res.out), shape + ' ' + res.path + ' ' + target +
-                ': the example printed no seeded record:\n' + res.out)
+            const exec = ([cmd, ...args]) => {
+              const res = spawnSync(cmd, args,
+                { cwd: Path.join(dir, target), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+              return { code: res.status, output: String(res.stdout) + String(res.stderr) }
+            }
+            if ('dart' === target) {
+              const got = exec(['dart', 'pub', 'get', '--offline'])
+              strictEqual(got.code, 0, 'dart pub get failed:\n' + got.output)
+            }
+            for (const res of await runExamples(target, Path.join(dir, target), examples, exec)) {
+              strictEqual(res.code, 0, shape + ' ' + res.path + ' ' + target +
+                ': the example failed:\n' + res.output)
+              ok(/\bid: ?test01\b/.test(res.output), shape + ' ' + res.path + ' ' + target +
+                ': the example printed no seeded record:\n' + res.output)
             }
           }
         }

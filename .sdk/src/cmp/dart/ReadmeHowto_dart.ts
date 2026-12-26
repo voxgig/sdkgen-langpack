@@ -24,7 +24,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
   const eVar = exampleVarName(eName.toLowerCase(), LANG)
-  const testCall = exampleEntity && primaryOp ? dartTestCall(exampleEntity, primaryOp, '') : null
+  const testCall = exampleEntity && primaryOp ? dartTestCall(model, exampleEntity, primaryOp, '') : null
   const testArg = testCall ? testCall.arg : ''
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
@@ -102,10 +102,7 @@ print(fetchdef['headers']);
 Create a mock client for unit testing — no server required:
 
 \`\`\`dart
-${testCall
-    ? `// The offline mock starts empty: seed the record the call reads.
-final client = ${model.const.Name}SDK.test(${testCall.seed});`
-    : `final client = ${model.const.Name}SDK.test();`}
+${testCall ? testCall.client : `final client = ${model.const.Name}SDK.test();`}
 
 ${testModeExample}
 \`\`\`
