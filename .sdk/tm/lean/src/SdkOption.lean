@@ -169,9 +169,11 @@ def featurePath (name key : String) : String :=
   | some e => e.path
   | none => path "feature" ++ "." ++ name ++ "." ++ key
 
-/-- One predicate for the constructor's credential check and the mark a call carries. -/
+/-- One predicate for the constructor's credential check and the mark a call
+    carries: whether the secrets or station feature supplies the credential. -/
 def secretsActive (ctx : Value) : SIO Bool := do
-  pure ((← featureOption ctx "secrets" "active") == .bool true)
+  #["secrets", "station"].anyM fun name => do
+    pure ((← featureOption ctx name "active") == .bool true)
 
 /-- A shallow copy of a map; anything else gives an empty one. -/
 def copyMap (m : Value) : SIO Value := do

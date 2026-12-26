@@ -187,6 +187,20 @@ def placeAt (node : Value) (path : String) (v : Value) (replace : Bool := false)
       let _ ← setprop cur (.str last) merged
   | _, _ => let _ ← setprop cur (.str last) v
 
+/-- The values a request carries under a header name, however it is spelled. -/
+def valuesOf (headers : Value) (name : String) : SIO (Array String) := do
+  pure ((← mapEntriesOf headers).filterMap fun (k, v) =>
+    if k.toLower == name.toLower && !(isNullish v) then some (SdkUtility.vs v) else none)
+
+/-- A header name in lower case, and with its first letter upper case. -/
+def spellings (name : String) : Array String :=
+  if name == "" then #[] else #[name.toLower, name.toLower.capitalize]
+
+/-- The active feature that resolves the credential, in these options. -/
+def resolver (opts : Value) : SIO (Option String) :=
+  #["secrets", "station"].findM? fun name => do
+    pure ((← SdkOption.walkKeys opts (keysOf (SdkOption.featurePath name "active"))) == .bool true)
+
 -- ---- the features this SDK was generated with ----
 
 /-- Whether this SDK was generated with the named feature: the constructor

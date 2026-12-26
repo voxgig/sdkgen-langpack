@@ -490,6 +490,13 @@ def placedCases : SIO Unit := do
       let given ← argCtx (some (.str "Basic arg"))
       let absent ← argCtx none
       pure (given == .str "Basic arg" && absent == .str ("Bearer " ++ sentAs "K" ""))
+  withPlaced "prepareAuth: a call leaves no mark where the secrets or station feature supplies the credential"
+    #[("prefix", .str "Bearer")] fun cfg => do
+      let marked (names : Array String) : SIO Bool := do
+        let on := names.map fun name => ("feature." ++ name ++ ".active", Value.bool true)
+        let ctx ← authed (bearer (← credOf "") ++ on) (some cfg) (← bags)
+        pure !(isNov (← gp (← gp ctx "out") "credential"))
+      pure ((← marked #[]) && !(← marked #["secrets"]) && !(← marked #["station"]))
   -- A set whose two keys share one name, sent as a query parameter and as a
   -- header: a call's own header of that name is kept, and the parameter
   -- stays this step's to place or clear, step after step on one request.
@@ -553,6 +560,11 @@ def prepareAuthCases : SIO Unit := do
       match (← gp (← bagOf ctx w) n) with
       | .str got => pure (some got)
       | _ => pure none
+  -- Where no credential is placed, a header under the scheme's name is the
+  -- caller's and goes out; a query or cookie credential is dropped.
+  let left : Option String := match cred with
+    | some ("headers", _, _, "") => some "stale"
+    | _ => none
   let bare ← newMap #[("options", ← TestUtility.atPath (← TestUtility.nested
     (withAuth #[("prefix", .str "")] (← credOf "K"))))]
   match (← SdkUtility.prepareAuth bare) with
@@ -581,12 +593,12 @@ def prepareAuthCases : SIO Unit := do
   let raw ← placed none (withAuth #[("prefix", .str "")] (← credOf "K"))
   check (raw == cred.map (fun (_, _, _, pair) => pair ++ sentAs "K" ""))
     "prepareAuth: a raw credential (empty prefix) goes in as is"
-  check (← placed (some "stale") (bearer (← credOf ""))).isNone
-    "prepareAuth: an empty credential drops it"
-  check (← placed (some "stale") (withAuth #[("active", .bool false)] (← credOf "K"))).isNone
-    "prepareAuth: auth switched off drops the credential"
-  check (← placed (some "stale") (bearer #[])).isNone
-    "prepareAuth: a missing credential option drops the credential"
+  check ((← placed (some "stale") (bearer (← credOf ""))) == left)
+    "prepareAuth: an empty credential places none"
+  check ((← placed (some "stale") (withAuth #[("active", .bool false)] (← credOf "K"))) == left)
+    "prepareAuth: auth switched off places no credential"
+  check ((← placed (some "stale") (bearer #[])) == left)
+    "prepareAuth: a missing credential option places no credential"
 
   -- HTTP Basic joins the user with a password, which may be empty (RFC 7617):
   -- Lob documents its key as the user with a blank password.
@@ -606,7 +618,7 @@ def prepareAuthCases : SIO Unit := do
       let blank ← placed none (auth (← credOf2 "K" ""))
       let nouser ← placed (some "stale") (auth (← credOf2 "" "S"))
       check (cred.isSome && full == encoded "K:S" && lone == encoded "K:" && blank == encoded "K:"
-          && nouser.isNone) blankName
+          && nouser == some "stale") blankName
 
   let undeclared ← newMap #[("options", ← emptyMap)]
   let none1 ← authed (bearer (← credOf "K")) (some undeclared) #[("headers", ← emptyMap)]

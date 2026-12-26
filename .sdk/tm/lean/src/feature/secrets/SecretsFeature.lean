@@ -252,14 +252,12 @@ def requery (url name token : String) : SIO String := do
 /-- Rewrite THIS request's credential for a scheme from the resolved token as
     prepareAuth builds it, so the two cannot drift: in the header, query or
     cookie the scheme places it in, as the Basic pair with `pass`, behind its
-    prefix, and not at all where auth is off. A set of one scheme takes the
+    prefix; with auth off it touches nothing. A set of one scheme takes the
     client's auth.name and auth.prefix, a set of several its declared ones.
     Returns the URL, whose query may now hold it. -/
 def reauth (ctx fetchdef scheme : Value) (lone : Bool) (pass url token : String) : SIO String := do
   let headers ← gp fetchdef "headers"
-  if !(← SdkUtility.authOn ctx) then
-    if SdkUtility.isMapV headers then SdkUtility.dp headers "authorization"
-    return url
+  if !(← SdkUtility.authOn ctx) then return url
   let p ← SdkUtility.schemePlacement ctx scheme lone
   if p.at' == "query" then return ← requery url p.name token
   if !SdkUtility.isMapV headers then return url
@@ -271,6 +269,7 @@ def reauth (ctx fetchdef scheme : Value) (lone : Bool) (pass url token : String)
       SdkUtility.cleanAdd ctx (.str pair)
       pure pair
     else pure token
+  SdkUtility.dropHeaders headers #[p.name.toLower]
   sp headers p.name (.str (if p.pfx != "" then p.pfx ++ " " ++ value else value))
   pure url
 
@@ -604,6 +603,35 @@ def secretsFeature : SIO Feature := do
       attempt := attempt + 1
     pure out
 
+  -- Whether a call's own headers hold the one a scheme's credential goes in.
+  let owns (ctx scheme : Value) (own : Array String) : SIO Bool := do
+    if !SdkUtility.isMapV scheme then return false
+    pure ((← SdkUtility.schemeHeaders ctx #[scheme] (← loneR.get)).any own.contains)
+
+  -- Writes what the chain resolved where prepareAuth places each scheme's
+  -- credential, over the caller's headers under a scheme's name and beside
+  -- the call's own. The hmac feature reads a signing scheme's records itself.
+  let place (ctx : Value) (own : Array String) (u : String) (f : Value) : SIO String := do
+    let signing := (← SdkOption.featureOption ctx "hmac" "active") == .bool true
+    let cred ← credR.get
+    let held ← heldR.get
+    let targetName ← gpS (← targetR.get) "name"
+    let mut sends : Array (Value × String) := #[]
+    let mut lacking : Array Value := #[]
+    for scheme in (← schemesR.get) do
+      let signs := (← gpS scheme "kind") == "hmac"
+      if (signs && signing) || (← owns ctx scheme own) then continue
+      let isTarget := (← gpS scheme "name") == targetName
+      let sid ← SdkOption.slotId scheme
+      let token := if signs then "" else if isTarget then cred else (heldFor held sid).getD ""
+      if token == "" then lacking := lacking.push scheme
+      else sends := sends.push (scheme, token)
+    if sends.isEmpty || !(← SdkUtility.authOn ctx) then return u
+    SdkUtility.dropCallerHeaders ctx (← gp f "headers") own lacking
+    let mut sendTo := u
+    for (scheme, token) in sends do sendTo ← placeAs ctx scheme f sendTo token
+    pure sendTo
+
   -- The wrapper: fail-closed at the ONE seam every wire path crosses.
   let transport (ctx : Value) (u : String) (f : Value) (inner : Fetcher)
       : SIO (Value × Option Value) := do
@@ -611,25 +639,20 @@ def secretsFeature : SIO Feature := do
     | some msg => pure (.noval, some (← refusal msg))
     | none =>
       let client ← clientOf ctx
+      let own ← SdkUtility.ownHeaders ctx
+      let owned ← owns ctx (← targetR.get) own
+      -- A call that passes the client's one credential itself needs none
+      -- resolved or bought.
+      if owned && (← loneR.get) then return ← inner ctx u f
       match ← resolve client with
       | some e => pure (.noval, some e)
       | none =>
-        -- Each resolved credential goes onto THIS request, where its scheme
-        -- places it: prepareAuth placed them from the options, and what the
-        -- chain resolved lives here instead.
-        let cred ← credR.get
-        let held ← heldR.get
-        let targetName ← gpS (← targetR.get) "name"
-        let mut sendTo := u
-        for scheme in (← schemesR.get) do
-          let isTarget := (← gpS scheme "name") == targetName
-          let sid ← SdkOption.slotId scheme
-          let token := if isTarget then cred else (heldFor held sid).getD ""
-          if (← gpS scheme "kind") != "hmac" && token != "" then
-            sendTo ← placeAs ctx scheme f sendTo token
+        let sendTo ← place ctx own u f
         match ← exchangeR.get with
         | none => inner ctx sendTo f
-        | some x => withrefresh x ctx sendTo f inner
+        | some x =>
+          -- A refusal of the call's own credential is not one of an expired token.
+          if owned then inner ctx sendTo f else withrefresh x ctx sendTo f inner
 
   pure { name := "secrets", version := "0.1.0"
        , init := fun ctx opts => do

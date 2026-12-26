@@ -54,6 +54,12 @@ def gpMap (v : Value) (k : String) : SIO Value := do
     sp v k m
     pure m
 
+/-- Removes the headers of these lower-case names, however each is spelled. -/
+def dropHeaders (headers : Value) (names : Array String) : SIO Unit := do
+  if isMapV headers then
+    for k in (← keysof headers) do
+      if names.contains k.toLower then dp headers k
+
 /-- A map view of a value (empty map when it is not a map); does not attach. -/
 def asMap (v : Value) : SIO Value := do
   match v with
@@ -841,6 +847,9 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
     | some (s, _) => s
     | none => .noval
   let mut config1 := config
+  -- A header of the caller's replaces the default of its name in any case.
+  dropHeaders (← SdkOption.readIn cfgopts0 "headers")
+    ((← mapEntriesOf (← SdkOption.readIn given "headers")).map fun (k, _) => k.toLower)
   let mut cfgopts := cfgopts0
   if isMapV set then
     let schemes ← SdkOption.setSchemes set
@@ -933,7 +942,8 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
         "': the SDK generates " ++ (if generated.isEmpty then "none" else ", ".intercalate generated.toList))
   -- Where the project requires its credential, a client is refused without
   -- the chosen set's, unless auth is off, the client is in test mode, or the
-  -- secrets feature supplies it later. With none chosen, every set is named.
+  -- secrets or station feature supplies it later. With none chosen, every set
+  -- is named.
   let required ← (← listOf (← gp config "sets")).filterM fun st => do
     pure !(← listOf (← gp st "credential")).isEmpty
   let credential ← if isMapV set then
@@ -1290,6 +1300,12 @@ def cookieKeep (header : String) (names : Array String) : Array String :=
   ((header.splitOn ";").toArray.map trimS).filter
     (fun cookie => cookie != "" && !(names.contains (trimS ((cookie.splitOn "=").headD ""))))
 
+/-- The lower-case names of the headers a call passes itself. -/
+def ownHeaders (ctx : Value) : SIO (Array String) := do
+  let args := (← callArgs ctx "header").map fun (_, wire, val) => (wire, val)
+  let call ← mapEntriesOf (← gp (← gp ctx "ctrl") "headers")
+  pure (((args ++ call).filter fun (_, v) => !(isNullish v)).map fun (k, _) => k.toLower)
+
 def prepareHeaders (ctx : Value) : SIO Value := do
   let own ← match (← SdkOption.option ctx "headers") with
     | .map i => clone (.map i)
@@ -1300,8 +1316,7 @@ def prepareHeaders (ctx : Value) : SIO Value := do
   if isMapV call then
     cleanAddSensitive ctx (← newMap #[("headers", call)])
     for (name, val) in (← mapEntriesOf call) do
-      for k in (← keysof own) do
-        if k.toLower == name.toLower then dp own k
+      dropHeaders own #[name.toLower]
       if !(isNullish val) then sp own name val
   let point ← gp ctx "point"
   let out ← mediaHeaders point own
@@ -1310,8 +1325,7 @@ def prepareHeaders (ctx : Value) : SIO Value := do
   for (_, wire, val) in (← callArgs ctx "header") do
     if !(isNov val) then
       let key := wire.toLower
-      for k in (← keysof out) do
-        if k.toLower == key then dp out k
+      dropHeaders out #[key]
       sp out key (.str (← stringify val))
 
   -- A cookie argument travels in the cookie header, form serialized and
@@ -1376,9 +1390,9 @@ def placeCredential (specV : Value) (place name : String) (val : Option String) 
   else
     let headers ← gpMap specV "headers"
     if place == "cookie" then setCookie headers name val
-    else match val with
-      | some v => sp headers name (.str v)
-      | none => dp headers name
+    else
+      dropHeaders headers #[name.toLower]
+      if let some v := val then sp headers name (.str v)
 
 /-- The API's first set: a config that declares none is an SDK configured
     with authentication off. -/
@@ -1450,48 +1464,45 @@ def schemeCredential (ctx scheme : Value) (at' : String) : SIO (Option String) :
   cleanAdd ctx (.str b64)
   pure (some b64)
 
-/-- The header names of a set's schemes, declared and the client's own. -/
-def setHeaderNames (ctx : Value) (schemes : Array Value) : SIO (Array String) := do
+/-- The lower-case names of the headers the schemes send a credential in. -/
+def schemeHeaders (ctx : Value) (schemes : Array Value) (lone : Bool) : SIO (Array String) := do
   let mut out := #[]
   for s in schemes do
-    for (at', name) in (← schemeNames ctx s (schemes.size == 1)) do
+    for (at', name) in (← schemeNames ctx s lone) do
       if at' == "header" then out := out.push name
   pure out
 
-/-- A call's own header under a scheme's name, as an argument its operation
-    declares or in its control, is the caller's credential: each is
-    registered, since a redirect to another origin drops what the registry
-    knows. -/
-def ownHeaders (ctx : Value) (schemes : Array Value) : SIO (Array String) := do
-  let named ← setHeaderNames ctx schemes
-  let args := (← callArgs ctx "header").map fun (_, wire, val) => (wire, val)
-  let call ← mapEntriesOf (← gp (← gp ctx "ctrl") "headers")
-  let mut own := #[]
-  for (k, v) in args ++ call do
-    if !(isNullish v) && named.contains k.toLower then
-      own := own.push k.toLower
-      cleanAdd ctx (.str (← stringify v))
-  pure own
+/-- Beside a credential of the client's, a caller's header under a scheme's
+    name stays only where the call passes it or its scheme lacks a credential. -/
+def dropCallerHeaders (ctx headers : Value) (own : Array String) (lacking : Array Value) : SIO Unit := do
+  let first ← SdkOption.setSchemes (← firstSet ctx)
+  let schemes ← SdkOption.setSchemes (← SdkOption.declaredSet ctx)
+  let lone := schemes.size == 1
+  let kept := own ++ (← schemeHeaders ctx lacking lone)
+  let names := (← schemeHeaders ctx first false) ++ (← schemeHeaders ctx schemes lone)
+  dropHeaders headers (names.filter (!kept.contains ·))
 
-/-- The header names the request carries before this step places a
-    credential: a caller's header under a scheme's name in another case is
-    not cleared, and goes out. -/
-def carriedHeaders (specV : Value) : SIO (Array String) := do
-  let headers ← gp specV "headers"
-  if isMapV headers then pure ((← keysof headers).map (·.toLower)) else pure #[]
+/-- A redirect to another origin drops only the headers the registry knows. -/
+def registerHeaders (ctx headers : Value) : SIO Unit := do
+  let mut every : Array Value := #[]
+  for set in (← listOf (← gp (← gp ctx "config") "sets")) do
+    every := every ++ (← SdkOption.setSchemes set)
+  let schemes ← SdkOption.setSchemes (← SdkOption.declaredSet ctx)
+  let names := (← schemeHeaders ctx every false) ++ (← schemeHeaders ctx schemes (schemes.size == 1))
+  for (k, v) in (← mapEntriesOf headers) do
+    if !(isNullish v) && names.contains k.toLower then cleanAdd ctx (.str (← stringify v))
 
 /-- Whether the set's credential went onto this request, kept on the call's
     context for the error a 401 or 403 becomes, with the feature it needed
     and lacked. A scheme this step did not place counts as sent where the
     caller's own header carries it, and with every one so carried there is
-    no mark. None where the secrets feature places the credential, later and
-    perhaps on another thread. -/
+    no mark. None where the secrets or station feature places the credential,
+    later and perhaps on another thread. -/
 def credentialMark (ctx set : Value) (lacking : Array Value) (carried : Array String)
     (feature : Option String) : SIO Unit := do
   if (← SdkOption.secretsActive ctx) then return
   let lone := (← SdkOption.setSchemes set).size == 1
-  let missing ← lacking.filterM fun s => do
-    pure !((← schemeNames ctx s lone).any fun (at', name) => at' == "header" && carried.contains name)
+  let missing ← lacking.filterM fun s => do pure !((← schemeHeaders ctx #[s] lone).any carried.contains)
   let out ← gp ctx "out"
   if missing.isEmpty then
     if lacking.isEmpty then sp out "credential" (← newMap #[("sent", .bool true)])
@@ -1532,35 +1543,38 @@ def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
     let schemes ← SdkOption.setSchemes set
     let lone := schemes.size == 1
     let off := (← SdkOption.option ctx "auth.active") == .bool false
-    let own ← ownHeaders ctx schemes
-    -- Every name the API's first set and this set send under is this step's,
-    -- and what it does not send there goes: a credential left under one
-    -- would travel beside the set's.
+    let headers ← gp specV "headers"
+    let own ← ownHeaders ctx
+    registerHeaders ctx headers
+    -- Every query parameter and cookie the API's first set and this set send
+    -- under is this step's, and what it does not send there goes: a
+    -- credential left under one would travel beside the set's.
     for (scheme, single) in first.map (·, false) ++ schemes.map (·, lone) do
       for (at', name) in (← schemeNames ctx scheme single) do
-        if !(at' == "header" && own.contains name) then placeCredential specV at' name none
-    let carried ← carriedHeaders specV
+        if at' != "header" then placeCredential specV at' name none
     -- A call's own header under the scheme's name is its credential.
     let ownCarries (scheme : Value) : SIO Bool := do
-      pure ((← schemeNames ctx scheme lone).any fun (at', name) => at' == "header" && own.contains name)
+      pure ((← schemeHeaders ctx #[scheme] lone).any own.contains)
     -- A client with auth switched off sends no credential, and is marked
     -- before its set is read.
     let mut marked := off
+    let mut signed := false
+    let mut sends : Array (Placement × String) := #[]
     let mut lacking : Array Value := #[]
     if off then lacking ← schemes.filterM fun s => do pure !(← ownCarries s)
     let mut feature : Option String := none
     for scheme in (if off then #[] else schemes) do
-      if (← ownCarries scheme) then
-        marked := true
-        continue
+      let signs := (← gpS scheme "kind") == "hmac"
       -- The hmac feature writes the signature on each attempt, after this step.
-      if (← gpS scheme "kind") == "hmac" then
-        if (← SdkOption.featureOption ctx "hmac" "active") != .bool true then
-          marked := true
-          lacking := lacking.push scheme
-          if feature.isNone then feature := some "hmac"
+      if signs && (← SdkOption.featureOption ctx "hmac" "active") == .bool true then
+        signed := true
         continue
       marked := true
+      if (← ownCarries scheme) then continue
+      if signs then
+        lacking := lacking.push scheme
+        if feature.isNone then feature := some "hmac"
+        continue
       let p ← schemePlacement ctx scheme lone
       match (← schemeCredential ctx scheme p.at') with
       | none =>
@@ -1570,8 +1584,11 @@ def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
       | some c =>
         -- A raw credential (empty prefix, e.g. an apiKey scheme) goes in
         -- as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-        placeCredential specV p.at' p.name
-          (some (if p.at' == "header" && p.pfx != "" then p.pfx ++ " " ++ c else c))
+        sends := sends.push (p, if p.at' == "header" && p.pfx != "" then p.pfx ++ " " ++ c else c)
+    if signed || !sends.isEmpty then dropCallerHeaders ctx headers own lacking
+    -- What the caller's own headers carry, read before the credentials go in.
+    let carried := (← mapEntriesOf headers).map fun (k, _) => k.toLower
+    for (p, value) in sends do placeCredential specV p.at' p.name (some value)
     if marked then credentialMark ctx set lacking carried feature
     pure (specV, none)
   | _ => do

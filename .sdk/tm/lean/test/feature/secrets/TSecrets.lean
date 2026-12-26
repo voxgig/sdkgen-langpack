@@ -492,6 +492,90 @@ def bareCases (ent : String) : SIO Unit := do
   IO.println (s!"secrets: 401 bare with a resolved credential: {count resolved}, " ++
     s!"after a purchase: {count purchased}, with none: {count nothing}")
 
+/-- One request of a client over a point of its own, through every stage an
+    operation takes, with these control options, and a header argument of the
+    given name where there is one. -/
+def ownCall (client ctrl : Value) (argument : String := "") : SIO Unit := do
+  sp ctrl "throw" (.bool false)
+  let given := argument != ""
+  let reqmatch ← if given then newMap #[("own", .str "OWN01")] else emptyMap
+  let ctx ← SdkRuntime.opContext client "own" "list" reqmatch (← emptyMap) ctrl
+  let point ← SdkJson.jsonRead r#"{"kind": "http", "method": "GET", "parts": ["own"],
+    "args": {}, "select": {}, "transform": {"req": "`reqdata`", "res": "`body`"}}"#
+  if given then
+    let declared ← newMap #[("name", .str "own"), ("orig", .str argument)]
+    sp (← gp point "args") "header" (← newList #[declared])
+  sp (← gp ctx "out") "point" point
+  let _ ← SdkRuntime.runOpStages client ctx (← IO.mkRef false)
+
+/-- A client holding the credential in each of the ways it can: as its option
+    with the feature off, or with the feature on and a chain that resolves
+    nothing, the key, or a refresh token that buys one. -/
+def ownClient (ep : Endpoint) (w : Wire) (state : String) (extra : Array (String × Value)) :
+    SIO Value := do
+  let key ← credKey
+  let held ← if state == "option" then cred (.str "HELDKEY01") (.str "PASS01") else pure #[]
+  let values : Array (String × Value) := if state == "key" then #[(key, .str "HELDKEY01")]
+    else if state == "token" then #[("REFRESH_TOKEN", .str "REFRESH01")] else #[]
+  let secrets ← secretsOpts #[← memoryOf values]
+  if state == "option" then sp secrets "active" (.bool false)
+  if state == "token" then
+    sp secrets "name" (.str "refresh_token")
+    sp secrets "exchange" (← newMap #[("active", .bool true)])
+  endpointClient ep w (← optsWith (#[("base", .str "http://own.test/api")] ++ extra ++ held) secrets)
+
+/-- The caller's own header under the credential's name: one that a call
+    passes is kept, and one of the client's headers option gives way to a
+    credential the client holds. A query or cookie credential has no header
+    to set. -/
+def ownHeaderCases : SIO Unit := do
+  let s ← scheme
+  let owned := if s.place == "header" then TestUtility.spellings s.under else #[]
+  let states := #["option", "empty", "key", "token"]
+  let mut asked := 0
+  let mut kept := 0
+  let mut sent := 0
+  let mut replaced := 0
+  for state in states do
+    for name in owned do
+      let ep ← mkEndpoint
+      let w ← mkWire 401.0
+      let client ← ownClient ep w state #[]
+      ownCall client (← newMap #[("headers", ← newMap #[(name, .str "OWN01")])])
+      ownCall client (← emptyMap) name
+      let bought := (← ep.bought.get).size
+      let values ← (← sentHeaders w).mapM (TestUtility.valuesOf · name)
+      check (bought == 0 && values.size == 2 && values.all (· == #["OWN01"]))
+        (s!"own header: a call's own goes out as passed, and its refusal buys nothing: {state}, " ++
+          s!"{name} ({bought} bought, sent {values})")
+      asked := asked + values.size
+      kept := kept + (values.filter (· == #["OWN01"])).size
+  for on in #[true, false] do
+    for state in states do
+      for name in owned do
+        let ep ← mkEndpoint
+        let w ← mkWire 401.0
+        let client ← ownClient ep w state (#[("headers", ← newMap #[(name, .str "OWN01")])] ++
+          (if on then #[] else #[TestUtility.authOff]))
+        ownCall client (← emptyMap)
+        let bought := (← ep.bought.get).size
+        let values ← (← sentHeaders w).mapM (TestUtility.valuesOf · name)
+        let holds := on && state != "empty"
+        let again := holds && state == "token"
+        let mut right := bought == (if again then 2 else 0) && values.size == (if again then 2 else 1)
+        for i in [0:values.size] do
+          let got := values[i]!
+          let token := if again then s!"AT{i + 1}" else "HELDKEY01"
+          let mine ← if holds then credentialIs got[0]? token (if state == "option" then "PASS01" else "")
+            else pure (got == #["OWN01"])
+          right := right && got.size == 1 && mine
+        check right
+          (s!"own header: the client's gives way to a credential the client holds, and to nothing else: " ++
+            s!"{if on then "on" else "off"}, {state}, {name} ({bought} bought, sent {values})")
+        if holds then replaced := replaced + values.size else sent := sent + values.size
+  IO.println s!"secrets: the call's own header kept on {kept} of {asked} request(s)"
+  IO.println s!"secrets: the client's header sent on {sent} request(s), replaced on {replaced}"
+
 /-- The purchase goes through the base transport: its fetch definition, the
     GET-only guard, and the redirects it follows. A definition of its own, as
     `run` is near the compiler's heartbeat limit. -/
@@ -1098,12 +1182,18 @@ def heapCases : SIO Unit := do
   else
     fail s!"secrets: {n} new maps took {on} ms after a client with the feature on, {off} ms with it off"
 
+/-- No options for the feature, or it switched off where the project's own
+    model starts it. -/
+def unstarted : SIO Value := do
+  let held ← Sdk.options (← Sdk.testSdk (← emptyMap) (← emptyMap))
+  if (← TestUtility.resolver held).isSome then newMap #[("active", .bool false)] else pure .noval
+
 def inactiveCases (ent : String) : SIO Unit := do
   -- ---- inactive: nothing changes ----------------------------------------
   (do
     let w ← mkWire
     let top ← schemeCredential "PLAINKEY01" (← cred (.str "PLAINKEY01"))
-    let c ← liveClient w (← optsWith top)
+    let c ← liveClient w (← optsWith top (← unstarted))
     let _ ← listAll c ent
     check ((← w.sent.get) == 1 &&
         (← credentialIs (← lastAuth w) "PLAINKEY01" (← secretOf top)))
@@ -1112,7 +1202,7 @@ def inactiveCases (ent : String) : SIO Unit := do
   (do
     let w ← mkWire
     let refused ← try
-        let c ← liveClient w (← optsWith #[])
+        let c ← liveClient w (← optsWith #[] (← unstarted))
         let _ ← listAll c ent
         pure ""
       catch e => pure (toString e)
@@ -1923,6 +2013,72 @@ def setAgainCases (ent : String) : SIO Nat := do
     skipCase name "no set of this SDK sends a key beside a scheme that buys its token"
   pure count
 
+/-- As the auth step has it for the options' own credentials: the caller's
+    header stands in for the scheme it names, and under the first set's name
+    gives way to another set the chain resolves. -/
+def setCallerCases : SIO Unit := do
+  let name := "secrets sets: the caller's header goes out beside a set the chain resolves in part, and not beside another"
+  let headerOf (sch : Value) : SIO String := do
+    let (at', under) ← placeOf sch
+    pure (if (← gpS sch "kind") == "hmac" || at' != "header" then "" else under)
+  let send (set : Value) (own : String) (ids : Array String) :
+      SIO (String × String × Value × Array String) := do
+    let chain ← memoryOf (ids.map fun id => (envKey id, Value.str "CHAINED01"))
+    let ep ← mkEndpoint
+    let w ← mkWire
+    let client ← setClient w ep "auth/token" (← setOptions set
+      #[("headers", ← newMap #[(own, .str "CALLER01")])] #[("providers", ← newList #[chain])])
+    ownCall client (← emptyMap)
+    let seen := s!"{name}: {← gpS set "name"}, {own}"
+    let urls ← w.urls.get
+    let hs ← sentHeaders w
+    if urls.size != 1 || hs.size != 1 then
+      return (s!"{seen} ({urls.size} requests)", "", .noval, #["?"])
+    pure (s!"{seen} ({urls[0]!})", urls[0]!, hs[0]!, ← TestUtility.valuesOf hs[0]! own)
+  let sets ← TestUtility.configSets
+  let first := (sets[0]?).getD .noval
+  let firstName ← gpS first "name"
+  let firstHeaders := (← (← TestUtility.setSchemesOf first).mapM headerOf).filter (· != "")
+  let taken := firstHeaders.map (·.toLower)
+  let mut several : Array Value := #[]
+  let mut others : Array Value := #[]
+  for set in sets do
+    let schemes ← TestUtility.setSchemesOf set
+    if !(← kinds schemes).all rawKinds.contains || envMeet (← TestUtility.setIds set) then continue
+    if 1 < schemes.size then several := several.push set
+    let headers ← schemes.mapM headerOf
+    if (← gpS set "name") != firstName && !firstHeaders.isEmpty &&
+        !(headers.any fun h => taken.contains h.toLower) then others := others.push set
+  if several.isEmpty && others.isEmpty then
+    skipCase name "no set of this SDK leaves a header for the caller to set"
+  let mut beside := 0
+  for set in several do
+    let schemes ← TestUtility.setSchemesOf set
+    for i in [0:schemes.size] do
+      let mut rest : Array Value := #[]
+      let mut ids : Array String := #[]
+      for j in [0:schemes.size] do
+        if i != j then
+          rest := rest.push schemes[j]!
+          ids := ids ++ (← TestUtility.slotIds schemes[j]!)
+      for own in TestUtility.spellings (← headerOf schemes[i]!) do
+        let (seen, url, hs, values) ← send set own ids
+        let wanted ← rest.mapM (formed · "CHAINED01")
+        let got ← rest.mapM (setCarried url hs ·)
+        check (values == #["CALLER01"] && got == wanted.map some) s!"{seen}: {values}, {got}"
+        beside := beside + 1
+  let mut gave := 0
+  for set in others do
+    let ids ← TestUtility.setIds set
+    for own in firstHeaders.flatMap TestUtility.spellings do
+      let (seen, _, _, resolved) ← send set own ids
+      check resolved.isEmpty s!"{seen}: resolved, {resolved}"
+      let (alone, _, _, values) ← send set own #[]
+      check (values == #["CALLER01"]) s!"{alone}: none resolved, {values}"
+      gave := gave + 1
+  IO.println (s!"secrets: the caller's header went out beside {beside} set(s) resolved in part, " ++
+    s!"gave way to {gave} other set(s), and went out for {gave} that resolved none")
+
 def setResolveCases (ent : String) : SIO Unit := do
   let given ← setGivenCase ent
   let scopes ← setScopeCases ent
@@ -1968,7 +2124,10 @@ def main : IO UInt32 := do
         IO.println "skip: secrets with auth on (this SDK's config declares no auth, so it places no credential)"
       else if !(← scheme).pinned then
         IO.println s!"skip: secrets with auth on ({TestUtility.unkeyedReason})"
-      else run ent
+      else
+        run ent
+        ownHeaderCases
+        setCallerCases
       authOffCases ent noauth
     heapCases
   go.run sctx
