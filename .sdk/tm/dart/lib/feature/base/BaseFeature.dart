@@ -5,6 +5,10 @@
 
 // ignore_for_file: non_constant_identifier_names
 
+import 'dart:async';
+
+import '../../utility/FetcherUtility.dart' show untilAbort;
+
 class BaseFeature {
   String version = '0.0.1';
   String name = 'base';
@@ -73,6 +77,21 @@ class BaseFeature {
         return null;
     }
   }
+}
+
+// Waits `ms` by `sleep`, or by the clock where that is no function. An abort
+// of the request it holds up ends the wait in an error.
+Future<void> pause(int ms, dynamic sleep, dynamic fetchdef) {
+  if (0 >= ms) {
+    return Future.value();
+  }
+  if (sleep is Function) {
+    return untilAbort<void>(
+        Future.value(sleep(ms)).then((_v) {}), fetchdef);
+  }
+  final done = Completer<void>();
+  final timer = Timer(Duration(milliseconds: ms), done.complete);
+  return untilAbort<void>(done.future, fetchdef, timer.cancel);
 }
 
 // A callback a feature reports to never changes the outcome of the call it

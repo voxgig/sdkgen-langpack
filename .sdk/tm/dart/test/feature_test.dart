@@ -3,6 +3,8 @@
 // hasFeature), driving the real generated feature class through the offline
 // harness pipeline against a simulated network. Port of ts test/feature.test.ts.
 
+import 'dart:async';
+
 import 'harness.dart';
 import 'utility.dart' show live;
 import 'feature/harness.dart';
@@ -1638,9 +1640,12 @@ void tests() {
         ctxs.add(res['ctx']);
       }
       for (final ctx in ctxs) {
-        for (final key in ['cost_pending', 'debug_entry', 'metrics_start', 'telemetry_span']) {
+        for (final key in ['debug_entry', 'metrics_start', 'telemetry_span']) {
           ok(!ctx.out.containsKey(key), key + ' outlived its call');
         }
+        // An attempt that outlives the call reads the record, so it stays.
+        final cost = ctx.out['cost_pending'];
+        ok(null == cost || true == cost['closed'], 'cost left its record open');
       }
       if (hasFeature('audit')) {
         equal(20, h.client.track['audit']['records'].length);
@@ -1661,6 +1666,125 @@ void tests() {
           equal(1, actors[actor]['calls'], actor);
         }
         equal(3, actors.length);
+      });
+    }
+
+    // --- timeout: what outlives the deadline -----------------------------------
+    // What follows a wait would report to a call that has ended, or send a
+    // request nobody reads.
+    if (hasFeature('timeout')) {
+      test('timeout: a wait the deadline ends reports and sends nothing',
+          (t) async {
+        final waits = <(String, Map<String, dynamic>, int)>[
+          ('netsim', {'latency': 10}, 0),
+          ('netsim', {'latency': 10, 'offline': true}, 0),
+          ('netsim', {'latency': 10, 'errorTimes': 1}, 0),
+          ('netsim', {'latency': 10, 'rateLimitTimes': 1}, 0),
+          ('netsim', {'latency': 10, 'failTimes': 1}, 0),
+          ('ratelimit', {'burst': 0}, 0),
+          ('retry', {'retries': 1, 'minDelay': 10}, 1),
+          ('test', {'latency': 10}, 0),
+        ].where((wait) => hasFeature(wait.$1)).toList();
+        var late = 0;
+        for (final (name, options, sent) in waits) {
+          final released = Completer<void>();
+          final given = <String, dynamic>{
+            ...options,
+            'sleep': (dynamic _ms) => released.future,
+          };
+          final rec = recordingServer((_n, _f) => makeResponse(503));
+          final h = makeClient(features: [
+            {
+              'name': name,
+              'options': 'test' == name ? {'net': given} : given,
+            },
+            {'name': 'timeout', 'options': {'ms': 5}},
+          ], server: rec.server);
+          final explain = <String, dynamic>{};
+          final res = await h.op({
+            'op': 'load',
+            'ctrl': <String, dynamic>{'explain': explain},
+          });
+          equal('timeout', errcode(res['error']), '$name $options');
+
+          final told = explain.keys.toList();
+          released.complete();
+          await Future.delayed(Duration.zero);
+          final more = explain.length - told.length + rec.calls.length - sent;
+          equal(0, more,
+              '$name $options: $told then $explain, ${rec.calls.length} sent');
+          late += more;
+        }
+        print('timeout: ${waits.length} wait(s) ended at the deadline, $late '
+            'late report(s) or request(s)');
+      });
+    }
+
+    if (hasFeature('cost') && hasFeature('timeout')) {
+      // Every other attempt comes to cost only after its deadline.
+      test('cost: an attempt the deadline gave up on is charged to its operation',
+          (t) async {
+        final filed = <String, num>{'own': 0, 'direct': 0};
+        for (var round = 0; round < 10; round++) {
+          final early = 1 == round % 2;
+          final released = Completer<void>();
+          final h = makeClient(
+              features: [
+                {'name': 'cost', 'options': {'unit': 1}}
+              ],
+              server: (_ctx, _url, _fetchdef) => released.future
+                  .then((_v) => makeResponse(200, {'ok': true})));
+          final charge = h.utility.fetcher;
+          if (early) {
+            h.utility.fetcher = (dynamic ctx, dynamic url, dynamic fetchdef) =>
+                released.future.then((_v) => charge(ctx, url, fetchdef));
+          }
+          config
+              .makeFeature('timeout')
+              .init(h.rootctx, <String, dynamic>{'active': true, 'ms': 5});
+
+          final res = await h.op({'op': 'list'});
+          equal('timeout', errcode(res['error']));
+          final total = h.client.track['cost']['total'];
+          equal(early ? 0 : 1, total['attempts'], 'charged at the deadline');
+          released.complete();
+          await Future.delayed(Duration.zero);
+
+          equal(1, total['attempts'], 'attempts for one request');
+          equal(1, total['calls'], 'calls for one request');
+          (h.client.track['cost']['ops'] as Map).forEach((key, bucket) {
+            final to = '_.direct' == key ? 'direct' : 'own';
+            filed[to] = filed[to]! + (bucket['amount'] as num);
+          });
+        }
+        print('cost: 10 timed out request(s) charged ${filed['own']} '
+            'attempt(s) to their operation, ${filed['direct']} to _.direct');
+        deepEqual({'own': 10, 'direct': 0}, filed);
+      });
+
+      test('cost: an answered attempt names the source, not one the deadline gave up on',
+          (t) async {
+        if (!hasFeature('retry')) {
+          t.skip('this SDK was generated without the retry feature');
+          return;
+        }
+        final rec = recordingServer((n, _f) => 1 == n
+            ? Completer<dynamic>().future
+            : makeResponse(200, {'ok': true}, {'x-cost': 2}));
+        final h = makeClient(features: [
+          {
+            'name': 'cost',
+            'options': {'header': 'x-cost', 'perUnit': 1, 'unit': 5}
+          },
+          {'name': 'timeout', 'options': {'ms': 50}},
+          {'name': 'retry', 'options': {'retries': 1, 'minDelay': 0}},
+        ], server: rec.server);
+        equal(true, (await h.op({'op': 'list'}))['ok']);
+        final cost = h.client.track['cost'];
+        final last = cost['last'];
+        deepEqual(
+            ['header', 7, 2], [last['source'], last['amount'], last['attempts']]);
+        deepEqual([2, 5], [cost['total']['reported'], cost['total']['estimated']]);
       });
     }
 

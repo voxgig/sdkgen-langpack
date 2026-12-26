@@ -482,6 +482,20 @@ function leanMemory(rec) {
   ]
 }
 
+// What dart's feature suite prints of the waits and the attempts a deadline
+// ends, for the features its record says the SDK generates: five waits of
+// netsim's, and one each of ratelimit's, of retry's and of the mock's.
+function dartDeadline(rec) {
+  const has = (name) => (rec.features || FEATURES).includes(name)
+  const waits = (has('netsim') ? 5 : 0) + (has('ratelimit') ? 1 : 0) + (has('retry') ? 1 : 0) + 1
+  return !has('timeout') ? [] : [
+    new RegExp('^timeout: ' + waits + ' wait\\(s\\) ended at the deadline, ' +
+      '0 late report\\(s\\) or request\\(s\\)$'),
+    ...(has('cost') ?
+      [/^cost: 10 timed out request\(s\) charged 10 attempt\(s\) to their operation, 0 to _\.direct$/] : []),
+  ]
+}
+
 // What every suite prints once its construction and secrets tests have
 // passed: the values construction refused where an option takes a map, and,
 // where the SDK generates the secrets feature, the clients an exchange with no
@@ -498,6 +512,7 @@ const SUITES = {
   dart: {
     version: ['dart', '--version'],
     steps: [['dart', 'pub', 'get'], ['dart', 'analyze'], ['dart', 'run', 'test/main.dart']],
+    printed: dartDeadline,
   },
   // What a test may allocate on average, in MB. Building a client is most of
   // it, and takes far more where it checks every option left unset.

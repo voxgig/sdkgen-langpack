@@ -76,6 +76,12 @@ const MEMORY_LINES = [
     'memory: C ' + name + ': N=108, +108 slots (exactly 108), funcs +0, injections +0'),
 ]
 
+// What dart's feature suite prints of what a deadline ends.
+const DEADLINE_LINES = [
+  'timeout: 8 wait(s) ended at the deadline, 0 late report(s) or request(s)',
+  'cost: 10 timed out request(s) charged 10 attempt(s) to their operation, 0 to _.direct',
+]
+
 // What a primary corpus prints for the two sections a run requires.
 const PRIMARY_LINE = 'primary.makePoint: ran 22 of 22 case(s)'
 const CLEAN_LINE = 'primary.clean: ran 4 of 4 case(s)'
@@ -105,16 +111,17 @@ function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LIN
 }
 
 // An SDK root whose <target> suite prints the given lines, after what sdks.js
-// requires of lean or haskell alone and the construction and secrets lines,
-// then a tally that passes.
-function suiteSdk(name, target, lines, contract = CONTRACT_LINES, alloc = ['SDK    ALLOC 20 MB a test']) {
+// requires of that target alone and the construction and secrets lines, then a
+// tally that passes.
+function suiteSdk(name, target, lines, contract = CONTRACT_LINES, alloc = ['SDK    ALLOC 20 MB a test'],
+  deadline = DEADLINE_LINES) {
   const out = Path.join(tmp, name + '-' + target)
   const dir = Path.join(out, target)
   Fs.mkdirSync(dir, { recursive: true })
   Fs.writeFileSync(Path.join(dir, 'lean-toolchain'), 'leanprover/lean4:v4.32.1\n')
   Fs.writeFileSync(Path.join(dir, 'suite.sh'),
-    [...('lean' === target ? MEMORY_LINES : []), ...('haskell' === target ? alloc : []), ...contract, ...lines,
-      'PASS 3  FAIL 0']
+    [...('lean' === target ? MEMORY_LINES : []), ...('haskell' === target ? alloc : []),
+      ...('dart' === target ? deadline : []), ...contract, ...lines, 'PASS 3  FAIL 0']
       .map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join(''))
   Fs.writeFileSync(Path.join(dir, 'Makefile'), 'test:\n\t@sh suite.sh\n')
   return out
@@ -685,6 +692,39 @@ describe('sdks.js requires the lines the map refusal and an unnamed exchange pri
     Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: ['retry', 'secrets'] }))
     await rejects(run('haskell', out, env()),
       /no line matching \^secrets: auth off with an unnamed exchange/)
+  })
+})
+
+
+describe('sdks.js requires the lines dart prints of what a deadline ends', () => {
+  const [WAITS, COST] = DEADLINE_LINES
+
+  function deadlineSdk(name, lines, features) {
+    const out = suiteSdk('deadline-' + name, 'dart', PRIMARY_LINES, CONTRACT_LINES, [], lines)
+    Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features }))
+    return out
+  }
+
+  test('a run fails where a wait reported late, or an attempt went to _.direct', async () => {
+    for (const [name, lines, wanted] of [
+      ['late', [WAITS.replace('0 late', '1 late'), COST], 'timeout: 8 wait'],
+      ['short', [WAITS.replace('8', '7'), COST], 'timeout: 8 wait'],
+      ['unfiled', [WAITS, COST.replace('10 attempt(s)', '5 attempt(s)')], 'cost: 10 timed out'],
+    ]) {
+      const out = deadlineSdk(name, lines, FEATURES)
+      await rejects(run('dart', out, env()),
+        new RegExp('^Error: dart: the suite printed no line matching \\^' + wanted))
+      strictEqual((await run('dart', out, env(), false)).tallies.length, 1)
+    }
+  })
+
+  test('its record names the features whose lines a run needs', async () => {
+    strictEqual((await run('dart', deadlineSdk('none', [], ['secrets']), env())).tallies.length, 1)
+    strictEqual((await run('dart', deadlineSdk('few', [WAITS.replace('8', '3')], MODELS.few.features),
+      env())).tallies.length, 1)
+    await rejects(run('dart', deadlineSdk('few-all', [WAITS, COST], MODELS.few.features), env()),
+      /no line matching \^timeout: 3 wait/)
   })
 })
 

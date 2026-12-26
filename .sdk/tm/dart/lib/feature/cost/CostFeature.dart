@@ -7,6 +7,9 @@ import '../../utility/OpKeyUtility.dart' show opAction, opFileKey, opKeys;
 
 const PENDING_KEY = 'cost_pending';
 
+// What a spend is filed under.
+typedef _Call = ({String key, String entity, String op, String? action});
+
 // Cost tracking and spend budget. Uses BOTH seams, which is the point of
 // the feature: money is spent per HTTP ATTEMPT (a retried call is charged
 // again, because the upstream API charges it again), but it is owed by an
@@ -92,13 +95,10 @@ class CostFeature extends BaseFeature {
       return null;
     }
 
-    // Mark the context as running through the pipeline, so _charge knows a
-    // PreDone is coming and does not commit the spend itself.
-    var pending = ctx.out[PENDING_KEY];
-    if (null == pending) {
-      pending = ctx.out[PENDING_KEY] = _newPending();
+    // The operation's record, by which _charge knows that a hook files it.
+    if (null == ctx.out[PENDING_KEY]) {
+      ctx.out[PENDING_KEY] = _newPending();
     }
-    pending['piped'] = true;
 
     final limit = _limit();
     if (0 >= limit) {
@@ -134,6 +134,14 @@ class CostFeature extends BaseFeature {
 
   Future<dynamic> _charge(
       dynamic ctx, dynamic url, dynamic fetchdef, dynamic inner) async {
+    // PrePoint's record. direct() and graphql() reach the transport without
+    // dispatching any hook to file one, and an operation that has ended is
+    // filed already: such an attempt is committed below, or it would never be
+    // counted and could run past an onBudget = 'deny' ceiling indefinitely.
+    final op = ctx.out[PENDING_KEY];
+    final pending = null == op || true == op['closed'] ? _newPending() : op;
+    pending['open'] = pending['open'] + 1;
+
     dynamic res;
     var threw = false;
 
@@ -148,16 +156,49 @@ class CostFeature extends BaseFeature {
       res = err;
     }
 
-    final priced = _price(ctx, threw ? null : res);
+    // An attempt still open when its operation ended was charged then.
+    if (true != pending['closed']) {
+      pending['open'] = pending['open'] - 1;
+      _tally(ctx, pending, threw ? null : res);
+    }
+    if (!identical(pending, op)) {
+      _commit(
+          ctx,
+          pending,
+          null == op
+              ? (key: '_.direct', entity: '_', op: 'direct', action: null)
+              : _call(ctx),
+          op);
+    }
+
+    if (threw) {
+      throw res;
+    }
+
+    return res;
+  }
+
+  // One operation's spend: `open` counts the attempts sent and not yet
+  // charged, `closed` says the operation has ended, and `called` that its call
+  // is counted.
+  Map<String, dynamic> _newPending() {
+    return <String, dynamic>{
+      'attempts': 0,
+      'amount': 0,
+      'reported': 0,
+      'estimated': 0,
+      'source': 'none',
+      'open': 0,
+      'closed': false,
+      'called': false,
+    };
+  }
+
+  // Adds one attempt, priced by its answer where one was read.
+  void _tally(dynamic ctx, dynamic pending, dynamic res) {
+    final priced = _price(ctx, res);
     final amount = priced['amount'];
     final source = priced['source'];
-
-    final cost = _client.track['cost'];
-
-    var pending = ctx.out[PENDING_KEY];
-    if (null == pending) {
-      pending = ctx.out[PENDING_KEY] = _newPending();
-    }
 
     pending['attempts'] = pending['attempts'] + 1;
 
@@ -175,34 +216,8 @@ class CostFeature extends BaseFeature {
     pending[bucket] = pending[bucket] + amount;
     pending['source'] = source;
 
-    cost['total']['attempts'] = cost['total']['attempts'] + 1;
-
-    // direct() and graphql() reach the transport without dispatching any
-    // pipeline hooks - no PrePoint to gate on, and no PreDone to commit.
-    // Their spend is committed here instead, or it would never be counted
-    // and could run past an onBudget = 'deny' ceiling indefinitely.
-    // `piped` is set by PrePoint, so its absence is the signal.
-    if (true != pending['piped']) {
-      _commit(ctx, pending, '_.direct', '_', 'direct', null);
-      ctx.out.remove(PENDING_KEY);
-    }
-
-    if (threw) {
-      throw res;
-    }
-
-    return res;
-  }
-
-  Map<String, dynamic> _newPending() {
-    return <String, dynamic>{
-      'attempts': 0,
-      'amount': 0,
-      'reported': 0,
-      'estimated': 0,
-      'source': 'none',
-      'piped': false,
-    };
+    final total = _client.track['cost']['total'];
+    total['attempts'] = total['attempts'] + 1;
   }
 
   // Attribute the operation's spend once the call is finished.
@@ -215,7 +230,7 @@ class CostFeature extends BaseFeature {
   // A failed operation still spent the money. When the pipeline throws,
   // PreDone never runs, so without this the attempts are counted and the
   // spend is not, and a budget could never see the cost of a failed call.
-  // Whichever hook fires first consumes the pending entry, so it commits
+  // Whichever hook fires first closes the pending entry, so it commits
   // exactly once.
   @override
   dynamic PreUnexpected(dynamic ctx) {
@@ -227,16 +242,28 @@ class CostFeature extends BaseFeature {
     if (!active) {
       return;
     }
-    final pending = ctx.out.remove(PENDING_KEY);
-    if (null == pending) {
+    final pending = ctx.out[PENDING_KEY];
+    if (null == pending || true == pending['closed']) {
       return;
+    }
+    pending['closed'] = true;
+
+    // An attempt the deadline gave up on was sent all the same: charged here,
+    // as one that got no answer. It names the source only where no other did.
+    final source = pending['source'];
+    while (0 < pending['open']) {
+      pending['open'] = pending['open'] - 1;
+      _tally(ctx, pending, null);
+    }
+    if ('none' != source) {
+      pending['source'] = source;
     }
 
     // A FAILED operation that made no attempt never reached the network:
-    // PrePoint creates the pending entry to mark the context as piped, and
-    // then the budget gate refuses the call (rbac, or an unresolvable
-    // endpoint, short-circuits just as early). Committing it would count a
-    // call that never happened and file a zero-amount record as `last`.
+    // PrePoint creates the pending entry, and then the budget gate refuses
+    // the call (rbac, or an unresolvable endpoint, short-circuits just as
+    // early). Committing it would count a call that never happened and file a
+    // zero-amount record as `last`.
     //
     // A SUCCEEDED operation that made no attempt is the opposite case: it
     // was served from the cache. That is a real call, and the fact that it
@@ -245,17 +272,21 @@ class CostFeature extends BaseFeature {
       return;
     }
 
-    final entity = (null == ctx.op ? '_' : (ctx.op.entity ?? '_')).toString();
-    final opname = (null == ctx.op ? '_' : (ctx.op.name ?? '_')).toString();
-
-    _commit(ctx, pending, opFileKey(ctx), entity, opname, opAction(ctx));
+    _commit(ctx, pending, _call(ctx), null);
   }
 
+  _Call _call(dynamic ctx) => (
+        key: opFileKey(ctx),
+        entity: (null == ctx.op ? '_' : (ctx.op.entity ?? '_')).toString(),
+        op: (null == ctx.op ? '_' : (ctx.op.name ?? '_')).toString(),
+        action: opAction(ctx),
+      );
+
   // Commit one operation's spend: totals, budget, per-op and per-actor
-  // attribution, and the record. Shared by _finish and the raw-request path
-  // in _charge, which has no PreDone to reach. The spend is filed under `key`.
-  void _commit(dynamic ctx, dynamic pending, String key, String entity,
-      String opname, String? action) {
+  // attribution, and the record. Shared by _finish and by _charge, for an
+  // attempt no hook files; `ended` is the operation's own record, for an
+  // attempt sent after its end.
+  void _commit(dynamic ctx, dynamic pending, _Call call, dynamic ended) {
     final cost = _client.track['cost'];
 
     var amount = pending['amount'];
@@ -266,7 +297,7 @@ class CostFeature extends BaseFeature {
     // A body figure prices the whole call, so it replaces the per-attempt
     // estimate rather than adding to it - and, being server-stated, the
     // whole amount counts as reported.
-    final body = _body(ctx);
+    final body = null == ended ? _body(ctx) : null;
     if (null != body) {
       amount = body;
       reported = body;
@@ -280,23 +311,26 @@ class CostFeature extends BaseFeature {
         options['actor'] ??
         'anonymous';
 
-    cost['total']['calls'] = cost['total']['calls'] + 1;
-    _bump(cost['ops'], key, amount);
-    _bump(cost['actors'], actor.toString(), amount);
+    final filed = ended ?? pending;
+    final calls = true == filed['called'] ? 0 : 1;
+    filed['called'] = true;
+    cost['total']['calls'] = cost['total']['calls'] + calls;
+    _bump(cost['ops'], call.key, amount, calls);
+    _bump(cost['actors'], actor.toString(), amount, calls);
 
     _seq = _seq + 1;
     final entry = <String, dynamic>{
       'seq': _seq,
-      'entity': entity,
-      'op': opname,
+      'entity': call.entity,
+      'op': call.op,
       'actor': actor,
       'amount': amount,
       'currency': cost['currency'],
       'source': source,
       'attempts': pending['attempts'],
     };
-    if (null != action) {
-      entry['action'] = action;
+    if (null != call.action) {
+      entry['action'] = call.action;
     }
     final record = ctx.utility.clean(ctx, entry);
     cost['last'] = record;
@@ -382,12 +416,12 @@ class CostFeature extends BaseFeature {
     }
   }
 
-  void _bump(dynamic bucket, String key, num amount) {
+  void _bump(dynamic bucket, String key, num amount, int calls) {
     var b = bucket[key];
     if (null == b) {
       b = bucket[key] = <String, dynamic>{'calls': 0, 'amount': 0};
     }
-    b['calls'] = b['calls'] + 1;
+    b['calls'] = b['calls'] + calls;
     b['amount'] = b['amount'] + amount;
   }
 

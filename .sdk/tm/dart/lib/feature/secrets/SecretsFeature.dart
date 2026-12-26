@@ -7,7 +7,8 @@ import 'dart:math' show max;
 import '../../ProjectNameError.dart';
 import '../../utility/ErrUtility.dart';
 import '../../utility/voxgig_struct.dart' as vs;
-import '../../utility/FetcherUtility.dart' show fetcher, getOnlyRefusal;
+import '../../utility/FetcherUtility.dart'
+    show fetcher, getOnlyRefusal, untilAbort;
 import '../../utility/PrepareHeadersUtility.dart' show cookieKeep;
 import '../../utility/OptionUtility.dart'
     show
@@ -532,7 +533,7 @@ class SecretsFeature extends BaseFeature {
     // a transport failure (netsim does the same): _rawRequest reports it as
     // `{ok: false, err: ...}` and an entity op fails on it.
     try {
-      await resolve();
+      await untilAbort(resolve(), fetchdef);
     } catch (err) {
       // What the SDK's own transport answered the purchase with, a refusal
       // or a failure, is the operation's error as it stands.
@@ -611,7 +612,7 @@ class SecretsFeature extends BaseFeature {
         token = current;
       } else {
         try {
-          token = await _buy();
+          token = await untilAbort(_buy(), fetchdef);
         } catch (_err) {
           // The purchase failed: answer with the API's own refusal rather
           // than this one. The caller asked for data, and the refusal is
