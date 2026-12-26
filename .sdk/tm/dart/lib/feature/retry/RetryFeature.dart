@@ -87,7 +87,7 @@ class RetryFeature extends BaseFeature {
 
       final wait = _backoff(res, attempt, minDelay, maxDelay, factor);
       _track(ctx, attempt + 1, res, wait);
-      await _sleep(wait);
+      await pause(wait, opts['sleep'], fetchdef);
       attempt++;
     }
   }
@@ -136,17 +136,6 @@ class RetryFeature extends BaseFeature {
     return retryAfterMs(v.toString(), DateTime.now().millisecondsSinceEpoch);
   }
 
-  Future<void> _sleep(int ms) {
-    if (0 >= ms) {
-      return Future.value();
-    }
-    final sleeper = options['sleep'];
-    if (sleeper is Function) {
-      return Future.value(sleeper(ms)).then((_x) {});
-    }
-    return Future.delayed(Duration(milliseconds: ms));
-  }
-
   void _track(dynamic ctx, int attempt, dynamic res, int wait) {
     final track = _client.track;
     if (null == track['retry']) {
@@ -156,7 +145,7 @@ class RetryFeature extends BaseFeature {
     track['retry']['retries'].add({
       'attempt': attempt,
       'status': vs.getprop(res, 'status'),
-      'error': iserr(res) ? errmsg(res) : null,
+      'error': iserr(res) ? ctx.utility.clean(ctx, errmsg(res)) : null,
       'wait': wait,
     });
   }

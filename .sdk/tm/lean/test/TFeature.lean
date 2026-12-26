@@ -863,9 +863,46 @@ def mockRouteConfig : String := r#"{
         "transform": {"req": "`reqdata`", "res": "`body`"},
         "args": {"params": [{"name": "post_id", "reqd": true}, {"name": "id", "reqd": true}]},
         "select": {}}]}
+    }},
+    "profile": {"name": "profile", "op": {
+      "load": {"name": "load", "points": [{"kind": "http", "method": "GET",
+        "parts": ["user", "{user_id}", "profile"], "params": ["user_id"],
+        "transform": {"req": "`reqdata`", "res": "`body`"},
+        "args": {"params": [{"name": "user_id", "reqd": true}]},
+        "select": {}}]},
+      "patch": {"name": "patch", "points": [{"kind": "http", "method": "PATCH",
+        "parts": ["user", "{user_id}", "profile"], "params": ["user_id"],
+        "transform": {"req": "`reqdata`", "res": "`body`"},
+        "args": {"params": [{"name": "user_id", "reqd": true}]},
+        "select": {}}]}
     }}
   }
 }"#
+
+/-- The test mock finds a record by the one parameter that its entity's route
+    names it by, given as text or as a number. -/
+def mockOwnRouteCases : SIO Unit := do
+  let row ← newMap #[("text", .str "x")]
+  let seed ← newMap #[("existing", ← newMap #[("profile", ← newMap #[("1", row)])])]
+  let c ← TestUtility.mkTestClientV (← emptyMap) mockRouteConfig seed
+  let loaded (user : Value) : SIO String := do
+    let got ← SdkRuntime.opLoad c "profile" (← newMap #[("user_id", user)]) (← emptyMap)
+    gpS got "text"
+  let byText ← loaded (.str "1")
+  let byNumber ← loaded (.num 1.0)
+  check (byText == "x" && byNumber == "x")
+    s!"test mode: a load finds the record its own route names ({byText}, {byNumber})"
+  let other ← loaded (.str "2")
+  check (other == "") s!"test mode: a load of another record finds nothing ({other})"
+  let change (user : Value) : SIO String := do
+    let d ← newMap #[("user_id", user), ("text", .str "y")]
+    thrown (SdkRuntime.opPatch c "profile" (← emptyMap) d (← emptyMap))
+  let found ← change (.num 1.0)
+  let after ← loaded (.str "1")
+  check (found == "" && after == "y")
+    s!"test mode: a patch changes the record its own route names ({found}, {after})"
+  let missing ← change (.str "2")
+  check (hasSub missing "404") s!"test mode: a patch of another record answers 404 ({missing})"
 
 /-- The test mock: an update or patch finds the record by its id and the
     parameters its route requires, and answers 404 when there is none. -/
@@ -1164,6 +1201,20 @@ def sendThrough (s : Std.Async.TCP.Socket.Server) (url body : String) :
   let (head, got) ← served.block
   pure (r.status, r.body, head, got)
 
+/-- The lines of curl's config that state a length. -/
+def lengthLines (method : String) (headers : Array (String × String)) (body : SdkRuntime.CurlBody) :
+    List String :=
+  ((SdkRuntime.curlConfig method probeUrl 1.0 headers body "").splitOn "\n").filter
+    fun line => hasSub line.toLower "content-length"
+
+def zeroLengthCases : SIO Unit := do
+  let zero := ["header = \"Content-Length: 0\""]
+  let writes := ["POST", "PUT", "PATCH"].map (lengthLines · #[] .none)
+  let others := ["GET", "HEAD", "DELETE"].map (lengthLines · #[] .none) ++ [lengthLines "POST" #[] (.inline "x")]
+  let own := lengthLines "POST" #[("content-length", "0")] .none
+  check (writes.all (· == zero) && others.all (·.isEmpty) && own == ["header = \"content-length: 0\""])
+    s!"transport: a write without a body states a length of zero, and no other request does ({writes}, {others}, {own})"
+
 /-- The child's half: one POST through the transport, from a home whose
     `.curlrc` names a header. -/
 def curlrcProbe (url : String) : IO Unit := do
@@ -1217,6 +1268,11 @@ def realCurlCases : SIO Unit := do
       "/g[1-2]/{x,y}?w=a") "x"
     check (globbed.startsWith "POST /g[1-2]/{x,y}?w=a HTTP/1.1\r\n")
       s!"transport: curl sends a bracket and a brace in the URL as written, in one request ({(globbed.take 60).toString})"
+    let served ← (serveOne s).toIO
+    let _ ← SdkRuntime.curlFetch "PUT" url #[] none 10.0 ""
+    let (bare, sent) ← served.block
+    check ((bare.toLower.splitOn "\r\ncontent-length: 0\r\n").length == 2 && sent.size == 0)
+      s!"transport: curl states a length of zero once for a write without a body ({bare})"
     let (said, rcHead) ← sendFromCurlrcHome s url
     check (said == "curlrc-probe: 201" && rcHead.startsWith "POST " && !hasSub rcHead.toLower "x-curlrc")
       s!"transport: curl reads no .curlrc, so a header one names is not sent ({said})"
@@ -1357,6 +1413,7 @@ def transportCases : SIO Unit := do
       "transport: the strict JSON check takes a value and refuses a control character, a stray comma, a bad escape and trailing text")
 
   requestProbeCases
+  zeroLengthCases
   realCurlCases
   parseProbeCases
   jsonProbeCases
@@ -1446,6 +1503,7 @@ def routeCases : SIO Unit := do
   pagingCases
   exitCases
   mockRouteCases
+  mockOwnRouteCases
   guardCases
 
 def requestCases : SIO Unit := do
@@ -1470,7 +1528,7 @@ def requestCases : SIO Unit := do
     let m ← newMap #[("id", .str "g1")]
     let got ← SdkRuntime.opLoad c "thing" m (← emptyMap)
     let body ← gp (← w.fetchdef) "body"
-    check ((← w.url.get) == "http://api.test")
+    check ((← w.url.get) == "http://api.test/")
       "pipeline: a graphql op posts to the endpoint with no query string"
     check ((← gpS body "query").startsWith "query Thing" &&
            (← gpS (← gp body "variables") "id") == "g1")

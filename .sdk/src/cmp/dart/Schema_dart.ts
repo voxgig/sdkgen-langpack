@@ -53,6 +53,7 @@ function optionEntry(entry: any): string {
     ...(null == entry.earlier ? [] : ['earlier: ' + optionEarlier(entry.earlier)]),
     ...(null == entry.unused ? [] : ['unused: ' + dartString(entry.unused)]),
     ...(undefined === entry.default ? [] : ['dflt: ' + dartValue(entry.default, 1)]),
+    ...(undefined === entry.example ? [] : ['example: ' + dartValue(entry.example, 1)]),
     ...(null == entry.feature ? [] : [
       'feature: ' + dartString(entry.feature), 'key: ' + dartString(entry.key)]),
   ]

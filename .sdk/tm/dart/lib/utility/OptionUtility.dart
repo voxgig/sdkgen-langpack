@@ -136,9 +136,11 @@ String featurePath(String name, String key) =>
     _FEATURE[name]?[key]?.path ??
     optionPath('feature') + '.' + name + '.' + key;
 
-// One predicate for the constructor's credential check and the mark a call carries.
+// One predicate for the constructor's credential check and the mark a call
+// carries: whether the secrets or station feature supplies the credential.
 bool secretsActive(dynamic ctx) =>
-    true == featureOption(ctx, 'secrets', 'active');
+    true == featureOption(ctx, 'secrets', 'active') ||
+    true == featureOption(ctx, 'station', 'active');
 
 // A feature's options by the keys its source reads, a dotted key as a member.
 Map<String, dynamic> featureOptions(dynamic ctx, String name) {

@@ -9,7 +9,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, finally, try)
 import Control.Monad (forM, forM_, when)
 import Data.IORef
-import Data.List (isInfixOf, stripPrefix)
+import Data.List (isInfixOf, isSuffixOf, stripPrefix)
 import Data.Maybe (isNothing)
 import Foreign.C (CInt (..), CString, withCString)
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
@@ -17,7 +17,7 @@ import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO
 import System.Timeout (timeout)
 
-import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, jsonify, listItems)
+import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, isNullish, jsonify, keysof, listItems)
 import SdkTypes
 import SdkHelpers
 import SdkConfig (makeConfig, makeFeature)
@@ -144,7 +144,7 @@ stderrLines act = do
 
 tests :: Counters -> IO ()
 tests c = do
-  pathArguments c >> trailingSlash c >> followedLinks c
+  pathArguments c >> dotSegments c >> contentTypes c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
   failedStream c >> proxies c >> seededRecords c
 
@@ -175,6 +175,69 @@ pathArguments c = do
   runTest c "call.a_config_naming_no_path_arguments_leaves_the_record_whole" $ do
     (reqs, _) <- update Nothing (Str "`reqdata`")
     pure (reqs == [(line, whole)])
+
+dotSegments :: Counters -> IO ()
+dotSegments c = do
+  let moon = do
+        parts <- ja [Str "moon", Str "{id}"]
+        params <- ja [Str "id"]
+        def <- jo [("name", Str "id"), ("orig", Str "id")]
+        defs <- ja [def]
+        args <- jo [("params", defs)]
+        pure [("orig", Str "/moon/{id}"), ("parts", parts), ("params", params), ("args", args)]
+      load ent ident = do
+        match <- jo [("id", Str ident)]
+        eLoad ent match =<< emptyMap
+      refusal ident (code, msg) = code == "url_param_invalid"
+        && ("URL path parameter id cannot be \"" ++ ident ++ "\".") `isSuffixOf` msg
+
+  runTest c "call.a_path_parameter_that_is_a_dot_segment_is_refused_before_the_transport" $ do
+    (ent, sent) <- (\p -> calls "load" p []) =<< moon
+    refused <- forM [".", ".."] $ \ident -> do
+      raised <- failure (load ent ident)
+      params <- jo [("id", Str ident)]
+      res <- F.direct (eClient ent) =<< jo [("path", Str "/moon/{id}"), ("params", params)]
+      ok <- getp res "ok"
+      err <- getp res "err"
+      said <- (,) <$> errCode err <*> errMsg err
+      pure (maybe False (refusal ident) raised && refusal ident said && not (isTrueV ok))
+    reqs <- readIORef sent
+    pure (and refused && null reqs)
+
+  runTest c "call.a_value_with_more_in_it_than_a_dot_segment_goes_out_as_it_is" $ do
+    (ent, sent) <- (\p -> calls "load" p []) =<< moon
+    let idents = ["...", "..a", "a.b"]
+    mapM_ (load ent) idents
+    reqs <- readIORef sent
+    pure (map fst reqs == map ("GET http://api.test/moon/" ++) idents)
+
+contentTypes :: Counters -> IO ()
+contentTypes c = runTest c "call.a_delete_without_a_body_states_no_content_type_but_the_one_its_call_passes" $ do
+  sent <- newIORef []
+  parts <- ja [Str "moon", Str "{id}"]
+  params <- ja [Str "id"]
+  defs <- ja . pure =<< jo [("name", Str "id"), ("orig", Str "id")]
+  args <- jo [("params", defs)]
+  json <- jo [("content-type", Str "application/json")]
+  let point = [ ("method", Str "DELETE"), ("orig", Str "/moon/{id}"), ("parts", parts)
+              , ("params", params), ("args", args) ]
+  ent <- entityOf "remove" point [("headers", json)] $ \sdk ->
+    writeIORef (uFetcher (clUtility sdk)) $ \_ url fetchdef -> do
+      method <- getStrD fetchdef "method" ""
+      body <- getp fetchdef "body"
+      headers <- getp fetchdef "headers"
+      names <- filter (("content-type" ==) . lower) <$> keysof headers
+      types <- mapM (fmap vstring . getp headers) names
+      modifyIORef' sent (++ [(method ++ " " ++ url, isNullish body, types)])
+      answer 200
+  moon <- jo [("id", Str "m1")]
+  _ <- eRemove ent moon =<< emptyMap
+  own <- jo [("Content-Type", Str "text/plain")]
+  forM_ [[], [("headers", own)]] $ \given ->
+    F.direct (eClient ent) =<< jo
+      ([("method", Str "DELETE"), ("path", Str "/moon/{id}"), ("params", moon)] ++ given)
+  reqs <- readIORef sent
+  pure (reqs == [("DELETE http://api.test/moon/m1", True, types) | types <- [[], [], ["text/plain"]]])
 
 trailingSlash :: Counters -> IO ()
 trailingSlash c = do

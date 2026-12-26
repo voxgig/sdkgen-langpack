@@ -59,6 +59,7 @@ function optionEntry(entry: any): string {
     ['at', 'from', 'code', 'text'].map((key) => hsString(entry.earlier[key])).join(' ') + ')')
   if (null != entry.unused) fields.push('oeUnused = ' + just(entry.unused))
   if (undefined !== entry.default) fields.push('oeDefault = Just ' + formatHsValue(entry.default))
+  if (undefined !== entry.example) fields.push('oeExample = Just ' + formatHsValue(entry.example))
   if (null != entry.feature) fields.push('oeFeature = ' + just(entry.feature))
   if (null != entry.key) fields.push('oeKey = ' + just(entry.key))
   return 'blankOption { ' + fields.join(', ') + ' }'

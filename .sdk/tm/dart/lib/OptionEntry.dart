@@ -1,7 +1,7 @@
 // One slot of the table make-options builds: an option, with the path a
 // caller sets it at and what the model says of it, or a value make-options
 // derives, which has a slot alone. `default` is a reserved word, so the
-// option's default is `dflt`.
+// option's default is `dflt`; `example` is what a test gives a required one.
 class OptionEntry {
   final int slot;
   final String? path;
@@ -14,6 +14,7 @@ class OptionEntry {
   final OptionEarlier? earlier;
   final String? unused;
   final dynamic dflt;
+  final dynamic example;
   final String? feature;
   final String? key;
   final dynamic Function(dynamic options)? derive;
@@ -30,6 +31,7 @@ class OptionEntry {
     this.earlier,
     this.unused,
     this.dflt,
+    this.example,
     this.feature,
     this.key,
     this.derive,

@@ -34,8 +34,9 @@ before(() => {
   // would run under.
   decoy = Path.join(tmp, 'decoy')
   fakeToolchain(decoy, '4.31.0')
-  // `dart run` plays the suite of the SDK it is run in.
-  Fs.writeFileSync(Path.join(decoy, 'dart'), '#!/bin/sh\n[ "$1" = run ] && exec sh suite.sh\n' +
+  // `dart run` plays the suite of the SDK it is run in, or its example.
+  Fs.writeFileSync(Path.join(decoy, 'dart'), '#!/bin/sh\n' +
+    'case "$1 $2" in "run example/"*) exec sh program.sh;; "run "*) exec sh suite.sh;; esac\n' +
     'echo "Dart SDK version: 0.0.0 (fake)"\n', { mode: 0o755 })
   fakeExe(Path.join(decoy, 'ghc'), 'fake ghc 0.0.0')
 })
@@ -76,6 +77,12 @@ const MEMORY_LINES = [
     'memory: C ' + name + ': N=108, +108 slots (exactly 108), funcs +0, injections +0'),
 ]
 
+// What dart's feature suite prints of what a deadline ends.
+const DEADLINE_LINES = [
+  'timeout: 8 wait(s) ended at the deadline, 0 late report(s) or request(s)',
+  'cost: 10 timed out request(s) charged 10 attempt(s) to their operation, 0 to _.direct',
+]
+
 // What a primary corpus prints for the two sections a run requires.
 const PRIMARY_LINE = 'primary.makePoint: ran 22 of 22 case(s)'
 const CLEAN_LINE = 'primary.clean: ran 4 of 4 case(s)'
@@ -105,16 +112,17 @@ function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LIN
 }
 
 // An SDK root whose <target> suite prints the given lines, after what sdks.js
-// requires of lean or haskell alone and the construction and secrets lines,
-// then a tally that passes.
-function suiteSdk(name, target, lines, contract = CONTRACT_LINES, alloc = ['SDK    ALLOC 20 MB a test']) {
+// requires of that target alone and the construction and secrets lines, then a
+// tally that passes.
+function suiteSdk(name, target, lines, contract = CONTRACT_LINES, alloc = ['SDK    ALLOC 20 MB a test'],
+  deadline = DEADLINE_LINES) {
   const out = Path.join(tmp, name + '-' + target)
   const dir = Path.join(out, target)
   Fs.mkdirSync(dir, { recursive: true })
   Fs.writeFileSync(Path.join(dir, 'lean-toolchain'), 'leanprover/lean4:v4.32.1\n')
   Fs.writeFileSync(Path.join(dir, 'suite.sh'),
-    [...('lean' === target ? MEMORY_LINES : []), ...('haskell' === target ? alloc : []), ...contract, ...lines,
-      'PASS 3  FAIL 0']
+    [...('lean' === target ? MEMORY_LINES : []), ...('haskell' === target ? alloc : []),
+      ...('dart' === target ? deadline : []), ...contract, ...lines, 'PASS 3  FAIL 0']
       .map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join(''))
   Fs.writeFileSync(Path.join(dir, 'Makefile'), 'test:\n\t@sh suite.sh\n')
   return out
@@ -456,7 +464,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
         ...SET_MODELS])
     ok(!MODELS.open.auth.includes('required'))
     ok(MODELS.moved.auth.startsWith(MODELS.open.auth))
-    ok(!MODELS.moved.keyless.some((line) => line.includes('refused')))
+    ok(!MODELS.moved.keyless.some((line) => line.startsWith('keyless: refused')))
     ok(!MODELS.basic.auth.includes('required'))
     strictEqual(MODELS.public.auth, '')
     match(MODELS.required.auth, /\brequired: true\b/)
@@ -470,7 +478,16 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     ok(!MODELS.basic.keyless.some((line) => line.includes('refused')))
     for (const name of ['query', 'cookie']) {
       ok(!MODELS[name].auth.includes('required'), name)
-      ok(!MODELS[name].keyless.some((line) => line.includes('refused')), name)
+      ok(!MODELS[name].keyless.some((line) => line.startsWith('keyless: refused')), name)
+    }
+  })
+
+  test('a model that requires an option names the clients its construction test judged', () => {
+    const asks = Object.keys(MODELS).filter((name) => (MODELS[name].option || '').includes('required: true'))
+    deepStrictEqual(asks, ['cookie', 'moved'])
+    for (const name of Object.keys(MODELS)) {
+      strictEqual(MODELS[name].keyless.some((line) => line.startsWith('required: refused ')),
+        asks.includes(name), name)
     }
   })
 
@@ -496,15 +513,68 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     ok(MODELS.cookie.keyless.includes('keyless: 401 names no option'))
   })
 
-  test('few is open with fewer features, among them none of proxy, cost and audit', () => {
-    strictEqual(MODELS.few.auth, MODELS.open.auth)
-    deepStrictEqual(MODELS.few.keyless, MODELS.open.keyless)
+  test('few is open with fewer features, among them none of proxy, cost and audit, and starts secrets', () => {
+    strictEqual(MODELS.few.auth, MODELS.open.auth +
+      'main: kit: feature: secrets: config: options: active: true\n')
+    deepStrictEqual(Object.keys(MODELS).filter((name) => 'secrets' === MODELS[name].started), ['few'])
+    deepStrictEqual(MODELS.few.keyless, MODELS.open.keyless.filter((line) =>
+      !/^(keyless: (sent|401)|renamed:)/.test(line)))
     ok(MODELS.few.features.every((name) => FEATURES.includes(name)))
     ok(MODELS.few.features.length < FEATURES.length)
     for (const name of ['proxy', 'cost', 'audit', 'cache']) ok(!MODELS.few.features.includes(name), name)
     ok(MODELS.few.features.includes('secrets'))
     for (const name of Object.keys(MODELS).filter((n) => 'few' !== n && !SET_MODELS.includes(n))) {
       strictEqual(MODELS[name].features, undefined, name)
+    }
+  })
+
+  test('a model that starts secrets must skip its keyless cases for it, and run none', async () => {
+    const why = 'keyless: skipped, the secrets feature resolves the credential'
+    const skips = ['skip: construction > keyless (' + why + ')', 'SKIP construction.keyless_401: ' + why]
+    const started = (name, printed) => {
+      const out = keylessSdk('started-' + name, [], printed)
+      const file = Path.join(out, RECORD)
+      Fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(Fs.readFileSync(file, 'utf8')), started: 'secrets' }))
+      return out
+    }
+
+    strictEqual((await run('lean', started('both', skips), env())).note, null)
+    await rejects(run('lean', started('one', skips.slice(0, 1)), env()),
+      /lean: 1 keyless case\(s\) skipped saying "keyless: skipped, the secrets feature .*", where at least 2 must$/)
+    for (const line of ['keyless: sent 1 request, no credential', 'keyless: refused without token',
+      'keyless: 401 names token']) {
+      const out = started('ran-' + line.split(' ')[1], [...skips, line])
+      await rejects(run('lean', out, env()), {
+        message: 'lean: a keyless case ran though its clients start the secrets feature: ' +
+          JSON.stringify(line),
+      })
+      strictEqual((await run('lean', out, env(), false)).note, null)
+    }
+  })
+
+  test('a model that counts what the client\'s options set needs the count of the call\'s, all kept', async () => {
+    const client = "secrets: the client's query sent on 10 request(s), replaced on 8"
+    const kept = (n, of, place = 'query') =>
+      "secrets: the call's own " + place + ' kept on ' + n + ' of ' + of + ' request(s)'
+
+    strictEqual((await run('lean', keylessSdk('own-all', [client], [client, kept(8, 8)]), env())).note, null)
+    for (const [name, printed] of [
+      ['own-lost', [client, kept(7, 8)]], ['own-none', [client, kept(0, 0)]], ['own-silent', [client]],
+      ['own-elsewhere', [client, kept(8, 8, 'header')]],
+    ]) {
+      await rejects(run('lean', keylessSdk(name, [client], printed), env()),
+        /lean: the suite printed no line matching \^secrets: the call's own query kept on /)
+    }
+    strictEqual((await run('lean', keylessSdk('own-uncounted', [], [kept(0, 0)]), env())).note, null)
+  })
+
+  test('a model names where its credential goes in each line that counts the caller\'s own', () => {
+    const place = (auth) => '' === auth ? 'credential' : /\bin: '(query|cookie)'/.exec(auth)?.[1] ?? 'header'
+    for (const name of Object.keys(MODELS).filter((n) => !MODELS[n].sets)) {
+      const named = MODELS[name].keyless.flatMap((line) =>
+        /(?:with the caller's own|the caller's|the client's) (\w+)/.exec(line)?.[1] ?? [])
+      ok(0 < named.length, name)
+      deepStrictEqual([...new Set(named)], [place(MODELS[name].auth)], name)
     }
   })
 
@@ -689,6 +759,105 @@ describe('sdks.js requires the lines the map refusal and an unnamed exchange pri
 })
 
 
+describe('sdks.js requires the lines dart prints of what a deadline ends', () => {
+  const [WAITS, COST] = DEADLINE_LINES
+
+  function deadlineSdk(name, lines, features) {
+    const out = suiteSdk('deadline-' + name, 'dart', PRIMARY_LINES, CONTRACT_LINES, [], lines)
+    Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features }))
+    return out
+  }
+
+  test('a run fails where a wait reported late, or an attempt went to _.direct', async () => {
+    for (const [name, lines, wanted] of [
+      ['late', [WAITS.replace('0 late', '1 late'), COST], 'timeout: 8 wait'],
+      ['short', [WAITS.replace('8', '7'), COST], 'timeout: 8 wait'],
+      ['unfiled', [WAITS, COST.replace('10 attempt(s)', '5 attempt(s)')], 'cost: 10 timed out'],
+    ]) {
+      const out = deadlineSdk(name, lines, FEATURES)
+      await rejects(run('dart', out, env()),
+        new RegExp('^Error: dart: the suite printed no line matching \\^' + wanted))
+      strictEqual((await run('dart', out, env(), false)).tallies.length, 1)
+    }
+  })
+
+  test('its record names the features whose lines a run needs', async () => {
+    strictEqual((await run('dart', deadlineSdk('none', [], ['secrets']), env())).tallies.length, 1)
+    strictEqual((await run('dart', deadlineSdk('few', [WAITS.replace('8', '3')], MODELS.few.features),
+      env())).tallies.length, 1)
+    await rejects(run('dart', deadlineSdk('few-all', [WAITS, COST], MODELS.few.features), env()),
+      /no line matching \^timeout: 3 wait/)
+  })
+})
+
+
+describe('sdks.js builds and runs the offline examples of the READMEs', () => {
+  const EXAMPLE = {
+    dart: "final client = DemoSDK.test({});\nprint((await client.Planet().load({'id': 'test01'})).data());\n",
+    haskell: 'main :: IO ()\nmain = Sdk.testSdk0 >>= \\sdk -> Sdk.eLoad ent arg ctrl\n',
+    lean: 'def main : IO Unit := do\n  let sdk ← Sdk.testSdk0 seed\n  let planet ← Planet.load sdk arg ctrl\n',
+  }
+  const PAGES = { dart: ['README.md', 'dart/README.md'], haskell: ['README.md', 'haskell/README.md'],
+    lean: ['lean/README.md'] }
+
+  // An SDK whose pages show the example, and whose stand-in for the toolchain
+  // builds a program that prints `printed`, then exits with `code`.
+  function exampleSdk(name, target, printed, code = 0, pages = PAGES[target]) {
+    const out = suiteSdk('example-' + name, target, PRIMARY_LINES)
+    const write = (path, text) => {
+      Fs.mkdirSync(Path.dirname(Path.join(out, path)), { recursive: true })
+      Fs.writeFileSync(Path.join(out, path), text)
+    }
+
+    for (const page of PAGES[target]) {
+      write(page, '# Demo\n\n' + (pages.includes(page) ? '```' + target + '\n' + EXAMPLE[target] + '```\n' : ''))
+    }
+    write(RECORD, JSON.stringify({ examples: [{ dir: '.', prints: 'id: test01' }] }))
+    write(target + '/pubspec.yaml', 'name: demo_sdk\n')
+    write(target + '/lakefile.toml', 'name = "demo"\n')
+    write(target + '/test/main.lean', '')
+    write(target + '/program.sh', 'echo "' + printed + '"\nexit ' + code + '\n')
+    write(target + '/ghc.sh', 'while [ "$1" != -o ]; do shift; done\n' +
+      "printf '#!/bin/sh\\nexec sh program.sh\\n' > \"$2\"\nchmod +x \"$2\"\n")
+    write(target + '/Makefile', '.PHONY: test exe\nBUILDDIR := .hsbuild\nGHC := sh ghc.sh\n' +
+      'test:\n\t@sh suite.sh\nexe:\n\t@grep -q "root = \\"Readme" lakefile.toml && sh program.sh\n')
+    return out
+  }
+
+  for (const target of ['dart', 'haskell', 'lean']) {
+
+    test(target + ' passes where each prints its record, however often it runs', async () => {
+      const out = exampleSdk('ran', target, '{id:test01}')
+      for (const _ of [1, 2]) {
+        match((await run(target, out, env())).output, /PASS 3 {2}FAIL 0/)
+      }
+      strictEqual((await run(target, exampleSdk('spaced', target, '{id: test01, title: x}'), env())).note, null)
+    })
+
+    test(target + ' fails where one prints no record, fails, or is not there', async () => {
+      const page = PAGES[target][0]
+      await rejects(run(target, exampleSdk('none', target, '{}'), env()),
+        new RegExp('^Error: ' + target + ': the offline example of ' + page + ' did not print "id: test01"'))
+      await rejects(run(target, exampleSdk('failed', target, '{id:test01}', 3), env()),
+        new RegExp('^Error: ' + target + ': the offline example of ' + page + ' exited with [1-9]'))
+      const bare = exampleSdk('bare', target, '{id:test01}', 0, PAGES[target].slice(1))
+      await rejects(run(target, bare, env()), { message: target + ': no offline example in ' + page })
+      strictEqual((await run(target, bare, env(), false)).note, null)
+    })
+  }
+
+  test('one model shows an example of each call, a record numbered by its id among them', () => {
+    deepStrictEqual(Object.keys(MODELS).filter((name) => MODELS[name].shown), ['required'])
+    const { shown, entity } = MODELS.required
+    deepStrictEqual([...new Set(shown.map(([, op]) => op))].sort(),
+      ['create', 'list', 'load', 'patch', 'update'])
+    ok(shown.some(([name, op, prints]) => 'comet' === name && 'load' === op && 'id: 1' === prints))
+    match(entity, /entity: comet: \{[\s\S]*n: "id", r: true, t: "`\$INTEGER`"/)
+  })
+})
+
+
 describe('sdks.js bounds what a haskell test allocates', () => {
 
   test('a run passes at the bound and fails over it, or with no figure', async () => {
@@ -706,6 +875,23 @@ describe('sdks.js bounds what a haskell test allocates', () => {
 
     await rejects(run('haskell', at('silent', []), env()), {
       message: 'haskell: the suite printed no "SDK ALLOC N MB a test" line',
+    })
+  })
+
+  test('a model that starts a feature has a bound of its own', async () => {
+    const at = (name, mb) => {
+      const out = suiteSdk('alloc-started-' + name, 'haskell', PRIMARY_LINES,
+        CONTRACT_LINES, ['SDK    ALLOC ' + mb + ' MB a test'])
+      Fs.mkdirSync(Path.dirname(Path.join(out, RECORD)), { recursive: true })
+      Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ started: 'rbac' }))
+      return out
+    }
+    const max = SUITES.haskell.startedAlloc
+    ok(SUITES.haskell.alloc < max)
+
+    strictEqual((await run('haskell', at('held', max), env())).tallies.length, 1)
+    await rejects(run('haskell', at('over', max + 1), env()), {
+      message: 'haskell: a test allocates ' + (max + 1) + ' MB on average, over the ' + max + ' MB it may',
     })
   })
 })

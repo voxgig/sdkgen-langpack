@@ -7,14 +7,25 @@ import 'dart:math' show max;
 import '../../ProjectNameError.dart';
 import '../../utility/ErrUtility.dart';
 import '../../utility/voxgig_struct.dart' as vs;
-import '../../utility/FetcherUtility.dart' show fetcher, getOnlyRefusal;
-import '../../utility/PrepareHeadersUtility.dart' show cookieKeep;
+import '../../utility/FetcherUtility.dart'
+    show fetcher, getOnlyRefusal, untilAbort;
+import '../../utility/MakeUrlUtility.dart' show partUrl;
+import '../../utility/PrepareHeadersUtility.dart'
+    show
+        dropCaller,
+        dropHeaders,
+        ownNames,
+        registerQuery,
+        schemeNames,
+        sentCookies,
+        setCookies;
 import '../../utility/OptionUtility.dart'
     show
         OPTION,
         OptionEntry,
         configOption,
         declaredSet,
+        featureOption,
         featurePath,
         heldOption,
         option,
@@ -45,15 +56,21 @@ import 'sekreto/src/support.dart';
 
 
 // The URL with the credential's pair in its query, as makeUrl writes one,
-// holding the token in place of the one the API refused.
-String _requery(String url, String name, String token) {
+// holding the token in place of what stood there, or with no token no pair.
+String _requery(String url, String name, String? token) {
   final key = '${vs.escurl(name)}';
-  final at = url.indexOf('?');
-  final pairs = at < 0 ? <String>[] : url.substring(at + 1).split('&');
+  final (route: base, :query, :fragment) = partUrl(url);
+  final pairs = query.length < 2 ? <String>[] : query.substring(1).split('&');
   final first = pairs.indexWhere((pair) => key == pair.split('=')[0]);
+  if (null == token && first < 0) {
+    return url;
+  }
   final kept = pairs.where((pair) => key != pair.split('=')[0]).toList();
-  kept.insert(first < 0 ? kept.length : first, key + '=' + '${vs.escurl(token)}');
-  return (at < 0 ? url : url.substring(0, at)) + '?' + kept.join('&');
+  if (null != token) {
+    kept.insert(
+        first < 0 ? kept.length : first, key + '=' + '${vs.escurl(token)}');
+  }
+  return base + (kept.isEmpty ? '' : '?' + kept.join('&')) + fragment;
 }
 
 
@@ -526,13 +543,22 @@ class SecretsFeature extends BaseFeature {
   // meaning.
   Future<dynamic> _transport(
       dynamic ctx, dynamic url, dynamic fetchdef, dynamic inner) async {
+    // A call that passes the client's one credential itself needs none
+    // resolved or bought. A chain that would not build refuses it all the same.
+    final own = ownNames(ctx);
+    final owned = _owns(own, _target);
+    if (null == _initerr && _lone && owned) {
+      registerQuery(_initctx, url);
+      return Future.value(inner(ctx, url, fetchdef));
+    }
+
     // FAIL CLOSED. A provider ERROR refuses the request, carrying the
     // provider's own message - never an unauthenticated send. Returned as
     // an error VALUE rather than thrown, which is this pipeline's shape for
     // a transport failure (netsim does the same): _rawRequest reports it as
     // `{ok: false, err: ...}` and an entity op fails on it.
     try {
-      await resolve();
+      await untilAbort(resolve(), fetchdef);
     } catch (err) {
       // What the SDK's own transport answered the purchase with, a refusal
       // or a failure, is the operation's error as it stands.
@@ -542,27 +568,56 @@ class SecretsFeature extends BaseFeature {
       return ctx.error('secrets_provider', _why(err));
     }
 
-    // Inject each resolved credential into THIS request, where its scheme
-    // places it. prepareAuth placed them from the options; the chain-resolved
-    // values live in feature state instead, so the wrapper writes them here -
-    // same construction, same suppression rules.
-    for (final scheme in _schemes) {
-      final id = slotId(scheme);
-      final token = identical(scheme, _target)
-          ? _cred
-          : null == id
-              ? null
-              : _held[id];
-      if ('hmac' != vs.getprop(scheme, 'kind') && null != token && token.isNotEmpty) {
-        url = _reauth(url, fetchdef, token, scheme);
-      }
-    }
+    url = _place(own, url, fetchdef);
+    registerQuery(_initctx, url);
 
-    if (null == _exchange) {
+    // A refusal of the call's own credential is not one of an expired token.
+    if (null == _exchange || owned) {
       return Future.value(inner(ctx, url, fetchdef));
     }
 
     return _withRefresh(ctx, url, fetchdef, inner);
+  }
+
+  // Whether what a call passes itself holds a scheme's credential.
+  bool _owns(List<String> own, dynamic scheme) =>
+      null != scheme &&
+      schemeNames(_initctx, [scheme], _lone).any(own.contains);
+
+  // Writes what the chain resolved where prepareAuth places each scheme's
+  // credential, over what the caller set under a scheme's name and beside
+  // the call's own. The hmac feature reads a signing scheme's records itself.
+  dynamic _place(List<String> own, dynamic url, dynamic fetchdef) {
+    final signing = true == featureOption(_initctx, 'hmac', 'active');
+    final sends = <({dynamic scheme, String token})>[];
+    final lacking = <dynamic>[];
+    for (final scheme in _schemes) {
+      final signs = 'hmac' == vs.getprop(scheme, 'kind');
+      if ((signs && signing) || _owns(own, scheme)) {
+        continue;
+      }
+      final token = signs
+          ? null
+          : identical(scheme, _target)
+              ? _cred
+              : _held[slotId(scheme)];
+      if (null == token || token.isEmpty) {
+        lacking.add(scheme);
+      } else {
+        sends.add((scheme: scheme, token: token));
+      }
+    }
+
+    if (sends.isNotEmpty && _authon()) {
+      for (final name in dropCaller(
+          _initctx, vs.getprop(fetchdef, 'headers'), own, lacking)) {
+        url = _requery('$url', name, null);
+      }
+    }
+    for (final send in sends) {
+      url = _reauth(url, fetchdef, send.token, send.scheme);
+    }
+    return url;
   }
 
   // Buy a token and try the request again when the API says the current one
@@ -611,7 +666,7 @@ class SecretsFeature extends BaseFeature {
         token = current;
       } else {
         try {
-          token = await _buy();
+          token = await untilAbort(_buy(), fetchdef);
         } catch (_err) {
           // The purchase failed: answer with the API's own refusal rather
           // than this one. The caller asked for data, and the refusal is
@@ -834,9 +889,6 @@ class SecretsFeature extends BaseFeature {
     // not retry at all when auth is off - but this is the function that
     // writes the credential, so it is where the rule has to hold.
     if (!_authon()) {
-      if (headers is Map) {
-        headers.remove('authorization');
-      }
       return url;
     }
 
@@ -859,11 +911,8 @@ class SecretsFeature extends BaseFeature {
     }
 
     if ('cookie' == where) {
-      final existing = headers['cookie'];
-      final kept =
-          existing is String ? cookieKeep(existing, [name]) : <String>[];
-      kept.add(name + '=' + token);
-      headers['cookie'] = kept.join('; ');
+      setCookies(
+          headers, [...sentCookies(headers, [name]), name + '=' + token]);
       return url;
     }
 
@@ -872,7 +921,9 @@ class SecretsFeature extends BaseFeature {
     final prefix = _lone
         ? option(_initctx, OPTION['auth.prefix'])
         : vs.getpath(scheme, 'auth.prefix');
-    headers[name.toLowerCase()] =
+    final lower = name.toLowerCase();
+    dropHeaders(headers, [lower]);
+    headers[lower] =
         (prefix is String && prefix.isNotEmpty) ? '$prefix $value' : value;
     return url;
   }

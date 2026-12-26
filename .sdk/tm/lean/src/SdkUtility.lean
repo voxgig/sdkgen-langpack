@@ -54,6 +54,12 @@ def gpMap (v : Value) (k : String) : SIO Value := do
     sp v k m
     pure m
 
+/-- Removes the headers of these lower-case names, however each is spelled. -/
+def dropHeaders (headers : Value) (names : Array String) : SIO Unit := do
+  if isMapV headers then
+    for k in (← keysof headers) do
+      if names.contains k.toLower then dp headers k
+
 /-- A map view of a value (empty map when it is not a map); does not attach. -/
 def asMap (v : Value) : SIO Value := do
   match v with
@@ -748,6 +754,14 @@ partial def placeholders : List Char → List String
   | _ :: rest => placeholders rest
   | [] => []
 
+/-- A URL's or a path's route, its query with the `?`, and its fragment with
+    the `#`. -/
+def partUrl (url : String) : String × String × String :=
+  let chars := url.toList
+  let before := chars.takeWhile (· != '#')
+  let route := before.takeWhile (· != '?')
+  (String.ofList route, String.ofList (before.drop route.length), String.ofList (chars.drop before.length))
+
 /-- `[$NOF, {min: 1}, ..., $NIL]`: an absent value passes it and stays absent. -/
 def optionalEntry (spec : Value) : SIO Bool := do
   let .list _ := spec | return false
@@ -841,6 +855,9 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
     | some (s, _) => s
     | none => .noval
   let mut config1 := config
+  -- A header of the caller's replaces the default of its name in any case.
+  dropHeaders (← SdkOption.readIn cfgopts0 "headers")
+    ((← mapEntriesOf (← SdkOption.readIn given "headers")).map fun (k, _) => k.toLower)
   let mut cfgopts := cfgopts0
   if isMapV set then
     let schemes ← SdkOption.setSchemes set
@@ -886,8 +903,13 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
   if !testmode then
     for e in SdkOption.entries do
       if e.required then
+        -- A feature's option is asked for only where that feature is on.
+        let on ← match e.feature with
+          | some name => do
+            pure ((← SdkOption.readIn opts ("feature." ++ name ++ ".active")) == .bool true)
+          | none => pure true
         let v ← SdkOption.walkKeys opts e.keys
-        if isNullish v || v == .str "" then
+        if on && (isNullish v || v == .str "") then
           refuse "option_required" (sdkname ++ ": the " ++ e.path ++ " option is required")
   -- A server named by the caller gives the base URL, unless the caller gave
   -- one, and its variables' defaults, beneath the caller's.
@@ -933,7 +955,8 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
         "': the SDK generates " ++ (if generated.isEmpty then "none" else ", ".intercalate generated.toList))
   -- Where the project requires its credential, a client is refused without
   -- the chosen set's, unless auth is off, the client is in test mode, or the
-  -- secrets feature supplies it later. With none chosen, every set is named.
+  -- secrets or station feature supplies it later. With none chosen, every set
+  -- is named.
   let required ← (← listOf (← gp config "sets")).filterM fun st => do
     pure !(← listOf (← gp st "credential")).isEmpty
   let credential ← if isMapV set then
@@ -1290,6 +1313,64 @@ def cookieKeep (header : String) (names : Array String) : Array String :=
   ((header.splitOn ";").toArray.map trimS).filter
     (fun cookie => cookie != "" && !(names.contains (trimS ((cookie.splitOn "=").headD ""))))
 
+/-- The cookies these headers send, however the header is spelled, less the
+    named ones. -/
+def sentCookies (headers : Value) (names : Array String) : SIO (Array String) := do
+  let mut kept : Array String := #[]
+  for (k, v) in (← mapEntriesOf headers) do
+    if k.toLower == "cookie" then kept := kept ++ cookieKeep (vs v) names
+  pure kept
+
+def setCookies (headers : Value) (cookies : Array String) : SIO Unit := do
+  dropHeaders headers #["cookie"]
+  if !cookies.isEmpty then sp headers "cookie" (.str ("; ".intercalate cookies.toList))
+
+/-- A name after the place it is sent in. A header's has no case; a cookie's
+    and a query parameter's have one. -/
+def placed (place name : String) : String × String :=
+  (place, if place == "header" then name.toLower else name)
+
+def parted (pair : String) : String × String :=
+  match pair.splitOn "=" with
+  | name :: rest => (trimS name, trimS ("=".intercalate rest))
+  | [] => ("", "")
+
+def unescaped (text : String) : String := (percentDecode text).getD text
+
+def pathQuery (path : String) : Array (String × String) :=
+  let query := (partUrl path).2.1
+  let pairs := (((query.drop 1).toString.splitOn "&").filter (· != "")).map parted
+  (pairs.map fun (name, val) => (unescaped name, val)).toArray
+
+def cookieNames (cookies : Array String) : Array (String × String) :=
+  cookies.map fun cookie => placed "cookie" (parted cookie).1
+
+def namesIn (headers query : Value) (path : String) : SIO (Array (String × String)) := do
+  let held (bag : Value) : SIO (Array String) := do
+    pure (((← mapEntriesOf bag).filter fun (_, v) => !(isNullish v)).map fun (k, _) => k)
+  let asked := (← held query) ++ (pathQuery path).map fun (name, _) => name
+  pure ((← held headers).map (placed "header") ++ cookieNames (← sentCookies headers #[])
+    ++ asked.map (placed "query"))
+
+/-- The names a call passes itself: in its headers, in the header and cookie
+    arguments its operation declares, and in the query of its path. A query
+    argument gives way to the client's credential: the types name it, so a call
+    may pass a placeholder there. -/
+def ownNames (ctx : Value) : SIO (Array (String × String)) := do
+  let given (kind : String) : SIO (Array (String × String × Value)) := do
+    pure ((← callArgs ctx kind).filter fun (_, _, val) => !(isNullish val))
+  let mut cookies : Array String := #[]
+  for (_, wire, val) in (← given "cookie") do
+    cookies := cookies ++ cookieKeep (← cookiePair wire val) #[]
+  let call ← gp (← gp ctx "ctrl") "headers"
+  let path ← gpS (← gp ctx "point") "orig"
+  pure ((← given "header").map (fun (_, wire, _) => placed "header" wire)
+    ++ cookieNames cookies ++ (← namesIn call .noval path))
+
+/-- The names under which a request carries what the caller wrote. -/
+def sentNames (specV : Value) : SIO (Array (String × String)) := do
+  namesIn (← gp specV "headers") (← gp specV "query") (← gpS specV "path")
+
 def prepareHeaders (ctx : Value) : SIO Value := do
   let own ← match (← SdkOption.option ctx "headers") with
     | .map i => clone (.map i)
@@ -1300,8 +1381,7 @@ def prepareHeaders (ctx : Value) : SIO Value := do
   if isMapV call then
     cleanAddSensitive ctx (← newMap #[("headers", call)])
     for (name, val) in (← mapEntriesOf call) do
-      for k in (← keysof own) do
-        if k.toLower == name.toLower then dp own k
+      dropHeaders own #[name.toLower]
       if !(isNullish val) then sp own name val
   let point ← gp ctx "point"
   let out ← mediaHeaders point own
@@ -1310,8 +1390,7 @@ def prepareHeaders (ctx : Value) : SIO Value := do
   for (_, wire, val) in (← callArgs ctx "header") do
     if !(isNov val) then
       let key := wire.toLower
-      for k in (← keysof out) do
-        if k.toLower == key then dp out k
+      dropHeaders out #[key]
       sp out key (.str (← stringify val))
 
   -- A cookie argument travels in the cookie header, form serialized and
@@ -1323,17 +1402,15 @@ def prepareHeaders (ctx : Value) : SIO Value := do
       match val with
       | .map _ => for k in (← keysof val) do names := names.push (← escurlS k)
       | _ => names := names.push wire
-    let mut kept : Array String := #[]
-    for k in (← keysof out) do
-      if k.toLower == "cookie" then
-        match (← gp out k) with
-        | .str s => kept := kept ++ cookieKeep s names
-        | _ => pure ()
-        dp out k
+    let mut cookies ← sentCookies out names
     for (_, wire, val) in sent do
       let pair ← cookiePair wire val
-      if pair != "" then kept := kept.push pair
-    if 0 < kept.size then sp out "cookie" (.str ("; ".intercalate kept.toList))
+      if pair != "" then cookies := cookies.push pair
+    setCookies out cookies
+
+  -- One cookie header goes out, however often the caller spells its name.
+  if 1 < ((← keysof out).filter fun k => k.toLower == "cookie").size then
+    setCookies out (← sentCookies out #[])
   pure out
 
 /-- The scheme the config declares first, which places every credential. -/
@@ -1357,28 +1434,18 @@ def declaredPlace (holder : Value) : SIO (String × String) := do
     | _ => SdkOption.configOption holder "auth.name"
   pure (credentialPlace (← SdkOption.schemeIn primary) named)
 
-/-- A cookie has no header of its own: the credential is one `name=value`
-    piece of the cookie header, beside the caller's other cookies. -/
-def setCookie (headers : Value) (name : String) (val : Option String) : SIO Unit := do
-  let kept := cookieKeep (← gpS headers "cookie") #[name]
-  let all := match val with
-    | some v => kept.push (name ++ "=" ++ v)
-    | none => kept
-  if all.isEmpty then dp headers "cookie"
-  else sp headers "cookie" (.str ("; ".intercalate all.toList))
-
-def placeCredential (specV : Value) (place name : String) (val : Option String) : SIO Unit := do
-  if place == "query" then
-    let query ← gpMap specV "query"
-    match val with
-    | some v => sp query name (.str v)
-    | none => dp query name
+/-- Sets the credential under a name. A cookie has no header of its own: the
+    credential is one `name=value` piece of the cookie header, beside the
+    caller's other cookies. -/
+def placeCredential (specV : Value) (place name val : String) : SIO Unit := do
+  if place == "query" then sp (← gpMap specV "query") name (.str val)
   else
     let headers ← gpMap specV "headers"
-    if place == "cookie" then setCookie headers name val
-    else match val with
-      | some v => sp headers name (.str v)
-      | none => dp headers name
+    if place == "cookie" then
+      setCookies headers ((← sentCookies headers #[name]).push (name ++ "=" ++ val))
+    else
+      dropHeaders headers #[name.toLower]
+      sp headers name (.str val)
 
 /-- The API's first set: a config that declares none is an SDK configured
     with authentication off. -/
@@ -1427,14 +1494,32 @@ def schemePlacement (ctx scheme : Value) (lone : Bool) : SIO Placement := do
            | .str n => if n == "" then declared else fold n
            | _ => declared }
 
-/-- The names a scheme's credential may sit under: the declared one and the
-    client's own; a signature's header, which the hmac feature writes. -/
-def schemeNames (ctx scheme : Value) (lone : Bool) : SIO (Array (String × String)) := do
-  if (← gpS scheme "kind") == "hmac" then
-    let header ← gpS (← gp scheme "hmac") "header"
-    return (if header == "" then #[] else #[("header", header.toLower)])
-  let p ← schemePlacement ctx scheme lone
-  pure #[(p.at', p.declared), (p.at', p.name)]
+/-- The names the schemes send a credential under, each after its place: the
+    declared one and the client's own; a signature's header, which the hmac
+    feature writes. -/
+def schemeNames (ctx : Value) (schemes : Array Value) (lone : Bool) :
+    SIO (Array (String × String)) := do
+  let mut out : Array (String × String) := #[]
+  for scheme in schemes do
+    if (← gpS scheme "kind") == "hmac" then
+      let header ← gpS (← gp scheme "hmac") "header"
+      if header != "" then out := out.push (placed "header" header)
+    else
+      let p ← schemePlacement ctx scheme lone
+      out := out ++ #[(p.at', p.declared), (p.at', p.name)]
+  pure out
+
+/-- The names these schemes and the client's own set send a credential under. -/
+def namesWith (ctx : Value) (schemes : Array Value) : SIO (Array (String × String)) := do
+  let set ← SdkOption.setSchemes (← SdkOption.declaredSet ctx)
+  pure ((← schemeNames ctx schemes false) ++ (← schemeNames ctx set (set.size == 1)))
+
+/-- The names any set of the API sends a credential under. -/
+def credentialNames (ctx : Value) : SIO (Array (String × String)) := do
+  let mut every : Array Value := #[]
+  for set in (← listOf (← gp (← gp ctx "config") "sets")) do
+    every := every ++ (← SdkOption.setSchemes set)
+  namesWith ctx every
 
 /-- What a scheme sends: the option its kind binds. The secrets feature places
     what it resolves at the transport, after this step. -/
@@ -1450,48 +1535,66 @@ def schemeCredential (ctx scheme : Value) (at' : String) : SIO (Option String) :
   cleanAdd ctx (.str b64)
   pure (some b64)
 
-/-- The header names of a set's schemes, declared and the client's own. -/
-def setHeaderNames (ctx : Value) (schemes : Array Value) : SIO (Array String) := do
-  let mut out := #[]
-  for s in schemes do
-    for (at', name) in (← schemeNames ctx s (schemes.size == 1)) do
-      if at' == "header" then out := out.push name
-  pure out
+/-- Beside a credential of the client's, what the caller set under a scheme's
+    name stays only where the call passes it or its scheme lacks a credential.
+    Takes the rest out of the headers, and returns the query parameters that
+    go. -/
+def dropCaller (ctx headers : Value) (own : Array (String × String)) (lacking : Array Value) :
+    SIO (Array String) := do
+  let first ← SdkOption.setSchemes (← firstSet ctx)
+  let set ← SdkOption.setSchemes (← SdkOption.declaredSet ctx)
+  let kept := own ++ (← schemeNames ctx lacking (set.size == 1))
+  let names := (← namesWith ctx first).filter fun n => !(kept.contains n)
+  let sentIn (place : String) : Array String :=
+    (names.filter fun (at', _) => at' == place).map fun (_, name) => name
+  dropHeaders headers (sentIn "header")
+  let cookies ← sentCookies headers (sentIn "cookie")
+  if cookies.size < (← sentCookies headers #[]).size then setCookies headers cookies
+  pure (sentIn "query")
 
-/-- A call's own header under a scheme's name, as an argument its operation
-    declares or in its control, is the caller's credential: each is
-    registered, since a redirect to another origin drops what the registry
-    knows. -/
-def ownHeaders (ctx : Value) (schemes : Array Value) : SIO (Array String) := do
-  let named ← setHeaderNames ctx schemes
-  let args := (← callArgs ctx "header").map fun (_, wire, val) => (wire, val)
-  let call ← mapEntriesOf (← gp (← gp ctx "ctrl") "headers")
-  let mut own := #[]
-  for (k, v) in args ++ call do
-    if !(isNullish v) && named.contains k.toLower then
-      own := own.push k.toLower
-      cleanAdd ctx (.str (← stringify v))
-  pure own
+def registerNamed (ctx : Value) (names : Array (String × String)) (name : String × String)
+    (vals : Array Value) : SIO Unit := do
+  if names.contains name then
+    for v in vals do
+      if !(isNullish v) then cleanAdd ctx (.str (← stringify v))
 
-/-- The header names the request carries before this step places a
-    credential: a caller's header under a scheme's name in another case is
-    not cleared, and goes out. -/
-def carriedHeaders (specV : Value) : SIO (Array String) := do
+/-- Registers what the query of a URL or a path carries under a scheme's name. -/
+def registerQuery (ctx : Value) (url : String) (params : Value := .noval) : SIO Unit := do
+  let names ← credentialNames ctx
+  for (name, val) in pathQuery url do
+    let vals : Array Value ← if isMapV params && val.startsWith "{" && val.endsWith "}" then do
+        pure #[← gp params ((val.drop 1).dropEnd 1).toString]
+      else pure #[.str val, .str (unescaped val)]
+    registerNamed ctx names (placed "query" name) vals
+
+/-- A value the caller sends under a scheme's name is a credential: a redirect
+    to another origin and a cleaned copy drop only what the registry knows. A
+    parameter the call does not pass itself may yet give way to what the
+    secrets feature resolves, so that feature registers those it leaves. -/
+def registerCaller (ctx specV : Value) (own : Array (String × String)) : SIO Unit := do
+  let names ← credentialNames ctx
   let headers ← gp specV "headers"
-  if isMapV headers then pure ((← keysof headers).map (·.toLower)) else pure #[]
+  for (k, v) in (← mapEntriesOf headers) do registerNamed ctx names (placed "header" k) #[v]
+  for cookie in (← sentCookies headers #[]) do
+    let (name, val) := parted cookie
+    registerNamed ctx names (placed "cookie" name) #[.str val, .str (unescaped val)]
+  let resolves := (← SdkOption.featureOption ctx "secrets" "active") == .bool true
+  for (k, v) in (← mapEntriesOf (← gp specV "query")) do
+    let name := placed "query" k
+    if !resolves || own.contains name then registerNamed ctx names name #[v]
+  registerQuery ctx (← gpS specV "path") (← gp specV "params")
 
 /-- Whether the set's credential went onto this request, kept on the call's
     context for the error a 401 or 403 becomes, with the feature it needed
-    and lacked. A scheme this step did not place counts as sent where the
-    caller's own header carries it, and with every one so carried there is
-    no mark. None where the secrets feature places the credential, later and
-    perhaps on another thread. -/
-def credentialMark (ctx set : Value) (lacking : Array Value) (carried : Array String)
+    and lacked. A scheme this step did not place counts as sent where what
+    the caller set carries it, and with every one so carried there is no
+    mark. None where the secrets or station feature places the credential,
+    later and perhaps on another thread. -/
+def credentialMark (ctx set : Value) (lacking : Array Value) (carried : Array (String × String))
     (feature : Option String) : SIO Unit := do
   if (← SdkOption.secretsActive ctx) then return
   let lone := (← SdkOption.setSchemes set).size == 1
-  let missing ← lacking.filterM fun s => do
-    pure !((← schemeNames ctx s lone).any fun (at', name) => at' == "header" && carried.contains name)
+  let missing ← lacking.filterM fun s => do pure !((← schemeNames ctx #[s] lone).any carried.contains)
   let out ← gp ctx "out"
   if missing.isEmpty then
     if lacking.isEmpty then sp out "credential" (← newMap #[("sent", .bool true)])
@@ -1532,35 +1635,31 @@ def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
     let schemes ← SdkOption.setSchemes set
     let lone := schemes.size == 1
     let off := (← SdkOption.option ctx "auth.active") == .bool false
-    let own ← ownHeaders ctx schemes
-    -- Every name the API's first set and this set send under is this step's,
-    -- and what it does not send there goes: a credential left under one
-    -- would travel beside the set's.
-    for (scheme, single) in first.map (·, false) ++ schemes.map (·, lone) do
-      for (at', name) in (← schemeNames ctx scheme single) do
-        if !(at' == "header" && own.contains name) then placeCredential specV at' name none
-    let carried ← carriedHeaders specV
-    -- A call's own header under the scheme's name is its credential.
+    let headers ← gp specV "headers"
+    let own ← ownNames ctx
+    -- What a call passes itself under the scheme's name is its credential.
     let ownCarries (scheme : Value) : SIO Bool := do
-      pure ((← schemeNames ctx scheme lone).any fun (at', name) => at' == "header" && own.contains name)
+      pure ((← schemeNames ctx #[scheme] lone).any own.contains)
     -- A client with auth switched off sends no credential, and is marked
     -- before its set is read.
     let mut marked := off
+    let mut signed := false
+    let mut sends : Array (Placement × String) := #[]
     let mut lacking : Array Value := #[]
     if off then lacking ← schemes.filterM fun s => do pure !(← ownCarries s)
     let mut feature : Option String := none
     for scheme in (if off then #[] else schemes) do
-      if (← ownCarries scheme) then
-        marked := true
-        continue
+      let signs := (← gpS scheme "kind") == "hmac"
       -- The hmac feature writes the signature on each attempt, after this step.
-      if (← gpS scheme "kind") == "hmac" then
-        if (← SdkOption.featureOption ctx "hmac" "active") != .bool true then
-          marked := true
-          lacking := lacking.push scheme
-          if feature.isNone then feature := some "hmac"
+      if signs && (← SdkOption.featureOption ctx "hmac" "active") == .bool true then
+        signed := true
         continue
       marked := true
+      if (← ownCarries scheme) then continue
+      if signs then
+        lacking := lacking.push scheme
+        if feature.isNone then feature := some "hmac"
+        continue
       let p ← schemePlacement ctx scheme lone
       match (← schemeCredential ctx scheme p.at') with
       | none =>
@@ -1570,8 +1669,14 @@ def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
       | some c =>
         -- A raw credential (empty prefix, e.g. an apiKey scheme) goes in
         -- as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-        placeCredential specV p.at' p.name
-          (some (if p.at' == "header" && p.pfx != "" then p.pfx ++ " " ++ c else c))
+        sends := sends.push (p, if p.at' == "header" && p.pfx != "" then p.pfx ++ " " ++ c else c)
+    if signed || !sends.isEmpty then
+      let query ← gp specV "query"
+      for name in (← dropCaller ctx headers own lacking) do dp query name
+    -- What the caller set carries, read before the credentials go in.
+    registerCaller ctx specV own
+    let carried ← sentNames specV
+    for (p, value) in sends do placeCredential specV p.at' p.name value
     if marked then credentialMark ctx set lacking carried feature
     pure (specV, none)
   | _ => do
@@ -1697,18 +1802,19 @@ def matchBody (ctx : Value) (fields : Array Value) : SIO Value := do
   pure body
 
 /-- The request body: a data-input operation's, a raw point's as given, else
-    the match fields the point's body declares. -/
+    the match fields the point's body declares. Where the definition declares
+    none, one goes out only if the call gives more than the operation's
+    arguments. -/
 def prepareBody (ctx : Value) : SIO Value := do
-  if opInputOf (← opnameOf ctx) != "data" then
-    match (← gp (← gp ctx "point") "fields") with
-    | .list i =>
-      let fields ← listItems i
-      if fields.isEmpty then return .noval
-      return (← matchBody ctx fields)
-    | _ => return .noval
-  let body ← gp (← gp ctx "point") "body"
-  if (← gpS body "kind") == "raw" then gp (← gp ctx "reqdata") "$body"
-  else transformRequest ctx
+  let point ← gp ctx "point"
+  let kind ← gpS (← gp point "body") "kind"
+  let body : Value ← if opInputOf (← opnameOf ctx) != "data" then do
+      let fields ← listItemsOf (← gp point "fields")
+      if fields.isEmpty then pure .noval else matchBody ctx fields
+    else if kind == "raw" then do gp (← gp ctx "reqdata") "$body"
+    else transformRequest ctx
+  let unused ← if kind == "none" then isempty body else pure false
+  pure (if unused then .noval else body)
 
 -- ---------------------------------------------------------------------------
 -- graphql (transport)
@@ -2015,14 +2121,16 @@ def makeSpec (ctx : Value) : SIO (Value × Option Value) := do
     if !(isNov body) then sp spec "body" body
   let explain ← gp (← gp ctx "ctrl") "explain"
   if isMapV explain then sp explain "spec" spec
-  -- Whatever prepareAuth sets in the query, under whichever name, is the
-  -- credential; a key it leaves as it was is the caller's.
+  -- Whatever prepareAuth sets in the query, under whichever name, is a
+  -- credential, and so is what the caller sends under a scheme's name.
   let before ← mapEntriesOf (← gp spec "query")
   let out ← prepareAuth ctx
   let after ← mapEntriesOf (← gp spec "query")
-  let authq := after.filter (fun e => match before.find? (·.1 == e.1) with
+  let names ← credentialNames ctx
+  let changed (e : String × Value) : Bool := match before.find? (·.1 == e.1) with
     | some old => !(old.2 == e.2)
-    | none => true)
+    | none => true
+  let authq := after.filter (fun e => changed e || names.contains (placed "query" e.1))
   sp spec "authquery" (← newList (authq.map (fun e => Value.str e.1)))
   pure out
 
@@ -2076,6 +2184,13 @@ def queryPairs (point : Value) (key : String) (val : Value) : SIO (Array String)
       pairs := pairs.push ((← escurlS key) ++ "=" ++ (queryDelimiter style).intercalate parts.toList)
     pure pairs
 
+/-- An origin with nothing after its host. -/
+def hostAlone (url : String) : Bool :=
+  match url.splitOn "://" with
+  | scheme :: rest@(_ :: _) =>
+    scheme != "" && !(("://".intercalate rest).toList.any fun c => c == '/' || c == '?' || c == '#')
+  | _ => false
+
 /-- base/prefix/path/suffix joined, `{param}` substituted, query appended. -/
 def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
   let specV ← gp ctx "spec"
@@ -2086,32 +2201,42 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     let path ← gpS specV "path"
     let suffix ← gpS specV "suffix"
     let followed := truthy (← gp specV "followed")
-    -- joinurl merges a // that a followed link holds, and where the base has no
-    -- origin, a path that starts with // names a host.
+    let (route, pathq, pathf) := partUrl path
+    let mut tail := pathq ++ pathf
+    -- joinurl merges a // that a path's own query or a followed link holds,
+    -- and where the base has no origin, a path that starts with // names a host.
     let mut url ← if followed then
-        let lead := (path.toList.takeWhile (· == '/')).length
-        pure (base ++ "/" ++ String.ofList (path.toList.drop (if base == "" then lead else min 1 lead)))
-      else joinurl (← newList #[.str base, .str pfx, .str path, .str suffix])
+        let lead := (route.toList.takeWhile (· == '/')).length
+        pure (base ++ "/" ++ String.ofList (route.toList.drop (if base == "" then lead else min 1 lead)))
+      else joinurl (← newList #[.str base, .str pfx, .str route, .str suffix])
     -- A route that ends in a slash keeps it. A followed link keeps its own
-    -- ending, whatever the route's.
+    -- ending, whatever the route's. A host with no path takes one.
     let point ← gp ctx "point"
     let orig ← if followed then pure "" else gpS point "orig"
-    if (orig.endsWith "/" || path.endsWith "/") && suffix == "" && !url.endsWith "/" then
+    if ((partUrl orig).1.endsWith "/" || route.endsWith "/") && suffix == "" && !url.endsWith "/" then
       url := url ++ "/"
+    if hostAlone url then url := url ++ "/"
     let resmatch ← emptyMap
     let params ← gp specV "params"
     for k in (← keysof params) do
       let v ← gp params k
       if !(isNov v) then do
-        let enc ← escurl (.str (← jsString v))
+        let text ← jsString v
+        -- A whole . or .. is a dot segment, which moves the request to another route.
+        if text == "." || text == ".." then
+          let e ← mkErr "url_param_invalid"
+            ("URL path parameter " ++ k ++ " cannot be \"" ++ text ++ "\".")
+          return (.str "", some e)
+        let enc ← escurl (.str text)
         sp resmatch k v
         url := url.replace ("{" ++ k ++ "}") (vs enc)
+        tail := tail.replace ("{" ++ k ++ "}") (vs enc)
     -- A placeholder left in the route would send the request to the wrong route.
     -- The base's own placeholders are server variables, resolved with the options.
     let base' := (base.toList.reverse.dropWhile (· == '/')).reverse
     let chars := url.toList
-    let route := if base'.isPrefixOf chars then chars.drop base'.length else chars
-    let unfilled := placeholders route
+    let unbased := if base'.isPrefixOf chars then chars.drop base'.length else chars
+    let unfilled := placeholders (unbased ++ tail.toList)
     if !unfilled.isEmpty then
       let e ← mkErr "url_param_missing"
         ("URL path has no value for " ++ ", ".intercalate unfilled ++ ".")
@@ -2119,7 +2244,10 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     let query ← gp specV "query"
     -- Sent with the request, never recorded as the entity's match.
     let authq := (← listItemsOf (← gp specV "authquery")).map vs
-    let mut qsep := "?"
+    let (_, own, fragment) := partUrl tail
+    url := url ++ own
+    let mut qsep := if own == "" then "?"
+      else if own.endsWith "?" || own.endsWith "&" then "" else "&"
     for k in (← keysof query) do
       let v ← gp query k
       if !(isNov v) then do
@@ -2131,7 +2259,7 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     match resultV with
     | .map _ => sp resultV "resmatch" resmatch
     | _ => pure ()
-    pure (.str url, none)
+    pure (.str (url ++ fragment), none)
   | _ => do
     let e ← mkErr "url_no_spec" "Expected context spec property to be defined."
     pure (.str "", some e)
@@ -2366,9 +2494,18 @@ def makePoint (ctx : Value) : SIO Value := do
   sp ctx "point" chosen
   pure chosen
 
+/-- A server may refuse a content type without a body. A GET, where none does,
+    keeps the client's, and a call that passes a type itself keeps its own. -/
+def dropUnusedType (ctx specV : Value) : SIO Unit := do
+  let kind ← gpS (← gp (← gp ctx "point") "body") "kind"
+  if isNullish (← gp specV "body") && ((← gpS specV "method") == "DELETE" || kind == "none") then
+    if !((← ownNames ctx).contains (placed "header" "content-type")) then
+      dropHeaders (← gp specV "headers") #["content-type"]
+
 /-- The transport payload: method, headers and (for data ops) the body. -/
 def makeFetchDef (ctx : Value) : SIO Value := do
   let specV ← gp ctx "spec"
+  dropUnusedType ctx specV
   let method ← gpS specV "method"
   let headers ← asMap (← gp specV "headers")
   let out ← newMap #[("method", .str method), ("headers", headers)]

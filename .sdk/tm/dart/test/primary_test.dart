@@ -22,7 +22,9 @@ import 'utility.dart'
         atPath,
         keyed,
         live,
+        mocked,
         pathOf,
+        place,
         renamedText,
         translated;
 
@@ -305,9 +307,12 @@ void tests() {
 
     test('options-basic', (t) async {
       await _setup();
+      // Test mode, so a case may leave out an option this SDK requires.
       await _sec('makeOptions.basic', (dynamic vin) {
+        final options = <String, dynamic>{...?vin['options']};
+        place(options, pathOf('test.active'), true);
         final ctx = _utility
-            .makeContext({'options': vin['options'], 'config': vin['config']});
+            .makeContext({'options': options, 'config': vin['config']});
         ctx.client = _client;
         ctx.utility = _client.utility();
         return _utility.makeOptions(ctx);
@@ -681,7 +686,7 @@ void tests() {
         })
       };
       final ctx = _utility.makeContext({
-        'options': live({
+        'options': mocked({
           'clean': {
             'values': ['CALLER-SEEDED-2']
           }
@@ -716,7 +721,7 @@ void tests() {
     test('feature-names-do-not-make-settings-sensitive', (t) async {
       await _setup();
       final ctx = _utility.makeContext({
-        'options': live({
+        'options': mocked({
           'feature': {
             'secrets': {
               'active': false,
@@ -752,7 +757,7 @@ void tests() {
           };
       dynamic made(dynamic options) {
         final ctx = _utility.makeContext({
-          'options': live(options),
+          'options': mocked(options),
           'config': <String, dynamic>{},
         });
         ctx.client = _client;

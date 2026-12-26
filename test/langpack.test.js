@@ -26,9 +26,12 @@ const Path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
-const { cmp, each, names, fact, Project, Folder, ReadmeTop, Entity, Readme } = require('@voxgig/sdkgen')
+const { isCallerArg, requiredOptions } = require('@voxgig/sdkgen')
 
-const { PKG, TARGETS, CHILD, PLANET_PARENT, compile, consumerModel } = require('./stage')
+const { OFFLINE, codeBlocks, offlineExamples, runExamples } = require('./examples')
+const {
+  PKG, TARGETS, CHILD, SHAPES, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS, compile, consumerModel, docsRoot, only,
+} = require('./stage')
 
 
 const PLANET_REMOVE = `
@@ -149,6 +152,52 @@ main: kit: flow: BasicCometFlow: {
 }
 `
 
+// One active entity whose operations take arguments under names no language
+// here can write as they are, one of them the name the client's own key goes by.
+const DECLARED_NAMES = `
+main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }
+main: kit: entity: planet: active: false
+main: kit: entity: trip: {
+  alias: field: {}
+  name: "trip"
+  id: { field: "id", name: "id" }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: {
+    list: { name: "list", points: [ {
+      g: {
+        query: [
+          { k: "query", n: "page[size]", or: "page[size]", r: false, t: "\`$INTEGER\`" }
+          { k: "query", n: "page_size", or: "page_size", r: false, t: "\`$INTEGER\`" }
+          { k: "query", n: "$filter", or: "$filter", r: true, t: "\`$STRING\`" }
+          { k: "query", n: "hashCode", or: "hashCode", r: false, t: "\`$INTEGER\`" }
+          { k: "query", n: "for", or: "for", r: false, t: "\`$STRING\`" }
+        ]
+        header: [ { k: "header", n: "X-Request-Id", or: "X-Request-Id", r: false, t: "\`$STRING\`" } ]
+      }
+      m: "GET", o: "/trip", s: [{ lit: "trip" }], q: { exist: ["$filter"] }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    load: { name: "load", points: [ {
+      g: {
+        params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ]
+        query: [ { k: "query", n: "token", or: "token", r: true, t: "\`$STRING\`" } ]
+      }
+      m: "GET", o: "/trip/{id}", s: [{ lit: "trip" }, { var: "id" }], q: { exist: ["id", "token"] }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    create: { name: "create", points: [ {
+      g: { query: [
+        { k: "query", n: "token", or: "token", r: true, t: "\`$STRING\`" }
+        { k: "query", n: "$note", or: "$note", r: false, t: "\`$STRING\`" }
+      ] }
+      m: "POST", o: "/trip", s: [{ lit: "trip" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+  }
+}
+main: kit: flow: BasicTripFlow: { entity: "trip", kind: "basic", name: "BasicTripFlow", step: [] }
+`
+
 // `n` entities beside planet, each with the operations the lean runner
 // drives offline and live, named thingaa, thingab, ...
 function plainEntities(n) {
@@ -256,42 +305,6 @@ const DOC_MODEL_SHOWS = {
     ['haskell/README.md', '### 3. Load a satellite']],
 }
 
-// The pages a reader sees, written where the root plan facts place them, as
-// the standard Root does. ReadmeTop is the only route to each target's
-// ReadmeTopQuick and ReadmeTopTest.
-function docsRoot() {
-  return cmp(function Root(props) {
-    const { model, ctx$ } = props
-    model.const = model.const || { name: model.name }
-    names(model.const, model.name)
-    names(model, model.name)
-    ctx$.model = model
-    ctx$.stdrep = ctx$.stdrep || {}
-    names(ctx$.stdrep, model.Name, 'ProjectName')
-
-    const kit = model.main.kit
-    Project({}, () => {
-      if (fact(kit, 'top')) ReadmeTop({})
-      for (const name of fact(kit, 'active')) {
-        const t = kit.target[name]
-        names(t, t.name)
-        const phase = fact(t, 'phase')
-        const pages = () => {
-          if (phase.entity) {
-            each(kit.entity).filter((e) => false !== e.active).map((e) => {
-              names(e, e.name)
-              Entity({ target: t, entity: e })
-            })
-          }
-          if (phase.readme) Readme({ target: t })
-        }
-        if ('root' === fact(t, 'place')) pages()
-        else Folder({ name: t.name }, pages)
-      }
-    })
-  })
-}
-
 // Each heading under a reference's `### Operations`, with the paragraph below it.
 function operationDocs(ref) {
   const docs = []
@@ -309,11 +322,6 @@ function operationDocs(ref) {
     }
   })
   return docs
-}
-
-function codeBlocks(text, fence) {
-  return [...text.matchAll(/^```(\w+)\n([\s\S]*?)^```$/gm)]
-    .filter((m) => fence === m[1]).map((m) => m[2])
 }
 
 // How each target's examples call an operation, read a record, print, and bind
@@ -376,66 +384,43 @@ function entityPrints(target, code) {
   return found
 }
 
-// The offline examples: the root README's test section and the README's
-// test-mode how-to, each a test client and an operation on it.
-const OFFLINE = {
-  dart: {
-    client: /SDK\.test\(/,
-    call: /\bawait client\.\w+\(\)\.(?:load|list|create|update|patch|remove)\(/,
-    seeds: (name) => new RegExp("SDK\\.test\\(\\{\\s*'entity': \\{\\s*'" + name +
-      "': \\{\\s*'test01': \\{"),
-  },
-  haskell: {
-    client: /\bSdk\.testSdk/,
-    call: /\bSdk\.e(?:Load|List|Create|Update|Patch|Remove)\b/,
-    seeds: (name) => new RegExp('jo \\[\\("' + name + '", \\w+\\)\\][\\s\\S]*' +
-      'jo \\[\\("entity", \\w+\\)\\][\\s\\S]*\\bSdk\\.testSdk seed VNoval\\b'),
-  },
-}
-
 // The entity each documentation model's examples lead with.
 const DOC_MODEL_LEADS = { crud: 'planet', singleton: 'ambient', nested: 'planet' }
 
-function offlineExamples(out, target) {
-  const { client, call } = OFFLINE[target]
-  return ['README.md', target + '/README.md'].flatMap((path) =>
-    codeBlocks(String(out[path]), target)
-      .filter((code) => client.test(code) && call.test(code))
-      .map((code) => ({ path, code })))
-}
+// What an offline example calls where an entity has one operation alone, and
+// the key its record is seeded under: an update or a patch names the record it
+// changes, a number id is a number, and a child names its parent.
+const OFFLINE_CALLS = [
+  ['ring', 'load', 'test01', {
+    dart: "client.Ring().load({'planet_id': 'test01'})",
+    haskell: 'arg <- jo [("planet_id", Str "test01")]',
+    lean: 'Ring.load sdk (← newMap #[("planet_id", .str "test01")]) (← emptyMap)',
+  }],
+  ['moon', 'list', 'test01', {
+    dart: "client.Moon().list({'planet_id': 'example'})",
+    haskell: 'arg <- jo [("planet_id", Str "example")]',
+    lean: 'Moon.list sdk (← newMap #[("planet_id", .str "example")]) (← emptyMap)',
+  }],
+  ['moon', 'patch', 'test01', {
+    dart: "client.Moon().patch({'id': 'test01', 'planet_id': 'example', 'title': 'example'})",
+    haskell: 'arg <- jo [("id", Str "test01"), ("planet_id", Str "example"), ("title", Str "example")]',
+    lean: 'Moon.patch sdk (← emptyMap) (← newMap #[("id", .str "test01"), ' +
+      '("planet_id", .str "example"), ("title", .str "example")]) (← emptyMap)',
+  }],
+  ['comet', 'load', '1', {
+    dart: "client.Comet().load({'id': 1})",
+    haskell: 'arg <- jo [("id", VNum 1)]',
+    lean: 'Comet.load sdk (← newMap #[("id", .num 1)]) (← emptyMap)',
+  }],
+  ['comet', 'update', '1', {
+    dart: "client.Comet().update({'id': 1, 'title': 'example'})",
+    haskell: 'arg <- jo [("id", VNum 1), ("title", Str "example")]',
+    lean: 'Comet.update sdk (← emptyMap) (← newMap #[("id", .num 1), ("title", .str "example")]) (← emptyMap)',
+  }],
+]
 
 function onPath(cmd) {
   return 0 === spawnSync('sh', ['-c', 'command -v ' + cmd], { stdio: 'ignore' }).status
-}
-
-function run(cmd, args, cwd) {
-  const res = spawnSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-  return { status: res.status, out: String(res.stdout) + String(res.stderr) }
-}
-
-// Builds each offline example against the SDK the same model generates, runs
-// it, and returns what it printed.
-const RUN_EXAMPLE = {
-  dart: (dir, examples) => {
-    const pkg = /^name: (\S+)$/m.exec(Fs.readFileSync(Path.join(dir, 'pubspec.yaml'), 'utf8'))[1]
-    const got = run('dart', ['pub', 'get', '--offline'], dir)
-    strictEqual(got.status, 0, 'dart pub get failed:\n' + got.out)
-    return examples.map(({ path, code }, i) => {
-      const main = /\bmain\(\)/.test(code) ? code :
-        "import 'package:" + pkg + "/DemoSDK.dart';\n\nFuture<void> main() async {\n" + code + '}\n'
-      const file = Path.join('example', 'readme_' + i + '.dart')
-      Fs.mkdirSync(Path.join(dir, 'example'), { recursive: true })
-      Fs.writeFileSync(Path.join(dir, file), main)
-      return { path, ...run('dart', ['run', file], dir) }
-    })
-  },
-  haskell: (dir, examples) => examples.map(({ path, code }, i) => {
-    const file = 'Readme' + i + '.hs'
-    Fs.writeFileSync(Path.join(dir, file), code)
-    const built = run('ghc', ['-O0', '-isrc', '-outputdir', '.readmebuild', '-o', 'readme' + i, file], dir)
-    if (0 !== built.status) return { path, ...built }
-    return { path, ...run(Path.join(dir, 'readme' + i), [], dir) }
-  }),
 }
 
 const TOOL = { dart: 'dart', haskell: 'ghc' }
@@ -1028,10 +1013,10 @@ describe('sdkgen-langpack', () => {
       const out = await docs(shape)
       for (const target of Object.keys(OFFLINE)) {
         const found = offlineExamples(out, target)
-        deepStrictEqual(found.map((f) => f.path), ['README.md', target + '/README.md'],
+        deepStrictEqual(found.map((f) => f.path), OFFLINE[target].pages,
           shape + ' ' + target + ': the offline examples')
         for (const { path, code } of found) {
-          ok(OFFLINE[target].seeds(DOC_MODEL_LEADS[shape]).test(code),
+          ok(OFFLINE[target].seeds(DOC_MODEL_LEADS[shape], 'test01').test(code),
             shape + ' ' + path + ' ' + target + ': the example does not seed the mock with ' +
             DOC_MODEL_LEADS[shape] + ':\n' + code)
         }
@@ -1040,9 +1025,148 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // The mock finds a record by its key, by its id and by the parameter its own
+  // route is named by, so a call that gives none of them finds nothing.
+  test('each offline example names the record it seeds, a number id by a number', async () => {
+    for (const [entity, op, key, call] of OFFLINE_CALLS) {
+      const { files } = await generateInto(consumer, {
+        model: only(consumerModel(consumer.sdk, CHILD + SHAPES + NUMBERED), entity, op), root: docsRoot(),
+      })
+      for (const target of TARGETS) {
+        const found = offlineExamples(files, target)
+        const which = entity + ' ' + op + ' ' + target
+        deepStrictEqual(found.map((f) => f.path), OFFLINE[target].pages, which + ': the offline examples')
+        for (const { path, code } of found) {
+          ok(OFFLINE[target].seeds(entity, key).test(code),
+            which + ' ' + path + ': no record under ' + key + ':\n' + code)
+          ok(code.includes(call[target]), which + ' ' + path + ': the call is not ' + call[target] + ':\n' + code)
+        }
+      }
+    }
+  })
+
+
+  test('an argument keeps the name the API declares, in each example and dart type', async () => {
+    const make = (root) => generateInto(consumer, { model: consumerModel(consumer.sdk, DECLARED_NAMES), root })
+    const { files } = await make(docsRoot())
+    const call = {
+      dart: "client.Trip().list({'\\$filter': 'example'})",
+      haskell: '<- jo [("$filter", Str "example")]',
+      lean: 'Trip.list sdk (← newMap #[("$filter", .str "example")])',
+    }
+    const LISTS = { dart: /\.list\(/, haskell: /\bSdk\.eList /, lean: /\bTrip\.list / }
+    for (const target of TARGETS) {
+      const codes = ['README.md', target + '/README.md', target + '/REFERENCE.md']
+        .flatMap((path) => codeBlocks(files[path], target))
+      ok(codes.some((code) => code.includes(call[target])), target + ': no example lists by $filter')
+      deepStrictEqual(codes.filter((code) => LISTS[target].test(code) && !code.includes('$filter')), [],
+        target + ': a list without the parameter it requires')
+      deepStrictEqual(codes.filter((code) => /['"]filter['"]/.test(code)), [], target + ': $filter by another name')
+      // The generator marks the argument that carries the client's own key.
+      if (null != isCallerArg) {
+        deepStrictEqual(codes.filter((code) => /['"]token['"]/.test(code)), [], target + ': an example passes the key')
+      }
+    }
+
+    const types = String((await make()).files['dart/lib/DemoTypes.dart'])
+    const list = /^class TripListMatch \{[\s\S]*?^\}/m.exec(types)?.[0]
+    for (const [name, type, member] of [
+      ['page[size]', 'int', 'page_size2'], ['page_size', 'int', 'page_size'], ['$filter', 'String', 'filter'],
+      ['hashCode', 'int', 'hash_code'], ['for', 'String', 'for_'], ['X-Request-Id', 'String', 'x_request_id'],
+    ]) {
+      const held = `m['${name.replace('$', '\\$')}']`
+      for (const line of [`  ${type}? ${member};`, `${member}: ${held} is ${type} ? ${held} : null,`,
+        `${held} = ${member};`]) {
+        ok(list.includes(line), name + ' is not held as ' + member + ':\n' + list)
+      }
+      strictEqual(list.includes(`, under the key ${JSON.stringify(name)}`), name !== member, name)
+    }
+    for (const [text, name] of types.matchAll(/^class (\w+) \{[\s\S]*?^\}/gm)) {
+      const members = [...text.matchAll(/^ {2}(?:dynamic|\w+\?) (\w+);$/gm)].map((m) => m[1])
+      strictEqual(new Set(members).size, members.length, name + ' declares a member twice: ' + members)
+    }
+  })
+
+
+  // Such a call takes its arguments alone, so it has no field to change.
+  test('an update that declares no body shows no field to change', async () => {
+    const comments = async (nb) => {
+      const model = consumerModel(consumer.sdk, '')
+      const { update, patch } = model.main.kit.entity.planet.op
+      for (const op of nb ? [update, patch] : []) op.points[0].nb = true
+      const { files } = await generateInto(consumer, { model, root: docsRoot() })
+      return Object.fromEntries(['dart', 'haskell'].map((target) => [target,
+        [...String(files[target + '/REFERENCE.md']).matchAll(/(?:\/\/|--) (fields to update|only the fields to change)$/gim)]
+          .map((m) => m[1].toLowerCase())]))
+    }
+    const each = ['fields to update', 'only the fields to change']
+    deepStrictEqual(await comments(false), { dart: each, haskell: each })
+    deepStrictEqual(await comments(true), { dart: [], haskell: [] })
+  })
+
+
+  // Outside test mode a client made without one of them is refused, so each
+  // documented one gives them all, and the tables say which they are.
+  test('each documented client sets the options its project requires, where the generator gives examples',
+    { skip: null == requiredOptions && 'the installed sdkgen gives no example of a required option' }, async () => {
+      const READY = "main: kit: feature: ready: { active: true, title: 'Ready', " +
+        "config: { options: { active: false }, optspec: level: '`$STRING`' }, option: level: desc: 'How much.' }\n"
+      const MAKES = { dart: /\bDemoSDK\(/, haskell: /\bSdk\.newSdk\b/, lean: /\bSdk\.newSdk\b/ }
+      const LIVE = { dart: 3, haskell: 10, lean: 4 }
+      const SET = ['buffer', '16777216', 'ratio', '0.5', 'region', 'eu-west-1', 'sandbox', 'shard', 'span', 'count',
+        'from', 'tags', 'zones', 'west', 'east', 'weight']
+      const make = async (extra) => (await generateInto(consumer, {
+        model: consumerModel(consumer.sdk, AUTH_MODELS.server + '\n' + READY + extra), root: docsRoot(),
+      })).files
+      const live = (files, target) => ['README.md', target + '/README.md', target + '/REFERENCE.md']
+        .flatMap((path) => codeBlocks(files[path], target))
+        .filter((code) => MAKES[target].test(code) && !/[( ]options(?:\)| :)/.test(code) && !/\btest\b/.test(code))
+
+      const plain = await make('')
+      const asked = await make(REQUIRED_OPTIONS + "main: kit: option: 'feature.ready.level': required: true\n")
+      for (const target of TARGETS) {
+        const [without, shown] = [live(plain, target), live(asked, target)]
+        deepStrictEqual([without.length, shown.length], [LIVE[target], LIVE[target]], target + ': the live clients')
+        for (const code of shown) {
+          deepStrictEqual(SET.filter((word) => !code.includes(word)), [], target + ': a client is refused:\n' + code)
+        }
+        deepStrictEqual(without.filter((code) => /16777216|eu-west-1/.test(code)), [], target)
+
+        for (const path of [target + '/README.md', target + '/REFERENCE.md']) {
+          const marked = [...String(asked[path]).matchAll(/^\| `([^`]+)` \|.* \*\*Required\.\*\*/gm)].map((m) => m[1])
+          // lean lists its client options in the README alone.
+          deepStrictEqual(marked, 'lean/REFERENCE.md' === path ? [] : ['server.variable', 'limit.buffer', 'ratio',
+            'region', 'sandbox', 'shard', 'span', 'tags', 'zones'], path)
+          const note = '\nWith `ready` on, a client made without `level` is refused, except in test mode.\n'
+          ok(String(asked[path]).includes(note), path + ' does not say when `level` is required')
+          ok(!String(plain[path]).includes('is refused, except in test mode'), path)
+        }
+      }
+    })
+
+
+  // A project installs one target alone, so each carries its own copy.
+  test('the targets plan their examples and word a rule alike', () => {
+    const text = (target, file, name) => {
+      const src = Fs.readFileSync(Path.join(PKG, '.sdk', 'src', 'cmp', target, file + '_' + target + '.ts'), 'utf8')
+      return null == name ? src : new RegExp('^function ' + name + '\\([\\s\\S]*?^}$', 'm').exec(src)?.[0]
+    }
+    for (const [file, name, targets] of [
+      ['mockExample', null, TARGETS],
+      ['ReadmeErrors', 'unauthenticated', TARGETS],
+      ['ReadmeRef', 'taken', ['dart', 'haskell']],
+      ['ReadmeRef', 'fieldUse', ['dart', 'haskell']],
+    ]) {
+      const texts = targets.map((target) => text(target, file, name))
+      ok(texts[0], file + ': no ' + name)
+      texts.forEach((other, i) => strictEqual(other, texts[0], targets[i] + ': ' + file + ' ' + (name ?? '')))
+    }
+  })
+
+
   // Run where the toolchain is: a load-led and a list-led model, each example
   // built against its own generated SDK, printing the record seeded for it.
-  for (const target of Object.keys(OFFLINE)) {
+  for (const target of Object.keys(TOOL)) {
     test(target + ': each offline example runs and prints its seeded record',
       { skip: !onPath(TOOL[target]) && TOOL[target] + ' is not on PATH' }, async () => {
         const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'langpack-readme-'))
@@ -1059,11 +1183,20 @@ describe('sdkgen-langpack', () => {
             }
             const examples = offlineExamples(await docs(shape), target)
             ok(0 < examples.length, shape + ' ' + target + ': no offline example')
-            for (const res of RUN_EXAMPLE[target](Path.join(dir, target), examples)) {
-              strictEqual(res.status, 0, shape + ' ' + res.path + ' ' + target +
-                ': the example failed:\n' + res.out)
-              ok(/\btest01\b/.test(res.out), shape + ' ' + res.path + ' ' + target +
-                ': the example printed no seeded record:\n' + res.out)
+            const exec = ([cmd, ...args]) => {
+              const res = spawnSync(cmd, args,
+                { cwd: Path.join(dir, target), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+              return { code: res.status, output: String(res.stdout) + String(res.stderr) }
+            }
+            if ('dart' === target) {
+              const got = exec(['dart', 'pub', 'get', '--offline'])
+              strictEqual(got.code, 0, 'dart pub get failed:\n' + got.output)
+            }
+            for (const res of await runExamples(target, Path.join(dir, target), examples, exec)) {
+              strictEqual(res.code, 0, shape + ' ' + res.path + ' ' + target +
+                ': the example failed:\n' + res.output)
+              ok(/\bid: ?test01\b/.test(res.output), shape + ' ' + res.path + ' ' + target +
+                ': the example printed no seeded record:\n' + res.output)
             }
           }
         }
@@ -1282,6 +1415,85 @@ describe('sdkgen-langpack', () => {
       const ref = String(files[target + '/REFERENCE.md'])
       ok(/^\| `test` \| [^|]+ \| /m.test(ref), target + ': the reference lists no test feature')
       ok(!/`elsewhere`/.test(ref), target + ': the reference lists a feature that does not apply')
+    }
+  })
+
+
+  // A client that starts with a feature on has nothing to switch.
+  test('each reference switches on, by example, the features that start off and no other', async () => {
+    const READY = "main: kit: feature: ready: { active: true, title: 'Ready', config: options: active: true }\n"
+    const TESTING = 'main: kit: feature: test: config: options: active: true\n'
+    const SWITCH = {
+      dart: ["final client = DemoSDK({\n  'feature': {\n    'test': {'active': true},\n  },\n});\n", /'ready': \{/],
+      haskell: ['  featureCfg <- jo\n    [ ("test", active)\n    ]\n', /\("ready", active\)/],
+    }
+    const some = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, READY), root: docsRoot(),
+    })
+    const none = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, READY + TESTING), root: docsRoot(),
+    })
+    for (const [target, [code, started]] of Object.entries(SWITCH)) {
+      const ref = String(some.files[target + '/REFERENCE.md'])
+      ok(/^\| `ready` \| /m.test(ref), target + ': the reference lists no feature that starts on')
+      ok(ref.includes('Features are activated via the `feature` option:\n\n```' + target + '\n'),
+        target + ': the reference shows no switch')
+      ok(ref.includes(code), target + ': the switch is not the test feature\'s alone:\n' + code)
+      ok(!started.test(ref), target + ': the reference switches on a feature that starts on')
+      ok(!String(none.files[target + '/REFERENCE.md']).includes('Features are activated'),
+        target + ': the reference switches on what every client starts with')
+    }
+  })
+
+
+  // What a call takes: its parameters and the fields its body declares.
+  test('each reference marks the fields a call of each operation takes', async () => {
+    const model = consumerModel(consumer.sdk, '')
+    const { fields, op } = model.main.kit.entity.planet
+    fields.title.op = { create: { r: true } }
+    op.create.points[0].bf = ['radius', 'title']
+    op.update.points[0].bf = ['title']
+    const { files } = await generateInto(consumer, { model, root: docsRoot() })
+    const plain = await docs('crud')
+    for (const target of ['dart', 'haskell']) {
+      ok(String(files[target + '/REFERENCE.md']).includes(`### Field Usage by Operation
+
+This table shows the fields that a call of each operation takes, not those it returns.
+
+| Field | load | list | create | update | patch |
+| --- | --- | --- | --- | --- | --- |
+| \`id\` | Yes | - | - | Yes | Yes |
+| \`radius\` | - | - | Yes | - | Yes |
+| \`title\` | - | - | Yes | Yes | Yes |
+
+`), target + ': the fields each operation takes')
+      ok(!String(plain[target + '/REFERENCE.md']).includes('Field Usage'),
+        target + ': a table where no field differs between operations')
+    }
+  })
+
+
+  // Each feature that places a credential does so after the step that decides
+  // how the message ends.
+  test('each README names the features that leave a 401 without an ending', async () => {
+    const paragraph = (readme) => /^An operation answered `401`[\s\S]*?\n\n/m.exec(readme)?.[0]
+    const feature = (name) => 'main: kit: feature: ' + name + ": { active: true, title: '" + name + "' }\n"
+    for (const [names, said] of [
+      [[], null],
+      [['secrets'], 'Nor does a client whose `secrets` feature is active, since the feature\n'],
+      [['station'], 'Nor does a client whose `station` feature is active, since the feature\n'],
+      [['secrets', 'station'], 'Nor does a client whose `secrets` or `station` feature is active,\n'],
+    ]) {
+      const { files } = await generateInto(consumer, {
+        model: consumerModel(consumer.sdk, AUTH_MODELS.bearer + '\n' + names.map(feature).join('')),
+        root: docsRoot(),
+      })
+      const texts = TARGETS.map((target) => paragraph(String(files[target + '/README.md'])))
+      ok(null != texts[0], names + ': no paragraph on a 401')
+      deepStrictEqual(texts.slice(1), texts.slice(0, -1), names + ': the targets\' paragraphs differ')
+      ok(texts[0].includes("or where it carries one the caller set under the scheme's own name."),
+        names + ': the paragraph leaves out a credential the caller set')
+      ok(null == said ? !/feature/.test(texts[0]) : texts[0].includes(said), names + ':\n' + texts[0])
     }
   })
 
@@ -1937,6 +2149,19 @@ describe('sdkgen-langpack: dart secrets', () => {
   }
 
 
+  // What a module the manifest names imports from the package, unnamed: a build
+  // finds it in the checkout, and an installed package lacks it.
+  function cabalUnnamed(files, text) {
+    const named = [...cabalField(text, 'exposed-modules'), ...cabalField(text, 'other-modules')]
+    const sources = new Map(cabalField(text, 'hs-source-dirs').flatMap((dir) => Object.keys(files)
+      .filter((p) => Path.posix.dirname(p) === 'haskell/' + dir && p.endsWith('.hs'))
+      .map((p) => [Path.posix.basename(p, '.hs'), String(files[p])])))
+    const wanted = named.flatMap((mod) => [...String(sources.get(mod))
+      .matchAll(/^import\s+(?:qualified\s+)?([A-Z][\w.]*)/gm)].map((m) => m[1]))
+    return [...new Set(wanted)].filter((mod) => sources.has(mod) && !named.includes(mod))
+  }
+
+
   // The package names a cabal manifest's build-depends declares.
   function cabalDepends(text) {
     const lines = text.slice(text.indexOf('    build-depends:')).split('\n')
@@ -2281,6 +2506,7 @@ describe('sdkgen-langpack: dart secrets', () => {
     deepStrictEqual(others.filter((mod) => !Object.keys(out).some((p) =>
       p.startsWith(F) && p.endsWith('/' + mod + '.hs'))), [],
     'haskell: the cabal manifest names a module the SDK does not ship')
+    deepStrictEqual(cabalUnnamed(out, cabal), [], 'haskell: a module the cabal manifest does not name')
     deepStrictEqual([cabalField(cabal, 'c-sources'), cabalField(cabal, 'extra-libraries')],
       [[P + 'minivault.c', P + 'tls.c'].map((p) => p.replace(/^haskell\//, '')), ['ssl', 'crypto']],
       'haskell: the cabal manifest does not compile and link the selected groups\' C')
@@ -2312,6 +2538,7 @@ describe('sdkgen-langpack: dart secrets', () => {
       !bothers.includes('Tls') && !bothers.includes('Hashicorp') &&
       0 === cabalField(bcabal, 'c-sources').length,
     'haskell: built-ins only must build the feature and its cores, and no plugin or C')
+    deepStrictEqual(cabalUnnamed(bout, bcabal), [], 'haskell: built-ins only leaves a module unnamed')
 
     // DECLARED AND OFF, and installed but off: nothing of the feature ships.
     const { files: off } = await generateSecrets('', true)
@@ -2376,7 +2603,7 @@ describe('credential placement in the templates', () => {
     ok(src.includes("if ('basic' == vs.getprop(scheme, 'kind') && 'header' == where) {"),
       'dart: the Basic branch is not gated on the header placement')
     ok(src.includes('vs.setprop(spec.query, name, value)') &&
-      src.includes('_setCookie(spec.headers, name, value)'),
+      src.includes("[...sentCookies(spec.headers, [name]), name + '=' + value]"),
     'dart: prepareAuth places no credential in the query or a cookie')
     ok(!/HEADER_auth|'authorization'/.test(src), 'dart: prepareAuth names the authorization header itself')
 
@@ -2474,7 +2701,7 @@ describe('argument routing in the templates', () => {
       const src = body(lang, 'headers')
       ok(calls('header').test(src), lang + ': prepareHeaders reads no header arguments')
       ok(calls('cookie').test(src), lang + ': prepareHeaders reads no cookie arguments')
-      ok(/cookiePair/.test(src) && /cookieKeep/.test(src),
+      ok(/cookiePair/.test(src) && /sentCookies/.test(src),
         lang + ': prepareHeaders does not pair the cookies or read the cookie header')
       ok(/mediaHeaders/.test(src), lang + ': prepareHeaders sets no media headers')
     })

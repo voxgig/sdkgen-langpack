@@ -13,7 +13,7 @@ a JSON-shaped, heap-backed node. Operations run in struct's \`SIO\` monad
 \`\`\`lean
 let ctx ← mkCtx
 (do
-  let sdk ← Sdk.newSdk ${leanCredentialOptions(model)}
+  let sdk ← Sdk.newSdk ${leanCredentialOptions(model, target, '  ')}
   ...
 ).run ctx
 \`\`\`

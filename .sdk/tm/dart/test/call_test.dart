@@ -32,6 +32,10 @@ class _Calls {
       sent.add({
         'line': '${fetchdef['method']} $url',
         'body': body is String ? jsonDecode(body) : body,
+        'type': [
+          for (final header in (fetchdef['headers'] as Map).entries)
+            if ('content-type' == '${header.key}'.toLowerCase()) header.value
+        ],
       });
       if (sent.length <= throws) {
         throw StateError('no route to host');
@@ -162,6 +166,89 @@ void tests() {
       final req = await _Calls('update', update(named: false)).call({'reqdata': record()});
       equal(req['line'], 'PUT http://api.test/planet/p1/moon/m1');
       deepEqual(req['body'], record());
+    });
+  });
+
+  describe('call:dot-segment', () {
+    final load = <String, dynamic>{
+      'orig': '/moon/{id}',
+      'parts': ['moon', '{id}'],
+      'params': ['id'],
+      'args': {
+        'params': [
+          {'name': 'id', 'orig': 'id'}
+        ]
+      },
+    };
+
+    test('a path parameter that is . or .. is refused before the transport', (t) async {
+      final calls = _Calls('load', load);
+      for (final id in ['.', '..']) {
+        dynamic raised;
+        try {
+          await calls.call({
+            'reqmatch': {'id': id}
+          });
+        } catch (err) {
+          raised = err;
+        }
+        final res = await calls.client.direct({
+          'path': '/moon/{id}',
+          'params': {'id': id}
+        });
+        equal(false, res['ok'], id);
+        for (final err in [raised, res['err']]) {
+          equal('url_param_invalid', err?.code, id);
+          ok('${err.message}'.endsWith('URL path parameter id cannot be "$id".'),
+              '${err.message}');
+        }
+      }
+      deepEqual([], calls.sent);
+    });
+
+    test('a value with more in it than a dot segment goes out as it is', (t) async {
+      final calls = _Calls('load', load);
+      for (final id in ['...', '..a', 'a.b']) {
+        final req = await calls.call({
+          'reqmatch': {'id': id}
+        });
+        equal('GET http://api.test/moon/$id', req['line']);
+      }
+    });
+  });
+
+  describe('call:content-type', () {
+    test('a DELETE without a body states none but the one its call passes', (t) async {
+      final calls = _Calls('remove', {
+        'method': 'DELETE',
+        'orig': '/moon/{id}',
+        'parts': ['moon', '{id}'],
+        'params': ['id'],
+        'args': {
+          'params': [
+            {'name': 'id', 'orig': 'id'}
+          ]
+        },
+      }, {
+        'headers': {'content-type': 'application/json'},
+      });
+      final raw = <String, dynamic>{
+        'method': 'DELETE',
+        'path': '/moon/{id}',
+        'params': {'id': 'm1'},
+      };
+      await calls.call({
+        'reqmatch': {'id': 'm1'}
+      });
+      await calls.client.direct(raw);
+      await calls.client.direct({
+        ...raw,
+        'headers': {'Content-Type': 'text/plain'},
+      });
+      deepEqual([
+        for (final type in [[], [], ['text/plain']])
+          {'line': 'DELETE http://api.test/moon/m1', 'body': null, 'type': type}
+      ], calls.sent);
     });
   });
 

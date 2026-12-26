@@ -1,4 +1,4 @@
-import { cmp, Content, pickExampleEntity, exampleVarName, directRoute, cdTarget, fact, entityListVar, optionPairs } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, exampleVarName, directRoute, cdTarget, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -6,7 +6,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { DART_FETCH_EXAMPLE, credentialPairs, dartEntries, dartTestCall } from './utility_dart'
+import {
+  DART_FETCH_EXAMPLE, clientPairs, credentialPairs, dartEntries, dartString, dartTestCall,
+} from './utility_dart'
 
 import { LANG } from './Language_dart'
 
@@ -14,6 +16,9 @@ import { LANG } from './Language_dart'
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+  const directArgs = `'path': ${dartString(dx.path)},
+  'method': ${dartString(dx.method)},
+  'params': {${dartString(dx.param)}: 'example'},`
   const kit = model.main[KIT]
   const ENV = fact(kit, 'env')
 
@@ -24,7 +29,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
   const eVar = exampleVarName(eName.toLowerCase(), LANG)
-  const testCall = exampleEntity && primaryOp ? dartTestCall(exampleEntity, primaryOp, '') : null
+  const testCall = exampleEntity && primaryOp ? dartTestCall(model, exampleEntity, primaryOp, '') : null
   const testArg = testCall ? testCall.arg : ''
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
@@ -41,7 +46,7 @@ for (final item in ${entityListVar(eVar, LANG)}) {
 // data() reads its mock record.
 final ${eVar} = await client.${eName}().${primaryOp}(${testArg});
 print(${eVar}.data());`
-    : `final result = await client.direct({'path': '${dx.path}', 'method': '${dx.method}'});
+    : `final result = await client.direct({'path': ${dartString(dx.path)}, 'method': ${dartString(dx.method)}});
 print(result);`
 
   // What the live tests read: the key, the Basic secret, the server variables.
@@ -65,9 +70,7 @@ For endpoints not covered by entity methods:
 
 \`\`\`dart
 final result = await client.direct({
-  'path': '${dx.path}',
-  'method': '${dx.method}',
-  'params': {'${dx.param}': 'example'},
+  ${directArgs}
 });
 
 if (true == result['ok']) {
@@ -87,9 +90,7 @@ if (true == result['ok']) {
 \`\`\`dart
 // prepare() returns the fetch definition (or an error value on failure).
 final fetchdef = await client.prepare({
-  'path': '${dx.path}',
-  'method': '${dx.method}',
-  'params': {'${dx.param}': 'example'},
+  ${directArgs}
 });
 
 print(fetchdef['url']);
@@ -102,10 +103,7 @@ print(fetchdef['headers']);
 Create a mock client for unit testing — no server required:
 
 \`\`\`dart
-${testCall
-    ? `// The offline mock starts empty: seed the record the call reads.
-final client = ${model.const.Name}SDK.test(${testCall.seed});`
-    : `final client = ${model.const.Name}SDK.test();`}
+${testCall ? testCall.client : `final client = ${model.const.Name}SDK.test();`}
 
 ${testModeExample}
 \`\`\`
@@ -120,7 +118,7 @@ entity operation reads \`json\` only when \`body\` is set.
 \`\`\`dart
 ${DART_FETCH_EXAMPLE}
 
-final client = ${model.const.Name}SDK({${dartEntries(optionPairs(model, [...credentialPairs(model),
+final client = ${model.const.Name}SDK({${dartEntries(clientPairs(model, target, [...credentialPairs(model),
     ['base', "'http://localhost:8080'"], ['system.fetch', 'mockFetch']]), '  ', true)}
 });
 \`\`\`

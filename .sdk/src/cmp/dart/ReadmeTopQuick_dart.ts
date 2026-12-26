@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, entityOps, entityPrimaryOp, exampleParts, fact, opRequestShape, safeVarName, exampleVarName, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, entityPrimaryOp, exampleParts, fact, opRequestShape, safeVarName, exampleVarName, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,24 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { dartPackageName } from './Package_dart'
-import { dartClient, dartOpArg } from './utility_dart'
+import { dartClient, dartLit, dartOpArg, dartString } from './utility_dart'
 
 import { LANG } from './Language_dart'
-
-
-// A type-correct, executable Dart literal for a param: numeric/boolean/
-// array/object params render a typed literal; strings render the quoted
-// placeholder (single-quoted, matching the generated Dart style).
-function dartLit(type: any, placeholder: string = 'example'): string {
-  const k = canonScalarKey(type)
-  if ('INTEGER' === k || 'NUMBER' === k) return '1'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k) return '<dynamic>[]'
-  if ('OBJECT' === k) return '<String, dynamic>{}'
-  return `'${placeholder}'`
-}
-
-
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -37,7 +22,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const exampleEntity = entity[fact(model.main[KIT], 'quick').top.entity]
   const primary = entityPrimaryOp(exampleEntity)
 
-  const { imports, ctor } = dartClient(model, '  ')
+  const { imports, ctor } = dartClient(model, target, '  ')
 
   Content(`\`\`\`dart
 ${imports}import 'package:${pkg}/${model.const.Name}SDK.dart';
@@ -73,7 +58,7 @@ Future<void> main() async {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `{${loadItems.map((it: any) =>
-          `'${it.name}': ${dartLit(it.type,
+          `${dartString(it.name)}: ${dartLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}}`
         : ''
       Content(`

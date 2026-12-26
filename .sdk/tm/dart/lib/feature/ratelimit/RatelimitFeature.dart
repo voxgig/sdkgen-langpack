@@ -40,7 +40,7 @@ class RatelimitFeature extends BaseFeature {
     final inner = utility.fetcher;
 
     utility.fetcher = (dynamic ctx2, dynamic url, dynamic fetchdef) async {
-      await self._acquire(ctx2);
+      await self._acquire(ctx2, fetchdef);
       return inner(ctx2, url, fetchdef);
     };
     return null;
@@ -48,7 +48,7 @@ class RatelimitFeature extends BaseFeature {
 
   // The token is taken before any await: a negative count is the calls
   // already queued, so overlapping calls pace in turn.
-  Future<void> _acquire(dynamic ctx) async {
+  Future<void> _acquire(dynamic ctx, dynamic fetchdef) async {
     final rate = (options['rate'] ?? 5) as num;
     final burst = (null == options['burst'] ? rate : options['burst']) as num;
 
@@ -64,7 +64,7 @@ class RatelimitFeature extends BaseFeature {
 
     final waitMs = ((-_tokens / rate) * 1000).ceil();
     _track(ctx, waitMs);
-    await _sleep(waitMs);
+    await pause(waitMs, options['sleep'], fetchdef);
   }
 
   num _now() {
@@ -73,17 +73,6 @@ class RatelimitFeature extends BaseFeature {
       return now();
     }
     return DateTime.now().millisecondsSinceEpoch;
-  }
-
-  Future<void> _sleep(int ms) {
-    if (0 >= ms) {
-      return Future.value();
-    }
-    final sleeper = options['sleep'];
-    if (sleeper is Function) {
-      return Future.value(sleeper(ms)).then((_x) {});
-    }
-    return Future.delayed(Duration(milliseconds: ms));
   }
 
   void _track(dynamic ctx, int waitMs) {

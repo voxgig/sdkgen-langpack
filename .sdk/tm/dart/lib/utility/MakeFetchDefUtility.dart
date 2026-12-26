@@ -4,6 +4,8 @@ import 'voxgig_struct.dart' as vs;
 
 import 'ErrUtility.dart';
 import 'MediaUtility.dart' show isBytes;
+import 'ParamUtility.dart' show pointProp;
+import 'PrepareHeadersUtility.dart' show dropHeaders, ownNames, placed;
 
 dynamic makeFetchDef(dynamic ctx) {
   final spec = ctx.spec;
@@ -27,6 +29,7 @@ dynamic makeFetchDef(dynamic ctx) {
   }
 
   spec.url = url;
+  _dropUnusedType(ctx, spec);
 
   final fetchdef = <String, dynamic>{
     'url': url,
@@ -41,4 +44,15 @@ dynamic makeFetchDef(dynamic ctx) {
   }
 
   return fetchdef;
+}
+
+// A server may refuse a content type without a body. A GET, where none does,
+// keeps the client's, and a call that passes a type itself keeps its own.
+void _dropUnusedType(dynamic ctx, dynamic spec) {
+  final bare = null == spec.body &&
+      ('DELETE' == spec.method ||
+          'none' == vs.getprop(pointProp(ctx.point, 'body'), 'kind'));
+  if (bare && !ownNames(ctx).contains(placed('header', 'content-type'))) {
+    dropHeaders(spec.headers, ['content-type']);
+  }
 }

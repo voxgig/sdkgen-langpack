@@ -319,7 +319,8 @@ def main : IO UInt32 := do
   | none => IO.println "skip - live lane (set SDK_TEST_BASE to enable)"
   | some base => do
     let live : SIO Unit := do
-      let client ← Sdk.newSdk (← TestUtility.atPath (← newMap #[("base", .str base)]))
+      let client ← Sdk.newSdk (← TestUtility.withRequired
+        (← TestUtility.atPath (← newMap #[("base", .str base)])))
       for suite in entityLiveSuites do
         suite client
     live.run ctx

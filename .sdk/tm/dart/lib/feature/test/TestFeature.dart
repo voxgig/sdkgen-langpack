@@ -323,35 +323,27 @@ class TestFeature extends BaseFeature {
       return max <= min ? min : min + ((max - min) >> 1);
     }
 
-    Future<void> sleep(int ms) {
-      if (0 >= ms) {
-        return Future.value();
-      }
-      final sleeper = net['sleep'];
-      if (sleeper is Function) {
-        return Future.value(sleeper(ms)).then((_x) {});
-      }
-      return Future.delayed(Duration(milliseconds: ms));
-    }
+    Future<void> sleep(dynamic fetchdef) =>
+        pause(pickLatency(), net['sleep'], fetchdef);
 
     return (dynamic fctx, dynamic url, dynamic fetchdef) async {
       self._netcalls++;
       final call = self._netcalls;
 
       if (true == net['offline']) {
-        await sleep(pickLatency());
+        await sleep(fetchdef);
         return fctx.error('netsim_offline',
             'Simulated network offline (URL was: "' + url.toString() + '")');
       }
       final errorTimes = net['errorTimes'] is num ? net['errorTimes'] : 0;
       if (call <= errorTimes) {
-        await sleep(pickLatency());
+        await sleep(fetchdef);
         return fctx.error('netsim_conn',
             'Simulated connection error (call ' + call.toString() + ')');
       }
       final failTimes = net['failTimes'] is num ? net['failTimes'] : 0;
       if (call <= failTimes) {
-        await sleep(pickLatency());
+        await sleep(fetchdef);
         final status = null == net['failStatus'] ? 503 : net['failStatus'];
         return <String, dynamic>{
           'status': status,
@@ -361,7 +353,7 @@ class TestFeature extends BaseFeature {
           'headers': {},
         };
       }
-      await sleep(pickLatency());
+      await sleep(fetchdef);
       return inner(fctx, url, fetchdef);
     };
   }

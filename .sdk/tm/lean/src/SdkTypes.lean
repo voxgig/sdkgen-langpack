@@ -13,8 +13,9 @@ structure OptionEarlier where
 
 /-- One client option: where a caller sets it, the earlier paths a caller is
     refused at, and its flags. `dflt` is the JSON of the option's default,
-    and of the value an option that is off reads as; `slot` is -1 for an id
-    the table has no record of. -/
+    and of the value an option that is off reads as, `sample` that of what a
+    test gives an option the model requires; `slot` is -1 for an id the table
+    has no record of. -/
 structure OptionEntry where
   id : String := ""
   slot : Int := -1
@@ -29,6 +30,7 @@ structure OptionEntry where
   earlier : Option OptionEarlier := none
   unused : Option String := none
   dflt : Option String := none
+  sample : Option String := none
   feature : Option String := none
   key : Option String := none
   deriving Inhabited

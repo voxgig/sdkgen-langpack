@@ -61,7 +61,7 @@ class NetsimFeature extends BaseFeature {
 
     // Total outage: every call fails at the transport level.
     if (true == opts['offline']) {
-      await _sleep(_pickLatency());
+      await _sleep(_pickLatency(), fetchdef);
       applied['offline'] = true;
       _track(ctx, applied);
       return ctx.error('netsim_offline',
@@ -72,7 +72,7 @@ class NetsimFeature extends BaseFeature {
     final errorTimes =
         opts['errorTimes'] is num ? (opts['errorTimes'] as num).toInt() : 0;
     if (call <= errorTimes) {
-      await _sleep(_pickLatency());
+      await _sleep(_pickLatency(), fetchdef);
       applied['error'] = true;
       _track(ctx, applied);
       return ctx.error('netsim_conn',
@@ -84,7 +84,7 @@ class NetsimFeature extends BaseFeature {
         ? (opts['rateLimitTimes'] as num).toInt()
         : 0;
     if (call <= rateLimitTimes) {
-      await _sleep(_pickLatency());
+      await _sleep(_pickLatency(), fetchdef);
       applied['rateLimited'] = true;
       _track(ctx, applied);
       return _respond(ctx, 429, null, {
@@ -107,7 +107,7 @@ class NetsimFeature extends BaseFeature {
     final failByEvery = 0 < failEvery && 0 == call % failEvery;
     final failByRate = 0 < failRate && _rand() < failRate;
     if (failByCount || failByEvery || failByRate) {
-      await _sleep(_pickLatency());
+      await _sleep(_pickLatency(), fetchdef);
       applied['failStatus'] = failStatus;
       _track(ctx, applied);
       return _respond(ctx, failStatus, null, {'statusText': 'Simulated Failure'});
@@ -117,7 +117,7 @@ class NetsimFeature extends BaseFeature {
     final latency = _pickLatency();
     applied['latency'] = latency;
     _track(ctx, applied);
-    await _sleep(latency);
+    await _sleep(latency, fetchdef);
     return inner(ctx, url, fetchdef);
   }
 
@@ -138,16 +138,8 @@ class NetsimFeature extends BaseFeature {
     return min + (_rand() * (max - min)).floor();
   }
 
-  Future<void> _sleep(int ms) {
-    if (0 >= ms) {
-      return Future.value();
-    }
-    final sleeper = options['sleep'];
-    if (sleeper is Function) {
-      return Future.value(sleeper(ms)).then((_x) {});
-    }
-    return Future.delayed(Duration(milliseconds: ms));
-  }
+  Future<void> _sleep(int ms, dynamic fetchdef) =>
+      pause(ms, options['sleep'], fetchdef);
 
   // Deterministic 0..1 pseudo-random via a linear congruential generator.
   double _rand() {

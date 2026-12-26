@@ -14,8 +14,8 @@ import { LANG } from './Language_haskell'
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
-  const client = hsClient(model)
-  const fetchClient = hsCredential(model, [['base', 'Str "http://localhost:8080"'],
+  const client = hsClient(model, target)
+  const fetchClient = hsCredential(model, target, [['base', 'Str "http://localhost:8080"'],
     ['system.fetch', 'mockFetch']])
   const fetchPath = optionPath(model, 'system.fetch') ?? 'system.fetch'
   const route = (method: string) => `  params <- jo [(${hsString(dx.param)}, Str "example")]
@@ -60,7 +60,7 @@ raises and returns a result \`Value\` you branch on via its \`ok\` field:
 ${client.imports}import qualified SdkClient as Sdk
 import qualified SdkFeatures as F
 import VoxgigStruct (Value (..), pattern Str, stringify)
-import SdkHelpers (jo, getp)
+import SdkHelpers (jo${client.helpers}, getp)
 
 main :: IO ()
 main = do
@@ -89,7 +89,7 @@ ${client.lines}${route(dx.method)}
 ${client.imports}import qualified SdkClient as Sdk
 import qualified SdkFeatures as F
 import VoxgigStruct (Value (..), pattern Str, stringify)
-import SdkHelpers (jo, getp)
+import SdkHelpers (jo${client.helpers}, getp)
 
 main :: IO ()
 main = do
@@ -115,11 +115,7 @@ import SdkHelpers (jo)
 
 main :: IO ()
 main = do
-${testCall
-    ? `  -- The offline mock starts empty: seed the record the call reads.
-${testCall.seedLines}
-  sdk <- Sdk.testSdk seed VNoval`
-    : '  sdk <- Sdk.testSdk0'}
+${testCall ? testCall.client : '  sdk <- Sdk.testSdk0'}
 ${testModeExample}
 \`\`\`
 
@@ -131,7 +127,7 @@ Replace the HTTP transport with your own \`VFunc\` under \`${fetchPath}\`:
 {-# LANGUAGE PatternSynonyms #-}
 import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..), pattern Str)
-import SdkHelpers (jo, jsonThunk)
+import SdkHelpers (jo${fetchClient.helpers}, jsonThunk)
 ${fetchClient.imports}
 customClient :: IO Sdk.Client
 customClient = do

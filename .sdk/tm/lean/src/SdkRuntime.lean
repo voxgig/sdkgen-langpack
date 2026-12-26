@@ -188,8 +188,13 @@ def curlConfig (method url : String) (secs : Float) (headers : Array (String × 
     | .none => #[]
     | .inline b => #["data-raw = " ++ curlQuote b]
     | .file f => #["data-binary = " ++ curlQuote ("@" ++ f)]
-  let hasCT := headers.any (fun kv => kv.1.toLower == "content-type")
-  let headers := if !bodyLines.isEmpty && !hasCT then headers.push ("Content-Type", "application/json")
+  let has (name : String) : Bool := headers.any (fun kv => kv.1.toLower == name)
+  -- curl states no length for a write it is given no body for, and a server
+  -- may refuse one without it.
+  let writes := #["POST", "PUT", "PATCH"].contains method.toUpper
+  let headers :=
+    if !bodyLines.isEmpty && !(has "content-type") then headers.push ("Content-Type", "application/json")
+    else if bodyLines.isEmpty && writes && !(has "content-length") then headers.push ("Content-Length", "0")
     else headers
   let lines := #["globoff", "url = " ++ curlQuote url, "request = " ++ curlQuote method,
       "max-time = " ++ curlQuote (numToString secs)]
@@ -393,13 +398,29 @@ def besideId (config : Value) (entName field : String) : SIO Bool := do
       if parts.contains "{id}" && parts.contains ("{" ++ field ++ "}") then return true
   pure false
 
+/-- The key a record is found by: the `id` given, or where none is, what is
+    given under a field of its own that stands for the key. -/
+def recordKey (config : Value) (entName : String) (given : Value) : SIO String := do
+  let wid := idText (← gp given "id")
+  if wid != "" then return wid
+  for f in (← ownIdFields config entName) do
+    let named := idText (← gp given f)
+    if named != "" && !(← besideId config entName f) then return named
+  pure ""
+
+/-- The key of the record an update or patch changes, as its data names it,
+    else its match. -/
+def changedKey (config : Value) (entName : String) (dataV matchV : Value) : SIO String := do
+  let wid ← recordKey config entName dataV
+  if wid != "" then pure wid else recordKey config entName matchV
+
 def mockOp (client : Value) (entityName opName : String)
     (matchV dataV : Value) : SIO Value := do
+  let config ← gp client "config"
   let store ← gp client "store"
   let entmap ← (match (← gp store entityName) with
     | .map i => pure (Value.map i)
     | _ => do let m ← emptyMap; let _ ← setprop store (.str entityName) m; pure m)
-  let idOf (v : Value) : SIO String := do pure (idText (← gp v "id"))
   match opName with
   | "list" => do
     let mut out : Array Value := #[]
@@ -408,10 +429,10 @@ def mockOp (client : Value) (entityName opName : String)
       if (← entMatches e matchV) then out := out.push e
     newList out
   | "load" => do
-    let wid ← idOf matchV
+    let wid ← recordKey config entityName matchV
     pure ((← gp entmap wid))
   | "remove" => do
-    let wid ← idOf matchV
+    let wid ← recordKey config entityName matchV
     let _ ← delprop entmap (.str wid)
     emptyMap
   | "create" => do
@@ -419,14 +440,12 @@ def mockOp (client : Value) (entityName opName : String)
     let given ← gp dataV "id"
     let eid ← if idText given != "" then pure given else Value.str <$> nextTestId store
     let _ ← setprop ent (.str "id") eid
-    for f in (← ownIdFields (← gp client "config") entityName) do
+    for f in (← ownIdFields config entityName) do
       if isNv (← gp ent f) then SdkUtility.sp ent f eid
     let _ ← setprop entmap (.str (idText eid)) ent
     pure ent
   | "update" | "patch" => do
-    let wid0 ← idOf dataV
-    let wid ← if wid0 != "" then pure wid0 else idOf matchV
-    let cur ← gp entmap wid
+    let cur ← gp entmap (← changedKey config entityName dataV matchV)
     match cur with
     | .map _ => do
       for k in (← keysof dataV) do
@@ -499,8 +518,7 @@ def testFetcher : SdkFeature.Fetcher := fun ctx _url _fetchdef => do
   if opName == "update" || opName == "patch" then
     let store ← gp client "store"
     let entmap ← gp store entityName
-    let wid0 := idText (← gp dataV "id")
-    let wid ← if wid0 != "" then pure wid0 else pure (idText (← gp matchV "id"))
+    let wid ← changedKey (← gp client "config") entityName dataV matchV
     if !(← routedRecord ctx (← gp entmap wid)) then
       let resp ← newMap #[("status", .num 404.0), ("statusText", .str "Not found"),
                           ("headers", ← emptyMap)]

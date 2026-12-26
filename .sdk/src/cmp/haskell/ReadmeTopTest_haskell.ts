@@ -30,13 +30,11 @@ main = do
 
   if (exampleEntity && primaryOp) {
     const eFn = hsVarName(exampleEntity.name)
-    const { argExpr, seedLines } = hsTestCall(exampleEntity, primaryOp, '  ')
+    const { client, argExpr } = hsTestCall(exampleEntity, primaryOp, '  ')
     const opCap = 'e' + primaryOp.charAt(0).toUpperCase() + primaryOp.slice(1)
     const one = hsVarName(exampleEntity.name)
     const resVar = 'list' === primaryOp ? entityListVar(one, LANG) : one
-    Content(`  -- The offline mock starts empty: seed the record the call reads.
-${seedLines}
-  sdk <- Sdk.testSdk seed VNoval
+    Content(`${client}
   ent <- Sdk.${eFn} sdk VNoval
   arg <- ${argExpr}
   ctrl <- emptyMap

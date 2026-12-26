@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, entityIdField, entityOps, entityPrimaryOp, exampleParts, fact, opRequestShape, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, entityPrimaryOp, exampleParts, fact, opRequestShape, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,19 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { hsClient, hsVarName } from './utility_haskell'
+import { hsClient, hsLit, hsOpArg, hsString, hsVarName } from './utility_haskell'
 
 import { LANG } from './Language_haskell'
-
-
-// A type-correct Haskell `Value` literal for a param.
-function hsLit(type: any, placeholder: string = 'example'): string {
-  const k = canonKey(type)
-  if ('INTEGER' === k || 'NUMBER' === k) return 'VNum 1'
-  if ('BOOLEAN' === k) return 'VBool True'
-  if ('ARRAY' === k || 'OBJECT' === k) return 'VNoval'
-  return `Str "${placeholder}"`
-}
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -30,13 +20,13 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const exampleEntity = entity[fact(model.main[KIT], 'quick').top.entity]
   const primary = entityPrimaryOp(exampleEntity)
 
-  const client = hsClient(model)
+  const client = hsClient(model, target)
 
   Content(`\`\`\`haskell
 {-# LANGUAGE PatternSynonyms #-}
 ${client.imports}import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..), pattern Str, emptyMap, stringify)
-import SdkHelpers (jo)
+import SdkHelpers (jo${client.helpers})
 
 main :: IO ()
 main = do
@@ -52,7 +42,7 @@ ${client.lines}`)
       Content(`
   -- List all ${entityItemsPhrase(eName.toLowerCase())} (one entity per record, raises on error)
   ent <- Sdk.${eFn} sdk VNoval
-  match <- emptyMap
+  match <- ${hsOpArg(exampleEntity, 'list')}
   ctrl <- emptyMap
   ${entityListVar(eFn, LANG)} <- Sdk.eList ent match ctrl
   mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, LANG)}
@@ -66,7 +56,7 @@ ${client.lines}`)
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `[${loadItems.map((it: any) =>
-          `("${it.name}", ${hsLit(it.type,
+          `(${hsString(it.name)}, ${hsLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)})`).join(', ')}]`
         : '[]'
       Content(`

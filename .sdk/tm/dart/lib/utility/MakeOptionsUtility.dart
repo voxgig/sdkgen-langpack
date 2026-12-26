@@ -8,6 +8,7 @@ import 'ErrUtility.dart';
 import 'FetcherUtility.dart';
 import 'OptionUtility.dart' hide secretsActive;
 import 'OptionUtility.dart' as option_utility show secretsActive;
+import 'PrepareHeadersUtility.dart' show dropHeaders;
 
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
 const List<String> _SCHEME_AUTH = ['prefix', 'name'];
@@ -162,7 +163,14 @@ dynamic makeOptions(dynamic ctx) {
   final sysFetch = _read(given, 'system.fetch') ?? httpFetch;
 
   // Cloned: the module-level Config must not carry one client's options into the next.
-  opts = _overlay(vs.clone(cfgopts), opts);
+  final beneath = vs.clone(cfgopts);
+  // A header of the caller's replaces the default of its name in any case.
+  final headers = _read(opts, 'headers');
+  if (headers is Map) {
+    dropHeaders(_read(beneath, 'headers'),
+        [for (final name in headers.keys) '$name'.toLowerCase()]);
+  }
+  opts = _overlay(beneath, opts);
   for (final entry in _TYPED) {
     if (!isSet(opts, entry.path!)) {
       _place(opts, entry.path!, vs.clone(entry.dflt));
@@ -183,10 +191,13 @@ dynamic makeOptions(dynamic ctx) {
   final testmode = true == _read(opts, 'test.active') ||
       true == vs.getpath(opts, featurePath('test', 'active'));
 
+  // A feature's option is asked for only where that feature is on.
   OptionEntry? unset;
   for (final entry in testmode ? const <OptionEntry>[] : OPTION.values) {
     final val = vs.getpath(opts, entry.path);
-    if (entry.required && (null == val || '' == val)) {
+    if (entry.required &&
+        (null == val || '' == val) &&
+        (null == entry.feature || _featureActive(opts, entry.feature!))) {
       unset = entry;
       break;
     }
@@ -281,7 +292,8 @@ dynamic makeOptions(dynamic ctx) {
 
   // Where the project requires its credential, a client is refused without
   // the chosen set's, unless auth is off, the client is in test mode, or the
-  // secrets feature supplies it later. With none chosen, every set is named.
+  // secrets or station feature supplies it later. With none chosen, every set
+  // is named.
   final required = _list(vs.getprop(config, 'sets'))
       .where((s) => _list(vs.getprop(s, 'credential')).isNotEmpty)
       .toList();
@@ -602,10 +614,14 @@ String _featureName(dynamic feature) {
   }
 }
 
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
+// The secrets and station features supply the credential at the transport,
+// after the construction check and the auth step.
 bool secretsActive(dynamic options) =>
     option_utility.secretsActive({'options': options});
+
+// Read as the constructor reads it when it turns a feature on.
+bool _featureActive(dynamic options, String name) =>
+    true == featureOption({'options': options}, name, 'active');
 
 // An option's value at its path in a map, by its id.
 dynamic _read(dynamic map, String id) => vs.getpath(map, optionPath(id));

@@ -19,6 +19,7 @@ import {
   snakify,
   isAuthActive, envName, envToken,
   fact,
+  liveQueryExamples,
   serverVarEnv,
   serverVariables,
   pointParts,
@@ -217,13 +218,8 @@ function generateDirectLoad(model: Model, entity: ModelEntity) {
 
   // Required query params with spec-provided examples — needed to satisfy
   // the API contract in live mode; mock mode ignores them.
-  const loadQuery = loadPoint.g?.query || []
-  const liveQueryEntries = loadQuery
-    .filter((q: any) => q.r && undefined !== q.ex && null !== q.ex)
-  const hasLiveQuery = liveQueryEntries.length > 0
-  const liveQueryLines = liveQueryEntries
-    .map((q: any) => `        query[${dartString(q.n)}] = ${dartValue(q.ex)};`)
-    .join('\n')
+  const liveQueryLines = liveQueryLinesDart(loadPoint)
+  const hasLiveQuery = '' !== liveQueryLines
 
   // Get list info for live mode bootstrapping
   const listOp = entity.op?.list
@@ -389,11 +385,7 @@ function generateDirectList(model: Model, entity: ModelEntity) {
   const listParams = listPoint.g?.params || []
   const listPath = normalizePathParams(pointParts(listPoint), listParams, listPoint.r?.param)
 
-  const listQuery = listPoint.g?.query || []
-  const liveQueryLines = listQuery
-    .filter((q: any) => q.r && undefined !== q.ex && null !== q.ex)
-    .map((q: any) => `        query[${dartString(q.n)}] = ${dartValue(q.ex)};`)
-    .join('\n')
+  const liveQueryLines = liveQueryLinesDart(listPoint)
 
   const liveParams = listParams.map((p: any) => {
     const key = p.n === 'id'
@@ -483,6 +475,13 @@ ${paramsBlock}
 ${paramAsserts}      }
     });
 `)
+}
+
+
+function liveQueryLinesDart(point: any): string {
+  return liveQueryExamples(point)
+    .map(([name, ex]) => `        query[${dartString(name)}] = ${dartValue(ex)};`)
+    .join('\n')
 }
 
 

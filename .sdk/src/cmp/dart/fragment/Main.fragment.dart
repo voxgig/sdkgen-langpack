@@ -22,6 +22,7 @@ import 'utility/OptionUtility.dart'
         option,
         optionPath;
 import 'utility/ParamUtility.dart' show directParams;
+import 'utility/PrepareHeadersUtility.dart' show directCtrl;
 import 'utility/ResultBodyUtility.dart' show unreadableBody;
 // PREFIXED, and deliberately not re-exported. The runtime helper class is
 // named `Utility`, and so is the generated data class for an entity named
@@ -153,8 +154,10 @@ class ProjectNameSDK {
 
     final ctx = makeContext({
       'opname': 'prepare',
-      'ctrl': fetchargs['ctrl'] ?? {},
+      'ctrl': directCtrl(fetchargs),
     }, rootctx);
+    final query = fetchargs['query'];
+    ctx.out['direct'] = {'query': query, 'path': fetchargs['path']};
 
     final given = fetchargs['method'];
     final method =
@@ -167,7 +170,8 @@ class ProjectNameSDK {
               ' value: "${allowText(option(ctx, OPTION['allow.method']))}"');
     }
 
-    // Build spec directly from SDK options + user-provided fetch args.
+    // Build spec directly from SDK options + user-provided fetch args, with a
+    // query of its own: the caller's map never holds the credential.
     final spec = Spec({
       'base': option(ctx, OPTION['base']),
       'prefix': option(ctx, OPTION['path.prefix']),
@@ -175,7 +179,7 @@ class ProjectNameSDK {
       'path': fetchargs['path'] ?? '',
       'method': method,
       'params': directParams(ctx, fetchargs['path'], fetchargs['params']),
-      'query': fetchargs['query'] ?? {},
+      'query': query is Map ? Map.of(query) : <String, dynamic>{},
       'body': fetchargs['body'],
       'step': 'start',
     });
@@ -183,13 +187,6 @@ class ProjectNameSDK {
     ctx.spec = spec;
 
     spec.headers = prepareHeaders(ctx);
-
-    // Merge user-provided headers over SDK defaults.
-    if (fetchargs['headers'] is Map) {
-      (fetchargs['headers'] as Map).forEach((key, val) {
-        spec.headers[key] = val;
-      });
-    }
 
     // Apply SDK auth (apikey, auth prefix, etc.)
     final authResult = prepareAuth(ctx);
@@ -241,8 +238,12 @@ class ProjectNameSDK {
 
     final ctx = makeContext({
       'opname': 'direct',
-      'ctrl': (fetchargs ?? {})['ctrl'] ?? {},
+      'ctrl': directCtrl(fetchargs),
     }, rootctx);
+    ctx.out['direct'] = {
+      'query': fetchargs?['query'],
+      'path': fetchargs?['path'],
+    };
 
     try {
       await holdBody(fetchdef);

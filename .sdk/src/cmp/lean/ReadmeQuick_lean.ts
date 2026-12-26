@@ -1,27 +1,23 @@
-import { cmp, Content, entityOps } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, exampleParts } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { leanClientOptions } from './utility_lean'
 
-// A capitalised entity op namespace + a representative read op for the example.
-function pickEntity(model: any): { ns: string, op: string } | null {
-  const entity = getModelPath(model, `main.${KIT}.entity`)
-  const ents = Object.values(entity || {}).filter((e: any) => e.active !== false)
-  for (const e of ents as any[]) {
-    const ops = entityOps(e)
-    const op = ops.includes('list') ? 'list' : ops[0]
-    if (op) {
-      return { ns: e.name.charAt(0).toUpperCase() + e.name.slice(1), op }
-    }
-  }
-  return null
+import { LANG } from './Language_lean'
+
+// The first entity with an operation: its list, or else its first operation.
+function firstCall(model: any): string {
+  const ents: any[] = Object.values(getModelPath(model, `main.${KIT}.entity`) || {})
+  const ent = ents.find((e: any) => false !== e.active && 0 < entityOps(e).length)
+  if (null == ent) return 'Entity.list sdk (← emptyMap)'
+  const ops = entityOps(ent)
+  const op = ops.includes('list') ? 'list' : ops[0]
+  const { factory, arg } = exampleParts(LANG, { model, ent, op, idF: entityIdField(ent) })
+  return `${factory}.${op} sdk ${'update' === op || 'patch' === op ? '(← emptyMap) ' : ''}${arg}`
 }
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
-  const { ctx$: { model } } = props
-  const pick = pickEntity(model)
-  const ns = pick ? pick.ns : 'Entity'
-  const op = pick ? pick.op : 'list'
+  const { target, ctx$: { model } } = props
 
   Content(`Construct a client with \`Sdk.newSdk\` and call an entity op. Everything runs
 in struct's \`SIO\` monad, so wrap your calls and \`.run\` them on a fresh \`mkCtx\`:
@@ -34,8 +30,8 @@ open VoxgigStruct
 def main : IO Unit := do
   let ctx ← mkCtx
   (do
-    let sdk ← Sdk.newSdk ${leanClientOptions(model)}
-    let result ← ${ns}.${op} sdk (← emptyMap) (← emptyMap)
+    let sdk ← Sdk.newSdk ${leanClientOptions(model, target, '    ')}
+    let result ← ${firstCall(model)} (← emptyMap)
     IO.println s!"result: {← stringify result}"
   ).run ctx
 \`\`\`

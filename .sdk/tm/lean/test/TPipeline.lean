@@ -490,9 +490,17 @@ def placedCases : SIO Unit := do
       let given ← argCtx (some (.str "Basic arg"))
       let absent ← argCtx none
       pure (given == .str "Basic arg" && absent == .str ("Bearer " ++ sentAs "K" ""))
+  withPlaced "prepareAuth: a call leaves no mark where the secrets or station feature supplies the credential"
+    #[("prefix", .str "Bearer")] fun cfg => do
+      let marked (names : Array String) : SIO Bool := do
+        let on := names.map fun name => ("feature." ++ name ++ ".active", Value.bool true)
+        let ctx ← authed (bearer (← credOf "") ++ on) (some cfg) (← bags)
+        pure !(isNov (← gp (← gp ctx "out") "credential"))
+      pure ((← marked #[]) && !(← marked #["secrets"]) && !(← marked #["station"]))
   -- A set whose two keys share one name, sent as a query parameter and as a
-  -- header: a call's own header of that name is kept, and the parameter
-  -- stays this step's to place or clear, step after step on one request.
+  -- header: a call's own header of that name is kept, and the parameter is
+  -- the caller's until this step places its key there, step after step on one
+  -- request.
   withPlaced "prepareAuth: a call header leaves a parameter of its name to this step" #[] fun _ => do
     let oid := ((← TestUtility.slotIds first)[0]?).getD ""
     let keyed (name at' : String) : SIO Value := do
@@ -504,9 +512,8 @@ def placedCases : SIO Unit := do
     let cfg ← newMap #[("options", ← emptyMap), ("schemes", schemes), ("sets", ← newList #[set])]
     let spec ← newMap #[("headers", ← newMap #[("accept", .str "application/json"), ("key", .str "OWN")]),
       ("query", ← newMap #[("key", .str "OLD"), ("page", .str "2")])]
-    let steps : Array (Option String × Bool × String × Option String) :=
-      #[(none, true, "OWN", none), (some "Q", true, "OWN", some "Q"),
-        (none, true, "OWN", none), (some "Q", false, "Q", some "Q")]
+    let steps : Array (Option String × Bool × String × String) :=
+      #[(none, true, "OWN", "OLD"), (some "Q", true, "OWN", "Q"), (some "Q", false, "Q", "Q")]
     let mut good := true
     for (value, own, header, param) in steps do
       let opts ← match value with
@@ -521,9 +528,41 @@ def placedCases : SIO Unit := do
       let h ← bagOf ctx "headers"
       let q ← bagOf ctx "query"
       good := good && (← keysof h).size == 2 && (← gpS h "accept") == "application/json" &&
-        (← gpS h "key") == header && (← gpS q "page") == "2" && (← gpS q "key") == param.getD "" &&
-        (← keysof q).size == (if param.isSome then 2 else 1)
+        (← gpS h "key") == header && (← gpS q "page") == "2" && (← gpS q "key") == param &&
+        (← keysof q).size == 2
     pure good
+
+/-- What holds a credential's name, before the client's is placed. A header's
+    name has no case, the header that holds the cookies included; a cookie's
+    and a query parameter's name has one. A query argument gives way. -/
+def replacedCase : SIO Unit := do
+  let name := "prepareAuth: a credential replaces the caller's under its name, and what a call passes stays"
+  let some (bag, found, _, pair) ← probe (bearer (← credOf "K"))
+    | IO.println s!"skip - {name}: this SDK declares no scheme that places a credential"
+  let basic := (← gpS (← TestUtility.firstScheme) "kind") == "basic"
+  let sent := if basic then SdkUtility.base64Encode "K:" else "K"
+  let under := if pair == "" then found else (pair.dropEnd 1).toString
+  let other := if under.toUpper == under then under.toLower else under.toUpper
+  let kind := if pair != "" then "cookie" else if bag == "query" then "query" else "header"
+  let cookies := "other=1; " ++ other ++ "=2; " ++ under
+  let sides : Array (String × String) × Array (String × String) := match kind with
+    | "cookie" => (#[("Cookie", cookies ++ "=stale")], #[("cookie", cookies ++ "=K")])
+    | "query" => (#[("other", "1"), (other, "2"), (under, "stale")],
+        #[("other", "1"), (other, "2"), (under, "K")])
+    | _ => (#[("x-other", "1"), (other, "stale")], #[("x-other", "1"), (under, sent)])
+  let (seeded, wanted) := sides
+  let cases : Array (Array (String × Value) × Array (String × String)) :=
+    #[(#[], wanted), (#[("own", .str "stale")], if kind == "query" then wanted else seeded)]
+  let mut wrong : Array String := #[]
+  for (given, want) in cases do
+    let spec ← bags
+    if let some (_, held) := spec.find? (·.1 == bag) then
+      for (k, v) in seeded do SdkUtility.sp held k (.str v)
+    let ctx ← authed (withAuth #[("prefix", .str "")] (← credOf "K")) none spec
+      (args := some (← newMap #[(kind, ← defs #[("own", under)])])) (reqmatch := given)
+    let got := (← mapEntriesOf (← bagOf ctx bag)).map fun (k, v) => (k, SdkUtility.vs v)
+    if got.size != want.size || !(want.all got.contains) then wrong := wrong.push s!"{got}"
+  check wrong.isEmpty s!"{name} ({wrong})"
 
 def prepareAuthCases : SIO Unit := do
   -- A first set of several schemes places each where the API declares it,
@@ -553,6 +592,9 @@ def prepareAuthCases : SIO Unit := do
       match (← gp (← bagOf ctx w) n) with
       | .str got => pure (some got)
       | _ => pure none
+  -- Where no credential is placed, what holds the scheme's name is the
+  -- caller's and goes out.
+  let left : Option String := cred.map fun (_, _, _, pair) => pair ++ "stale"
   let bare ← newMap #[("options", ← TestUtility.atPath (← TestUtility.nested
     (withAuth #[("prefix", .str "")] (← credOf "K"))))]
   match (← SdkUtility.prepareAuth bare) with
@@ -581,12 +623,12 @@ def prepareAuthCases : SIO Unit := do
   let raw ← placed none (withAuth #[("prefix", .str "")] (← credOf "K"))
   check (raw == cred.map (fun (_, _, _, pair) => pair ++ sentAs "K" ""))
     "prepareAuth: a raw credential (empty prefix) goes in as is"
-  check (← placed (some "stale") (bearer (← credOf ""))).isNone
-    "prepareAuth: an empty credential drops it"
-  check (← placed (some "stale") (withAuth #[("active", .bool false)] (← credOf "K"))).isNone
-    "prepareAuth: auth switched off drops the credential"
-  check (← placed (some "stale") (bearer #[])).isNone
-    "prepareAuth: a missing credential option drops the credential"
+  check ((← placed (some "stale") (bearer (← credOf ""))) == left)
+    "prepareAuth: an empty credential places none"
+  check ((← placed (some "stale") (withAuth #[("active", .bool false)] (← credOf "K"))) == left)
+    "prepareAuth: auth switched off places no credential"
+  check ((← placed (some "stale") (bearer #[])) == left)
+    "prepareAuth: a missing credential option places no credential"
 
   -- HTTP Basic joins the user with a password, which may be empty (RFC 7617):
   -- Lob documents its key as the user with a blank password.
@@ -606,7 +648,7 @@ def prepareAuthCases : SIO Unit := do
       let blank ← placed none (auth (← credOf2 "K" ""))
       let nouser ← placed (some "stale") (auth (← credOf2 "" "S"))
       check (cred.isSome && full == encoded "K:S" && lone == encoded "K:" && blank == encoded "K:"
-          && nouser.isNone) blankName
+          && nouser == some "stale") blankName
 
   let undeclared ← newMap #[("options", ← emptyMap)]
   let none1 ← authed (bearer (← credOf "K")) (some undeclared) #[("headers", ← emptyMap)]
@@ -618,6 +660,7 @@ def prepareAuthCases : SIO Unit := do
     "prepareAuth: a config that declares no scheme leaves the request's own header"
 
   placedCases
+  replacedCase
 
 def patchInputCase : SIO Unit := do
   check (SdkUtility.opInputOf "patch" == "data" && SdkUtility.opInputOf "update" == "data"
@@ -789,6 +832,97 @@ def bodyCases : SIO Unit := do
         "text/html, user-agent Probe/1.0, body: <p>down</p>)"))
       "resultBody: an HTTP failure keeps its error, the body described")
 
+/-- The fetch definition's headers for a request that carries the call's own,
+    or else the client's. -/
+def fetchedHeaders (ctx : Value) (method : String) (body : Value)
+    (call : Option (Array (String × Value))) : SIO (Array (String × String)) := do
+  let given := call.getD #[("content-type", .str "application/json")]
+  if call.isSome then SdkUtility.sp ctx "ctrl" (← newMap #[("headers", ← newMap given)])
+  let spec ← newMap #[("method", .str method), ("headers", ← newMap given)]
+  if !(isNov body) then SdkUtility.sp spec "body" body
+  SdkUtility.sp ctx "spec" spec
+  let headers ← gp (← SdkUtility.makeFetchDef ctx) "headers"
+  (← keysof headers).mapM fun k => do pure (k, ← gpS headers k)
+
+/-- What the generated config holds for an update whose definition declares no
+    body: its path parameter, the body it sends, and the headers. -/
+def undeclared (given : Array (String × Value)) (call : Option (Array (String × Value))) :
+    SIO (String × Option String × Array (String × String)) := do
+  let args ← newMap #[("params", ← defs #[("id", "id")]), ("header", ← defs #[("trace", "X-Trace")]),
+    ("query", ← defs #[("full", "full")]), ("path", ← newList #[← newMap #[("name", .str "id")]])]
+  let ctx ← argCtx #[] #[("method", .str "PUT"),
+    ("parts", ← newList #[.str "thing", .str "{id}", .str "seen"]), ("params", ← newList #[.str "id"]),
+    ("args", args), ("transform", ← newMap #[("req", .str "`reqdata`"), ("res", .str "`body`")]),
+    ("body", ← newMap #[("kind", .str "none")])] #[] given
+  SdkUtility.sp ctx "opname" (.str "update")
+  let body ← SdkUtility.prepareBody ctx
+  let filled ← gpS (← SdkUtility.prepareParams ctx) "id"
+  let text ← if isNov body then pure none else SdkUtility.bodyText (← gp ctx "point") body
+  pure (filled, text, ← fetchedHeaders ctx "PUT" body call)
+
+def contentTypeCases : SIO Unit := do
+  let ownType : Array (String × Value) := #[("Content-Type", .str "text/plain")]
+  let clientType := #[("content-type", "application/json")]
+  let bare ← undeclared #[("id", .str "t1"), ("trace", .str "a1"), ("full", .bool true)] none
+  check (bare == ("t1", none, #[]))
+    s!"prepareBody: an operation that declares no body sends its arguments without one ({bare})"
+  let typed ← undeclared #[("id", .str "t1")] (some ownType)
+  check (typed == ("t1", none, #[("Content-Type", "text/plain")]))
+    s!"prepareBody: without a body, a content type the call passes itself goes out ({typed})"
+  let noted ← undeclared #[("id", .str "t1"), ("trace", .str "a1"), ("note", .str "n")] none
+  check (noted == ("t1", some "{\"note\":\"n\"}", clientType))
+    s!"prepareBody: a name beyond the arguments goes out as a body the operation does not declare ({noted})"
+
+  let sent (method : String) (body : Value) (call : Option (Array (String × Value))) :
+      SIO (Array (String × String)) := do
+    fetchedHeaders (← argCtx #[] #[] #[] #[]) method body call
+  let gone ← sent "DELETE" .noval none
+  check gone.isEmpty s!"makeFetchDef: a DELETE without a body states no content type ({gone})"
+  let kept ← sent "DELETE" .noval (some ownType)
+  check (kept == #[("Content-Type", "text/plain")])
+    s!"makeFetchDef: a DELETE without a body keeps the content type its call passes ({kept})"
+  let given ← sent "DELETE" (← newMap #[("x", .num 1.0)]) none
+  let read ← sent "GET" .noval none
+  check (given == clientType && read == clientType)
+    s!"makeFetchDef: a DELETE with a body keeps the client's content type, as a GET without one does ({given}, {read})"
+
+/-- What makeUrl answers for a path beside these parameters: the URL or the
+    refusal's code, unless what the entity matched holds the credential. -/
+def urlAsked (base pfx path : String) (query : Array (String × Value)) : SIO String := do
+  let spec ← newMap #[("base", .str base), ("prefix", .str pfx), ("path", .str path),
+    ("params", ← newMap #[("id", .str "u1"), ("author_id", .str "a1")]), ("query", ← newMap query),
+    ("authquery", ← newList #[.str "api_key"])]
+  let ctx ← newMap #[("spec", spec), ("result", ← emptyMap)]
+  let (url, refused) ← SdkUtility.makeUrl ctx
+  if let some e := refused then return ← gpS e "code"
+  let matched ← gp (← gp (← gp ctx "result") "resmatch") "api_key"
+  pure (if isNov matched then SdkUtility.vs url else "matched the credential")
+
+def pathQueryCases : SIO Unit := do
+  let size : Array (String × Value) := #[("size", .str "5")]
+  let cases : Array (String × Array (String × Value) × String) :=
+    #[("/x?page=2", #[], "/x?page=2"), ("/x?page=2", size, "/x?page=2&size=5"),
+      ("/x?page=2&", size, "/x?page=2&size=5"),
+      ("/x?page=2", #[("api_key", .str "KEY01")], "/x?page=2&api_key=KEY01"),
+      ("/x?page=2#top", size, "/x?page=2&size=5#top"), ("/x#top", size, "/x?size=5#top"),
+      ("/x?", size, "/x?size=5"), ("/x/?next=https://a/b", #[], "/x/?next=https://a/b"),
+      ("/x/{id}?user={id}", #[], "/x/u1?user=u1"), ("?page=2", #[], "/?page=2"),
+      ("", size, "/?size=5")]
+  let mut wrong : Array String := #[]
+  for (path, query, want) in cases do
+    let got ← urlAsked "http://h" "" path query
+    if got != "http://h" ++ want then wrong := wrong.push (path ++ ": " ++ got)
+  let prefixed ← urlAsked "http://h" "/v1/" "/x/?page=2" #[]
+  let based ← urlAsked "https://api.test/v1" "" "?page=2" #[]
+  check (wrong.isEmpty && prefixed == "http://h/v1/x/?page=2" && based == "https://api.test/v1?page=2")
+    s!"makeUrl: parameters follow the query a path holds, and its fragment ends the URL ({wrong}, {prefixed}, {based})"
+  let twice ← urlAsked "http://h" "" "/authors/{author_id}/books/{author_id}" #[]
+  check (twice == "http://h/authors/a1/books/a1")
+    s!"makeUrl: a parameter is filled at every place the route names it ({twice})"
+  let refused := #[← urlAsked "http://h" "" "/x?user={name}" #[], ← urlAsked "http://h" "" "/x#{name}" #[]]
+  check (refused == #["url_param_missing", "url_param_missing"])
+    s!"makeUrl: a query or a fragment with no value for its parameter is refused ({refused})"
+
 def makeUrlCases : SIO Unit := do
   (do
     let urlFor (base path : String) : SIO (Value × Option Value) := do
@@ -811,9 +945,9 @@ def makeUrlCases : SIO Unit := do
 def resolveOptionsCases : SIO Unit := do
   (do
     let config ← newMap #[("main", ← newMap #[("name", .str "Demo")]),
-      ("options", ← TestUtility.atPath (← TestUtility.nested #[
+      ("options", ← TestUtility.filled (← TestUtility.atPath (← TestUtility.nested #[
         ("base", .str "https://{tenant}.example.com/{version}"),
-        ("server.variable", ← newMap #[("tenant", .str ""), ("version", .str "v1")])]))]
+        ("server.variable", ← newMap #[("tenant", .str ""), ("version", .str "v1")])])))]
     let baseOf (r : SdkUtility.Resolved) : SIO String := do
       pure (SdkUtility.vs (← SdkOption.readIn r.opts "base"))
     let test ← SdkUtility.resolveOptions config (← emptyMap) "test"
@@ -840,7 +974,9 @@ def main : IO UInt32 := do
     headerQueryCases
     fieldArgCase
     bodyCases
+    contentTypeCases
     makeUrlCases
+    pathQueryCases
     prepareAuthCases
     resolveOptionsCases
     patchInputCase

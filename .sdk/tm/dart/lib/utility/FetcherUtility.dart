@@ -418,6 +418,35 @@ class FetchSignal {
   }
 }
 
+// Settles as `wait` does unless the request's signal aborts first, which runs
+// `stop` and fails as the request does.
+Future<T> untilAbort<T>(Future<T> wait, dynamic fetchdef,
+    [void Function()? stop]) {
+  final signal = vs.getprop(fetchdef, 'signal');
+  if (signal is! FetchSignal) {
+    return wait;
+  }
+  final out = Completer<T>();
+  final off = signal.onAbort(() {
+    if (!out.isCompleted) {
+      out.completeError(const _Abandoned());
+      stop?.call();
+    }
+  });
+  wait.then((T value) {
+    off();
+    if (!out.isCompleted) {
+      out.complete(value);
+    }
+  }, onError: (Object err, StackTrace st) {
+    off();
+    if (!out.isCompleted) {
+      out.completeError(err, st);
+    }
+  });
+  return out.future;
+}
+
 class _Abandoned implements Exception {
   const _Abandoned();
 
@@ -573,11 +602,12 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
       if (headers is Map) headers['user-agent'] = defaultUserAgent;
     }
 
+    // Without a length, dart:io sends an empty body in chunks.
+    req.contentLength = body?.length ?? 0;
     if (null != body) {
       if (null == req.headers.value('content-type')) {
         req.headers.set('content-type', 'application/json');
       }
-      req.contentLength = body.length;
       req.add(body);
     }
   } catch (_e) {

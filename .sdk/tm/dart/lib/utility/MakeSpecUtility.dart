@@ -4,6 +4,7 @@ import '../Spec.dart';
 import 'ErrUtility.dart';
 import 'OptionUtility.dart'
     show DERIVED, OPTION, allowText, allows, option, optionPath;
+import 'PrepareHeadersUtility.dart' show credentialNames, placed;
 
 // Create request specification.
 dynamic makeSpec(dynamic ctx) {
@@ -69,16 +70,18 @@ dynamic makeSpec(dynamic ctx) {
     ctx.ctrl['explain']['spec'] = ctx.spec;
   }
 
-  // Whatever prepareAuth sets in the query, under whichever name, is the
-  // credential; a key it leaves as it was is the caller's.
+  // Whatever prepareAuth sets in the query, under whichever name, is a
+  // credential, and so is what the caller sends under a scheme's name.
   final query = Map.of((ctx.spec.query ?? {}) as Map);
 
   final spec = prepareAuth(ctx);
 
   if (!iserr(spec)) {
     final sent = spec.query is Map ? spec.query as Map : {};
+    final names = credentialNames(ctx);
     spec.authquery = sent.keys
-        .where((key) => sent[key] != query[key])
+        .where((key) =>
+            sent[key] != query[key] || names.contains(placed('query', '$key')))
         .map((key) => key.toString())
         .toList();
     ctx.spec = spec;

@@ -1,30 +1,14 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, fact, entityOps, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, entityIdField, opRequestShape, safeVarName, exampleVarName, fact, entityOps, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { dartOpArg } from './utility_dart'
+import { dartLit, dartOpArg, dartString } from './utility_dart'
 
 import { LANG } from './Language_dart'
-
-
-// Type names are those of `LANG`, which the typed models read too.
-
-// A type-correct Dart literal for a field's canonical type. Strings render
-// the quoted placeholder (single-quoted, matching the generated Dart style).
-function dartLit(type: any, placeholder: string = 'example'): string {
-  const k = canonScalarKey(type)
-  if ('INTEGER' === k || 'NUMBER' === k) return '1'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k) return '<dynamic>[]'
-  if ('OBJECT' === k) return '<String, dynamic>{}'
-  return `'${placeholder}'`
-}
-
-
 
 
 const OP_DESC: Record<string, { method: string, desc: string }> = {
@@ -122,7 +106,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `{${loadItems.map((it: any) =>
-          `'${it.name}': ${dartLit(it.type,
+          `${dartString(it.name)}: ${dartLit(it.type,
             it.name === idF ? entity.name + '_id' : it.name)}`).join(', ')}}`
         : ''
       Content(`#### Example: Load
@@ -155,7 +139,7 @@ final ${entityListVar(eVar, LANG)} = await client.${entity.Name}().list(${dartOp
 final ${eVar} = await client.${entity.Name}().create({
 `)
       createItems.map((it: any) => {
-        Content(`  '${it.name}': ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, LANG)}
+        Content(`  ${dartString(it.name)}: ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, LANG)}
 `)
       })
       Content(`});

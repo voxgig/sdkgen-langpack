@@ -6,12 +6,12 @@ import {
 } from '@voxgig/struct'
 
 import {
-  canonKey,
+  canonScalarKey,
   credentialIds,
   each,
   entityIdField,
   fact,
-  opRequestShape,
+  matchExampleItems,
   optionDocs,
   optionPairs,
   optionPath,
@@ -19,10 +19,12 @@ import {
   serverVariableOption,
   targetFeatures,
 } from '@voxgig/sdkgen'
-
-import type { OptionPairs } from '@voxgig/sdkgen'
+import * as Sdkgen from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { mockExample } from './mockExample_haskell'
+import type { MockPairs } from './mockExample_haskell'
 
 
 function projectPath(suffix?: string): string {
@@ -209,68 +211,74 @@ function hasParamAncestors(ent: any): boolean {
 }
 
 
-// A type-correct Haskell `Value` literal for a field's canonical type.
-function hsLit(type: any): string {
-  const k = canonKey(type)
+// Whether a call of an operation gives its arguments alone, and no body.
+function bodyless(op: any): boolean {
+  const points = each(op?.points || []).filter((pt: any) => false !== pt?.a)
+  return 0 < points.length &&
+    points.every((pt: any) => true === pt.nb && 'graphql' !== pt.k)
+}
+
+
+// A type-correct Haskell `Value` literal for a field's canonical type. No
+// list or map can be built inside `jo`, so either is left without a value.
+function hsLit(type: any, text: string = 'example'): string {
+  const k = canonScalarKey(type)
+  if ('NULL' === k) return 'VNull'
   if ('INTEGER' === k || 'NUMBER' === k) return 'VNum 1'
   if ('BOOLEAN' === k) return 'VBool True'
   if ('ARRAY' === k || 'OBJECT' === k) return 'VNoval'
-  return 'Str "example"'
+  return 'Str ' + hsString(text)
 }
 
 
-const TEST_ID = 'test01'
-
-
-// A test-mode example's call argument, and the do-block lines that bind
-// `seed` to a mock seed holding the record that call reads: testSdk0 starts
-// with an empty mock.
-function hsTestCall(ent: any, op: string, indent: string): { argExpr: string, seedLines: string } {
+// An example call's argument: a list's required parameters, else the
+// operation's and the entity's id.
+function hsOpArg(ent: any, op: string): string {
   const idF = entityIdField(ent)
-  const isId = (it: any) => it.name === idF || 'id' === it.name
-  const idLit = 'Str ' + hsString(TEST_ID)
-  const lit = (it: any) => isId(it) ? idLit : hsLit(it.type)
-
-  const data = 'create' === op || 'update' === op || 'patch' === op
-  let items: any[] = []
-  if ('load' === op || 'remove' === op) {
-    items = opRequestShape(ent, op).items.filter((it: any) => !it.optional || it.name === idF)
-  }
-  else if ('list' === op) {
-    items = requiredItems(ent, 'list')
-  }
-  else if (data) {
-    const own = opRequestShape(ent, op).items.filter((it: any) => !isId(it))
-    const required = own.filter((it: any) => !it.optional)
-    items = required.length ? required : own.slice(0, 3)
-  }
-  items = [...items].sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-
-  const jo = (entries: [string, string][]) =>
-    'jo [' + entries.map(([name, value]) => '(' + hsString(name) + ', ' + value + ')').join(', ') + ']'
-  const call: [string, string][] = items.map((it: any) => [it.name, lit(it)])
-
-  const record = new Map<string, string>([['id', idLit]])
-  if (null != idF) record.set(idF, idLit)
-  if (!data) call.forEach(([name, value]) => record.set(name, value))
-
-  const seedLines = [
-    'seedRecord <- ' + jo([...record]),
-    'seedRecords <- ' + jo([[TEST_ID, 'seedRecord']]),
-    'seedEntities <- ' + jo([[ent.name, 'seedRecords']]),
-    'seed <- ' + jo([['entity', 'seedEntities']]),
-  ].map((line) => indent + line).join('\n')
-
-  return { argExpr: 0 < call.length ? jo(call) : 'emptyMap', seedLines }
+  const items = 'list' === op ? requiredItems(ent, 'list') : matchExampleItems(ent, op, idF)
+  if (0 === items.length) return 'emptyMap'
+  return 'jo [' + items.map((it: any) => '(' + hsString(it.name) + ', ' +
+    hsLit(it.type, it.name === idF ? 'example_id' : 'example') + ')').join(', ') + ']'
 }
 
 
-// The client options a README lists: every one but those the SDK does not
-// read. It has no live transport, no signing feature, no feature instances
-// of a caller's and no utility a caller replaces.
+// The do-block lines that bind `sdk` to a test-mode example's client, seeded
+// with the record its call reads where it reads one, and the call's argument:
+// testSdk0 starts with an empty mock.
+function hsTestCall(ent: any, op: string, indent: string): { client: string, argExpr: string } {
+  const { key, record, call } = mockExample(ent, op, (it) => {
+    const value = hsLit(it.type, it.text)
+    return 'VNoval' === value ? null : value
+  })
+  const jo = (pairs: MockPairs) =>
+    'jo [' + pairs.map(([name, value]) => '(' + hsString(name) + ', ' + value + ')').join(', ') + ']'
+
+  return {
+    client: (null == record ? ['sdk <- Sdk.testSdk0'] : [
+      '-- The offline mock starts empty: seed the record the call reads.',
+      'seedRecord <- ' + jo(record),
+      'seedRecords <- ' + jo([[key, 'seedRecord']]),
+      'seedEntities <- ' + jo([[ent.name, 'seedRecords']]),
+      'seed <- ' + jo([['entity', 'seedEntities']]),
+      'sdk <- Sdk.testSdk seed VNoval',
+    ]).map((line) => indent + line).join('\n'),
+    argExpr: null == call ? 'emptyMap' : jo(call),
+  }
+}
+
+
+// The client options a README lists: each the project requires, and the others
+// the SDK reads. It has no live transport, no signing feature, no feature
+// instances of a caller's and no utility a caller replaces.
 function hsOptionDocs(model: any, target: any): any[] {
-  return optionDocs(model, ['extend', 'limit.buffer', 'system.nonce', 'system.now', 'tls', 'utility',
-    ...(0 === fact(model.main[KIT], 'server').length ? ['server'] : [])], target)
+  const kit = model.main[KIT]
+  const unread = ['extend', 'limit.buffer', 'system.nonce', 'system.now', 'tls', 'utility',
+    ...(0 === fact(kit, 'server').length ? ['server'] : [])]
+  const required: string[] = kit.fact.required ?? []
+  const omit = Object.values(fact(kit, 'optdoc')).map((row: any): string => row.id ?? row.name)
+    .filter((id) => unread.some((name) => id === name || id.startsWith(name + '.')) &&
+      !required.some((name) => name === id || name.startsWith(id + '.')))
+  return optionDocs(model, omit, target)
 }
 
 // One table row per option, `| <name> | <type> | <description> |`, named by
@@ -292,36 +300,66 @@ function hsDottedNote(model: any, target: any): string {
 }
 
 
+// What `hsBind` takes: a map as pairs, a list as `list`, else an expression.
+type HsValue = string | [string, HsValue][] | { list: HsValue[] }
+
+function hsValue(val: any): HsValue {
+  if (Array.isArray(val)) return { list: val.map(hsValue) }
+  if (null != val && 'object' === typeof val) {
+    return Object.entries(val).map(([k, v]): [string, HsValue] => [k, hsValue(v)])
+  }
+  return 'string' === typeof val ? 'Str ' + hsString(val) :
+    'boolean' === typeof val ? 'VBool ' + (val ? 'True' : 'False') :
+      'number' === typeof val ? 'VNum ' + (0 > val ? '(' + val + ')' : val) : 'VNull'
+}
+
+
 // Do-block lines binding `name` to a map of the pairs, nested as the pairs
-// are: each inner map is bound first, to a variable named by its keys.
-function hsBind(pairs: OptionPairs, name: string): string[] {
+// are: each inner map or list is bound first, to a variable named by its keys.
+function hsBind(pairs: [string, HsValue][], name: string): string[] {
   const lines: string[] = []
-  const bind = (items: OptionPairs, keys: string[], as: string) => {
-    const entries = items.map(([key, value]) => {
-      if (!Array.isArray(value)) {
-        return '(' + hsString(key) + ', ' + value + ')'
-      }
-      const inner = hsVarName([...keys, key].map((k, i) =>
-        0 === i ? k : k.charAt(0).toUpperCase() + k.slice(1)).join(''))
-      bind(value, [...keys, key], inner)
-      return '(' + hsString(key) + ', ' + inner + ')'
-    })
-    lines.push(as + ' <- jo [' + entries.join(', ') + ']')
+  const held = (value: HsValue, keys: string[]): string => {
+    if ('string' === typeof value) return value
+    const as = hsVarName(keys.map((k, i) =>
+      0 === i ? k : k.charAt(0).toUpperCase() + k.slice(1)).join(''))
+    bind(value, keys, as)
+    return as
+  }
+  const bind = (value: [string, HsValue][] | { list: HsValue[] }, keys: string[], as: string) => {
+    const items = Array.isArray(value) ?
+      value.map(([key, val]) => '(' + hsString(key) + ', ' + held(val, [...keys, key]) + ')') :
+      value.list.map((val, i) => held(val, [...keys, String(i + 1)]))
+    lines.push(as + ' <- ' + (Array.isArray(value) ? 'jo' : 'ja') + ' [' + items.join(', ') + ']')
   }
   bind(pairs, [], name)
   return lines
 }
 
 
+// The do-block lines that bind `opts` to `given` and an example of each other
+// option the project requires. `helpers` is what a page then imports for them.
+function hsOptions(model: any, target: any, given: [string, HsValue][]): {
+  helpers: string, lines: string[],
+} {
+  const required: [string, any][] = (Sdkgen as any).requiredOptions?.(model, target) ?? []
+  const pairs = optionPairs(model, [...given, ...required
+    .filter(([id]) => !given.some(([have]) => id === have))
+    .map(([id, val]): [string, HsValue] => [id, hsValue(val)])])
+    .map(([key, val]): [string, HsValue] => [key, val])
+  const lines = 0 === pairs.length ? [] : hsBind(pairs, 'opts')
+  return { helpers: lines.some((line) => line.includes(' <- ja [')) ? ', ja' : '', lines }
+}
+
+
 // The do-block lines that construct `sdk` with what the API needs from its
-// caller, and the import they need.
-function hsClient(model: any): { imports: string, lines: string } {
+// caller, and the imports they need.
+function hsClient(model: any, target: any): { imports: string, helpers: string, lines: string } {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
   const [credId, secretId] = credentialIds(model)
   const lines: string[] = []
-  const values: [string, any][] = []
+  const values: [string, HsValue][] = []
   if (auth.apikey && null != credId) {
     lines.push('mkey <- lookupEnv ' + hsString(env.apikey))
     values.push([credId, 'maybe VNoval Str mkey'])
@@ -335,11 +373,12 @@ function hsClient(model: any): { imports: string, lines: string } {
     values.push([serverVariableOption(model),
       svars.map((v: any) => [v.name, 'Str ' + hsString('<' + v.name + '>')])])
   }
-  const pairs = optionPairs(model, values)
+  const opts = hsOptions(model, target, values)
   return {
     imports: 0 < lines.length ? 'import System.Environment (lookupEnv)\n' : '',
-    lines: [...lines, ...(0 === pairs.length ? ['sdk <- Sdk.newSdk0'] :
-      [...hsBind(pairs, 'opts'), 'sdk <- Sdk.newSdk opts'])].map((line) => '  ' + line + '\n').join(''),
+    helpers: opts.helpers,
+    lines: [...lines, ...(0 === opts.lines.length ? ['sdk <- Sdk.newSdk0'] :
+      [...opts.lines, 'sdk <- Sdk.newSdk opts'])].map((line) => '  ' + line + '\n').join(''),
   }
 }
 
@@ -347,21 +386,25 @@ function hsClient(model: any): { imports: string, lines: string } {
 // The do-block lines that bind `opts` to `values` and, where the project
 // refuses a client outside test mode without its credential, each option the
 // credential needs, read from the environment as the quick start reads it.
-function hsCredential(model: any, values: [string, any][]): { imports: string, lines: string } {
+function hsCredential(model: any, target: any, values: [string, HsValue][]): {
+  imports: string, helpers: string, lines: string,
+} {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
   const required: string[] = fact(kit, 'auth').credential
   const [credId, secretId] = credentialIds(model)
   const credential = [[credId, env.apikey, 'mkey'], [secretId, env.secret, 'msecret']]
     .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
+  const opts = hsOptions(model, target, [
+    ...credential.map(([id, , local]) => [id, 'maybe VNoval Str ' + local] as [string, HsValue]),
+    ...values,
+  ])
   return {
     imports: 0 === credential.length ? '' : 'import System.Environment (lookupEnv)\n',
+    helpers: opts.helpers,
     lines: [
       ...credential.map(([, name, local]) => local + ' <- lookupEnv ' + hsString(name)),
-      ...hsBind(optionPairs(model, [
-        ...credential.map(([id, , local]) => [id, 'maybe VNoval Str ' + local] as [string, any]),
-        ...values,
-      ]), 'opts'),
+      ...opts.lines,
     ].map((line) => '  ' + line + '\n').join(''),
   }
 }
@@ -430,12 +473,14 @@ function testGroups<T>(items: T[]): T[][] {
 
 
 export {
+  bodyless,
   clean,
   formatHsValue,
   hasParamAncestors,
   hsClient,
   hsCredential,
   hsDottedNote,
+  hsOpArg,
   hsOptionRows,
   hsSecrets,
   hsLit,

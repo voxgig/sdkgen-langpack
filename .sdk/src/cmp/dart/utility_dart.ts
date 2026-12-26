@@ -13,14 +13,17 @@ import {
   entityIdField,
   fact,
   matchExampleItems,
-  opRequestShape,
   optionPairs,
   optionPath,
   requiredItems,
   serverVariableOption,
 } from '@voxgig/sdkgen'
+import * as Sdkgen from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { mockExample } from './mockExample_dart'
+import type { MockPairs } from './mockExample_dart'
 
 
 // Escape a string for a single-quoted Dart string literal. `$` must be
@@ -136,72 +139,49 @@ function hasParamAncestors(ent: any): boolean {
 
 
 // A type-correct Dart literal for a field's canonical type.
-function dartLit(type: any): string {
+function dartLit(type: any, text: string = 'example'): string {
   const k = canonScalarKey(type)
+  if ('NULL' === k) return 'null'
   if ('INTEGER' === k || 'NUMBER' === k) return '1'
   if ('BOOLEAN' === k) return 'true'
   if ('ARRAY' === k) return '<dynamic>[]'
   if ('OBJECT' === k) return '<String, dynamic>{}'
-  return "'example'"
+  return dartString(text)
 }
 
 
-// An example call's members as a Dart map literal, keys quoted: a list's
-// required parameters, else the operation's and the entity's id. '' when
-// there are none.
+// An example call's argument, '' for none: a list's required parameters, else
+// the operation's and the entity's id.
 function dartOpArg(ent: any, op: string): string {
   const idF = entityIdField(ent)
   const items = 'list' === op ? requiredItems(ent, 'list') : matchExampleItems(ent, op, idF)
   if (0 === items.length) return ''
   return '{' + items.map((it: any) => dartString(it.name) + ': ' +
-    (it.name === idF ? dartString('example_id') : dartLit(it.type))).join(', ') + '}'
+    dartLit(it.type, it.name === idF ? 'example_id' : 'example')).join(', ') + '}'
 }
 
 
-const TEST_ID = 'test01'
+// A test-mode example's client, seeded with the record its call reads where it
+// reads one, and the call's argument: SDK.test() starts with an empty mock.
+function dartTestCall(model: any, ent: any, op: string, indent: string):
+  { client: string, arg: string } {
+  const { key, record, call } = mockExample(ent, op, (it) => dartLit(it.type, it.text))
+  const map = (pairs: MockPairs) =>
+    '{' + pairs.map(([name, value]) => dartString(name) + ': ' + value).join(', ') + '}'
+  const pad = (n: number) => '\n' + indent + '  '.repeat(n)
+  const test = 'final client = ' + model.const.Name + 'SDK.test('
 
-
-// A test-mode example's call argument, and the mock seed holding the record
-// that call reads: SDK.test() starts with an empty mock.
-function dartTestCall(ent: any, op: string, indent: string): { arg: string, seed: string } {
-  const idF = entityIdField(ent)
-  const isId = (it: any) => it.name === idF || 'id' === it.name
-  const idLit = dartString(TEST_ID)
-  const lit = (it: any) => isId(it) ? idLit : dartLit(it.type)
-
-  const data = 'create' === op || 'update' === op || 'patch' === op
-  let items: any[] = []
-  if ('load' === op || 'remove' === op) {
-    items = opRequestShape(ent, op).items.filter((it: any) => !it.optional || it.name === idF)
+  return {
+    client: indent + (null == record ? test + ');' :
+      '// The offline mock starts empty: seed the record the call reads.\n' + indent + test + '{' +
+      pad(1) + "'entity': {" +
+      pad(2) + dartString(ent.name) + ': {' +
+      pad(3) + dartString(key) + ': ' + map(record) + ',' +
+      pad(2) + '},' +
+      pad(1) + '},' +
+      pad(0) + '});'),
+    arg: null == call ? '' : map(call),
   }
-  else if ('list' === op) {
-    items = requiredItems(ent, 'list')
-  }
-  else if (data) {
-    const own = opRequestShape(ent, op).items.filter((it: any) => !isId(it))
-    const required = own.filter((it: any) => !it.optional)
-    items = required.length ? required : own.slice(0, 3)
-  }
-  items = [...items].sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-
-  const pairs = (entries: [string, string][]) =>
-    entries.map(([name, value]) => dartString(name) + ': ' + value).join(', ')
-  const call: [string, string][] = items.map((it: any) => [it.name, lit(it)])
-
-  const record = new Map<string, string>([['id', idLit]])
-  if (null != idF) record.set(idF, idLit)
-  if (!data) call.forEach(([name, value]) => record.set(name, value))
-
-  const pad = (n: number) => indent + '  '.repeat(n)
-  const seed = '{\n' +
-    pad(1) + "'entity': {\n" +
-    pad(2) + dartString(ent.name) + ': {\n' +
-    pad(3) + idLit + ': {' + pairs([...record]) + '},\n' +
-    pad(2) + '},\n' +
-    pad(1) + '},\n' +
-    indent + '}'
-
-  return { arg: 0 < call.length ? '{' + pairs(call) + '}' : '', seed }
 }
 
 // Option pairs as the entries of a Dart map literal, one a line at `pad`: a
@@ -228,14 +208,36 @@ function credentialPairs(model: any): [string, any][] {
 }
 
 
+// A JSON value as a Dart literal on one line.
+function dartInline(val: any): string {
+  if (Array.isArray(val)) {
+    return '[' + val.map(dartInline).join(', ') + ']'
+  }
+  return null != val && 'object' === typeof val ? '{' + Object.entries(val)
+    .map(([k, v]) => dartString(k) + ': ' + dartInline(v)).join(', ') + '}' : dartValue(val)
+}
+
+
+// `given`, and an example of each other option the project requires.
+function clientPairs(model: any, target: any, given: [string, any][]): any[] {
+  const nested = (val: any): any =>
+    null != val && 'object' === typeof val && !Array.isArray(val) && 0 < Object.keys(val).length ?
+      Object.entries(val).map(([k, v]) => [k, nested(v)]) : dartInline(val)
+  const required: [string, any][] = (Sdkgen as any).requiredOptions?.(model, target) ?? []
+  return optionPairs(model, [...given, ...required
+    .filter(([id]) => !given.some(([have]) => id === have))
+    .map(([id, val]): [string, any] => [id, nested(val)])])
+}
+
+
 // The client a quick start constructs: what the API needs from its caller.
-function dartClient(model: any, pad: string): { imports: string, ctor: string } {
+function dartClient(model: any, target: any, pad: string): { imports: string, ctor: string } {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
   const svars = fact(kit, 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = optionPairs(model, [
+  const pairs = clientPairs(model, target, [
     ...(auth.apikey && null != credId ?
       [[credId, `Platform.environment['${env.apikey}']`]] : []),
     ...(auth.secret && null != secretId ?
@@ -253,10 +255,16 @@ function dartClient(model: any, pad: string): { imports: string, ctor: string } 
 
 
 // Options this runtime does not read, left out of its tables: TLS trust, the
-// buffer limit, signing seams, and a server option with no URL variables.
+// buffer limit, signing seams, and a server option with no URL variables. One
+// the project requires stays, since a client is refused without it.
 function unreadOptions(model: any): string[] {
-  return ['limit.buffer', 'system.nonce', 'system.now', 'tls',
-    ...(0 === fact(model.main[KIT], 'server').length ? ['server'] : [])]
+  const kit = model.main[KIT]
+  const unread = ['limit.buffer', 'system.nonce', 'system.now', 'tls',
+    ...(0 === fact(kit, 'server').length ? ['server'] : [])]
+  const required: string[] = kit.fact.required ?? []
+  return Object.values(fact(kit, 'optdoc')).map((row: any): string => row.id ?? row.name)
+    .filter((id) => unread.some((name) => id === name || id.startsWith(name + '.')) &&
+      !required.some((name) => name === id || name.startsWith(id + '.')))
 }
 
 
@@ -275,6 +283,7 @@ const DART_FETCH_EXAMPLE = `Future<dynamic> mockFetch(dynamic url, dynamic init)
 
 export {
   DART_FETCH_EXAMPLE,
+  clientPairs,
   credentialPairs,
   dartClient,
   dartEntries,

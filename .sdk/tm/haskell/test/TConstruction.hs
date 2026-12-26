@@ -9,18 +9,18 @@
 {-# LANGUAGE PatternSynonyms #-}
 module TConstruction (tests) where
 
-import Control.Exception (SomeException, fromException, throwIO, try)
+import Control.Exception (SomeException, fromException, try)
 import Control.Monad (filterM, forM, forM_, unless, when)
-import Data.Char (isDigit, toLower, toUpper)
+import Data.Char (isDigit, toLower)
 import Data.IORef
 import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing)
 
-import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, emptyList, emptyMap, isNoval, keysof, listItems, mkList, stringify, vint)
+import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, emptyMap, isNoval, keysof, listItems, mkList, stringify, vint)
 import SdkTypes
 import SdkHelpers
-import SdkRuntime (base64Encode, cleanUtil, options, makeContextImpl, makeOptionsUtil, makeRequestUtil, makeResponseUtil, makeSpecUtil)
+import SdkRuntime (base64Encode, cleanUtil, options, makeContextImpl, makeOptionsUtil)
 import SdkOption (featurePath, kindOf, optionEntries, optionEntry, optionPath, placeAt, splitPath, walkKeys)
 import qualified SdkClient as C
 import qualified SdkFeatures as F
@@ -65,12 +65,15 @@ off = offWith VNoval
 pairsOf :: Value -> IO [(String, Value)]
 pairsOf m = do ks <- keysof m; mapM (\k -> (,) k <$> getp m k) ks
 
--- Options switching the secrets feature on or off.
-secretsSwitch :: Bool -> IO Value
-secretsSwitch on = do
+-- Options switching a feature on or off.
+featureSwitch :: String -> Bool -> IO Value
+featureSwitch name on = do
   active <- jo [("active", VBool on)]
-  secrets <- jo [("secrets", active)]
-  jo [("feature", secrets)]
+  feature <- jo [(name, active)]
+  jo [("feature", feature)]
+
+secretsSwitch :: Bool -> IO Value
+secretsSwitch = featureSwitch "secrets"
 
 -- An option's value in the config, at the path the model gives it.
 configAt :: Value -> String -> IO Value
@@ -96,40 +99,25 @@ authOf first cfg = do
       a <- configAt cfg "auth"
       case a of VMap _ -> pure a; _ -> emptyMap
 
--- Where a placement puts the credential, and under which name.
-whereOf, givenOf :: Value -> IO String
-whereOf auth = case auth of
-  VMap _ -> do
-    v <- getp auth "in"
-    pure (case v of Str s | not (null s) -> map toLower s; _ -> "header")
-  _ -> pure "header"
-givenOf auth = case auth of
-  VMap _ -> do v <- getp auth "name"; pure (case v of Str s -> s; _ -> "")
-  _ -> pure ""
-
--- A live client's options at their paths. Where the model requires an option
--- they leave unset, the client is in test mode, which exempts it.
-live :: Value -> IO Value
-live opts = do
-  placed <- atPath opts
-  unset <- or <$> forM [e | e <- optionEntries, oeRequired e] (\e -> do
-    v <- walkKeys placed (oeKeys e)
-    pure (case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False))
-  when unset (placeAt placed (oeKeys (optionEntry "test.active")) (VBool True))
-  pure placed
+-- The first of the servers the tests declare, by the name this SDK's own has
+-- where it requires one.
+firstServer :: IO String
+firstServer = maybe (pure "production") (fmap vstring . buildCV) (oeExample (optionEntry "server.name"))
 
 -- A config of its own: a credential required, two servers, one templated.
 probeConfig :: IO Value
 probeConfig = do
+  named <- firstServer
   mainV <- jo [("name", Str "Probe")]
   secrets <- emptyMap
   test <- emptyMap
   feature <- jo [("secrets", secrets), ("test", test)]
   region <- jo [("region", Str "eu")]
   server <- jo [("variable", region)]
-  options <- atPath =<< jo [("base", Str "https://{region}.api.example.test"), ("server", server)]
+  options <- filled [] =<< atPath =<< jo
+    [("base", Str "https://{region}.api.example.test"), ("server", server)]
   variables <- jo [("region", Str "eu")]
-  production <- jo [ ("name", Str "production"), ("url", Str "https://{region}.api.example.test")
+  production <- jo [ ("name", Str named), ("url", Str "https://{region}.api.example.test")
                    , ("variables", variables) ]
   sandbox <- jo [("name", Str "sandbox"), ("url", Str "https://sandbox.example.test")]
   servers <- mkList [production, sandbox]
@@ -137,19 +125,31 @@ probeConfig = do
   jo [ ("main", mainV), ("feature", feature), ("options", options)
      , ("servers", servers), ("credential", credential) ]
 
+-- The same with station generated beside secrets.
+stationConfig :: IO Value
+stationConfig = do
+  cfg <- probeConfig
+  feature <- getp cfg "feature"
+  setp feature "station" =<< emptyMap
+  pure cfg
+
 -- What make-options returns for options at this SDK's paths, under that config.
 made :: Value -> IO Value
-made opts = do
+made = madeUnder probeConfig
+
+madeUnder :: IO Value -> Value -> IO Value
+madeUnder config opts = do
   cl <- C.testSdk VNoval VNoval
   root <- readIORef (clRootctx cl)
   ctx <- makeContextImpl (defaultCtxSpec { csClient = Just cl, csUtility = Just (clUtility cl) }) root
-  writeIORef (cConfig ctx) =<< probeConfig
+  writeIORef (cConfig ctx) =<< config
   writeIORef (cOptions ctx) opts
   makeOptionsUtil ctx
 
--- The same for options a test writes where the generator sets them.
+-- The same for options a test writes where the generator sets them. A base or
+-- a scheme filled in here would replace the config's.
 construct :: Value -> IO Value
-construct opts = atHome =<< made =<< atPath opts
+construct opts = atHome =<< made =<< filled [pathOf "base", pathOf "auth.scheme"] =<< atPath opts
 
 -- The refusal's code and message, or Nothing where nothing was refused. An
 -- error other than the SDK's own fails the test.
@@ -180,6 +180,20 @@ answer status text = do
   hm <- jo [("content-type", Str "application/json")]
   jo [ ("status", vint status), ("statusText", Str text), ("headers", hm)
      , ("body", Str "{}"), ("json", VFunc (\_ _ _ _ -> emptyMap)) ]
+
+-- What a transport was given: the URL, and the headers as they are, each
+-- spelling of a name an entry of its own.
+type Wire = (String, Value)
+
+wireOf :: Value -> IO Wire
+wireOf args = do
+  xs <- listItems args
+  let (url, fd) = case xs of (Str u : d : _) -> (u, d); _ -> ("", VNoval)
+  hv <- case fd of VMap _ -> getp fd "headers"; _ -> pure VNoval
+  (,) url <$> (case hv of VMap _ -> clone hv; _ -> emptyMap)
+
+showWire :: Wire -> IO String
+showWire (url, headers) = ((url ++ " ") ++) <$> stringify headers
 
 -- The url and the headers, by lower-cased name, a transport was given.
 transported :: Value -> IO (String, [(String, String)])
@@ -228,7 +242,7 @@ oneRequest sent opts = do
 sentWith :: Value -> IO (String, [(String, String)])
 sentWith given = do
   sent <- newIORef []
-  cl <- C.newSdk =<< atPath =<< optionsWith sent given
+  cl <- newSdkAt =<< optionsWith sent given
   res <- F.direct cl =<< jo [("path", Str "/probe"), ("method", Str "GET")]
   okv <- getp res "ok"
   ensure (isTrueV okv) "the request failed"
@@ -236,6 +250,45 @@ sentWith given = do
   case reqs of
     (first : _) -> pure first
     [] -> ioError (userError "no request was sent")
+
+-- What one direct call of a client of these options sent, given these beside
+-- its path.
+directly :: Value -> [(String, Value)] -> IO (Client, Wire)
+directly given args = do
+  seen <- newIORef []
+  sys <- jo [("fetch", VFunc (\_ xs _ _ -> do
+    wire <- wireOf xs
+    modifyIORef seen (++ [wire])
+    answer 200 "OK"))]
+  opts <- case given of VMap _ -> clone given; _ -> emptyMap
+  setp opts "base" (Str keylessBase)
+  setp opts "system" sys
+  cl <- newSdkAt opts
+  fa <- jo [("path", Str "/probe"), ("method", Str "GET")]
+  forM_ args (uncurry (setp fa))
+  res <- F.direct cl fa
+  okv <- getp res "ok"
+  ensure (isTrueV okv) "the request failed"
+  sent <- readIORef seen
+  case sent of
+    [wire] -> pure (cl, wire)
+    _ -> ioError (userError ("requests: " ++ show (length sent)))
+
+-- Why a config that starts a feature resolving the credential leaves the
+-- keyless tests nothing to prove.
+resolvedWhy :: IO (Maybe String)
+resolvedWhy = do
+  cl <- C.newSdk =<< withRequired =<< atPath =<< offWith =<< jo [("base", Str keylessBase)]
+  found <- resolver =<< options cl
+  pure ((\name -> "keyless: skipped, the " ++ name ++ " feature resolves the credential") <$> found)
+
+-- Where each scheme that places a credential puts it: a signer signs.
+placersOf :: [Value] -> IO [At]
+placersOf schemes = mapM atOf =<< filterM (fmap (("hmac" /=) . vstring) . (`getp` "kind")) schemes
+
+alike :: At -> At -> Bool
+alike one two = fold one == fold two
+  where fold (at, name) = (at, if "header" == at then map toLower name else name)
 
 queryParam :: String -> String -> Maybe String
 queryParam name url = case break (== '?') url of
@@ -292,17 +345,23 @@ tests c = do
   signs <- or <$> mapM (\s -> ("hmac" ==) . vstring <$> getp s "kind") firstSchemes
   firstName <- if isNoval firstSet then pure "" else setName firstSet
   firstReady <- if isNoval firstSet then pure True else buildable firstSet
+  declared <- placersOf firstSchemes
+  why <- resolvedWhy
   let lone = 1 >= length firstSchemes
       signsWhy = "the first scheme signs, which the hmac feature does"
       keyedWhy = "this SDK's config sets a credential"
       keylessly name act
         | signs = skipTest c name signsWhy
+        | Just reason <- why = skipTest c name reason
         | configured = skipTest c name keyedWhy
         | otherwise = runAction c name act
   if null bound
     then skipTest c "construction.no_credential" "this SDK declares no scheme, so no credential is required"
     else runAction c "construction.no_credential" noCredential
   runAction c "construction.exemptions" exemptions
+  if null bound
+    then skipTest c "construction.station" "this SDK declares no scheme, so no credential is required"
+    else runAction c "construction.station" stationExempts
   runAction c "construction.names_a_server" namesServer
   runAction c "construction.server_variable" serverVariable
   runAction c "construction.invalid_option" invalidOption
@@ -312,9 +371,11 @@ tests c = do
   if configured
     then skipTest c "construction.keyless_auth_off" keyedWhy
     else runAction c "construction.keyless_auth_off" (keylessOff auth)
-  if configured || length required < 2
-    then skipTest c "construction.partly_set" "the scheme requires fewer than two options"
-    else runAction c "construction.partly_set" (partlySet firstName required)
+  case why of
+    _ | configured || length required < 2 ->
+      skipTest c "construction.partly_set" "the scheme requires fewer than two options"
+    Just reason -> skipTest c "construction.partly_set" reason
+    Nothing -> runAction c "construction.partly_set" (partlySet firstName required)
   if configured || null bound
     then skipTest c "construction.keyed" "this SDK's config sets a credential or no scheme reads one"
     else if signs then skipTest c "construction.keyed" signsWhy
@@ -327,13 +388,9 @@ tests c = do
     then skipTest c "construction.unused" "this SDK reads every credential its table holds"
     else runAction c "construction.unused" unusedTest
   runAction c "construction.deepest" deepestTest
-  unsetRequired <- filterM (\e -> do
-      v <- configAt cfg (oeId e)
-      pure (case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False))
-    [e | e <- optionEntries, oeRequired e]
-  if null unsetRequired
-    then skipTest c "construction.required" "this SDK requires no option its config leaves unset"
-    else runAction c "construction.required" (requiredTest cfg unsetRequired)
+  if null asked
+    then skipTest c "construction.required" "this SDK requires no option"
+    else runAction c "construction.required" requiredTest
   runAction c "construction.test_active" testActiveTest
   runAction c "construction.list_replaces" listTest
   runAction c "construction.map_expected" mapTest
@@ -344,7 +401,17 @@ tests c = do
     else runAction c "construction.scheme_credential" (schemeTest placingAlone)
   runAction c "construction.option_writes" optionWrites
   runAction c "construction.call_headers" (callHeadersTest auth lone firstReady)
-  setTests c sets firstSet
+  case declared of
+    [at] | lone && not configured -> maybe
+      (runAction c "construction.renamed" (renamedPlace at required))
+      (skipTest c "construction.renamed") why
+    _ -> skipTest c "construction.renamed" "the first set of this SDK places no one credential a client could rename"
+  defaults <- (\v -> case v of VMap _ -> keysof v; _ -> pure []) =<< configAt cfg "headers"
+  if null defaults
+    then skipTest c "construction.default_headers" "this SDK sends no header by default"
+    else runAction c "construction.default_headers" (defaultHeaders defaults)
+  runAction c "construction.call_passes" (callPasses lone (take 1 declared))
+  setTests c sets firstSet declared why
 
 noCredential :: IO ()
 noCredential = do
@@ -375,8 +442,24 @@ exemptions = do
   secrets <- secretsSwitch True
   forM_ [cred, authoff, testMode, featureMode, secrets] (\opts -> () <$ construct opts)
 
+-- Station places the credential at the transport, as secrets does.
+stationExempts :: IO ()
+stationExempts = do
+  on <- filled [] =<< atPath =<< featureSwitch "station" True
+  sleeping <- filled [] =<< atPath =<< featureSwitch "station" False
+  _ <- madeUnder stationConfig on
+  r <- thrown (madeUnder stationConfig sleeping)
+  ensure (Just "auth_required" == (fst <$> r)) (show r)
+  switchedOff <- featureSwitch "station" False
+  refused switchedOff "auth_required" []
+  switchedOn <- featureSwitch "station" True
+  refused switchedOn "feature_unknown" ["no feature is named 'station'"]
+  found <- mapM resolver [on, sleeping]
+  ensure ([Just "station", Nothing] == found) (show found)
+
 namesServer :: IO ()
 namesServer = do
+  named <- firstServer
   let server pairs = do s <- jo pairs; pure ("server", s)
       expect pairs want = do
         opts <- offWith =<< jo pairs
@@ -386,7 +469,7 @@ namesServer = do
         ensure (want == vstring base) (shown ++ ": " ++ vstring base)
   sandbox <- server [("name", Str "sandbox")]
   expect [sandbox] "https://sandbox.example.test"
-  production <- server [("name", Str "production")]
+  production <- server [("name", Str named)]
   expect [production] "https://eu.api.example.test"
   sandbox' <- server [("name", Str "sandbox")]
   expect [sandbox', ("base", Str "http://localhost:9000")] "http://localhost:9000"
@@ -396,7 +479,7 @@ namesServer = do
   expect [variable] "https://us.api.example.test"
   prod <- server [("name", Str "prod")]
   refused' <- offWith =<< jo [prod]
-  refused refused' "server_unknown" ["'prod'", "production, sandbox"]
+  refused refused' "server_unknown" ["'prod'", named ++ ", sandbox"]
   prod' <- server [("name", Str "prod")]
   testOn <- jo [("active", VBool True)]
   inTest <- offWith =<< jo [prod', ("test", testOn)]
@@ -440,16 +523,20 @@ invalidOption = do
       ensure (not ("ZZSECRET1" `isInfixOf` msg)) msg
 
 -- An option is checked beside the ones left unset, whose slots are left open.
+-- One set to null is unset too, which an option the project requires may not be.
 besideUnset :: IO ()
 besideUnset = do
-  let keys = oeKeys (optionEntry "limit.buffer")
+  let entry = optionEntry "limit.buffer"
+      keys = oeKeys entry
+      refusal = if oeRequired entry then Just "option_required" else Nothing
       outcome at v = do
         opts <- off
         placeAt opts at v
         thrown (made opts)
-  forM_ [VNull, VNum 5] $ \v -> do
-    r <- outcome keys v
-    ensure (isNothing r) (show r)
+  unset <- outcome keys VNull
+  ensure (refusal == (fst <$> unset)) (show unset)
+  given <- outcome keys (VNum 5)
+  ensure (isNothing given) (show given)
   forM_ [(keys, [optionPath "limit.buffer"]), (init keys ++ ["stray"], ["Unexpected keys", "stray"])] $
     \(at, wording) -> do
       r <- outcome at (Str "x")
@@ -558,45 +645,13 @@ keyedClient auth required = do
 -- switched off it says that, and with a credential it reads as it always has.
 keyless401 :: Value -> Bool -> [String] -> [String] -> IO ()
 keyless401 auth lone required needs = do
-  lastSent <- newIORef ([] :: [(String, String)])
-  let respond pairs = do
-        let fetch = VFunc (\_ args _ _ -> do
-              (_, hs) <- transported args
-              writeIORef lastSent hs
-              answer 401 "Unauthorized")
-        sys <- jo [("fetch", fetch)]
-        placed <- withRequired =<< atPath =<< jo [("base", Str keylessBase), ("system", sys)]
-        forM_ pairs $ \(path, v) -> place placed path v False
-        cl <- C.newSdk placed
-        root <- readIORef (clRootctx cl)
-        ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "list", csClient = Just cl
-                                               , csUtility = Just (clUtility cl) }) root
-        params <- emptyList
-        args <- jo [("params", params)]
-        plist <- emptyList
-        alias <- emptyMap
-        transform <- emptyMap
-        parts <- emptyList
-        point <- jo [ ("parts", parts), ("args", args), ("params", plist)
-                    , ("alias", alias), ("transform", transform) ]
-        writeIORef (cPoint ctx) point
-        forM_ [makeSpecUtil, makeRequestUtil, makeResponseUtil] $ \step -> do
-          (_, merr) <- step ctx
-          case merr of Just e -> throwIO (SdkException e); Nothing -> pure ()
-        result <- readIORef (cResult ctx)
-        err <- getp result "err"
-        code <- errCode err
-        msg <- errMsg err
-        st <- getp result "status"
-        ensure ("request_status" == code) (code ++ ": " ++ msg)
-        ensure (401 == toInt st) ("status: " ++ show (toInt st))
-        pure msg
+  authoff <- pairsOf =<< off
+  let respond pairs = (\(_, _, said) -> said) <$> answer401 pairs Nothing []
       bare = "request: 401: Unauthorized"
       unset ns = ": the " ++ intercalate " and " ns
         ++ (if 1 < length ns then " options are" else " option is") ++ " not set"
       expect got want = ensure (got == want) ("expected: " ++ want ++ "\n  actual:   " ++ got)
-      authoff = [(pathOf "auth.active", VBool False)]
-      k1 names = [(n, Str "k1") | n <- names]
+      k1 names = pairsOf =<< holding names (Str "k1")
 
   when (null required) $ do
     got <- respond []
@@ -604,48 +659,41 @@ keyless401 auth lone required needs = do
     putStrLn ("keyless: 401 names " ++ (if null needs then "no option" else intercalate " and " needs))
     when (1 < length needs) $ do
       let set = drop 1 needs
-      partly <- respond (k1 set)
+      partly <- respond =<< k1 set
       expect partly (bare ++ unset (take 1 needs))
       putStrLn ("keyless: 401 with " ++ intercalate " and " set ++ " set names " ++ head needs)
   unless (null needs) $ do
     got <- respond authoff
     expect got (bare ++ ": auth is switched off for this client")
     putStrLn "keyless: 401 with auth off says so"
-  keys <- if not (null needs) then pure (k1 needs)
-    else pairsOf =<< atPath =<< credentialOf Nothing (Str "k1") VNoval
+  keys <- if not (null needs) then k1 needs else credentialPairs Nothing (Str "k1") VNoval
   keyedGot <- respond keys
   expect keyedGot bare
   putStrLn ("keyless: 401 with a credential reads " ++ keyedGot)
 
-  -- The caller's own header under the scheme's name, its first letter upper
-  -- case: where it went out, the refusal names no option. The config omits
-  -- the name where it is the default. A set of several schemes has no one name.
+  -- What the caller sets under the scheme's name goes out where the client
+  -- places no credential and gives way to the one it places, once either way,
+  -- and the refusal names no option. A set of several schemes has no one name.
   when (null required) $ do
-    at <- whereOf auth
-    named <- case auth of VMap _ -> getp auth "name"; _ -> pure VNoval
-    let lower = map toLower (case named of
-          Str s -> s
-          _ -> if null needs then "" else "authorization")
-    if not lone || "header" /= at || null lower
-      then putStrLn "keyless: 401 with the caller's own header: none, the scheme places no header"
+    declares <- not . null <$> givenOf auth
+    under <- authAt auth
+    if not lone || (not declares && null needs)
+      then putStrLn "keyless: 401 with the caller's own credential: none, the first set has no one name"
       else do
-        let own = toUpper (head lower) : tail lower
-        outcomes <- forM [[], authoff] $ \switched -> do
-          hm <- jo [(own, Str "OWN01")]
-          said <- respond ((pathOf "headers", hm) : switched)
-          hs <- readIORef lastSent
-          if Just "OWN01" == lookup lower hs
-            then do
-              ensure (said == bare) (own ++ " went out, yet the refusal reads: " ++ said)
-              pure (1, 1, 0)
-            else do
-              ensure (null needs || (bare ++ ": ") `isPrefixOf` said) said
-              pure (0, 0, 1 :: Int)
-        let total f = sum (map f outcomes)
-            removed = total (\(_, _, r) -> r)
-        putStrLn ("keyless: 401 with the caller's own header: sent " ++ show (total (\(a, _, _) -> a))
-          ++ ", bare " ++ show (total (\(_, b, _) -> b))
-          ++ (if 0 < removed then ", removed " ++ show removed else ""))
+        own <- ways under "OWN01"
+        let beside = [("no credential", [], False), ("auth off", authoff, False), ("a credential", keys, True)]
+        outcomes <- forM [(way, one) | way <- own, one <- beside] $ \(way, (what, pairs, held)) -> do
+          (_, wire, said) <- answer401 (way : pairs) (Just under) []
+          values <- carriesAt wire under
+          seen <- ((what ++ ": ") ++) <$> showWire wire
+          ensure (if held then 1 == length values && not (any ("OWN01" `isInfixOf`) values)
+            else ["OWN01"] == values) seen
+          ensure (said == bare) (seen ++ ", yet the refusal reads: " ++ said)
+          pure held
+        let replaced = length (filter id outcomes)
+        putStrLn ("keyless: 401 with the caller's own " ++ fst under ++ ": sent "
+          ++ show (length outcomes - replaced) ++ ", replaced " ++ show replaced ++ ", bare "
+          ++ show (length outcomes))
 
 -- A case a constructor refuses before it validates anything: the options,
 -- the code, the key it names and the words after it.
@@ -794,21 +842,63 @@ deepestTest = do
   (code3, msg3) <- refusedAs =<< jo [("suffix", Str "y"), ("prefix", Str "x")]
   ensure ("option_moved" == code3 && ending (movedAt Map.! firstOne) `isSuffixOf` msg3) msg3
 
-requiredTest :: Value -> [OptionEntry] -> IO ()
-requiredTest cfg unset = do
-  nameV <- getpathS cfg "main.name"
-  let sdkname = case nameV of Str s | not (null s) -> s; _ -> "SDK"
-  r <- thrown (C.newSdk =<< atPath =<< offWith =<< jo [("base", Str keylessBase)])
-  case r of
-    Nothing -> ioError (userError "a client without a required option was created")
-    Just (code, msg) -> do
-      ensure ("option_required" == code) (code ++ ": " ++ msg)
-      let want = sdkname ++ ": the " ++ oePath (head unset) ++ " option is required"
-      ensure (want == msg) ("expected: " ++ want ++ "\n  actual:   " ++ msg)
-  inTest <- thrown (C.newSdk =<< live =<< offWith =<< jo [("base", Str keylessBase)])
-  ensure (isNothing inTest) ("a test client was refused: " ++ show inTest)
-  _ <- C.testSdk VNoval VNoval
-  putStrLn ("required: refused " ++ show (length unset) ++ " option(s) left unset")
+-- A client outside test mode has to set a required option, and one of a
+-- feature only while the feature is on, by the caller or by the model.
+requiredTest :: IO ()
+requiredTest = do
+  counts <- newIORef (0 :: Int, 0 :: Int)
+  let at name = pathOf ("feature." ++ name ++ ".active")
+      inside name = pathOf "feature" ++ "." ++ name ++ "."
+      given names testmode = do
+        opts <- atPath =<< offWith =<< jo [("base", Str keylessBase)]
+        forM_ (map at names ++ [oePath (optionEntry "test.active") | testmode]) $ \path ->
+          place opts path (VBool True) False
+        pure opts
+      -- The config as a model that turns the feature on leaves it.
+      switched name = do
+        cfg <- clone =<< makeConfig
+        place cfg (if inside name `isPrefixOf` at name
+          then "feature." ++ name ++ ".options." ++ drop (length (inside name)) (at name)
+          else "options." ++ at name) (VBool True) False
+        pure cfg
+      names = nub [f | e <- asked, Just f <- [oeFeature e], "test" /= f]
+  -- A test client is refused for none, and shows which start with no value.
+  held <- madeUnder makeConfig =<< given names True
+  unset <- filterM (\e -> do
+    v <- walkKeys held (oeKeys e)
+    pure (case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False)) asked
+  started <- madeUnder makeConfig =<< given [] True
+  own <- filterM (\name -> isTrueV <$> walkKeys started (splitPath (at name))) names
+  let judge opts on config = do
+        (code, msg) <- maybe ("", "") id <$> thrown (madeUnder config opts)
+        case [e | e <- unset, maybe True (`elem` on) (oeFeature e)] of
+          [] -> do
+            ensure (null code) (code ++ ": " ++ msg)
+            modifyIORef counts (\(refusals, built) -> (refusals, built + 1))
+          (e : _) -> do
+            ensure ("option_required" == code && (": the " ++ oePath e ++ " option is required") `isSuffixOf` msg)
+              (code ++ ": " ++ msg)
+            modifyIORef counts (\(refusals, built) -> (refusals + 1, built))
+  bare <- given [] False
+  judge bare own makeConfig
+  forM_ names $ \name -> do
+    let others = filter (/= name) own
+    on <- given [name] False
+    sleeping <- given [] False
+    place sleeping (at name) (VBool False) False
+    judge on (name : others) makeConfig
+    judge bare (name : others) (switched name)
+    judge sleeping others makeConfig
+    judge sleeping others (switched name)
+    when (inside name ++ "active" == at name) $ do
+      item <- jo [("name", Str name), ("active", VBool True)]
+      listed <- given [] False
+      list <- mkList [item]
+      place listed (pathOf "feature") list True
+      judge listed (name : others) makeConfig
+  (refusals, built) <- readIORef counts
+  putStrLn ("required: refused " ++ show refusals ++ " client(s), created " ++ show built
+    ++ " with its feature off")
 
 testActiveTest :: IO ()
 testActiveTest = do
@@ -969,7 +1059,7 @@ callHeadersTest auth lone ready = do
         ensure (isTrueV okv) "the probe request failed"
   sys <- jo [("fetch", fetch)]
   probes <- jo [("x-probe-a", Str "1"), ("x-probe-b", Str "2")]
-  cl <- C.newSdk =<< live =<< offWith =<< jo [("base", Str keylessBase), ("headers", probes), ("system", sys)]
+  cl <- newSdkAt =<< offWith =<< jo [("base", Str keylessBase), ("headers", probes), ("system", sys)]
   let token = "call-token-k3v8"
   call cl . Just =<< jo [("X-Probe-A", Str "9"), ("x-probe-b", VNull), ("x-probe-c", Str "3")]
   call cl Nothing
@@ -994,13 +1084,86 @@ callHeadersTest auth lone ready = do
       secrets <- secretsSwitch False
       feature <- getp secrets "feature"
       sys' <- jo [("fetch", fetch)]
-      opts <- live =<< jo ([("base", Str keylessBase)] ++ creds
-        ++ [("auth", named), ("feature", feature), ("system", sys')])
       writeIORef sent []
-      keyedCl <- C.newSdk opts
+      keyedCl <- newSdkAt =<< jo ([("base", Str keylessBase)] ++ creds
+        ++ [("auth", named), ("feature", feature), ("system", sys')])
       call keyedCl . Just =<< jo [("X-Probe-Key", Str "call-key-w2")]
       got' <- readIORef sent
       ensure (["x-probe-key=call-key-w2"] == got') (show got')
+
+-- auth.name moves the credential of a set of one scheme. What the caller sets
+-- under either name goes out where the client places none, and is a value to
+-- clean; both names give way to a credential the client places.
+renamedPlace :: At -> [String] -> IO ()
+renamedPlace declared@(at, _) required = do
+  let named = (at, "X-App-Id")
+      authed more = (,) "auth" <$> jo (("name", Str (snd named)) : more)
+  outcomes <- fmap concat $ forM [declared, named] $ \under -> do
+    own <- ways under "RENAMED01"
+    forM own $ \way -> do
+      without <- forM ([("active", VBool False)] : [[] | null required]) $ \more -> do
+        auth <- authed more
+        (cl, wire, _) <- answer401 [way, auth] (Just under) []
+        values <- carriesAt wire under
+        seen <- showWire wire
+        ensure (["RENAMED01"] == values) seen
+        kept <- registered cl "RENAMED01"
+        ensure kept ("went out unregistered: " ++ seen)
+      keys <- credentialPairs Nothing (Str "KEYED01") (Str "KEYED02")
+      auth <- authed []
+      (_, wire, _) <- answer401 (way : auth : keys) (Just under) []
+      placed <- carriesAt wire named
+      seen <- showWire wire
+      ensure (not ("RENAMED01" `isInfixOf` seen) && 1 == length placed) ("beside the credential: " ++ seen)
+      pure (length without)
+  putStrLn ("renamed: the caller's " ++ at ++ " went out " ++ show (sum outcomes) ++ " time(s) and gave way "
+    ++ show (length outcomes) ++ " time(s)")
+
+-- A client's header replaces the default of the same name, so one goes out.
+defaultHeaders :: [String] -> IO ()
+defaultHeaders names = forM_ names $ \name -> forM_ (spellings name) $ \own -> do
+  headers <- jo [(own, Str "CLIENT01")]
+  (_, (_, given)) <- flip directly [] =<< offWith =<< jo [("headers", headers)]
+  values <- valuesOf given own
+  ensure (["CLIENT01"] == values) (own ++ ": " ++ show values)
+
+-- What a call passes under a name, itself or as its operation's header or
+-- cookie argument, goes out in place of the client's and of the credential,
+-- and the call is not changed. A query argument gives way to a credential.
+callPasses :: Bool -> [At] -> IO ()
+callPasses lone declared = do
+  let clear = jo =<< credentialPairs Nothing (Str "KEYED01") (Str "KEYED02")
+      cases = [(("header", "x-probe-a"), off, False)] ++ [(at, off, False) | at <- declared]
+        ++ [(at, clear, True) | at <- declared, lone]
+  outcomes <- fmap concat $ forM cases $ \(under@(at, name), given, held) -> do
+    client <- ways under "CLIENT01"
+    query <- jo [(name, Str "CALL01")]
+    calls <- if "query" == at
+      then pure [("query", query), ("path", Str ("/probe?" ++ name ++ "=CALL01"))]
+      else reverse <$> ways under "CALL01"
+    forM (zip calls (cycle client)) $ \(call, (key, theirs)) -> do
+      opts <- quietly =<< given
+      setp opts key theirs
+      passed <- stringify (snd call)
+      (cl, wire) <- directly opts [call]
+      values <- carriesAt wire under
+      seen <- showWire wire
+      ensure (["CALL01"] == values) (passed ++ ": " ++ seen)
+      after <- stringify (snd call)
+      ensure (passed == after) ("the call was changed: " ++ after)
+      kept <- registered cl "CALL01"
+      ensure (kept || under `notElem` declared) ("went out unregistered: " ++ seen)
+      pairs <- pairsOf opts
+      (other, argued, _) <- answer401 pairs (Just under) [(name, Str "CALL01")]
+      sent <- carriesAt argued under
+      left <- registered other "CALL01"
+      let gives = held && "query" == at
+      ensure (if gives then 1 == length sent && all ("KEYED01" `isInfixOf`) sent && not left else ["CALL01"] == sent)
+        (name ++ " as an argument: " ++ show (sent, left))
+      pure gives
+  let gave = length (filter id outcomes)
+  putStrLn ("call: what a call passed went out " ++ show (2 * length outcomes - gave) ++ " time(s) and gave way "
+    ++ show gave ++ " time(s)")
 
 -- The options a client of this SDK's own config makes, where the generator
 -- sets each. A base of its own leaves the set to the caller and the values.
@@ -1012,7 +1175,7 @@ chose given = do
   writeIORef (cConfig ctx) =<< makeConfig
   opts <- case given of VMap _ -> clone given; _ -> emptyMap
   setp opts "base" (Str keylessBase)
-  writeIORef (cOptions ctx) =<< atPath opts
+  writeIORef (cOptions ctx) =<< filled [] =<< atPath opts
   atHome =<< makeOptionsUtil ctx
 
 refusedBy :: Value -> String -> [String] -> IO ()
@@ -1057,13 +1220,15 @@ keysOf set = do
   when (signing && hmac) $ place keys (pathOf "feature.hmac.active") (VBool True) False
   pure keys
 
--- The options with the secrets feature off, where this SDK carries it: a
--- model that switches it on exempts every client from the refusal.
+-- The options with the secrets and station features off, where this SDK
+-- carries them: a model that switches one on exempts every client from the
+-- refusal.
 quietly :: Value -> IO Value
 quietly opts = do
   out <- case opts of VMap _ -> clone opts; _ -> emptyMap
-  secrets <- carries "secrets"
-  when secrets $ place out (pathOf "feature.secrets.active") (VBool False) False
+  forM_ ["secrets", "station"] $ \name -> do
+    here <- carries name
+    when here $ place out (pathOf ("feature." ++ name ++ ".active")) (VBool False) False
   pure out
 
 -- Whether a client of a set can be built outside test mode.
@@ -1074,37 +1239,28 @@ buildable set = do
   credential <- setCredential set
   pure (not signing || hmac || null credential)
 
--- The message of a request the server refused as unauthorized, for a client
--- of these options.
-answer401 :: Value -> IO String
-answer401 given = do
-  sys <- jo [("fetch", VFunc (\_ _ _ _ -> answer 401 "Unauthorized"))]
-  opts <- case given of VMap _ -> clone given; _ -> emptyMap
-  setp opts "base" (Str keylessBase)
-  setp opts "system" sys
-  cl <- C.newSdk =<< atPath opts
-  root <- readIORef (clRootctx cl)
-  ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "list", csClient = Just cl
-                                         , csUtility = Just (clUtility cl) }) root
-  params <- emptyList
-  args <- jo [("params", params)]
-  plist <- emptyList
-  alias <- emptyMap
-  transform <- emptyMap
-  parts <- emptyList
-  writeIORef (cPoint ctx) =<< jo [ ("parts", parts), ("args", args), ("params", plist)
-                                 , ("alias", alias), ("transform", transform) ]
-  forM_ [makeSpecUtil, makeRequestUtil, makeResponseUtil] $ \step -> do
-    (_, merr) <- step ctx
-    case merr of Just e -> throwIO (SdkException e); Nothing -> pure ()
-  result <- readIORef (cResult ctx)
-  msg <- errMsg =<< getp result "err"
+-- A request the server refuses as unauthorized, for a client of these
+-- options: the client, what it sent, and the message. Its operation declares
+-- the name as an argument, which the match gives or not.
+answer401 :: [(String, Value)] -> Maybe At -> [(String, Value)] -> IO (Client, Wire, String)
+answer401 given named match = do
+  sent <- newIORef ("", VNoval)
+  sys <- jo [("fetch", VFunc (\_ args _ _ -> do
+    writeIORef sent =<< wireOf args
+    answer 401 "Unauthorized"))]
+  cl <- newSdkAt =<< jo ([("base", Str keylessBase), ("system", sys)] ++ given)
+  result <- readIORef . cResult =<< operate cl named match
+  err <- getp result "err"
+  code <- errCode err
+  msg <- errMsg err
   st <- getp result "status"
+  ensure ("request_status" == code) (code ++ ": " ++ msg)
   ensure (401 == toInt st) ("status: " ++ show (toInt st) ++ ": " ++ msg)
-  pure msg
+  wire <- readIORef sent
+  pure (cl, wire, msg)
 
-setTests :: Counters -> [Value] -> Value -> IO ()
-setTests c sets firstSet = do
+setTests :: Counters -> [Value] -> Value -> [At] -> Maybe String -> IO ()
+setTests c sets firstSet declared why = do
   named <- filterM (\s -> (&&) . not . null <$> setName s <*> buildable s) sets
   if null named
     then skipTest c "construction.sets_named" "this SDK declares no named set"
@@ -1114,6 +1270,7 @@ setTests c sets firstSet = do
     then skipTest c "construction.sets_chosen" "this SDK declares one set"
     else runAction c "construction.sets_chosen" (chosenSet sets usable firstSet)
   required <- filterM (fmap (not . null) . setCredential) sets
+  firstName <- if isNoval firstSet then pure "" else setName firstSet
   firstRequired <- if isNoval firstSet then pure [] else setCredential firstSet
   if null required || null firstRequired
     then skipTest c "construction.sets_refused" "this SDK's project requires no credential of its first set"
@@ -1122,6 +1279,20 @@ setTests c sets firstSet = do
   if null several
     then skipTest c "construction.sets_placement" "every set of this SDK holds one scheme"
     else runAction c "construction.sets_placement" (severalPlaced several)
+  unrequired <- filterM (\s -> do
+      kinds <- mapM (fmap vstring . (`getp` "kind")) =<< setSchemesOf s
+      credential <- setCredential s
+      pure (null credential && all (`elem` placingKinds) kinds)) sets
+  together <- filterM (fmap ((1 <) . length) . setSchemesOf) unrequired
+  apart <- filterM (\s -> do
+      name <- setName s
+      theirs <- placersOf =<< setSchemesOf s
+      pure (name /= firstName && not (null declared) && not (or [alike a b | a <- theirs, b <- declared]))) unrequired
+  case why of
+    _ | null together && null apart ->
+      skipTest c "construction.sets_caller" "no set of this SDK leaves a name for the caller to set"
+    Just reason -> skipTest c "construction.sets_caller" reason
+    Nothing -> runAction c "construction.sets_caller" (callerBeside together apart declared)
   needing <- filterM (\s -> do
       fs <- mapM (`getp` "feature") =<< setSchemesOf s
       n <- setName s
@@ -1249,9 +1420,48 @@ severalPlaced several = do
   putStrLn ("sets: refused auth.name and auth.prefix for " ++ show (length several)
     ++ " set(s) of several schemes")
 
+-- In a set of several, what the caller sets stands in for the scheme it names
+-- and goes out beside the credentials of the others. Under the first set's
+-- name it gives way to another set, and goes out where that one sends nothing.
+callerBeside :: [Value] -> [Value] -> [At] -> IO ()
+callerBeside together apart declared = do
+  let send set under way ids = do
+        name <- setName set
+        pairs <- pairsOf =<< (\k -> naming k name []) =<< holding (map optionPath ids) (Str "SETKEY01")
+        (_, wire, said) <- answer401 (way : pairs) (Just under) []
+        values <- carriesAt wire under
+        shown <- showWire wire
+        pure (name ++ ", " ++ snd under ++ ": " ++ shown ++ ": " ++ said, said, values, wire)
+  beside <- fmap concat $ forM together $ \set -> do
+    schemes <- setSchemesOf set
+    fmap concat $ forM (zip [0 :: Int ..] schemes) $ \(i, scheme) -> do
+      under <- atOf scheme
+      let rest = [s | (j, s) <- zip [0 ..] schemes, i /= j]
+      ids <- concat <$> mapM slotIds rest
+      others <- mapM atOf rest
+      own <- ways under "CALLER01"
+      forM own $ \way -> do
+        (seen, said, values, wire) <- send set under way ids
+        ensure (["CALLER01"] == values && "request: 401: Unauthorized" == said) seen
+        placed <- mapM (carriesAt wire) others
+        ensure (all ((1 ==) . length) placed) (seen ++ ", beside " ++ show placed)
+  dropped <- fmap concat $ forM apart $ \set -> do
+    ids <- setIds set
+    fmap concat $ forM declared $ \under -> do
+      own <- ways under "CALLER01"
+      forM own $ \way -> do
+        (gave, _, none, _) <- send set under way ids
+        ensure (null none) gave
+        (kept, _, values, _) <- send set under way []
+        ensure (["CALLER01"] == values) kept
+  putStrLn ("sets: the caller's credential went out beside " ++ show (length beside)
+    ++ " credential(s), gave way to " ++ show (length dropped) ++ " other set(s), and went out for "
+    ++ show (length dropped) ++ " that sent none")
+
 -- A set whose scheme needs a feature that is off, the signer or the secrets
 -- feature that buys a token the caller does not hold, constructs where the
--- project does not require its credential, and an unauthorized answer names it.
+-- project does not require its credential, and an unauthorized answer names
+-- it. What the caller sets under the scheme's name goes out in its place.
 featureNamed :: [Value] -> IO ()
 featureNamed needing = do
   counts <- forM needing $ \set -> do
@@ -1268,11 +1478,27 @@ featureNamed needing = do
     if not (null credential)
       then do
         refusedBy opts (if signing then "hmac_inactive" else "auth_required") []
-        pure (0, 1)
+        pure (0, 1, 0)
       else do
-        said <- answer401 opts
+        pairs <- pairsOf opts
+        (_, _, said) <- answer401 pairs Nothing []
         forM_ features $ \f ->
           ensure (("the " ++ f ++ " feature is not active") `isInfixOf` said) said
-        pure (1 :: Int, 0 :: Int)
-  putStrLn ("features: " ++ show (sum (map fst counts)) ++ " set(s) constructed with a feature off and a "
-    ++ "401 named it, " ++ show (sum (map snd counts)) ++ " refused")
+        places <- case schemes of
+          [scheme] | signing -> do
+                       header <- (\format -> getStrD format "header" "") =<< getp scheme "hmac"
+                       pure [("header", header) | not (null header)]
+                   | otherwise -> (: []) <$> atOf scheme
+          _ -> pure []
+        stood <- fmap concat $ forM places $ \under -> do
+          own <- ways under "CALLER01"
+          forM own $ \way -> do
+            (_, wire, told) <- answer401 (way : pairs) (Just under) []
+            values <- carriesAt wire under
+            ensure ("request: 401: Unauthorized" == told && ["CALLER01"] == values)
+              (sname ++ ", " ++ snd under ++ ": " ++ show values ++ ": " ++ told)
+        pure (1 :: Int, 0 :: Int, length stood)
+  let total f = show (sum (map f counts))
+  putStrLn ("features: " ++ total (\(n, _, _) -> n) ++ " set(s) constructed with a feature off and a "
+    ++ "401 named it, " ++ total (\(_, n, _) -> n) ++ " refused, the caller's credential sent for one on "
+    ++ total (\(_, _, n) -> n) ++ " request(s)")

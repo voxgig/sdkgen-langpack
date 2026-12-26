@@ -94,6 +94,7 @@ import 'utility.dart'
         extendedClient,
         homeOf,
         live,
+        mocked,
         pathOf,
         place,
         setIds,
@@ -382,8 +383,14 @@ final SCENARIOS = <Scenario>[
       {'x-session-token': 'RESP-TOKEN-a1b2c3d4e5'})),
   Scenario('notfound', (url, fd) => response(404, {'error': 'no such record'})),
   Scenario('server', (url, fd) => response(500, {'error': 'boom'})),
-  Scenario('transport',
-      (url, fd) => throw Exception('socket hang up (URL was: "' + url + '")')),
+  // The URL of a client whose key goes in the query.
+  Scenario(
+      'transport',
+      (url, fd) => throw Exception('socket hang up (URL was: "' +
+          url +
+          '?key=' +
+          CANARY['apikey']! +
+          '")')),
   Scenario('notjson', (url, fd) => {
         'status': 200,
         'statusText': 'OK',
@@ -425,6 +432,13 @@ ${Name}SDK makeSdk(Scenario scenario, List<Sink> sinks,
   }
   if (hasFeature('clienttrack')) {
     feature['clienttrack'] = {'active': true};
+  }
+  if (hasFeature('retry')) {
+    feature['retry'] = {
+      'active': true,
+      'count': 1,
+      'delay': {'min': 0}
+    };
   }
 
   final clean = <String, dynamic>{'values': VALUES};
@@ -681,6 +695,7 @@ void tests() {
             explains[key] = ctrl['explain'];
           }
           sinks.addAll(forms('sdk', sdk));
+          sinks.addAll(forms('track', sdk.track));
         }
       }
 
@@ -746,12 +761,17 @@ void tests() {
         sinks.addAll(forms(entry.key + ':explain', explain));
       }
 
-      // Most callers pass no clean block; the defaults alone must mask.
-      for (final scenario in [SCENARIOS[1], SCENARIOS[3]]) {
+      // Most callers pass no clean block; the defaults alone must mask, where
+      // the client holds the credential the scenario quotes.
+      for (final scenario in [
+        SCENARIOS[1],
+        if (KEYS.isNotEmpty) SCENARIOS[3],
+      ]) {
         final bare = makeSdk(scenario, sinks, null, null, true);
         await drive(bare, target,
             <String, dynamic>{'explain': <String, dynamic>{}}, sinks);
         sinks.addAll(forms('bare', bare));
+        sinks.addAll(forms('bare:track', bare.track));
       }
 
       // The raw path returns its failure rather than throwing it. The key
@@ -806,6 +826,13 @@ void tests() {
       }
       equal(MASK, header(notfound.spec['headers'], 'x-custom-token'));
 
+      if (hasFeature('retry')) {
+        final retried = makeSdk(SCENARIOS[3], <Sink>[]);
+        await drive(retried, target, <String, dynamic>{}, <Sink>[]);
+        final kept = retried.track['retry']['retries'][0]['error'].toString();
+        ok(kept.contains('?key=' + MASK), 'the retry record reads: ' + kept);
+      }
+
       final explained = explains['ok/explain'] ?? {};
       ok(null != explained['result'], 'the explain record should carry the result');
       equal(MASK, header(explained['result']['headers'], 'x-session-token'));
@@ -850,7 +877,7 @@ void tests() {
       final ctx = utility.makeContext(<String, dynamic>{
         'utility': utility,
         'config': <String, dynamic>{'options': <String, dynamic>{}},
-        'options': live(<String, dynamic>{
+        'options': mocked(<String, dynamic>{
           'clean': {
             'keys': ['key', 'pass']
           }

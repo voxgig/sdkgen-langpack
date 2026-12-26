@@ -30,6 +30,7 @@ import 'utility.dart'
         extendedClient,
         homeOf,
         live,
+        mocked,
         pathOf,
         place,
         resolveTestPath,
@@ -51,7 +52,7 @@ import '../lib/utility/ErrUtility.dart';
 import '../lib/utility/FetcherUtility.dart'
     show defaultUserAgent, httpFetch, proxyRoute;
 import '../lib/utility/OptionUtility.dart'
-    show DERIVED, OPTION, option;
+    show DERIVED, OPTION, featureOption, option;
 import '../lib/utility/ParamUtility.dart' show directParams;
 import '../lib/utility/Utility.dart';
 import '../lib/utility/voxgig_struct.dart' as vs;
@@ -1087,7 +1088,7 @@ void tests() {
       dynamic over(dynamic cfgallow, dynamic allow) =>
           stdutil.makeOptions(stdutil.makeContext({
             'utility': stdutil,
-            'options': live({'allow': allow}),
+            'options': mocked({'allow': allow}),
             'config': {
               'options': at.reversed.skip(1).fold(cfgallow,
                   (inner, key) => <String, dynamic>{key: inner})
@@ -1467,6 +1468,62 @@ void tests() {
     });
   });
 
+  describe('pipeline:makeUrl', () {
+    dynamic asked(String path,
+        [Map<String, dynamic> query = const {},
+        Map<String, dynamic> at = const {}]) {
+      final ctx = base({
+        'result': <String, dynamic>{},
+        'spec': {
+          'base': 'http://h',
+          'path': path,
+          'params': {'id': 'u1', 'author_id': 'a1'},
+          'query': query,
+          'authquery': ['api_key'],
+          ...at,
+        },
+      });
+      final url = stdutil.makeUrl(ctx);
+      final Map match = ctx.result.resmatch ?? {};
+      ok(!match.containsKey('api_key'), '$path: $match');
+      return url;
+    }
+
+    test('the parameters follow the query a path holds, and its fragment ends the URL',
+        (t) {
+      const size = <String, dynamic>{'size': 5};
+      for (final (path, query, url) in [
+        ('/x?page=2', const <String, dynamic>{}, '/x?page=2'),
+        ('/x?page=2', size, '/x?page=2&size=5'),
+        ('/x?page=2&', size, '/x?page=2&size=5'),
+        ('/x?page=2', {'api_key': 'KEY01'}, '/x?page=2&api_key=KEY01'),
+        ('/x?page=2#top', size, '/x?page=2&size=5#top'),
+        ('/x#top', size, '/x?size=5#top'),
+        ('/x?', size, '/x?size=5'),
+        ('/x/?next=https://a/b', const <String, dynamic>{}, '/x/?next=https://a/b'),
+        ('/x/{id}?user={id}', const <String, dynamic>{}, '/x/u1?user=u1'),
+        ('?page=2', const <String, dynamic>{}, '/?page=2'),
+        ('', size, '/?size=5'),
+      ]) {
+        equal('http://h' + url, asked(path, query), path);
+      }
+      equal('http://h/v1/x/?page=2', asked('/x/?page=2', {}, {'prefix': '/v1/'}));
+      equal('https://api.test/v1?page=2',
+          asked('?page=2', {}, {'base': 'https://api.test/v1'}));
+    });
+
+    test('a parameter is filled at every place the route names it', (t) {
+      equal('http://h/authors/a1/books/a1',
+          asked('/authors/{author_id}/books/{author_id}'));
+    });
+
+    test('a query or a fragment with no value for its parameter is refused', (t) {
+      for (final path in ['/x?user={name}', '/x#{name}']) {
+        equal('url_param_missing', errcode(asked(path)), path);
+      }
+    });
+  });
+
   describe('pipeline:makeRequest', () {
     test('guards a missing spec', (t) async {
       equal('request_no_spec',
@@ -1611,6 +1668,35 @@ void tests() {
       ok(identical(numbers, sent(numbers, raw)));
       equal('[1,2]', sent(numbers));
     });
+
+    // The headers a request goes out with: the call's own, or else the client's.
+    dynamic sent(String method, {dynamic body, Map<String, dynamic>? call}) =>
+        stdutil.makeFetchDef(base({
+          'ctrl': {'headers': call},
+          'spec': {
+            'base': 'http://h',
+            'path': 'a',
+            'method': method,
+            'body': body,
+            'headers': {...?call, if (null == call) 'content-type': 'application/json'},
+          },
+        }))['headers'];
+
+    test('a DELETE without a body states no content type', (t) {
+      deepEqual({}, sent('DELETE'));
+    });
+
+    test('a DELETE without a body keeps the content type its call passes', (t) {
+      deepEqual({'Content-Type': 'text/plain'},
+          sent('DELETE', call: {'Content-Type': 'text/plain'}));
+    });
+
+    test('a DELETE with a body keeps that of the client, as a GET does without one',
+        (t) {
+      deepEqual({'content-type': 'application/json'},
+          sent('DELETE', body: {'x': 1}));
+      deepEqual({'content-type': 'application/json'}, sent('GET'));
+    });
   });
 
   describe('pipeline:makeError + done', () {
@@ -1700,18 +1786,29 @@ void tests() {
   });
 
   describe('pipeline:feature order', () {
-    // The config declares each feature named here: makeOptions refuses any other.
+    // The config declares each feature named here, and the server the options
+    // name: makeOptions refuses any other. The order is of the active ones, as
+    // the constructor reads it: an option filled in names its feature too.
     dynamic resolve(dynamic feature) {
+      final options = live({'feature': feature});
       final ctx = stdutil.makeContext({
         'utility': stdutil,
-        'options': live({'feature': feature}),
+        'options': options,
         'config': {
           'options': {},
+          'servers': [
+            {
+              'name': vs.getpath(options, pathOf('server.name')),
+              'url': 'https://order.example.test'
+            }
+          ],
           'feature': {'cache': {}, 'metrics': {}, 'retry': {}, 'test': {}},
         },
       });
       final o = stdutil.makeOptions(ctx);
-      return {'o': atHome(o), 'order': option(ctx, DERIVED['featureorder']).join(',')};
+      final order = (option(ctx, DERIVED['featureorder']) as List)
+          .where((name) => true == featureOption(ctx, '$name', 'active'));
+      return {'o': atHome(o), 'order': order.join(',')};
     }
 
     test('map form is ordered test-first (test is the base transport)', (t) {
@@ -1747,7 +1844,7 @@ void tests() {
     dynamic options(dynamic feature, Map<String, dynamic> cfgfeature) {
       final ctx = stdutil.makeContext({
         'utility': stdutil,
-        'options': live({'feature': feature}),
+        'options': mocked({'feature': feature}),
         'config': {'options': {}, 'feature': cfgfeature},
       });
       final opts = stdutil.makeOptions(ctx);
@@ -1959,8 +2056,13 @@ void tests() {
         },
         'extend': [own, carried, off, optedOut],
       });
-      equal('test,zzcarried,zzown',
-          client.features.map((f) => f.name).join(','));
+      // A project can start features of its own, which take slots here too.
+      equal(
+          'test,zzcarried,zzown',
+          client.features
+              .map((f) => f.name as String)
+              .where((name) => 'test' == name || name.startsWith('zz'))
+              .join(','));
     });
   });
 
@@ -2395,30 +2497,85 @@ void tests() {
           }));
     });
 
-    test('an empty credential drops it', (t) {
+    // Where no credential is placed, what holds the scheme's name is the
+    // caller's and goes out.
+    final left = null == cred ? null : cred['pair']! + 'stale';
+
+    test('an empty credential places none', (t) {
       equal(
-          null,
+          left,
           placed({
             ...credential(''),
             'auth': {'prefix': 'Bearer'}
           }, 'stale'));
     });
 
-    test('auth switched off drops the credential', (t) {
+    test('auth switched off places no credential', (t) {
       equal(
-          null,
+          left,
           placed({
             ...credential('K'),
             'auth': {'active': false}
           }, 'stale'));
     });
 
-    test('a missing credential option drops the credential', (t) {
+    test('a missing credential option places no credential', (t) {
       equal(
-          null,
+          left,
           placed({
             'auth': {'prefix': 'Bearer'}
           }, 'stale'));
+    });
+
+    // A header's name has no case, the header that holds the cookies included;
+    // a cookie's and a query parameter's name has one. A query argument gives
+    // way to the credential.
+    test('a credential replaces the caller\'s under its name, and what a call passes stays',
+        (t) {
+      if (null == cred) {
+        return;
+      }
+      final where = cred['where']!;
+      final pair = cred['pair']!;
+      final name =
+          '' == pair ? cred['name']! : pair.substring(0, pair.length - 1);
+      final kind = '' != pair ? 'cookie' : ('query' == where ? where : 'header');
+      final upper = name.toUpperCase() == name
+          ? name.toLowerCase()
+          : name.toUpperCase();
+      final seeded = <String, Map<String, dynamic>>{
+        'header': {'x-other': '1', upper: 'stale'},
+        'cookie': {'Cookie': 'other=1; $upper=2; $name=stale'},
+        'query': {'other': '1', upper: '2', name: 'stale'},
+      }[kind]!;
+      final wanted = <String, Map<String, dynamic>>{
+        'header': {'x-other': '1', name: sent('K')},
+        'cookie': {'cookie': 'other=1; $upper=2; $name=K'},
+        'query': {'other': '1', upper: '2', name: 'K'},
+      }[kind]!;
+      for (final (given, want) in [
+        (<String, dynamic>{}, wanted),
+        (<String, dynamic>{'own': 'stale'}, 'query' == kind ? wanted : seeded),
+      ]) {
+        final ctx = authCtx({
+          ...credential('K'),
+          'auth': {'prefix': ''}
+        }, {
+          ...bags(),
+          where: {...seeded}
+        });
+        ctx.point = {
+          'args': {
+            kind: [
+              {'name': 'own', 'orig': name, 'kind': kind}
+            ]
+          }
+        };
+        ctx.reqmatch = given;
+        stdutil.prepareAuth(ctx);
+        deepEqual(want, 'query' == where ? ctx.spec.query : ctx.spec.headers,
+            '$given');
+      }
     });
 
     // HTTP Basic joins the user with a password, which may be empty (RFC
@@ -2438,7 +2595,7 @@ void tests() {
       equal('Basic ' + b64('K:'), placed({...credential('K'), 'auth': auth}));
       equal('Basic ' + b64('K:'),
           placed({...credential('K', ''), 'auth': auth}));
-      equal(null, placed({...credential('', 'S'), 'auth': auth}, 'stale'));
+      equal('stale', placed({...credential('', 'S'), 'auth': auth}, 'stale'));
     });
 
     test('a config that declares no scheme places no credential', (t) {
@@ -2521,6 +2678,7 @@ void tests() {
         }, {
           'headers': {...own, 'x-trace': 'trace-0009'}
         }, placedAs({'prefix': '', 'in': where, 'name': 'X-Ident'}));
+        ctx.ctrl = {'headers': own};
         ctx.cleancfg = makeCleanConfig(CLEAN_DEFAULTS);
         return ctx;
       }
@@ -2581,9 +2739,30 @@ void tests() {
       equal('Bearer ' + sent('K'), absent.spec.headers['authorization']);
     });
 
+    test('a call leaves no mark where the secrets or station feature supplies the credential',
+        (t) {
+      final cfg = placedAs({'prefix': 'Bearer'});
+      if (null == cfg) {
+        t.skip(unplaced);
+        return;
+      }
+      for (final name in ['', 'secrets', 'station']) {
+        final ctx = authCtx({
+          ...credential(''),
+          'auth': {'prefix': 'Bearer'},
+          if ('' != name)
+            'feature': {
+              name: {'active': true}
+            }
+        }, bags(), cfg);
+        stdutil.prepareAuth(ctx);
+        equal('' == name, null != ctx.out['credential'], 'supplied by: $name');
+      }
+    });
+
     // A set whose two keys share one name, sent as a query parameter and as a
-    // header: a call's own header of that name is kept, and the parameter
-    // stays this step's to place or clear, step after step on one request.
+    // header: a call's own header of that name is kept, and the parameter is
+    // the caller's until this step places its key there.
     test('a call header leaves a parameter of its name to this step', (t) {
       if (null == placedAs({})) {
         t.skip(unplaced);
@@ -2614,9 +2793,8 @@ void tests() {
         'query': {'key': 'OLD', 'page': '2'},
       });
       final steps = [
-        (null, true, 'OWN', null),
+        (null, true, 'OWN', 'OLD'),
         ('Q', true, 'OWN', 'Q'),
-        (null, true, 'OWN', null),
         ('Q', false, 'Q', 'Q'),
       ];
       for (final (i, (value, own, header, param)) in steps.indexed) {
@@ -2637,9 +2815,78 @@ void tests() {
         stdutil.prepareAuth(ctx);
         deepEqual(ctx.spec.headers, {'accept': 'application/json', 'key': header},
             'step $i headers');
-        deepEqual(ctx.spec.query, {'page': '2', if (null != param) 'key': param},
-            'step $i query');
+        deepEqual(ctx.spec.query, {'page': '2', 'key': param}, 'step $i query');
       }
+    });
+  });
+
+  describe('pipeline:prepareBody', () {
+    // What the generated config holds for an update whose definition declares
+    // no body.
+    Point point() => Point(<String, dynamic>{
+          'method': 'PUT',
+          'parts': ['thing', '{id}', 'seen'],
+          'params': ['id'],
+          'args': {
+            'params': [
+              {'name': 'id', 'orig': 'id', 'kind': 'param'}
+            ],
+            'header': [
+              {'name': 'trace', 'orig': 'X-Trace', 'kind': 'header'}
+            ],
+            'query': [
+              {'name': 'full', 'orig': 'full', 'kind': 'query'}
+            ],
+            'path': [
+              {'name': 'id'}
+            ],
+          },
+          'transform': {'req': '`reqdata`', 'res': '`body`'},
+          'body': {'kind': 'none'},
+        });
+
+    Map<String, dynamic> sent(Map<String, dynamic> data,
+        [Map<String, dynamic>? call]) {
+      final ctx = base({
+        'op': {'name': 'update', 'entity': 'x', 'input': 'data'},
+        'ctrl': {'headers': call},
+        'spec': {
+          'base': 'http://h',
+          'path': 'a',
+          'headers': {...?call, if (null == call) 'content-type': 'application/json'}
+        },
+      });
+      ctx.point = point();
+      ctx.reqdata = data;
+      return {
+        'params': stdutil.prepareParams(ctx),
+        'body': ctx.spec.body = stdutil.prepareBody(ctx),
+        'headers': stdutil.makeFetchDef(ctx)['headers'],
+      };
+    }
+
+    test('an operation that declares no body sends its arguments without one', (t) {
+      deepEqual({
+        'params': {'id': 't1'},
+        'body': null,
+        'headers': {},
+      }, sent({'id': 't1', 'trace': 'a1', 'full': true}));
+    });
+
+    test('without a body, the content type a call passes itself stays', (t) {
+      deepEqual({
+        'params': {'id': 't1'},
+        'body': null,
+        'headers': {'Content-Type': 'text/plain'},
+      }, sent({'id': 't1'}, {'Content-Type': 'text/plain'}));
+    });
+
+    test('a name beyond the arguments is sent as the body', (t) {
+      deepEqual({
+        'params': {'id': 't1'},
+        'body': {'note': 'n'},
+        'headers': {'content-type': 'application/json'},
+      }, sent({'id': 't1', 'trace': 'a1', 'note': 'n'}));
     });
   });
 
@@ -3033,6 +3280,30 @@ void tests() {
         deepEqual([0x89, 0x50, 0xff], got.last);
       } finally {
         client.close();
+        await server.close(force: true);
+      }
+    });
+
+    // Some servers answer 411 to a write that states no length, or 400 to an
+    // empty body declared as JSON.
+    test('a write without a body states a length of zero and no type', (t) async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final seen = <String, Map<String, dynamic>>{};
+      server.listen((req) {
+        seen[req.method] = {
+          for (final name in ['content-length', 'transfer-encoding', 'content-type'])
+            if (null != req.headers.value(name)) name: req.headers.value(name)
+        };
+        req.response.close();
+      });
+      try {
+        for (final method in ['POST', 'PUT', 'PATCH', 'GET', 'DELETE']) {
+          await httpFetch('http://127.0.0.1:${server.port}/',
+              <String, dynamic>{'method': method, 'headers': <String, dynamic>{}});
+          deepEqual(
+              {if (method.startsWith('P')) 'content-length': '0'}, seen[method], method);
+        }
+      } finally {
         await server.close(force: true);
       }
     });

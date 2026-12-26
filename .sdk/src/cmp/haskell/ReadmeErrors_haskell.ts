@@ -1,25 +1,17 @@
 
 import {
-  cmp, configDefinition, Content, entityIdField, entityListVar, fact, matchExampleItems,
-  requiredItems, targetFeatures,
+  cmp, configDefinition, Content, entityListVar, fact, targetFeatures,
 } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { hsClient, hsLit, hsString, hsVarName } from './utility_haskell'
+import { hsClient, hsOpArg, hsString, hsVarName } from './utility_haskell'
 
 import { LANG } from './Language_haskell'
 
 
-// An example call's argument: a list's required parameters, else the
-// operation's and the entity's id.
-function hsOpArg(ent: any, op: string): string {
-  const idF = entityIdField(ent)
-  const items = 'list' === op ? requiredItems(ent, 'list') : matchExampleItems(ent, op, idF)
-  if (0 === items.length) return 'emptyMap'
-  return 'jo [' + items.map((it: any) => '(' + hsString(it.name) + ', ' +
-    (it.name === idF ? 'Str "example_id"' : hsLit(it.type)) + ')').join(', ') + ']'
-}
+// The features that place the credential after the auth step.
+const PLACERS = ['secrets', 'station']
 
 
 // The paragraph on a 401 or 403 sent without a credential: none without
@@ -31,15 +23,20 @@ function unauthenticated(model: any, target: any): string {
   if (0 === needs.length || schemes.some((s) => s.primary && 'hmac' === s.kind)) {
     return ''
   }
-  const secrets = Object.values(targetFeatures(model, target))
-    .some((f: any) => 'secrets' === f?.name && false !== f.active)
-  const secretsLine = secrets ? `
-Nor does a client whose \`secrets\` feature is active, since the feature
-places its credential after the step that decides the ending.` : ''
+  const placers = PLACERS.filter((name) => Object.values(targetFeatures(model, target))
+    .some((f: any) => name === f?.name && false !== f.active))
+  const features = placers.map((name) => '`' + name + '`').join(' or ')
+  const placed = 0 === placers.length ? '' : 1 === placers.length ? `
+Nor does a client whose ${features} feature is active, since the feature
+places its credential after the step that decides the ending.` : `
+Nor does a client whose ${features} feature is active,
+since either feature places its credential after the step that decides
+the ending.`
   // A set that buys its token goes without one where the feature is off.
-  const bought = secrets && (fact(model.main[KIT], 'sets') as any[])
+  const bought = placers.includes('secrets') && (fact(model.main[KIT], 'sets') as any[])
     .some((s: any) => (s.feature ?? []).includes('secrets')) ? `
-Where the \`secrets\` feature is not active and the client holds no token, a
+Where ${1 === placers.length ? 'the `secrets` feature is not active' :
+      'neither the `secrets` nor the `station` feature is active'} and the client holds no token, a
 request of a set that buys its token goes without one, and the message ends
 by naming the option and the feature.` : ''
 
@@ -47,15 +44,15 @@ by naming the option and the feature.` : ''
   if (0 < (def.credential ?? []).length) {
     return `An operation answered \`401\` or \`403\` fails with the code
 \`request_status\` and that status. A client made with its
-${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${secrets
-    ? ' unless its `secrets` feature\nis active' : ''}, so outside test mode the one ending the message can gain
+${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${0 < placers.length
+    ? ' unless its ' + features + ' feature\nis active' : ''}, so outside test mode the one ending the message can gain
 is for a client with auth switched off:
 \`request: 401: Unauthorized: auth is switched off for this client\`.
 The ending states a fact about the client's options, not about what
-reached the server, so a credential added another way, such as another
-header, a cookie, a hook or the caller's own transport, does not change
-it. A request gets no ending where it carries a header the caller set in
-the \`headers\` option under the scheme's own header name.${secretsLine}
+reached the server, so a credential added another way, such as under
+another name, by a hook or by the caller's own transport, does not change
+it. A request gets no ending where it carries a credential the caller set
+under the scheme's own name.${placed}
 
 `
   }
@@ -73,10 +70,9 @@ so:`}
 With auth switched off, it ends \`auth is switched off for this client\`
 instead. The ending states a fact about the client's options, not about
 what reached the server, so a credential added another way, such as
-another header, a cookie, a hook or the caller's own transport, does not
+under another name, by a hook or by the caller's own transport, does not
 change it. A request gets neither ending where the client put a credential
-on it from its options, or where it carries a header the caller set in
-the \`headers\` option under the scheme's own header name.${secretsLine}${bought}
+on it, or where it carries one the caller set under the scheme's own name.${placed}${bought}
 
 `
 }
@@ -86,7 +82,7 @@ the \`headers\` option under the scheme's own header name.${secretsLine}${bought
 // answers with the result Value instead.
 const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
   const { entity, op, route, target, ctx$: { model } } = props
-  const { imports, lines } = hsClient(model)
+  const { imports, helpers, lines } = hsClient(model, target)
 
   if (null != entity && null != op) {
     const eFn = hsVarName(entity.name)
@@ -104,7 +100,7 @@ catch the exception with \`Control.Exception.try\`:
 import Control.Exception (SomeException, try)
 ${imports}import qualified SdkClient as Sdk
 import VoxgigStruct (Value (..), pattern Str, emptyMap, stringify)
-import SdkHelpers (jo)
+import SdkHelpers (jo${helpers})
 
 main :: IO ()
 main = do
@@ -130,7 +126,7 @@ ${lines}  ent <- Sdk.${eFn} sdk VNoval
 ${imports}import qualified SdkClient as Sdk
 import qualified SdkFeatures as F
 import VoxgigStruct (Value (..), pattern Str, stringify)
-import SdkHelpers (jo, getp)
+import SdkHelpers (jo${helpers}, getp)
 
 main :: IO ()
 main = do

@@ -80,6 +80,46 @@ def pathArgumentCases : SIO Unit := do
   let (unnamed, _) ← update "" "\"`reqdata`\""
   check (unnamed == #[(line, whole)]) s!"a config that names none leaves the record whole ({unnamed})"
 
+def dotSegmentCases : SIO Unit := do
+  let (client, sent) ← calls "load" ("{\"method\": \"GET\", \"orig\": \"/moon/{id}\", " ++
+    "\"parts\": [\"moon\", \"{id}\"], \"params\": [\"id\"], " ++
+    "\"args\": {\"params\": [{\"name\": \"id\", \"orig\": \"id\"}]}}")
+  let load (id : String) (ctrl : Value) : SIO Unit := do
+    discard <| SdkRuntime.opLoad client "zzmoon" (← newMap #[("id", .str id)]) ctrl
+  for id in [".", ".."] do
+    let ctrl ← emptyMap
+    let raised ← try (do load id ctrl; pure "") catch e => pure (toString e)
+    let code ← SdkUtility.gpS (← SdkUtility.gp ctrl "err") "code"
+    check (code == "url_param_invalid" &&
+        raised.endsWith ("URL path parameter id cannot be \"" ++ id ++ "\"."))
+      s!"a path parameter that is '{id}' is refused ({code}, {raised})"
+  let early ← sent.get
+  check early.isEmpty s!"and no request goes out ({early})"
+  for id in ["...", "..a", "a.b"] do
+    load id (← emptyMap)
+  let lines := (← sent.get).map (·.1)
+  check (lines == #["...", "..a", "a.b"].map ("GET http://api.test/moon/" ++ ·))
+    s!"a value with more in it than a dot segment goes out as it is ({lines})"
+
+def contentTypeCases : SIO Unit := do
+  let sent : IO.Ref (Array (String × Bool × Array String)) ← IO.mkRef #[]
+  let json ← newMap #[("content-type", .str "application/json")]
+  let client ← clientOver (action := "remove") (options := #[("headers", json)])
+    (point := "{\"method\": \"DELETE\", \"orig\": \"/moon/{id}\", \"parts\": [\"moon\", \"{id}\"], " ++
+      "\"params\": [\"id\"], \"args\": {\"params\": [{\"name\": \"id\", \"orig\": \"id\"}]}}")
+    fun _ url fetchdef => do
+      let bare := SdkUtility.isNov (← SdkUtility.gp fetchdef "body")
+      let types ← TestUtility.valuesOf (← SdkUtility.gp fetchdef "headers") "content-type"
+      sent.modify (·.push ((← SdkUtility.gpS fetchdef "method") ++ " " ++ url, bare, types))
+      emptyList200
+  let own ← newMap #[("headers", ← newMap #[("Content-Type", .str "text/plain")])]
+  for ctrl in #[← emptyMap, own] do
+    discard <| SdkRuntime.opRemove client "zzmoon" (← newMap #[("id", .str "m1")]) ctrl
+  let line := "DELETE http://api.test/moon/m1"
+  let reqs ← sent.get
+  check (reqs == #[(line, true, #[]), (line, true, #["text/plain"])])
+    s!"a DELETE without a body states no content type but the one its call passes ({reqs})"
+
 def trailingSlashCases : SIO Unit := do
   let line (orig : String) (options : Array (String × Value)) (ctrl : Value) : SIO (Array String) := do
     let (client, sent) ← calls "list" ("{\"method\": \"GET\", \"orig\": \"" ++ orig ++
@@ -326,6 +366,8 @@ def main (args : List String) : IO UInt32 := do
     (proxyProbe options).run sctx
     return 0
   pathArgumentCases.run sctx
+  dotSegmentCases.run sctx
+  contentTypeCases.run sctx
   trailingSlashCases.run sctx
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx

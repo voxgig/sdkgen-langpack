@@ -19,7 +19,7 @@ import SdkRuntime
 import qualified SdkFeatures as F
 import qualified SdkClient as C
 import SdkConfig (makeConfig, makeFeature)
-import SdkOption (derivedFeatureorder, featureOption, featurePath, option, optionEntries, optionEntry, optionPath, placeAt, splitPath)
+import SdkOption (derivedFeatureorder, featureOption, featurePath, option, optionEntries, optionEntry, optionPath, placeAt, splitPath, walkKeys)
 import SdkSchema (optSpec)
 import Testutil
 
@@ -186,6 +186,9 @@ prepareAuthTests c = do
         set <- jo [("name", name), ("scheme", schemes), ("option", ids), ("credential", none)]
         sets <- ja [set]
         Just <$> jo [("options", o), ("schemes", schemes), ("sets", sets)]
+      -- Where no credential is placed, what holds the scheme's name is the
+      -- caller's and goes out.
+      left = (\(_, _, _, pair) -> pair ++ "stale") <$> cred
       unplaced = "this SDK declares no scheme that places a credential"
       withPlaced name auth body = do
         cfg <- placedAs auth
@@ -219,14 +222,50 @@ prepareAuthTests c = do
     got <- placed Nothing =<< withAuth [("prefix", Str "")] =<< credOf "K"
     pure (got == fmap (\(_, _, _, pair) -> pair ++ sentAs "K" "") cred)
 
-  runTest c "prepare_auth.empty_credential_drops_it" $
-    isNothing <$> (placed (Just "stale") =<< bearer =<< credOf "")
+  runTest c "prepare_auth.empty_credential_places_none" $
+    (left ==) <$> (placed (Just "stale") =<< bearer =<< credOf "")
 
-  runTest c "prepare_auth.auth_off_drops_the_credential" $
-    isNothing <$> (placed (Just "stale") =<< withAuth [("active", VBool False)] =<< credOf "K")
+  runTest c "prepare_auth.auth_off_places_no_credential" $
+    (left ==) <$> (placed (Just "stale") =<< withAuth [("active", VBool False)] =<< credOf "K")
 
-  runTest c "prepare_auth.missing_credential_option_drops_the_credential" $
-    isNothing <$> (placed (Just "stale") =<< bearer [])
+  runTest c "prepare_auth.missing_credential_option_places_no_credential" $
+    (left ==) <$> (placed (Just "stale") =<< bearer [])
+
+  -- A header's name has no case, the header that holds the cookies included; a
+  -- cookie's and a query parameter's name has one. A query argument gives way.
+  let replaces = "prepare_auth.credential_replaces_the_callers_and_what_a_call_passes_stays"
+  case cred of
+    Nothing -> skipTest c replaces unplaced
+    Just (bag, found, _, pair) -> runTest c replaces $ do
+      let name = if null pair then found else init pair
+          other = if upper name == name then lower name else upper name
+          kind | not (null pair) = "cookie"
+               | "query" == bag = "query"
+               | otherwise = "header"
+          cookies = "other=1; " ++ other ++ "=2; " ++ name
+          (seeded, wanted) = case kind of
+            "cookie" -> ([("Cookie", cookies ++ "=stale")], [("cookie", cookies ++ "=K")])
+            "query" -> ( [("other", "1"), (other, "2"), (name, "stale")]
+                       , [("other", "1"), (other, "2"), (name, "K")] )
+            _ -> ([("x-other", "1"), (other, "stale")], [("x-other", "1"), (name, sentAs "K" "")])
+          cases = [([], wanted), ([("own", "stale")], if "query" == kind then wanted else seeded)]
+      results <- forM cases $ \(given, want) -> do
+        cl <- client; ctx <- mkCtx cl "load"
+        ownOptions ctx =<< jo =<< withAuth [("prefix", Str "")] =<< credOf "K"
+        arg <- jo [("name", Str "own"), ("orig", Str name), ("kind", Str kind)]
+        declared <- ja [arg]
+        args <- jo [(kind, declared)]
+        writeIORef (cPoint ctx) =<< jo [("args", args)]
+        writeIORef (cReqmatch ctx) =<< jo [(k, Str v) | (k, v) <- given]
+        spec <- bags
+        forM_ (lookup bag spec) $ \held -> forM_ seeded $ \(k, v) -> setp held k (Str v)
+        writeIORef (cSpec ctx) =<< newSpec =<< jo spec
+        _ <- prepareAuthUtil ctx
+        got <- bagOf ctx bag
+        ks <- keysof got
+        kept <- mapM (\k -> (,) k . vstring <$> getp got k) ks
+        pure (sort kept == sort want)
+      pure (and results)
 
   -- HTTP Basic joins the user with a password, which may be empty (RFC
   -- 7617): Lob documents its key as the user with a blank password.
@@ -243,7 +282,7 @@ prepareAuthTests c = do
       blank <- placed Nothing =<< auth =<< credOf2 "K" ""
       nouser <- placed (Just "stale") =<< auth =<< credOf2 "" "S"
       pure (isJust cred && full == encoded "K:S" && lone == encoded "K:" && blank == encoded "K:"
-            && isNothing nouser)
+            && nouser == Just "stale")
 
   runTest c "prepare_auth.undeclared_auth_places_no_credential" $ do
     eo <- emptyMap; cfg <- jo [("options", eo)]
@@ -334,9 +373,22 @@ prepareAuthTests c = do
       absent <- argCtx Nothing
       pure (vstring given == "Basic arg" && vstring absent == "Bearer " ++ sentAs "K" "")
 
+  withPlaced "prepare_auth.no_mark_where_a_feature_supplies_the_credential"
+    [("prefix", Str "Bearer")] $ \cfg -> do
+      let marked names = do
+            entries <- forM names $ \name -> (,) name <$> jo [("active", VBool True)]
+            feature <- jo entries
+            opts <- bearer =<< credOf ""
+            ctx <- authed (("feature", feature) : opts) (Just cfg) =<< bags
+            out <- readIORef (cOut ctx)
+            not . isNoval <$> getp out "credential"
+      found <- mapM marked [[], ["secrets"], ["station"]]
+      pure (found == [True, False, False])
+
   -- A set whose two keys share one name, sent as a query parameter and as a
-  -- header: a call's own header of that name is kept, and the parameter
-  -- stays this step's to place or clear, step after step on one request.
+  -- header: a call's own header of that name is kept, and the parameter is the
+  -- caller's until this step places its key there, step after step on one
+  -- request.
   withPlaced "prepare_auth.call_header_leaves_a_parameter_of_its_name" [] $ \_ -> do
     let oid = head firstIds
         keyed (name, at) = do
@@ -353,8 +405,8 @@ prepareAuthTests c = do
     hs <- jo [("accept", Str "application/json"), ("key", Str "OWN")]
     qs <- jo [("key", Str "OLD"), ("page", Str "2")]
     sp <- newSpec =<< jo [("headers", hs), ("query", qs)]
-    let steps = [ (Nothing, True, "OWN", Nothing), (Just "Q", True, "OWN", Just "Q")
-                , (Nothing, True, "OWN", Nothing), (Just "Q", False, "Q", Just "Q") ]
+    let steps = [ (Nothing, True, "OWN", "OLD"), (Just "Q", True, "OWN", "Q")
+                , (Just "Q", False, "Q", "Q") ]
     results <- forM steps $ \(value, own, header, param) -> do
       cl <- client; ctx <- mkCtx cl "load"
       writeIORef (cConfig ctx) cfg
@@ -370,7 +422,7 @@ prepareAuthTests c = do
       hv <- mapM (\k -> (,) k . vstring <$> getp h k) hks
       qv <- mapM (\k -> (,) k . vstring <$> getp q k) qks
       pure (sort hv == sort [("accept", "application/json"), ("key", header)]
-        && sort qv == sort (("page", "2") : [("key", p) | Just p <- [param]]))
+        && sort qv == sort [("page", "2"), ("key", param)])
     pure (and results)
 
 tests :: Counters -> IO ()
@@ -379,19 +431,26 @@ tests c = do
   -- into the derived featureorder. A map defaults test-first (so the test mock
   -- is the base transport), an explicit array preserves the developer order,
   -- and a map without test is deterministic (names sorted).
+  -- The order is of the active ones, as the constructor reads it: an option
+  -- filled in names its feature too.
   let orderNames ctx = do
         fo <- option ctx derivedFeatureorder
-        case fo of
+        names <- case fo of
           VList ref -> do { xs <- readIORef ref; pure [s | Str s <- xs] }
           _ -> pure []
+        filterM (\name -> isTrueV <$> featureOption ctx name "active") names
       resolveOrder feature = do
         cl <- client
         ctx <- mkCtx cl "load"
         o <- withRequired =<< atPath =<< jo [("feature", feature)]; writeIORef (cOptions ctx) o
-        -- The config declares each feature named here: makeOptions refuses any other.
+        -- The config declares each feature named here, and the server the
+        -- options name: makeOptions refuses any other.
         declared <- mapM (\name -> (,) name <$> emptyMap) ["cache", "metrics", "retry", "test"]
         cfgo <- emptyMap; cff <- jo declared
-        cf <- jo [("options", cfgo), ("feature", cff)]; writeIORef (cConfig ctx) cf
+        named <- walkKeys o (splitPath (pathOf "server.name"))
+        server <- jo [("name", named), ("url", Str "https://order.example.test")]
+        servers <- ja [server]
+        cf <- jo [("options", cfgo), ("servers", servers), ("feature", cff)]; writeIORef (cConfig ctx) cf
         _ <- makeOptionsUtil ctx
         pure ctx
 
@@ -702,6 +761,70 @@ tests c = do
   runTest c "prepare_body.no_fields_sends_no_body_and_keeps_the_query" $ do
     r <- routedTo [] [("title", Str "t")]
     pure (r == (["title"], Nothing))
+
+  -- The fetch definition's headers for a request that carries the call's own,
+  -- or else the client's.
+  let fetchedHeaders ctx method body call = do
+        ctrl <- readIORef (cCtrl ctx)
+        forM_ call $ \own -> setp ctrl "headers" =<< jo own
+        sp <- fullSpec
+        setp sp "method" (Str method)
+        setp sp "body" body
+        setp sp "headers" =<< jo (maybe [("content-type", Str "application/json")] id call)
+        writeIORef (cSpec ctx) sp
+        (fd, merr) <- makeFetchDefUtil ctx
+        headers <- getp fd "headers"
+        ks <- keysof headers
+        held <- mapM (\k -> (,) k . vstring <$> getp headers k) ks
+        pure (if isNothing merr then held else [("refused", "")])
+      ownType = [("Content-Type", Str "text/plain")]
+      clientType = [("content-type", "application/json")]
+
+      -- What the generated config holds for an update whose definition declares
+      -- no body.
+      undeclared given call = do
+        cl <- client; ctx <- mkCtx cl "update"
+        let args kind entries = (,) kind <$> (ja =<< mapM (\(n, o) -> jo [("name", Str n), ("orig", Str o), ("kind", Str kind)]) entries)
+        declared <- sequence [args "params" [("id", "id")], args "header" [("trace", "X-Trace")], args "query" [("full", "full")]]
+        path <- ja . pure =<< jo [("name", Str "id")]
+        argsV <- jo (declared ++ [("path", path)])
+        parts <- strs ["thing", "{id}", "seen"]; params <- strs ["id"]
+        tf <- jo [("req", Str "`reqdata`"), ("res", Str "`body`")]
+        none <- jo [("kind", Str "none")]
+        writeIORef (cPoint ctx) =<< jo
+          [("method", Str "PUT"), ("parts", parts), ("params", params), ("args", argsV), ("transform", tf), ("body", none)]
+        writeIORef (cReqdata ctx) =<< jo given
+        filled <- flip getp "id" =<< prepareParamsUtil ctx
+        body <- prepareBodyUtil ctx
+        text <- case body of VMap _ -> Just <$> jsonEncode True Nothing body; _ -> pure Nothing
+        headers <- fetchedHeaders ctx "PUT" body call
+        pure (vstring filled, text, headers)
+
+  runTest c "prepare_body.undeclared_sends_the_arguments_without_one" $ do
+    r <- undeclared [("id", Str "t1"), ("trace", Str "a1"), ("full", VBool True)] Nothing
+    pure (r == ("t1", Nothing, []))
+
+  runTest c "prepare_body.undeclared_keeps_the_content_type_the_call_passes" $ do
+    r <- undeclared [("id", Str "t1")] (Just ownType)
+    pure (r == ("t1", Nothing, [("Content-Type", "text/plain")]))
+
+  runTest c "prepare_body.undeclared_sends_a_name_beyond_the_arguments" $ do
+    r <- undeclared [("id", Str "t1"), ("trace", Str "a1"), ("note", Str "n")] Nothing
+    pure (r == ("t1", Just "{\"note\":\"n\"}", clientType))
+
+  let typeSent method body call = do cl <- client; ctx <- mkCtx cl "load"; fetchedHeaders ctx method body call
+
+  runTest c "make_fetch_def.a_delete_without_a_body_states_no_content_type" $
+    null <$> typeSent "DELETE" VNoval Nothing
+
+  runTest c "make_fetch_def.a_delete_without_a_body_keeps_the_content_type_its_call_passes" $
+    ([("Content-Type", "text/plain")] ==) <$> typeSent "DELETE" VNoval (Just ownType)
+
+  runTest c "make_fetch_def.a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one" $ do
+    body <- jo [("x", VNum 1)]
+    given <- typeSent "DELETE" body Nothing
+    bare <- typeSent "GET" VNoval Nothing
+    pure (given == clientType && bare == clientType)
 
   -- A direct call's path has no point to name its parameters: a placeholder
   -- takes the params option under the API's name or a model name for it.
@@ -1067,6 +1190,44 @@ tests c = do
     n <- getp ro "resdata" >>= size
     pure (isNothing merr && n == 2)
 
+  -- What makeUrl answers for a path beside these parameters: the URL or the
+  -- refusal's code, unless what the entity matched holds the credential.
+  let asked base prefix path query = do
+        cl <- client; ctx <- mkCtx cl "load"
+        params <- jo [("id", Str "u1"), ("author_id", Str "a1")]
+        qs <- jo [(k, Str v) | (k, v) <- query]
+        sp <- newSpec =<< jo [("base", Str base), ("prefix", Str prefix), ("path", Str path), ("params", params), ("query", qs)]
+        setp sp "authquery" =<< strList ["api_key"]
+        writeIORef (cSpec ctx) sp
+        writeIORef (cResult ctx) =<< newResult =<< emptyMap
+        (url, merr) <- makeUrlUtil ctx
+        matched <- flip getp "resmatch" =<< readIORef (cResult ctx)
+        kept <- getp matched "api_key"
+        maybe (pure (if isNoval kept then vstring url else "matched the credential")) errCode merr
+
+  runTest c "make_url.parameters_follow_the_query_a_path_holds_and_its_fragment_ends_the_url" $ do
+    let size = [("size", "5")]
+        cases =
+          [ ("/x?page=2", [], "/x?page=2"), ("/x?page=2", size, "/x?page=2&size=5")
+          , ("/x?page=2&", size, "/x?page=2&size=5")
+          , ("/x?page=2", [("api_key", "KEY01")], "/x?page=2&api_key=KEY01")
+          , ("/x?page=2#top", size, "/x?page=2&size=5#top"), ("/x#top", size, "/x?size=5#top")
+          , ("/x?", size, "/x?size=5"), ("/x/?next=https://a/b", [], "/x/?next=https://a/b")
+          , ("/x/{id}?user={id}", [], "/x/u1?user=u1"), ("?page=2", [], "/?page=2"), ("", size, "/?size=5") ]
+    held <- mapM (\(path, query, _) -> asked "http://h" "" path query) cases
+    prefixed <- asked "http://h" "/v1/" "/x/?page=2" []
+    based <- asked "https://api.test/v1" "" "?page=2" []
+    pure (held == ["http://h" ++ url | (_, _, url) <- cases] && prefixed == "http://h/v1/x/?page=2"
+          && based == "https://api.test/v1?page=2")
+
+  runTest c "make_url.a_parameter_is_filled_at_every_place_the_route_names_it" $ do
+    url <- asked "http://h" "" "/authors/{author_id}/books/{author_id}" []
+    pure (url == "http://h/authors/a1/books/a1")
+
+  runTest c "make_url.a_query_or_a_fragment_with_no_value_for_its_parameter_is_refused" $ do
+    codes <- mapM (\path -> asked "http://h" "" path []) ["/x?user={name}", "/x#{name}"]
+    pure (codes == ["url_param_missing", "url_param_missing"])
+
   runTest c "make_request.guard_no_spec" $ do
     cl <- client; ctx <- mkCtx cl "load"
     writeIORef (cSpec ctx) VNoval
@@ -1201,7 +1362,7 @@ tests c = do
     cfgfeat <- jo [("zzon", zon), ("zzoff", zoff), ("zzopen", zopen)]
     eo <- emptyMap
     writeIORef (cConfig ctx) =<< jo [("options", eo), ("feature", cfgfeat)]
-    let opts fm = do raw <- withRequired =<< atPath =<< jo [("feature", fm)]; writeIORef (cOptions ctx) raw; try (makeOptionsUtil ctx) :: IO (Either SomeException Value)
+    let opts fm = do raw <- mocked =<< jo [("feature", fm)]; writeIORef (cOptions ctx) raw; try (makeOptionsUtil ctx) :: IO (Either SomeException Value)
     given <- jo [("x", VNum 2)]
     r1 <- opts =<< jo [("zzon", given)]
     ok1 <- case r1 of
