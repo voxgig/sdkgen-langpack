@@ -296,7 +296,10 @@ each in the targets it names:
   an operation can hold a query, and so can the `path` of `direct` and `prepare`
   in `dart` and `haskell`. The request's own parameters now follow it, where they
   started a second query with another `?`, and a fragment ends the URL. A server
-  URL with nothing after its host takes a `/` before a query, as a URL is sent.
+  URL with nothing after its host takes a `/`, as a URL is sent.
+- **`dart`: a path parameter is filled at every place the route names it.** A
+  route such as `/authors/{author_id}/books/{author_id}` took its value at the
+  first place alone, so each call to it was refused with `url_param_missing`.
 - **`dart`, `haskell` and `lean`: a request without a body says so.** A `DELETE`
   without one no longer states the client's `Content-Type`, since some servers
   refuse an empty body that is declared as JSON. One that the call passes in its

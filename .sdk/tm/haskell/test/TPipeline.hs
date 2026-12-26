@@ -1194,7 +1194,7 @@ tests c = do
   -- refusal's code, unless what the entity matched holds the credential.
   let asked base prefix path query = do
         cl <- client; ctx <- mkCtx cl "load"
-        params <- jo [("id", Str "u1")]
+        params <- jo [("id", Str "u1"), ("author_id", Str "a1")]
         qs <- jo [(k, Str v) | (k, v) <- query]
         sp <- newSpec =<< jo [("base", Str base), ("prefix", Str prefix), ("path", Str path), ("params", params), ("query", qs)]
         setp sp "authquery" =<< strList ["api_key"]
@@ -1219,6 +1219,10 @@ tests c = do
     based <- asked "https://api.test/v1" "" "?page=2" []
     pure (held == ["http://h" ++ url | (_, _, url) <- cases] && prefixed == "http://h/v1/x/?page=2"
           && based == "https://api.test/v1?page=2")
+
+  runTest c "make_url.a_parameter_is_filled_at_every_place_the_route_names_it" $ do
+    url <- asked "http://h" "" "/authors/{author_id}/books/{author_id}" []
+    pure (url == "http://h/authors/a1/books/a1")
 
   runTest c "make_url.a_query_or_a_fragment_with_no_value_for_its_parameter_is_refused" $ do
     codes <- mapM (\path -> asked "http://h" "" path []) ["/x?user={name}", "/x#{name}"]

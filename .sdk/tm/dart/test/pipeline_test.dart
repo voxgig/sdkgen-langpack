@@ -1477,7 +1477,7 @@ void tests() {
         'spec': {
           'base': 'http://h',
           'path': path,
-          'params': {'id': 'u1'},
+          'params': {'id': 'u1', 'author_id': 'a1'},
           'query': query,
           'authquery': ['api_key'],
           ...at,
@@ -1510,6 +1510,11 @@ void tests() {
       equal('http://h/v1/x/?page=2', asked('/x/?page=2', {}, {'prefix': '/v1/'}));
       equal('https://api.test/v1?page=2',
           asked('?page=2', {}, {'base': 'https://api.test/v1'}));
+    });
+
+    test('a parameter is filled at every place the route names it', (t) {
+      equal('http://h/authors/a1/books/a1',
+          asked('/authors/{author_id}/books/{author_id}'));
     });
 
     test('a query or a fragment with no value for its parameter is refused', (t) {

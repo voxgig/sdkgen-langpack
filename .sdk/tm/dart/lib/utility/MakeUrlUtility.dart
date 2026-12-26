@@ -58,7 +58,7 @@ dynamic makeUrl(dynamic ctx) {
             'URL path parameter $key cannot be "$text".');
       }
       final sent = vs.escurl(text);
-      url = url.replaceFirst(RegExp('\\{' + vs.escre(key) + '\\}'), sent);
+      url = url.replaceAll('{$key}', sent);
       tail = tail.replaceAll('{$key}', sent);
       resmatch[key] = val;
     }

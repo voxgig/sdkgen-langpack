@@ -890,7 +890,7 @@ def contentTypeCases : SIO Unit := do
     refusal's code, unless what the entity matched holds the credential. -/
 def urlAsked (base pfx path : String) (query : Array (String × Value)) : SIO String := do
   let spec ← newMap #[("base", .str base), ("prefix", .str pfx), ("path", .str path),
-    ("params", ← newMap #[("id", .str "u1")]), ("query", ← newMap query),
+    ("params", ← newMap #[("id", .str "u1"), ("author_id", .str "a1")]), ("query", ← newMap query),
     ("authquery", ← newList #[.str "api_key"])]
   let ctx ← newMap #[("spec", spec), ("result", ← emptyMap)]
   let (url, refused) ← SdkUtility.makeUrl ctx
@@ -916,6 +916,9 @@ def pathQueryCases : SIO Unit := do
   let based ← urlAsked "https://api.test/v1" "" "?page=2" #[]
   check (wrong.isEmpty && prefixed == "http://h/v1/x/?page=2" && based == "https://api.test/v1?page=2")
     s!"makeUrl: parameters follow the query a path holds, and its fragment ends the URL ({wrong}, {prefixed}, {based})"
+  let twice ← urlAsked "http://h" "" "/authors/{author_id}/books/{author_id}" #[]
+  check (twice == "http://h/authors/a1/books/a1")
+    s!"makeUrl: a parameter is filled at every place the route names it ({twice})"
   let refused := #[← urlAsked "http://h" "" "/x?user={name}" #[], ← urlAsked "http://h" "" "/x#{name}" #[]]
   check (refused == #["url_param_missing", "url_param_missing"])
     s!"makeUrl: a query or a fragment with no value for its parameter is refused ({refused})"
