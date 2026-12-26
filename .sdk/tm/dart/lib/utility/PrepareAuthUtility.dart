@@ -15,6 +15,7 @@ import 'OptionUtility.dart'
 import 'PrepareHeadersUtility.dart'
     show
         cookieKeep,
+        declaredName,
         dropCallerHeaders,
         dropHeaders,
         firstSchemes,
@@ -133,7 +134,7 @@ dynamic prepareAuth(dynamic ctx) {
 // make-options sets the scheme's own.
 _Placement _placement(dynamic ctx, dynamic scheme, bool lone) {
   final where = schemePlace(scheme);
-  final declared = _authName(vs.getpath(scheme, 'auth.name'), where);
+  final declared = _authName(declaredName(scheme), where);
   final asked = lone ? option(ctx, OPTION['auth.name']) : null;
   final prefix =
       lone ? option(ctx, OPTION['auth.prefix']) : vs.getpath(scheme, 'auth.prefix');
@@ -212,10 +213,8 @@ void _credentialMark(dynamic ctx, dynamic set, List<dynamic> lacking,
 }
 
 // A header name travels lower-cased.
-String _authName(dynamic name, String where) {
-  final given = null == name || '' == name ? 'Authorization' : name.toString();
-  return 'header' == where ? given.toLowerCase() : given;
-}
+String _authName(String name, String where) =>
+    'header' == where ? name.toLowerCase() : name;
 
 // Sets the credential under a name, or with none removes it.
 void _place(dynamic spec, String where, String name, String? value) {

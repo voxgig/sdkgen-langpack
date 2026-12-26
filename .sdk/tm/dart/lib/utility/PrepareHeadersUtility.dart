@@ -143,6 +143,12 @@ String schemePlace(dynamic scheme) {
   return 'query' == where || 'cookie' == where ? where : 'header';
 }
 
+// The name a scheme declares for its credential.
+String declaredName(dynamic scheme) {
+  final name = vs.getpath(scheme, 'auth.name');
+  return name is String && '' != name ? name : 'Authorization';
+}
+
 // The lower-case names of the headers the schemes send a credential in.
 List<String> schemeHeaders(dynamic ctx, List<dynamic> schemes, bool lone) {
   final asked = lone ? option(ctx, OPTION['auth.name']) : null;
@@ -151,7 +157,7 @@ List<String> schemeHeaders(dynamic ctx, List<dynamic> schemes, bool lone) {
       if ('hmac' == vs.getprop(scheme, 'kind'))
         vs.getpath(scheme, 'hmac.header')
       else if ('header' == schemePlace(scheme)) ...[
-        vs.getpath(scheme, 'auth.name'),
+        declaredName(scheme),
         asked,
       ],
   ];
