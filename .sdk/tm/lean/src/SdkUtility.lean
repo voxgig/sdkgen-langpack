@@ -1802,18 +1802,19 @@ def matchBody (ctx : Value) (fields : Array Value) : SIO Value := do
   pure body
 
 /-- The request body: a data-input operation's, a raw point's as given, else
-    the match fields the point's body declares. -/
+    the match fields the point's body declares. Where the definition declares
+    none, one goes out only if the call gives more than the operation's
+    arguments. -/
 def prepareBody (ctx : Value) : SIO Value := do
-  if opInputOf (← opnameOf ctx) != "data" then
-    match (← gp (← gp ctx "point") "fields") with
-    | .list i =>
-      let fields ← listItems i
-      if fields.isEmpty then return .noval
-      return (← matchBody ctx fields)
-    | _ => return .noval
-  let body ← gp (← gp ctx "point") "body"
-  if (← gpS body "kind") == "raw" then gp (← gp ctx "reqdata") "$body"
-  else transformRequest ctx
+  let point ← gp ctx "point"
+  let kind ← gpS (← gp point "body") "kind"
+  let body : Value ← if opInputOf (← opnameOf ctx) != "data" then do
+      let fields ← listItemsOf (← gp point "fields")
+      if fields.isEmpty then pure .noval else matchBody ctx fields
+    else if kind == "raw" then do gp (← gp ctx "reqdata") "$body"
+    else transformRequest ctx
+  let unused ← if kind == "none" then isempty body else pure false
+  pure (if unused then .noval else body)
 
 -- ---------------------------------------------------------------------------
 -- graphql (transport)
@@ -2493,9 +2494,18 @@ def makePoint (ctx : Value) : SIO Value := do
   sp ctx "point" chosen
   pure chosen
 
+/-- A server may refuse a content type without a body. A GET, where none does,
+    keeps the client's, and a call that passes a type itself keeps its own. -/
+def dropUnusedType (ctx specV : Value) : SIO Unit := do
+  let kind ← gpS (← gp (← gp ctx "point") "body") "kind"
+  if isNullish (← gp specV "body") && ((← gpS specV "method") == "DELETE" || kind == "none") then
+    if !((← ownNames ctx).contains (placed "header" "content-type")) then
+      dropHeaders (← gp specV "headers") #["content-type"]
+
 /-- The transport payload: method, headers and (for data ops) the body. -/
 def makeFetchDef (ctx : Value) : SIO Value := do
   let specV ← gp ctx "spec"
+  dropUnusedType ctx specV
   let method ← gpS specV "method"
   let headers ← asMap (← gp specV "headers")
   let out ← newMap #[("method", .str method), ("headers", headers)]

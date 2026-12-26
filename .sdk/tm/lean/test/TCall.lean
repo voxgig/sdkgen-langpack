@@ -101,6 +101,25 @@ def dotSegmentCases : SIO Unit := do
   check (lines == #["...", "..a", "a.b"].map ("GET http://api.test/moon/" ++ ·))
     s!"a value with more in it than a dot segment goes out as it is ({lines})"
 
+def contentTypeCases : SIO Unit := do
+  let sent : IO.Ref (Array (String × Bool × Array String)) ← IO.mkRef #[]
+  let json ← newMap #[("content-type", .str "application/json")]
+  let client ← clientOver (action := "remove") (options := #[("headers", json)])
+    (point := "{\"method\": \"DELETE\", \"orig\": \"/moon/{id}\", \"parts\": [\"moon\", \"{id}\"], " ++
+      "\"params\": [\"id\"], \"args\": {\"params\": [{\"name\": \"id\", \"orig\": \"id\"}]}}")
+    fun _ url fetchdef => do
+      let bare := SdkUtility.isNov (← SdkUtility.gp fetchdef "body")
+      let types ← TestUtility.valuesOf (← SdkUtility.gp fetchdef "headers") "content-type"
+      sent.modify (·.push ((← SdkUtility.gpS fetchdef "method") ++ " " ++ url, bare, types))
+      emptyList200
+  let own ← newMap #[("headers", ← newMap #[("Content-Type", .str "text/plain")])]
+  for ctrl in #[← emptyMap, own] do
+    discard <| SdkRuntime.opRemove client "zzmoon" (← newMap #[("id", .str "m1")]) ctrl
+  let line := "DELETE http://api.test/moon/m1"
+  let reqs ← sent.get
+  check (reqs == #[(line, true, #[]), (line, true, #["text/plain"])])
+    s!"a DELETE without a body states no content type but the one its call passes ({reqs})"
+
 def trailingSlashCases : SIO Unit := do
   let line (orig : String) (options : Array (String × Value)) (ctrl : Value) : SIO (Array String) := do
     let (client, sent) ← calls "list" ("{\"method\": \"GET\", \"orig\": \"" ++ orig ++
@@ -348,6 +367,7 @@ def main (args : List String) : IO UInt32 := do
     return 0
   pathArgumentCases.run sctx
   dotSegmentCases.run sctx
+  contentTypeCases.run sctx
   trailingSlashCases.run sctx
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx

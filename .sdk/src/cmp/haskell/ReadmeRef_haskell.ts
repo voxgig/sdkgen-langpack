@@ -7,7 +7,7 @@ import {
 } from '@voxgig/apidef'
 
 import { selectablePoints } from './mockExample_haskell'
-import { hsCredential, hsDottedNote, hsLit, hsOptionRows, hsVarName } from './utility_haskell'
+import { bodyless, hsCredential, hsDottedNote, hsLit, hsOptionRows, hsVarName } from './utility_haskell'
 
 
 // A readable Haskell type name for a field's canonical type.
@@ -321,7 +321,8 @@ ${desc}
   ent <- Sdk.${eFn} sdk VNoval
   d <- jo
     [${updateLines}
-    ]  -- ${'patch' === opname ? 'only the fields to change' : 'fields to update'}
+    ]${bodyless(ent.op[opname]) ? '' :
+              '  -- ' + ('patch' === opname ? 'only the fields to change' : 'fields to update')}
   ctrl <- emptyMap
   result <- Sdk.${'patch' === opname ? 'ePatch' : 'eUpdate'} ent d ctrl   -- the ENTITY
   d2 <- Sdk.eDataGet result

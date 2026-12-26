@@ -29,7 +29,12 @@ dynamic prepareBody(dynamic ctx) {
     }
   }
 
-  return body;
+  // Where the definition declares no body, one goes out only where the call
+  // gives more than the operation's arguments.
+  return 'none' == vs.getprop(pointProp(ctx.point, 'body'), 'kind') &&
+          vs.isempty(body)
+      ? null
+      : body;
 }
 
 // A list, load or remove routed to a method with a body sends the match

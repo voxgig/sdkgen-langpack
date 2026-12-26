@@ -17,7 +17,7 @@ import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO
 import System.Timeout (timeout)
 
-import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, jsonify, listItems)
+import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, isNullish, jsonify, keysof, listItems)
 import SdkTypes
 import SdkHelpers
 import SdkConfig (makeConfig, makeFeature)
@@ -144,7 +144,7 @@ stderrLines act = do
 
 tests :: Counters -> IO ()
 tests c = do
-  pathArguments c >> dotSegments c >> trailingSlash c >> followedLinks c
+  pathArguments c >> dotSegments c >> contentTypes c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
   failedStream c >> proxies c >> seededRecords c
 
@@ -210,6 +210,34 @@ dotSegments c = do
     mapM_ (load ent) idents
     reqs <- readIORef sent
     pure (map fst reqs == map ("GET http://api.test/moon/" ++) idents)
+
+contentTypes :: Counters -> IO ()
+contentTypes c = runTest c "call.a_delete_without_a_body_states_no_content_type_but_the_one_its_call_passes" $ do
+  sent <- newIORef []
+  parts <- ja [Str "moon", Str "{id}"]
+  params <- ja [Str "id"]
+  defs <- ja . pure =<< jo [("name", Str "id"), ("orig", Str "id")]
+  args <- jo [("params", defs)]
+  json <- jo [("content-type", Str "application/json")]
+  let point = [ ("method", Str "DELETE"), ("orig", Str "/moon/{id}"), ("parts", parts)
+              , ("params", params), ("args", args) ]
+  ent <- entityOf "remove" point [("headers", json)] $ \sdk ->
+    writeIORef (uFetcher (clUtility sdk)) $ \_ url fetchdef -> do
+      method <- getStrD fetchdef "method" ""
+      body <- getp fetchdef "body"
+      headers <- getp fetchdef "headers"
+      names <- filter (("content-type" ==) . lower) <$> keysof headers
+      types <- mapM (fmap vstring . getp headers) names
+      modifyIORef' sent (++ [(method ++ " " ++ url, isNullish body, types)])
+      answer 200
+  moon <- jo [("id", Str "m1")]
+  _ <- eRemove ent moon =<< emptyMap
+  own <- jo [("Content-Type", Str "text/plain")]
+  forM_ [[], [("headers", own)]] $ \given ->
+    F.direct (eClient ent) =<< jo
+      ([("method", Str "DELETE"), ("path", Str "/moon/{id}"), ("params", moon)] ++ given)
+  reqs <- readIORef sent
+  pure (reqs == [("DELETE http://api.test/moon/m1", True, types) | types <- [[], [], ["text/plain"]]])
 
 trailingSlash :: Counters -> IO ()
 trailingSlash c = do

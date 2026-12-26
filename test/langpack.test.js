@@ -1000,6 +1000,23 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // Such a call takes its arguments alone, so it has no field to change.
+  test('an update that declares no body shows no field to change', async () => {
+    const comments = async (nb) => {
+      const model = consumerModel(consumer.sdk, '')
+      const { update, patch } = model.main.kit.entity.planet.op
+      for (const op of nb ? [update, patch] : []) op.points[0].nb = true
+      const { files } = await generateInto(consumer, { model, root: docsRoot() })
+      return Object.fromEntries(['dart', 'haskell'].map((target) => [target,
+        [...String(files[target + '/REFERENCE.md']).matchAll(/(?:\/\/|--) (fields to update|only the fields to change)$/gim)]
+          .map((m) => m[1].toLowerCase())]))
+    }
+    const each = ['fields to update', 'only the fields to change']
+    deepStrictEqual(await comments(false), { dart: each, haskell: each })
+    deepStrictEqual(await comments(true), { dart: [], haskell: [] })
+  })
+
+
   // Outside test mode a client made without one of them is refused, so each
   // documented one gives them all, and the tables say which they are.
   test('each documented client sets the options its project requires, where the generator gives examples',

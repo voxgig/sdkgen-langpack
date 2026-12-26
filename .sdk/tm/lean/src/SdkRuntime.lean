@@ -188,8 +188,13 @@ def curlConfig (method url : String) (secs : Float) (headers : Array (String × 
     | .none => #[]
     | .inline b => #["data-raw = " ++ curlQuote b]
     | .file f => #["data-binary = " ++ curlQuote ("@" ++ f)]
-  let hasCT := headers.any (fun kv => kv.1.toLower == "content-type")
-  let headers := if !bodyLines.isEmpty && !hasCT then headers.push ("Content-Type", "application/json")
+  let has (name : String) : Bool := headers.any (fun kv => kv.1.toLower == name)
+  -- curl states no length for a write it is given no body for, and a server
+  -- may refuse one without it.
+  let writes := #["POST", "PUT", "PATCH"].contains method.toUpper
+  let headers :=
+    if !bodyLines.isEmpty && !(has "content-type") then headers.push ("Content-Type", "application/json")
+    else if bodyLines.isEmpty && writes && !(has "content-length") then headers.push ("Content-Length", "0")
     else headers
   let lines := #["globoff", "url = " ++ curlQuote url, "request = " ++ curlQuote method,
       "max-time = " ++ curlQuote (numToString secs)]

@@ -832,6 +832,60 @@ def bodyCases : SIO Unit := do
         "text/html, user-agent Probe/1.0, body: <p>down</p>)"))
       "resultBody: an HTTP failure keeps its error, the body described")
 
+/-- The fetch definition's headers for a request that carries the call's own,
+    or else the client's. -/
+def fetchedHeaders (ctx : Value) (method : String) (body : Value)
+    (call : Option (Array (String × Value))) : SIO (Array (String × String)) := do
+  let given := call.getD #[("content-type", .str "application/json")]
+  if call.isSome then SdkUtility.sp ctx "ctrl" (← newMap #[("headers", ← newMap given)])
+  let spec ← newMap #[("method", .str method), ("headers", ← newMap given)]
+  if !(isNov body) then SdkUtility.sp spec "body" body
+  SdkUtility.sp ctx "spec" spec
+  let headers ← gp (← SdkUtility.makeFetchDef ctx) "headers"
+  (← keysof headers).mapM fun k => do pure (k, ← gpS headers k)
+
+/-- What the generated config holds for an update whose definition declares no
+    body: its path parameter, the body it sends, and the headers. -/
+def undeclared (given : Array (String × Value)) (call : Option (Array (String × Value))) :
+    SIO (String × Option String × Array (String × String)) := do
+  let args ← newMap #[("params", ← defs #[("id", "id")]), ("header", ← defs #[("trace", "X-Trace")]),
+    ("query", ← defs #[("full", "full")]), ("path", ← newList #[← newMap #[("name", .str "id")]])]
+  let ctx ← argCtx #[] #[("method", .str "PUT"),
+    ("parts", ← newList #[.str "thing", .str "{id}", .str "seen"]), ("params", ← newList #[.str "id"]),
+    ("args", args), ("transform", ← newMap #[("req", .str "`reqdata`"), ("res", .str "`body`")]),
+    ("body", ← newMap #[("kind", .str "none")])] #[] given
+  SdkUtility.sp ctx "opname" (.str "update")
+  let body ← SdkUtility.prepareBody ctx
+  let filled ← gpS (← SdkUtility.prepareParams ctx) "id"
+  let text ← if isNov body then pure none else SdkUtility.bodyText (← gp ctx "point") body
+  pure (filled, text, ← fetchedHeaders ctx "PUT" body call)
+
+def contentTypeCases : SIO Unit := do
+  let ownType : Array (String × Value) := #[("Content-Type", .str "text/plain")]
+  let clientType := #[("content-type", "application/json")]
+  let bare ← undeclared #[("id", .str "t1"), ("trace", .str "a1"), ("full", .bool true)] none
+  check (bare == ("t1", none, #[]))
+    s!"prepareBody: an operation that declares no body sends its arguments without one ({bare})"
+  let typed ← undeclared #[("id", .str "t1")] (some ownType)
+  check (typed == ("t1", none, #[("Content-Type", "text/plain")]))
+    s!"prepareBody: without a body, a content type the call passes itself goes out ({typed})"
+  let noted ← undeclared #[("id", .str "t1"), ("trace", .str "a1"), ("note", .str "n")] none
+  check (noted == ("t1", some "{\"note\":\"n\"}", clientType))
+    s!"prepareBody: a name beyond the arguments goes out as a body the operation does not declare ({noted})"
+
+  let sent (method : String) (body : Value) (call : Option (Array (String × Value))) :
+      SIO (Array (String × String)) := do
+    fetchedHeaders (← argCtx #[] #[] #[] #[]) method body call
+  let gone ← sent "DELETE" .noval none
+  check gone.isEmpty s!"makeFetchDef: a DELETE without a body states no content type ({gone})"
+  let kept ← sent "DELETE" .noval (some ownType)
+  check (kept == #[("Content-Type", "text/plain")])
+    s!"makeFetchDef: a DELETE without a body keeps the content type its call passes ({kept})"
+  let given ← sent "DELETE" (← newMap #[("x", .num 1.0)]) none
+  let read ← sent "GET" .noval none
+  check (given == clientType && read == clientType)
+    s!"makeFetchDef: a DELETE with a body keeps the client's content type, as a GET without one does ({given}, {read})"
+
 /-- What makeUrl answers for a path beside these parameters: the URL or the
     refusal's code, unless what the entity matched holds the credential. -/
 def urlAsked (base pfx path : String) (query : Array (String × Value)) : SIO String := do
@@ -917,6 +971,7 @@ def main : IO UInt32 := do
     headerQueryCases
     fieldArgCase
     bodyCases
+    contentTypeCases
     makeUrlCases
     pathQueryCases
     prepareAuthCases

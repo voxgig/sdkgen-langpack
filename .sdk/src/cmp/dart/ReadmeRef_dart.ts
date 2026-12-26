@@ -25,6 +25,15 @@ function taken(ent: any, op: string): string[] {
 }
 
 
+// Whether no endpoint of an operation takes a body, so that a call of it gives
+// its arguments alone.
+function bodyless(op: any): boolean {
+  const points = each(op?.points || []).filter((pt: any) => false !== pt?.a)
+  return 0 < points.length &&
+    points.every((pt: any) => true === pt.nb && 'graphql' !== pt.k)
+}
+
+
 // The table of the operations that take each field, where the model gives one
 // a need or a type of its own in some operation.
 function fieldUse(ent: any, fields: any[]): string {
@@ -306,12 +315,13 @@ final result = await client.${ent.Name}().create({
               .sort((a: any, b: any) =>
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
-              `  '${it.name}': ${dartLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                `  '${it.name}': ${dartLit(it.type,
+                  it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+                (bodyless(ent.op[opname]) ? '' :
+                  `  // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}\n`)
             Content(`\`\`\`dart
 final result = await client.${ent.Name}().${opname}({
-${updateLines}  // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-});
+${updateLines}});
 \`\`\`
 
 `)

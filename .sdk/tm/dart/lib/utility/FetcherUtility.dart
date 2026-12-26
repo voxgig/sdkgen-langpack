@@ -587,11 +587,12 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
       if (headers is Map) headers['user-agent'] = defaultUserAgent;
     }
 
+    // Without a length, dart:io sends an empty body in chunks.
+    req.contentLength = body?.length ?? 0;
     if (null != body) {
       if (null == req.headers.value('content-type')) {
         req.headers.set('content-type', 'application/json');
       }
-      req.contentLength = body.length;
       req.add(body);
     }
   } catch (_e) {

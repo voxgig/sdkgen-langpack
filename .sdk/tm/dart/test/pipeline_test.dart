@@ -1663,6 +1663,35 @@ void tests() {
       ok(identical(numbers, sent(numbers, raw)));
       equal('[1,2]', sent(numbers));
     });
+
+    // The headers a request goes out with: the call's own, or else the client's.
+    dynamic sent(String method, {dynamic body, Map<String, dynamic>? call}) =>
+        stdutil.makeFetchDef(base({
+          'ctrl': {'headers': call},
+          'spec': {
+            'base': 'http://h',
+            'path': 'a',
+            'method': method,
+            'body': body,
+            'headers': {...?call, if (null == call) 'content-type': 'application/json'},
+          },
+        }))['headers'];
+
+    test('a DELETE without a body states no content type', (t) {
+      deepEqual({}, sent('DELETE'));
+    });
+
+    test('a DELETE without a body keeps the content type its call passes', (t) {
+      deepEqual({'Content-Type': 'text/plain'},
+          sent('DELETE', call: {'Content-Type': 'text/plain'}));
+    });
+
+    test('a DELETE with a body keeps that of the client, as a GET does without one',
+        (t) {
+      deepEqual({'content-type': 'application/json'},
+          sent('DELETE', body: {'x': 1}));
+      deepEqual({'content-type': 'application/json'}, sent('GET'));
+    });
   });
 
   describe('pipeline:makeError + done', () {
@@ -2785,6 +2814,76 @@ void tests() {
     });
   });
 
+  describe('pipeline:prepareBody', () {
+    // What the generated config holds for an update whose definition declares
+    // no body.
+    Point point() => Point(<String, dynamic>{
+          'method': 'PUT',
+          'parts': ['thing', '{id}', 'seen'],
+          'params': ['id'],
+          'args': {
+            'params': [
+              {'name': 'id', 'orig': 'id', 'kind': 'param'}
+            ],
+            'header': [
+              {'name': 'trace', 'orig': 'X-Trace', 'kind': 'header'}
+            ],
+            'query': [
+              {'name': 'full', 'orig': 'full', 'kind': 'query'}
+            ],
+            'path': [
+              {'name': 'id'}
+            ],
+          },
+          'transform': {'req': '`reqdata`', 'res': '`body`'},
+          'body': {'kind': 'none'},
+        });
+
+    Map<String, dynamic> sent(Map<String, dynamic> data,
+        [Map<String, dynamic>? call]) {
+      final ctx = base({
+        'op': {'name': 'update', 'entity': 'x', 'input': 'data'},
+        'ctrl': {'headers': call},
+        'spec': {
+          'base': 'http://h',
+          'path': 'a',
+          'headers': {...?call, if (null == call) 'content-type': 'application/json'}
+        },
+      });
+      ctx.point = point();
+      ctx.reqdata = data;
+      return {
+        'params': stdutil.prepareParams(ctx),
+        'body': ctx.spec.body = stdutil.prepareBody(ctx),
+        'headers': stdutil.makeFetchDef(ctx)['headers'],
+      };
+    }
+
+    test('an operation that declares no body sends its arguments without one', (t) {
+      deepEqual({
+        'params': {'id': 't1'},
+        'body': null,
+        'headers': {},
+      }, sent({'id': 't1', 'trace': 'a1', 'full': true}));
+    });
+
+    test('without a body, the content type a call passes itself stays', (t) {
+      deepEqual({
+        'params': {'id': 't1'},
+        'body': null,
+        'headers': {'Content-Type': 'text/plain'},
+      }, sent({'id': 't1'}, {'Content-Type': 'text/plain'}));
+    });
+
+    test('a name beyond the arguments is sent as the body', (t) {
+      deepEqual({
+        'params': {'id': 't1'},
+        'body': {'note': 'n'},
+        'headers': {'content-type': 'application/json'},
+      }, sent({'id': 't1', 'trace': 'a1', 'note': 'n'}));
+    });
+  });
+
   describe('pipeline:result helpers', () {
     test('resultHeaders with a plain map copies entries', (t) {
       final ctx = base({
@@ -3141,6 +3240,30 @@ void tests() {
         deepEqual([0x89, 0x50, 0xff], got.last);
       } finally {
         client.close();
+        await server.close(force: true);
+      }
+    });
+
+    // Some servers answer 411 to a write that states no length, or 400 to an
+    // empty body declared as JSON.
+    test('a write without a body states a length of zero and no type', (t) async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final seen = <String, Map<String, dynamic>>{};
+      server.listen((req) {
+        seen[req.method] = {
+          for (final name in ['content-length', 'transfer-encoding', 'content-type'])
+            if (null != req.headers.value(name)) name: req.headers.value(name)
+        };
+        req.response.close();
+      });
+      try {
+        for (final method in ['POST', 'PUT', 'PATCH', 'GET', 'DELETE']) {
+          await httpFetch('http://127.0.0.1:${server.port}/',
+              <String, dynamic>{'method': method, 'headers': <String, dynamic>{}});
+          deepEqual(
+              {if (method.startsWith('P')) 'content-length': '0'}, seen[method], method);
+        }
+      } finally {
         await server.close(force: true);
       }
     });

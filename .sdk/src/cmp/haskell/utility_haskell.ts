@@ -208,6 +208,14 @@ function hasParamAncestors(ent: any): boolean {
 }
 
 
+// Whether a call of an operation gives its arguments alone, and no body.
+function bodyless(op: any): boolean {
+  const points = each(op?.points || []).filter((pt: any) => false !== pt?.a)
+  return 0 < points.length &&
+    points.every((pt: any) => true === pt.nb && 'graphql' !== pt.k)
+}
+
+
 // A type-correct Haskell `Value` literal for a field's canonical type. No
 // list or map can be built inside `jo`, so either is left without a value.
 function hsLit(type: any, text: string = 'example'): string {
@@ -451,6 +459,7 @@ function testGroups<T>(items: T[]): T[][] {
 
 
 export {
+  bodyless,
   clean,
   formatHsValue,
   hasParamAncestors,

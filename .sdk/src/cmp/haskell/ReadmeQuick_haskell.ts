@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { hasParamAncestors, hsClient, hsLit, hsVarName } from './utility_haskell'
+import { bodyless, hasParamAncestors, hsClient, hsLit, hsVarName } from './utility_haskell'
 
 import { LANG } from './Language_haskell'
 
@@ -197,7 +197,7 @@ record.
         const patchPairs = (idF ? [`("${idF}", ${idValueFor('patch')})`] : []).concat(examplePairs('patch'))
         Content(`\`\`\`haskell
   patchEnt <- Sdk.${eFn} sdk VNoval
-  pat <- jo [${patchPairs.join(', ')}]  -- only the fields to change
+  pat <- jo [${patchPairs.join(', ')}]${bodyless(exampleEntity.op.patch) ? '' : '  -- only the fields to change'}
   pctrl <- emptyMap
   patched <- Sdk.ePatch patchEnt pat pctrl
   putStrLn =<< stringify =<< Sdk.eDataGet patched

@@ -1199,6 +1199,20 @@ def sendThrough (s : Std.Async.TCP.Socket.Server) (url body : String) :
   let (head, got) ← served.block
   pure (r.status, r.body, head, got)
 
+/-- The lines of curl's config that state a length. -/
+def lengthLines (method : String) (headers : Array (String × String)) (body : SdkRuntime.CurlBody) :
+    List String :=
+  ((SdkRuntime.curlConfig method probeUrl 1.0 headers body "").splitOn "\n").filter
+    fun line => hasSub line.toLower "content-length"
+
+def zeroLengthCases : SIO Unit := do
+  let zero := ["header = \"Content-Length: 0\""]
+  let writes := ["POST", "PUT", "PATCH"].map (lengthLines · #[] .none)
+  let others := ["GET", "HEAD", "DELETE"].map (lengthLines · #[] .none) ++ [lengthLines "POST" #[] (.inline "x")]
+  let own := lengthLines "POST" #[("content-length", "0")] .none
+  check (writes.all (· == zero) && others.all (·.isEmpty) && own == ["header = \"content-length: 0\""])
+    s!"transport: a write without a body states a length of zero, and no other request does ({writes}, {others}, {own})"
+
 def realCurlCases : SIO Unit := do
   let hasCurl ← try pure ((← IO.Process.output { cmd := "curl", args := #["--version"] }).exitCode == 0)
     catch _ => pure false
@@ -1226,6 +1240,11 @@ def realCurlCases : SIO Unit := do
       "/g[1-2]/{x,y}?w=a") "x"
     check (globbed.startsWith "POST /g[1-2]/{x,y}?w=a HTTP/1.1\r\n")
       s!"transport: curl sends a bracket and a brace in the URL as written, in one request ({(globbed.take 60).toString})"
+    let served ← (serveOne s).toIO
+    let _ ← SdkRuntime.curlFetch "PUT" url #[] none 10.0 ""
+    let (bare, sent) ← served.block
+    check ((bare.toLower.splitOn "\r\ncontent-length: 0\r\n").length == 2 && sent.size == 0)
+      s!"transport: curl states a length of zero once for a write without a body ({bare})"
   catch e => fail s!"transport: curl sends a request from its config ({e})"
 
 -- ---------------------------------------------------------------------------
@@ -1363,6 +1382,7 @@ def transportCases : SIO Unit := do
       "transport: the strict JSON check takes a value and refuses a control character, a stray comma, a bad escape and trailing text")
 
   requestProbeCases
+  zeroLengthCases
   realCurlCases
   parseProbeCases
   jsonProbeCases

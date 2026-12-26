@@ -762,6 +762,70 @@ tests c = do
     r <- routedTo [] [("title", Str "t")]
     pure (r == (["title"], Nothing))
 
+  -- The fetch definition's headers for a request that carries the call's own,
+  -- or else the client's.
+  let fetchedHeaders ctx method body call = do
+        ctrl <- readIORef (cCtrl ctx)
+        forM_ call $ \own -> setp ctrl "headers" =<< jo own
+        sp <- fullSpec
+        setp sp "method" (Str method)
+        setp sp "body" body
+        setp sp "headers" =<< jo (maybe [("content-type", Str "application/json")] id call)
+        writeIORef (cSpec ctx) sp
+        (fd, merr) <- makeFetchDefUtil ctx
+        headers <- getp fd "headers"
+        ks <- keysof headers
+        held <- mapM (\k -> (,) k . vstring <$> getp headers k) ks
+        pure (if isNothing merr then held else [("refused", "")])
+      ownType = [("Content-Type", Str "text/plain")]
+      clientType = [("content-type", "application/json")]
+
+      -- What the generated config holds for an update whose definition declares
+      -- no body.
+      undeclared given call = do
+        cl <- client; ctx <- mkCtx cl "update"
+        let args kind entries = (,) kind <$> (ja =<< mapM (\(n, o) -> jo [("name", Str n), ("orig", Str o), ("kind", Str kind)]) entries)
+        declared <- sequence [args "params" [("id", "id")], args "header" [("trace", "X-Trace")], args "query" [("full", "full")]]
+        path <- ja . pure =<< jo [("name", Str "id")]
+        argsV <- jo (declared ++ [("path", path)])
+        parts <- strs ["thing", "{id}", "seen"]; params <- strs ["id"]
+        tf <- jo [("req", Str "`reqdata`"), ("res", Str "`body`")]
+        none <- jo [("kind", Str "none")]
+        writeIORef (cPoint ctx) =<< jo
+          [("method", Str "PUT"), ("parts", parts), ("params", params), ("args", argsV), ("transform", tf), ("body", none)]
+        writeIORef (cReqdata ctx) =<< jo given
+        filled <- flip getp "id" =<< prepareParamsUtil ctx
+        body <- prepareBodyUtil ctx
+        text <- case body of VMap _ -> Just <$> jsonEncode True Nothing body; _ -> pure Nothing
+        headers <- fetchedHeaders ctx "PUT" body call
+        pure (vstring filled, text, headers)
+
+  runTest c "prepare_body.undeclared_sends_the_arguments_without_one" $ do
+    r <- undeclared [("id", Str "t1"), ("trace", Str "a1"), ("full", VBool True)] Nothing
+    pure (r == ("t1", Nothing, []))
+
+  runTest c "prepare_body.undeclared_keeps_the_content_type_the_call_passes" $ do
+    r <- undeclared [("id", Str "t1")] (Just ownType)
+    pure (r == ("t1", Nothing, [("Content-Type", "text/plain")]))
+
+  runTest c "prepare_body.undeclared_sends_a_name_beyond_the_arguments" $ do
+    r <- undeclared [("id", Str "t1"), ("trace", Str "a1"), ("note", Str "n")] Nothing
+    pure (r == ("t1", Just "{\"note\":\"n\"}", clientType))
+
+  let typeSent method body call = do cl <- client; ctx <- mkCtx cl "load"; fetchedHeaders ctx method body call
+
+  runTest c "make_fetch_def.a_delete_without_a_body_states_no_content_type" $
+    null <$> typeSent "DELETE" VNoval Nothing
+
+  runTest c "make_fetch_def.a_delete_without_a_body_keeps_the_content_type_its_call_passes" $
+    ([("Content-Type", "text/plain")] ==) <$> typeSent "DELETE" VNoval (Just ownType)
+
+  runTest c "make_fetch_def.a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one" $ do
+    body <- jo [("x", VNum 1)]
+    given <- typeSent "DELETE" body Nothing
+    bare <- typeSent "GET" VNoval Nothing
+    pure (given == clientType && bare == clientType)
+
   -- A direct call's path has no point to name its parameters: a placeholder
   -- takes the params option under the API's name or a model name for it.
   runTest c "prepare.params_option_fills_a_direct_path" $ do

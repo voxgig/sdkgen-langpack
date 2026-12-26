@@ -32,6 +32,10 @@ class _Calls {
       sent.add({
         'line': '${fetchdef['method']} $url',
         'body': body is String ? jsonDecode(body) : body,
+        'type': [
+          for (final header in (fetchdef['headers'] as Map).entries)
+            if ('content-type' == '${header.key}'.toLowerCase()) header.value
+        ],
       });
       if (sent.length <= throws) {
         throw StateError('no route to host');
@@ -210,6 +214,41 @@ void tests() {
         });
         equal('GET http://api.test/moon/$id', req['line']);
       }
+    });
+  });
+
+  describe('call:content-type', () {
+    test('a DELETE without a body states none but the one its call passes', (t) async {
+      final calls = _Calls('remove', {
+        'method': 'DELETE',
+        'orig': '/moon/{id}',
+        'parts': ['moon', '{id}'],
+        'params': ['id'],
+        'args': {
+          'params': [
+            {'name': 'id', 'orig': 'id'}
+          ]
+        },
+      }, {
+        'headers': {'content-type': 'application/json'},
+      });
+      final raw = <String, dynamic>{
+        'method': 'DELETE',
+        'path': '/moon/{id}',
+        'params': {'id': 'm1'},
+      };
+      await calls.call({
+        'reqmatch': {'id': 'm1'}
+      });
+      await calls.client.direct(raw);
+      await calls.client.direct({
+        ...raw,
+        'headers': {'Content-Type': 'text/plain'},
+      });
+      deepEqual([
+        for (final type in [[], [], ['text/plain']])
+          {'line': 'DELETE http://api.test/moon/m1', 'body': null, 'type': type}
+      ], calls.sent);
     });
   });
 

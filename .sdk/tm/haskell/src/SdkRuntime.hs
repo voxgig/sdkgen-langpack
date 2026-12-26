@@ -1238,16 +1238,19 @@ pointFields point = do
 prepareBodyUtil :: Context -> IO Value
 prepareBodyUtil ctx = do
   op <- readIORef (cOp ctx)
-  if opInput op /= "data" then do
-    fields <- pointFields =<< readIORef (cPoint ctx)
-    if null fields then pure VNoval else matchBody ctx fields
-  else do
-    point <- readIORef (cPoint ctx)
-    body <- getp point "body"
-    kind <- getStrD body "kind" ""
-    if kind == "raw"
+  point <- readIORef (cPoint ctx)
+  declared <- getp point "body"
+  kind <- getStrD declared "kind" ""
+  body <- if opInput op /= "data" then do
+      fields <- pointFields point
+      if null fields then pure VNoval else matchBody ctx fields
+    else if kind == "raw"
       then readIORef (cReqdata ctx) >>= \rd -> getp rd "$body"
       else transformRequestUtil ctx
+  -- Where the definition declares no body, one goes out only where the call
+  -- gives more than the operation's arguments.
+  unused <- if kind == "none" then isempty body else pure False
+  pure (if unused then VNoval else body)
 
 -- A list, load or remove routed to a method with a body sends the match
 -- fields that body declares, never a path parameter, and never a header,
@@ -2345,6 +2348,7 @@ makeFetchDefUtil ctx = do
         Nothing -> do
           let url = vstring urlV
           setp specV "url" (Str url)
+          dropUnusedType ctx specV
           method <- getStrD specV "method" "GET"
           headers <- getp specV "headers"
           fetchdef <- jo [("url", Str url), ("method", Str method), ("headers", headers)]
@@ -2355,6 +2359,19 @@ makeFetchDefUtil ctx = do
             _ -> setp fetchdef "body" body
           pure (fetchdef, Nothing)
     _ -> do e <- mkErr "fetchdef_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)
+
+-- A server may refuse a content type without a body. A GET, where none does,
+-- keeps the client's, and a call that passes a type itself keeps its own.
+dropUnusedType :: Context -> Value -> IO ()
+dropUnusedType ctx specV = do
+  body <- getp specV "body"
+  method <- getStrD specV "method" ""
+  declared <- (`getp` "body") =<< readIORef (cPoint ctx)
+  kind <- getStrD declared "kind" ""
+  when (isNullish body && ("DELETE" == method || "none" == kind)) $ do
+    own <- ownNames ctx
+    headers <- getp specV "headers"
+    unless (placed "header" "content-type" `elem` own) (dropHeaders headers ["content-type"])
 
 -- What a transport throws is carried as an error it returns. An exception
 -- sent from another thread, such as a timeout around the call, is thrown on.
