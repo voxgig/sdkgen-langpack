@@ -66,9 +66,10 @@ sends none, unless the project sets `main: kit: config: auth: required: true`.
 Then construction refuses a client that lacks an option the generated
 config's `credential` list names, naming each one it lacks (an HTTP Basic
 scheme names `username` and `password`), unless its `auth.active` option is
-false, it is in test mode, or its `secrets` feature is active. dart and haskell raise the
-refusal with the code `auth_required`; lean, whose construction errors carry
-no code, throws an `IO.userError` with the same message.
+false, it is in test mode, or its `secrets` or `station` feature is active,
+which supplies the credential. dart and haskell raise the refusal with the code
+`auth_required`; lean, whose construction errors carry no code, throws an
+`IO.userError` with the same message.
 
 Where several sets of schemes carry a credential and the client names none,
 the refusal names each set in declared order, joining the sets with "or" and
@@ -88,12 +89,12 @@ scheme (`the username and password options are not set` for HTTP Basic, `the
 apikey option is not set` for an API key), or `auth is switched off for this
 client`. Only the options in the config's `needs` list that the client
 has not set as a non-empty string are named, and with each of them set there
-is no ending. The auth step leaves no mark where the client's `secrets`
-feature is active, which places the credential later, at the transport,
-where the config declares no auth, or where the request goes out without a
-credential but carries a header the caller set under the scheme's header
-name in another case. No feature writes the mark. A config without `needs`,
-as an sdkgen before 4.65.0 writes it, reads as before.
+is no ending. The auth step leaves no mark where the client's `secrets` or
+`station` feature is active, which places the credential later, at the
+transport, where the config declares no auth, or where the request goes out
+without a credential of the client's but carries a header the caller set under
+the scheme's header name, in any case. No feature writes the mark. A config
+without `needs`, as an sdkgen before 4.65.0 writes it, reads as before.
 
 A set that signs, or that buys its token and holds none while the `secrets`
 feature is off, is marked with the feature it needs, and the message ends by
@@ -256,6 +257,75 @@ vendor`, not a hand copy. `make vendor-audit` lists what upstream ships, in
 a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
+
+## Moving a project from 0.17 to 0.18
+
+0.18.0 gives the three targets what sdkgen's own targets do from 5.5.0, and
+needs no newer generator: `@voxgig/sdkgen` 5.4.0 and `@voxgig/apidef` 9.0.0 or
+later still serve. A caller, a project's own code and a test run can see these
+changes, each in the targets it names:
+
+- **`dart`, `haskell` and `lean`: a header you set under the credential's name
+  goes out where the client places none.** An application can set the header
+  that its API takes the credential in, such as `Authorization`, in the client's
+  `headers` option. The client now compares that name without case. Where it
+  places a credential, your header gives way to it. Where it places none,
+  because it holds none or `auth.active` is `false`, your header goes out as
+  set, and the message of a `401` to it names no option that is not set. The
+  client looked for the name in lower case alone: it removed such a header
+  where it placed nothing, and sent one in any other spelling beside its own
+  credential. The value is registered as a secret, so no error or log line
+  shows it.
+- **`dart`, `haskell` and `lean`: the `secrets` feature leaves the header a call
+  passes.** A call can pass the credential header itself, in the `headers` of
+  its control or as a header argument that its operation declares, and in `dart`
+  and `haskell` in the `headers` of `direct`. It now goes out as passed, and the
+  client buys no token when the API refuses it. The feature put the credential
+  it had resolved in its place, or beside it where the name was not in lower
+  case.
+- **`dart`, `haskell` and `lean`: one header of a name goes out.** The client's
+  `headers` option replaces a default header of the project's whatever the case
+  of either, and in `dart` and `haskell` the `headers` of a direct call replace
+  the client's in the same way. Two spellings of one name both went out.
+- **`dart`, `haskell` and `lean`: an active `station` feature supplies the
+  credential**, as an active `secrets` feature does: a project that requires its
+  credential builds a client without one, and the message of a `401` names no
+  option.
+- **`dart`: a call that times out is charged to its operation.** The `cost`
+  feature priced an attempt when its answer arrived, so a call that timed out
+  had spent nothing, and its attempt was charged as a second call, under
+  `_.direct`, when it landed. It is now charged to its operation at the
+  deadline, at the price in `rates` or at `unit`, and an answer that arrives
+  later changes nothing. With `overrun: 'deny'` such a call uses up its share of
+  the budget.
+- **`dart`: a wait ends with the call's deadline.** The simulated latency of
+  test mode and of `netsim`, the queue of `ratelimit`, the backoff of `retry`
+  and the chain of `secrets` waited on after the `timeout` feature had given up
+  on the attempt, and then sent a request that nobody read, or wrote in the
+  `explain` record of a call that had ended.
+- **`lean`: test mode finds a record by the parameter its route names it by.** A
+  route such as `/user/{user_id}/profile` names a profile by its user, and a
+  `load` or a `patch` that gives only `user_id` found no record.
+- **`dart`, `haskell` and `lean`: a test-mode example seeds the record its call
+  reads**, under a key that is text and with an id of the type the model gives,
+  so it runs as printed. An example that updates or patches names the record it
+  changes. `lean`'s README shows a whole program.
+- **`dart` and `haskell`: two parts of `REFERENCE.md` say what the code does.**
+  "Field Usage by Operation" marks each operation whose call takes the field,
+  where it marked only one that gives the field a type or a need of its own.
+  "Features" switches on the features that start off, and no other.
+- **Tests without a credential skip where a feature supplies it.** Where your
+  model starts the `secrets` or the `station` feature, the tests that build a
+  client without its credential skip and name the feature:
+  `keyless: skipped, the secrets feature resolves the credential`. They failed
+  on an SDK with nothing wrong in it. If your project changed its copy of such a
+  test to get past this, take the change out.
+- **`dart`, `haskell` and `lean`: the runtime's helpers for these headers
+  changed**, which only a feature or a template of your project's own can call.
+  In `haskell` and `lean`, `ownHeaders` takes the context alone, and
+  `schemeHeaders`, `registerHeaders` and `dropCallerHeaders` stand for
+  `setHeaderNames` and `carriedHeaders`, which are gone. In `dart` the same
+  names are exported from `utility/PrepareHeadersUtility.dart`.
 
 ## Moving a project from 0.16 to 0.17
 
