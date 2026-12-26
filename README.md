@@ -92,9 +92,10 @@ has not set as a non-empty string are named, and with each of them set there
 is no ending. The auth step leaves no mark where the client's `secrets` or
 `station` feature is active, which places the credential later, at the
 transport, where the config declares no auth, or where the request goes out
-without a credential of the client's but carries a header the caller set under
-the scheme's header name, in any case. No feature writes the mark. A config
-without `needs`, as an sdkgen before 4.65.0 writes it, reads as before.
+without a credential of the client's but with one the caller wrote, in the
+header, the cookie or the query parameter that the scheme names. No feature
+writes the mark. A config without `needs`, as an sdkgen before 4.65.0 writes it,
+reads as before.
 
 A set that signs, or that buys its token and holds none while the `secrets`
 feature is off, is marked with the feature it needs, and the message ends by
@@ -260,33 +261,66 @@ produces any more.
 
 ## Moving a project from 0.17 to 0.18
 
-0.18.0 gives the three targets what sdkgen's own targets do from 5.5.0, and
-needs no newer generator: `@voxgig/sdkgen` 5.4.0 and `@voxgig/apidef` 9.0.0 or
-later still serve. A caller, a project's own code and a test run can see these
-changes, each in the targets it names:
+0.18.0 gives the three targets what sdkgen's own targets do from 5.5.0 and
+5.6.0. It needs no newer generator: `@voxgig/sdkgen` 5.4.0 and `@voxgig/apidef`
+9.0.0 or later still serve, and a change that comes with sdkgen 5.6.0 or apidef
+11 says so. A caller, a project's own code and a test run can see these changes,
+each in the targets it names:
 
-- **`dart`, `haskell` and `lean`: a header you set under the credential's name
-  goes out where the client places none.** An application can set the header
-  that its API takes the credential in, such as `Authorization`, in the client's
-  `headers` option. The client now compares that name without case. Where it
-  places a credential, your header gives way to it. Where it places none,
-  because it holds none or `auth.active` is `false`, your header goes out as
-  set, and the message of a `401` to it names no option that is not set. The
-  client looked for the name in lower case alone: it removed such a header
-  where it placed nothing, and sent one in any other spelling beside its own
-  credential. The value is registered as a secret, so no error or log line
-  shows it.
-- **`dart`, `haskell` and `lean`: the `secrets` feature leaves the header a call
-  passes.** A call can pass the credential header itself, in the `headers` of
-  its control or as a header argument that its operation declares, and in `dart`
-  and `haskell` in the `headers` of `direct`. It now goes out as passed, and the
-  client buys no token when the API refuses it. The feature put the credential
-  it had resolved in its place, or beside it where the name was not in lower
-  case.
+- **`dart`, `haskell` and `lean`: a credential you set yourself goes out where
+  the client places none.** An application can set the header, the cookie or the
+  query parameter that its API takes the credential in, such as `Authorization`,
+  in the client's `headers` or `params` option. Where the client places a
+  credential, yours gives way to it. Where it places none, because it holds none
+  or `auth.active` is `false`, yours goes out as set, and the message of a `401`
+  to it names no option that is not set. The client removed such a cookie, such
+  a parameter and a header written in lower case, and sent a header in any other
+  spelling beside its own credential. A header's name has no case now, while a
+  cookie's and a parameter's have one. The value is registered as a secret, so
+  no error or log line shows it.
+- **`dart`, `haskell` and `lean`: what a call passes itself is left as it is.** A
+  call can pass the credential itself: as a header or a cookie in the `headers`
+  of its control, as a header or a cookie argument that its operation declares,
+  and in `dart` and `haskell` in the `headers` or the `query` of `direct`. It now
+  goes out in place of the client's, whether the client holds one or the
+  `secrets` feature resolves one, and the client buys no token when the API
+  refuses it. A query argument that the operation declares still gives way to the
+  client's credential, since the types and the README asked for one on every
+  call. `direct` and `prepare` leave the `query` map you pass them as it is.
 - **`dart`, `haskell` and `lean`: one header of a name goes out.** The client's
   `headers` option replaces a default header of the project's whatever the case
   of either, and in `dart` and `haskell` the `headers` of a direct call replace
-  the client's in the same way. Two spellings of one name both went out.
+  the client's in the same way. Two spellings of one name both went out. One
+  `cookie` header goes out too, with your cookies and the client's.
+- **`dart`, `haskell` and `lean`: a path keeps the query it holds.** The route of
+  an operation can hold a query, and so can the `path` of `direct` and `prepare`
+  in `dart` and `haskell`. The request's own parameters now follow it, where they
+  started a second query with another `?`, and a fragment ends the URL. A server
+  URL with nothing after its host takes a `/` before a query, as a URL is sent.
+- **`dart`, `haskell` and `lean`: a request without a body says so.** A `DELETE`
+  without one no longer states the client's `Content-Type`, since some servers
+  refuse an empty body that is declared as JSON. One that the call passes in its
+  own `headers` still goes out. In `dart` and `lean` a `POST`, `PUT` or `PATCH`
+  without a body states `Content-Length: 0`, since some servers answer `411` to
+  one that states no length. In `haskell` the function you pass as `system.fetch`
+  sends the request, and states it.
+- **`dart`, `haskell` and `lean`, with sdkgen 5.6.0 and apidef 11: an argument
+  has the name its API declares, and an operation that declares no body sends
+  none.** apidef 11 names a query, header or cookie argument as its parameter is
+  declared, such as `pageSize`, `page[size]` or `X-Request-Id`, where apidef 9
+  and 10 wrote `page_size` and `x_request_id`. Once apidef has moved, change
+  every call that passes one, since a client sends an earlier name as a parameter
+  or a field that the API does not know. A `POST`, `PUT` or `PATCH` whose
+  definition declares no body sends one only for a name beyond its arguments.
+  [sdkgen's upgrade guide](https://github.com/voxgig/sdkgen/blob/main/docs/how-to/upgrade-the-generator.md)
+  says how to move apidef, how to keep an earlier name, and what to do where the
+  definition forgot a body.
+- **`dart`: a type holds every field and argument.** One whose name is no
+  identifier, or is a word that Dart keeps, had no member. It now has one made of
+  its words, with a number where two meet: `page[size]` is `page_size`, or
+  `page_size2` beside a `page_size`, `$filter` is `filter`, and `for` is `for_`.
+  A comment gives the name on the wire, which `fromMap` and `toMap` read and
+  write. The other members keep their names.
 - **`dart`, `haskell` and `lean`: a path parameter that is `.` or `..` is
   refused.** The call fails with the code `url_param_invalid` and sends no
   request, as in every target of sdkgen's own. A URL takes such a value as a step
@@ -315,22 +349,37 @@ changes, each in the targets it names:
   reads**, under a key that is text and with an id of the type the model gives,
   so it runs as printed. An example that updates or patches names the record it
   changes. `lean`'s README shows a whole program.
-- **`dart` and `haskell`: two parts of `REFERENCE.md` say what the code does.**
-  "Field Usage by Operation" marks each operation whose call takes the field,
-  where it marked only one that gives the field a type or a need of its own.
-  "Features" switches on the features that start off, and no other.
+- **`dart` and `haskell`: the documents say what the code does.** In
+  `REFERENCE.md`, "Field Usage by Operation" marks each operation whose call takes
+  the field, where it marked only one that gives the field a type or a need of its
+  own, and "Features" switches on the features that start off, and no other. In
+  `haskell`, that part lists the options of each feature too, and each example
+  that lists records passes the parameters its operation requires.
+- **`dart`, `haskell` and `lean`: a feature's required option is asked for only
+  where the feature is on.** Where your model marks an option of a feature as
+  required, such as `feature.retry.jitter`, a client that has the feature off is
+  now made without it.
+- **`dart`, `haskell` and `lean`: the generated tests and examples set each
+  option your project requires.** They made clients without it, and each was
+  refused outside test mode. A test sets a value of the option's type, or the
+  record's `example` where sdkgen 5.6.0 generates. With that release the examples
+  in the README and the reference set it too.
+- **`dart`: the record of `retry` holds a masked error.** The message of a failed
+  attempt can quote the URL of the request, and with it a key that goes in the
+  query.
 - **Tests without a credential skip where a feature supplies it.** Where your
   model starts the `secrets` or the `station` feature, the tests that build a
   client without its credential skip and name the feature:
   `keyless: skipped, the secrets feature resolves the credential`. They failed
   on an SDK with nothing wrong in it. If your project changed its copy of such a
   test to get past this, take the change out.
-- **`dart`, `haskell` and `lean`: the runtime's helpers for these headers
+- **`dart`, `haskell` and `lean`: the runtime's helpers for a credential's name
   changed**, which only a feature or a template of your project's own can call.
-  In `haskell` and `lean`, `ownHeaders` takes the context alone, and
-  `schemeHeaders`, `registerHeaders` and `dropCallerHeaders` stand for
-  `setHeaderNames` and `carriedHeaders`, which are gone. In `dart` the same
-  names are exported from `utility/PrepareHeadersUtility.dart`.
+  `ownNames`, `schemeNames`, `sentNames`, `dropCaller` and `registerCaller` give
+  each name after the place it is sent in, a header, a cookie or the query. In
+  `haskell` and `lean` they stand for `ownHeaders`, `setHeaderNames` and
+  `carriedHeaders`, which are gone, as is `setCookie`. In `dart` they are
+  exported from `utility/PrepareHeadersUtility.dart`.
 
 ## Moving a project from 0.16 to 0.17
 
