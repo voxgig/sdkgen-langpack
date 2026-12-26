@@ -348,6 +348,12 @@ each in the targets it names:
 - **`lean`: test mode finds a record by the parameter its route names it by.** A
   route such as `/user/{user_id}/profile` names a profile by its user, and a
   `load` or a `patch` that gives only `user_id` found no record.
+- **`lean`: no request reads a `.curlrc`.** curl read the one in the home
+  directory of whoever runs the program, so a header, a credential, a redirect
+  or an output file named there reached every request. What you want of it goes
+  elsewhere now: a header in the client's `headers` option, a proxy in the
+  `proxy` feature or in `https_proxy`, and a certificate file in
+  `CURL_CA_BUNDLE`.
 - **`dart`, `haskell` and `lean`: a test-mode example seeds the record its call
   reads**, under a key that is text and with an id of the type the model gives,
   so it runs as printed. An example that updates or patches names the record it
