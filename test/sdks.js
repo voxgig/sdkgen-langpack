@@ -261,7 +261,6 @@ const MODELS = {
       'keyless: 401 names token',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
-      "keyless: 401 with the caller's own header: sent 2, bare 2",
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
@@ -311,7 +310,6 @@ const MODELS = {
       'keyless: 401 with password set names username',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
-      "keyless: 401 with the caller's own header: sent 2, bare 2",
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
   },
@@ -351,7 +349,6 @@ const MODELS = {
       'keyless: 401 names token',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
-      "keyless: 401 with the caller's own header: sent 2, bare 2",
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
@@ -366,7 +363,6 @@ const MODELS = {
       'keyless: 401 names token',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
-      "keyless: 401 with the caller's own header: sent 2, bare 2",
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
     ],
@@ -405,7 +401,6 @@ const MODELS = {
     keyless: [
       'sets: named 2 set(s), 1 by kind, refused 1 name(s)',
       'sets: chose 2 of 2 set(s) by their values, 2 by the server',
-      'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused',
       'secrets: sets asked the chain for 2 record(s) of 0 set(s) of several schemes, 1 Basic set(s) ' +
         "and 0 signing set(s), and spent the caller's token first in 0 client set(s)",
       'secrets: a set with no scheme to place a bought token sent 1 request(s) with the exchange on ' +
@@ -419,7 +414,6 @@ const MODELS = {
     unraw: true,
     keyless: [
       'sets: refused naming 2 set(s), and 1 named set(s) without their own options',
-      'features: 0 set(s) constructed with a feature off and a 401 named it, 1 refused',
     ],
   },
   client: {
@@ -429,7 +423,6 @@ const MODELS = {
     keyless: [
       'sets: named 2 set(s), 2 by kind, refused 1 name(s)',
       'sets: chose 2 of 2 set(s) by their values, 0 by the server',
-      'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused',
       'keyless: sent 1 request, no credential',
       'secrets: sets asked the chain for 0 record(s) of 0 set(s) of several schemes, 0 Basic set(s) ' +
         "and 0 signing set(s), and spent the caller's token first in 1 client set(s)",
@@ -442,7 +435,6 @@ const MODELS = {
     keyless: [
       'sets: named 2 set(s), 2 by kind, refused 1 name(s)',
       'sets: chose 2 of 2 set(s) by their values, 0 by the server',
-      'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused',
       'keyless: sent 1 request, no credential',
       'secrets: refresh sets asked the chain for the refresh token by its own id in 1 set(s), ' +
         "and by the credential's name where that held none in 1",

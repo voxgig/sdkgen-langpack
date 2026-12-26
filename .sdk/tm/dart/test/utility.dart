@@ -624,6 +624,21 @@ void place(Map node, String path, dynamic value, [bool replace = false]) {
       : value;
 }
 
+// The values a request carries under a header name, however it is spelled.
+List<String> valuesOf(dynamic headers, String name) => [
+      if (headers is Map)
+        for (final entry in headers.entries)
+          if (null != entry.value &&
+              name.toLowerCase() == '${entry.key}'.toLowerCase())
+            '${entry.value}'
+    ];
+
+// A header name in lower case, and with its first letter upper case.
+List<String> spellings(String name) {
+  final lower = name.toLowerCase();
+  return [lower, lower[0].toUpperCase() + lower.substring(1)];
+}
+
 String _renamed(String path, List<List<String>> moves) {
   List<String>? move;
   for (final one in moves) {

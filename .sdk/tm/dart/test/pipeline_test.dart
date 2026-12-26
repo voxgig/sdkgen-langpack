@@ -2395,27 +2395,33 @@ void tests() {
           }));
     });
 
-    test('an empty credential drops it', (t) {
+    // Where no credential is placed, a header under the scheme's name is the
+    // caller's and goes out; a query or cookie credential is dropped.
+    final left = null == cred || 'headers' != cred['where'] || '' != cred['pair']
+        ? null
+        : 'stale';
+
+    test('an empty credential places none', (t) {
       equal(
-          null,
+          left,
           placed({
             ...credential(''),
             'auth': {'prefix': 'Bearer'}
           }, 'stale'));
     });
 
-    test('auth switched off drops the credential', (t) {
+    test('auth switched off places no credential', (t) {
       equal(
-          null,
+          left,
           placed({
             ...credential('K'),
             'auth': {'active': false}
           }, 'stale'));
     });
 
-    test('a missing credential option drops the credential', (t) {
+    test('a missing credential option places no credential', (t) {
       equal(
-          null,
+          left,
           placed({
             'auth': {'prefix': 'Bearer'}
           }, 'stale'));
@@ -2438,7 +2444,7 @@ void tests() {
       equal('Basic ' + b64('K:'), placed({...credential('K'), 'auth': auth}));
       equal('Basic ' + b64('K:'),
           placed({...credential('K', ''), 'auth': auth}));
-      equal(null, placed({...credential('', 'S'), 'auth': auth}, 'stale'));
+      equal('stale', placed({...credential('', 'S'), 'auth': auth}, 'stale'));
     });
 
     test('a config that declares no scheme places no credential', (t) {

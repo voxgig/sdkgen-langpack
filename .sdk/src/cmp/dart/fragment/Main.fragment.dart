@@ -22,6 +22,7 @@ import 'utility/OptionUtility.dart'
         option,
         optionPath;
 import 'utility/ParamUtility.dart' show directParams;
+import 'utility/PrepareHeadersUtility.dart' show directCtrl;
 import 'utility/ResultBodyUtility.dart' show unreadableBody;
 // PREFIXED, and deliberately not re-exported. The runtime helper class is
 // named `Utility`, and so is the generated data class for an entity named
@@ -153,7 +154,7 @@ class ProjectNameSDK {
 
     final ctx = makeContext({
       'opname': 'prepare',
-      'ctrl': fetchargs['ctrl'] ?? {},
+      'ctrl': directCtrl(fetchargs),
     }, rootctx);
 
     final given = fetchargs['method'];
@@ -183,13 +184,6 @@ class ProjectNameSDK {
     ctx.spec = spec;
 
     spec.headers = prepareHeaders(ctx);
-
-    // Merge user-provided headers over SDK defaults.
-    if (fetchargs['headers'] is Map) {
-      (fetchargs['headers'] as Map).forEach((key, val) {
-        spec.headers[key] = val;
-      });
-    }
 
     // Apply SDK auth (apikey, auth prefix, etc.)
     final authResult = prepareAuth(ctx);
@@ -241,7 +235,7 @@ class ProjectNameSDK {
 
     final ctx = makeContext({
       'opname': 'direct',
-      'ctrl': (fetchargs ?? {})['ctrl'] ?? {},
+      'ctrl': directCtrl(fetchargs),
     }, rootctx);
 
     try {

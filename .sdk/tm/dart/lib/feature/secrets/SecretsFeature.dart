@@ -9,13 +9,15 @@ import '../../utility/ErrUtility.dart';
 import '../../utility/voxgig_struct.dart' as vs;
 import '../../utility/FetcherUtility.dart'
     show fetcher, getOnlyRefusal, untilAbort;
-import '../../utility/PrepareHeadersUtility.dart' show cookieKeep;
+import '../../utility/PrepareHeadersUtility.dart'
+    show cookieKeep, dropCallerHeaders, dropHeaders, ownHeaders, schemeHeaders;
 import '../../utility/OptionUtility.dart'
     show
         OPTION,
         OptionEntry,
         configOption,
         declaredSet,
+        featureOption,
         featurePath,
         heldOption,
         option,
@@ -527,6 +529,14 @@ class SecretsFeature extends BaseFeature {
   // meaning.
   Future<dynamic> _transport(
       dynamic ctx, dynamic url, dynamic fetchdef, dynamic inner) async {
+    // A call that passes the client's one credential itself needs none
+    // resolved or bought. A chain that would not build refuses it all the same.
+    final own = ownHeaders(ctx);
+    final owned = _owns(own, _target);
+    if (null == _initerr && _lone && owned) {
+      return Future.value(inner(ctx, url, fetchdef));
+    }
+
     // FAIL CLOSED. A provider ERROR refuses the request, carrying the
     // provider's own message - never an unauthenticated send. Returned as
     // an error VALUE rather than thrown, which is this pipeline's shape for
@@ -543,27 +553,53 @@ class SecretsFeature extends BaseFeature {
       return ctx.error('secrets_provider', _why(err));
     }
 
-    // Inject each resolved credential into THIS request, where its scheme
-    // places it. prepareAuth placed them from the options; the chain-resolved
-    // values live in feature state instead, so the wrapper writes them here -
-    // same construction, same suppression rules.
-    for (final scheme in _schemes) {
-      final id = slotId(scheme);
-      final token = identical(scheme, _target)
-          ? _cred
-          : null == id
-              ? null
-              : _held[id];
-      if ('hmac' != vs.getprop(scheme, 'kind') && null != token && token.isNotEmpty) {
-        url = _reauth(url, fetchdef, token, scheme);
-      }
-    }
+    url = _place(own, url, fetchdef);
 
-    if (null == _exchange) {
+    // A refusal of the call's own credential is not one of an expired token.
+    if (null == _exchange || owned) {
       return Future.value(inner(ctx, url, fetchdef));
     }
 
     return _withRefresh(ctx, url, fetchdef, inner);
+  }
+
+  // Whether a call's own headers hold the one a scheme's credential goes in.
+  bool _owns(List<String> own, dynamic scheme) =>
+      null != scheme &&
+      schemeHeaders(_initctx, [scheme], _lone).any(own.contains);
+
+  // Writes what the chain resolved where prepareAuth places each scheme's
+  // credential, over the caller's headers under a scheme's name and beside
+  // the call's own. The hmac feature reads a signing scheme's records itself.
+  dynamic _place(List<String> own, dynamic url, dynamic fetchdef) {
+    final signing = true == featureOption(_initctx, 'hmac', 'active');
+    final sends = <({dynamic scheme, String token})>[];
+    final lacking = <dynamic>[];
+    for (final scheme in _schemes) {
+      final signs = 'hmac' == vs.getprop(scheme, 'kind');
+      if ((signs && signing) || _owns(own, scheme)) {
+        continue;
+      }
+      final token = signs
+          ? null
+          : identical(scheme, _target)
+              ? _cred
+              : _held[slotId(scheme)];
+      if (null == token || token.isEmpty) {
+        lacking.add(scheme);
+      } else {
+        sends.add((scheme: scheme, token: token));
+      }
+    }
+
+    if (sends.isNotEmpty && _authon()) {
+      dropCallerHeaders(
+          _initctx, vs.getprop(fetchdef, 'headers'), own, lacking);
+    }
+    for (final send in sends) {
+      url = _reauth(url, fetchdef, send.token, send.scheme);
+    }
+    return url;
   }
 
   // Buy a token and try the request again when the API says the current one
@@ -835,9 +871,6 @@ class SecretsFeature extends BaseFeature {
     // not retry at all when auth is off - but this is the function that
     // writes the credential, so it is where the rule has to hold.
     if (!_authon()) {
-      if (headers is Map) {
-        headers.remove('authorization');
-      }
       return url;
     }
 
@@ -873,7 +906,9 @@ class SecretsFeature extends BaseFeature {
     final prefix = _lone
         ? option(_initctx, OPTION['auth.prefix'])
         : vs.getpath(scheme, 'auth.prefix');
-    headers[name.toLowerCase()] =
+    final lower = name.toLowerCase();
+    dropHeaders(headers, [lower]);
+    headers[lower] =
         (prefix is String && prefix.isNotEmpty) ? '$prefix $value' : value;
     return url;
   }
