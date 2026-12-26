@@ -10,6 +10,7 @@ import 'dart:io';
 import 'harness.dart' show T;
 
 import '../lib/ProjectNameSDK.dart';
+import '../lib/Schema.dart' show OPTSPEC;
 import '../lib/utility/OptionUtility.dart' show OPTION;
 import '../lib/utility/voxgig_struct.dart' as vs;
 
@@ -665,9 +666,9 @@ String _renamed(String path, List<List<String>> moves) {
   return null == move ? path : move[1] + path.substring(move[0].length);
 }
 
-// A live client's options at their paths. Where one the model requires is
-// still unset, since its table names no example, the client is in test mode,
-// which exempts it.
+// A live client's options at their paths. One still unset, since the options
+// switch off the map that holds it as `auth: null` does, puts the client in
+// test mode, which no requirement binds.
 dynamic live(dynamic opts) {
   final placed = atPath(opts ?? <String, dynamic>{});
   return OPTION.values.any((entry) => entry.required)
@@ -693,11 +694,39 @@ dynamic _moved(dynamic opts, List<List<String>> moves) => moves.isEmpty
       });
 
 // The options the model requires, each with the value a test that leaves it
-// out gives.
-final _ASKED =
-    OPTION.entries.where((asked) => null != asked.value.example).toList();
+// out gives: the table's example, else one of its type.
+final Map<String, dynamic> _ASKED = <String, dynamic>{
+  for (final asked in OPTION.entries)
+    if (asked.value.required)
+      asked.key: asked.value.example ?? _typed(asked.value.path!),
+}..removeWhere((id, value) => null == value);
 
-// Options at their paths, with the example of each required one a live client
+// A plain value of the type the option spec gives a path, or null. A type that
+// may be left out stands third in a list.
+dynamic _typed(String path) {
+  dynamic type = OPTSPEC;
+  for (final key in path.split('.')) {
+    final slot = vs.getprop(type, key);
+    final optional = slot is List && 2 < slot.length && r'`$NOF`' == slot[0];
+    type = optional ? slot[2] : slot;
+  }
+  if (type is num || [r'`$NUMBER`', r'`$INTEGER`'].contains(type)) {
+    return 1;
+  }
+  if (type is bool || r'`$BOOLEAN`' == type) {
+    return false;
+  }
+  if (type is Map || r'`$MAP`' == type) {
+    return <String, dynamic>{};
+  }
+  if (type is List || r'`$LIST`' == type) {
+    return <dynamic>[];
+  }
+  final text = type is String && (r'`$STRING`' == type || !type.startsWith(r'`$'));
+  return text ? 'required' : null;
+}
+
+// Options at their paths, with the value of each required one a live client
 // lacks, but for the paths in `left`: a feature's only where they, or the
 // model, turn the feature on, and for the scheme the set their own credential
 // chooses.
@@ -710,8 +739,8 @@ dynamic filled(dynamic opts, [List<String> left = const <String>[]]) {
         true == walk(out, pathOf('feature.test.active'))) {
       return;
     }
-    for (final asked in _ASKED) {
-      final entry = asked.value;
+    for (final asked in _ASKED.entries) {
+      final entry = OPTION[asked.key]!;
       if (left.contains(entry.path) ||
           !_vacant(out, entry.path!) ||
           (null != entry.feature && !turnedOn(out, entry.feature!))) {
@@ -720,7 +749,7 @@ dynamic filled(dynamic opts, [List<String> left = const <String>[]]) {
       final name =
           'auth.scheme' == asked.key ? vs.getprop(setOf(out), 'name') : null;
       _put(out, entry.path!.split('.'),
-          vs.clone(name is String && '' != name ? name : entry.example));
+          vs.clone(name is String && '' != name ? name : asked.value));
     }
   });
 }

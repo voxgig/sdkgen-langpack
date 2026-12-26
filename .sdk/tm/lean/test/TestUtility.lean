@@ -505,16 +505,33 @@ def unsignedHome (opts : Value) : SIO Value := do
 
 def asked : Array OptionEntry := SdkOption.entries.filter (·.required)
 
-/-- The value a test gives a required option: the model's example, else one
-    its spec takes. -/
-def sampleOf (e : OptionEntry) : SIO Value := do
-  if let some json := e.sample then return ← SdkJson.jsonRead json
-  match (← SdkOption.walkKeys (← SdkUtility.optSpec) e.keys) with
+/-- A plain value of the type the option spec gives an option, where it has
+    one. A type that may be left out stands third in a list. -/
+def typedOf (e : OptionEntry) : SIO Value := do
+  let mut type ← SdkUtility.optSpec
+  for key in e.keys do
+    type ← getpropRaw type key
+    let parts ← listItemsOf type
+    if parts.size > 2 && parts[0]! == .str "`$NOF`" then type := parts[2]!
+  match type with
   | .num _ => pure (.num 1.0)
-  | .bool _ => pure (.bool true)
-  | .str t => pure (if t == "`$NUMBER`" || t == "`$INTEGER`" then .num 1.0
-      else if t == "`$BOOLEAN`" then .bool true else .str "required")
-  | _ => pure (.str "required")
+  | .bool _ => pure (.bool false)
+  | .map _ => emptyMap
+  | .list _ => newList #[]
+  | .str t =>
+    if t == "`$NUMBER`" || t == "`$INTEGER`" then pure (.num 1.0)
+    else if t == "`$BOOLEAN`" then pure (.bool false)
+    else if t == "`$MAP`" then emptyMap
+    else if t == "`$LIST`" then newList #[]
+    else pure (if t == "`$STRING`" || !t.startsWith "`$" then .str "required" else .noval)
+  | _ => pure .noval
+
+/-- The value a test gives a required option: the model's example, else one
+    of its type. -/
+def sampleOf (e : OptionEntry) : SIO Value :=
+  match e.sample with
+  | some json => SdkJson.jsonRead json
+  | none => typedOf e
 
 /-- Whether a value put at these keys would replace none. -/
 def vacant (opts : Value) (keys : Array String) : SIO Bool := do
@@ -541,9 +558,10 @@ def turnedOn (opts : Value) (name : String) : SIO Bool := do
   let own ← SdkOption.walkKeys opts (keysOf (SdkOption.featurePath name "active"))
   if isNullish own then pure ((← modelFeatures).contains name) else pure (own == .bool true)
 
-/-- Sets each required option a live client of these options lacks, but for
-    the paths in `left`: a feature's only where they, or the model, turn the
-    feature on, and for the scheme the set their own credential chooses. -/
+/-- Sets each required option a live client of these options lacks, where it
+    has a value to give, but for the paths in `left`: a feature's only where
+    they, or the model, turn the feature on, and for the scheme the set their
+    own credential chooses. -/
 def fill (out : Value) (left : Array String) : SIO Unit := do
   for id in #["test.active", "feature.test.active"] do
     if (← SdkOption.walkKeys out (keysOf (pathOf id))) == .bool true then return
@@ -554,7 +572,7 @@ def fill (out : Value) (left : Array String) : SIO Unit := do
       if !(← turnedOn out name) then continue
     let chosen ← if e.id == "auth.scheme" then do SdkUtility.gpS (← setOf out) "name" else pure ""
     let v ← if chosen == "" then sampleOf e else pure (Value.str chosen)
-    SdkOption.place out e.keys v
+    if !(isNoval v) then SdkOption.place out e.keys v
 
 /-- Options at this SDK's paths, with what `fill` adds. -/
 def filled (opts : Value) (left : Array String := #[]) : SIO Value := do

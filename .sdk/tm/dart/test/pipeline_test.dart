@@ -2678,6 +2678,7 @@ void tests() {
         }, {
           'headers': {...own, 'x-trace': 'trace-0009'}
         }, placedAs({'prefix': '', 'in': where, 'name': 'X-Ident'}));
+        ctx.ctrl = {'headers': own};
         ctx.cleancfg = makeCleanConfig(CLEAN_DEFAULTS);
         return ctx;
       }

@@ -1497,7 +1497,7 @@ def requestCases : SIO Unit := do
     let m ← newMap #[("id", .str "g1")]
     let got ← SdkRuntime.opLoad c "thing" m (← emptyMap)
     let body ← gp (← w.fetchdef) "body"
-    check ((← w.url.get) == "http://api.test")
+    check ((← w.url.get) == "http://api.test/")
       "pipeline: a graphql op posts to the endpoint with no query string"
     check ((← gpS body "query").startsWith "query Thing" &&
            (← gpS (← gp body "variables") "id") == "g1")

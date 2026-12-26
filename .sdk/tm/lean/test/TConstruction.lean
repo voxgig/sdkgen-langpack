@@ -413,7 +413,7 @@ def keyedClient (auth : Value) (required : Array String) : SIO Unit := do
     and with a credential it reads as it always has. -/
 def keyless401 (auth : Value) (lone : Bool) (required needs : Array String) : SIO Unit := do
   let under ← TestUtility.authAt auth
-  let lastSent : IO.Ref (String × Value) ← IO.mkRef ("", .noval)
+  let lastSent : IO.Ref (String × Value) ← IO.mkRef ("", Value.noval)
   let respond (pairs : Array (String × Value)) : SIO String := do
     let stub : SdkFeature.Fetcher := fun _ u f => do
       lastSent.set (u, ← gp f "headers")
@@ -1018,7 +1018,7 @@ def answer401 (given : Value) (named : Option TestUtility.At := none) :
     | .map _ => clone given
     | _ => emptyMap
   SdkUtility.sp opts "base" (.str keylessBase)
-  let sent : IO.Ref (String × Value) ← IO.mkRef ("", .noval)
+  let sent : IO.Ref (String × Value) ← IO.mkRef ("", Value.noval)
   let stub : SdkFeature.Fetcher := fun _ u f => do
     sent.set (u, ← gp f "headers")
     answer 401.0 "Unauthorized"

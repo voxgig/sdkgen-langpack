@@ -642,10 +642,39 @@ vacant node@(VMap _) (key : rest) = do
     _ -> if null rest then pure False else vacant held rest
 vacant _ _ = pure False
 
--- Gives each option the model requires that a live client lacks its example,
--- but for the paths in `left`: a feature's only where these options, or the
--- model, turn the feature on, and for the scheme the set their own credential
--- chooses. A table that names no example gets a value the option's spec takes.
+-- A plain value of the type the option spec gives an option, where it has one.
+-- A type that may be left out stands third in a list.
+typedOf :: OptionEntry -> IO Value
+typedOf e = do
+  spec <- optSpec
+  type' <- foldM inside spec (oeKeys e)
+  case type' of
+    VNum _ -> pure (VNum 1)
+    VBool _ -> pure (VBool False)
+    VMap _ -> emptyMap
+    VList _ -> mkList []
+    Str t
+      | t `elem` ["`$NUMBER`", "`$INTEGER`"] -> pure (VNum 1)
+      | "`$BOOLEAN`" == t -> pure (VBool False)
+      | "`$MAP`" == t -> emptyMap
+      | "`$LIST`" == t -> mkList []
+      | "`$STRING`" == t || not ("`$" `isPrefixOf` t) -> pure (Str "required")
+    _ -> pure VNoval
+  where
+    inside node key = do
+      slot <- getpropRaw node key
+      parts <- case slot of VList _ -> listItems slot; _ -> pure []
+      pure (case parts of (Str "`$NOF`" : _ : inner : _) -> inner; _ -> slot)
+
+-- The value a test gives a required option: the table's example, else one of
+-- its type.
+sampleOf :: OptionEntry -> IO Value
+sampleOf e = maybe (typedOf e) buildCV (oeExample e)
+
+-- Gives each option the model requires that a live client lacks its value,
+-- where it has one, but for the paths in `left`: a feature's only where these
+-- options, or the model, turn the feature on, and for the scheme the set their
+-- own credential chooses.
 fill :: [String] -> Value -> IO ()
 fill left out = do
   exempt <- or <$> mapM (\oid -> isTrueV <$> walkKeys out (oeKeys (optionEntry oid)))
@@ -656,17 +685,8 @@ fill left out = do
     when wanted $ do
       set <- if "auth.scheme" == oeId e then setOf out else pure VNoval
       name <- case set of VMap _ -> getp set "name"; _ -> pure VNoval
-      placeAt out (oeKeys e) =<< case (name, oeExample e) of
-        (Str n, _) | not (null n) -> pure name
-        (_, Just example) -> buildCV example
-        _ -> do spec <- optSpec; typed <$> walkKeys spec (oeKeys e)
-  where
-    typed v = case v of
-      VNum _ -> VNum 1
-      VBool _ -> VBool True
-      Str t | "`$NUMBER`" == t || "`$INTEGER`" == t -> VNum 1
-            | "`$BOOLEAN`" == t -> VBool True
-      _ -> Str "required"
+      value <- case name of Str n | not (null n) -> pure name; _ -> sampleOf e
+      unless (isNoval value) (placeAt out (oeKeys e) value)
 
 -- Options at their paths, so filled.
 filled :: [String] -> Value -> IO Value
