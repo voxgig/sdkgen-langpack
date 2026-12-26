@@ -26,7 +26,7 @@ const Path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
-const { requiredOptions } = require('@voxgig/sdkgen')
+const { isCallerArg, requiredOptions } = require('@voxgig/sdkgen')
 
 const { OFFLINE, codeBlocks, offlineExamples, runExamples } = require('./examples')
 const {
@@ -150,6 +150,52 @@ main: kit: flow: BasicCometFlow: {
   entity: "comet", kind: "basic", name: "BasicCometFlow"
   step: [ { o: "list" } ]
 }
+`
+
+// One active entity whose operations take arguments under names no language
+// here can write as they are, one of them the name the client's own key goes by.
+const DECLARED_NAMES = `
+main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }
+main: kit: entity: planet: active: false
+main: kit: entity: trip: {
+  alias: field: {}
+  name: "trip"
+  id: { field: "id", name: "id" }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: {
+    list: { name: "list", points: [ {
+      g: {
+        query: [
+          { k: "query", n: "page[size]", or: "page[size]", r: false, t: "\`$INTEGER\`" }
+          { k: "query", n: "page_size", or: "page_size", r: false, t: "\`$INTEGER\`" }
+          { k: "query", n: "$filter", or: "$filter", r: true, t: "\`$STRING\`" }
+          { k: "query", n: "hashCode", or: "hashCode", r: false, t: "\`$INTEGER\`" }
+          { k: "query", n: "for", or: "for", r: false, t: "\`$STRING\`" }
+        ]
+        header: [ { k: "header", n: "X-Request-Id", or: "X-Request-Id", r: false, t: "\`$STRING\`" } ]
+      }
+      m: "GET", o: "/trip", s: [{ lit: "trip" }], q: { exist: ["$filter"] }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    load: { name: "load", points: [ {
+      g: {
+        params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ]
+        query: [ { k: "query", n: "token", or: "token", r: true, t: "\`$STRING\`" } ]
+      }
+      m: "GET", o: "/trip/{id}", s: [{ lit: "trip" }, { var: "id" }], q: { exist: ["id", "token"] }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    create: { name: "create", points: [ {
+      g: { query: [
+        { k: "query", n: "token", or: "token", r: true, t: "\`$STRING\`" }
+        { k: "query", n: "$note", or: "$note", r: false, t: "\`$STRING\`" }
+      ] }
+      m: "POST", o: "/trip", s: [{ lit: "trip" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+  }
+}
+main: kit: flow: BasicTripFlow: { entity: "trip", kind: "basic", name: "BasicTripFlow", step: [] }
 `
 
 // `n` entities beside planet, each with the operations the lean runner
@@ -996,6 +1042,48 @@ describe('sdkgen-langpack', () => {
           ok(code.includes(call[target]), which + ' ' + path + ': the call is not ' + call[target] + ':\n' + code)
         }
       }
+    }
+  })
+
+
+  test('an argument keeps the name the API declares, in each example and dart type', async () => {
+    const make = (root) => generateInto(consumer, { model: consumerModel(consumer.sdk, DECLARED_NAMES), root })
+    const { files } = await make(docsRoot())
+    const call = {
+      dart: "client.Trip().list({'\\$filter': 'example'})",
+      haskell: '<- jo [("$filter", Str "example")]',
+      lean: 'Trip.list sdk (← newMap #[("$filter", .str "example")])',
+    }
+    const LISTS = { dart: /\.list\(/, haskell: /\bSdk\.eList /, lean: /\bTrip\.list / }
+    for (const target of TARGETS) {
+      const codes = ['README.md', target + '/README.md', target + '/REFERENCE.md']
+        .flatMap((path) => codeBlocks(files[path], target))
+      ok(codes.some((code) => code.includes(call[target])), target + ': no example lists by $filter')
+      deepStrictEqual(codes.filter((code) => LISTS[target].test(code) && !code.includes('$filter')), [],
+        target + ': a list without the parameter it requires')
+      deepStrictEqual(codes.filter((code) => /['"]filter['"]/.test(code)), [], target + ': $filter by another name')
+      // The generator marks the argument that carries the client's own key.
+      if (null != isCallerArg) {
+        deepStrictEqual(codes.filter((code) => /['"]token['"]/.test(code)), [], target + ': an example passes the key')
+      }
+    }
+
+    const types = String((await make()).files['dart/lib/DemoTypes.dart'])
+    const list = /^class TripListMatch \{[\s\S]*?^\}/m.exec(types)?.[0]
+    for (const [name, type, member] of [
+      ['page[size]', 'int', 'page_size2'], ['page_size', 'int', 'page_size'], ['$filter', 'String', 'filter'],
+      ['hashCode', 'int', 'hash_code'], ['for', 'String', 'for_'], ['X-Request-Id', 'String', 'x_request_id'],
+    ]) {
+      const held = `m['${name.replace('$', '\\$')}']`
+      for (const line of [`  ${type}? ${member};`, `${member}: ${held} is ${type} ? ${held} : null,`,
+        `${held} = ${member};`]) {
+        ok(list.includes(line), name + ' is not held as ' + member + ':\n' + list)
+      }
+      strictEqual(list.includes(`, under the key ${JSON.stringify(name)}`), name !== member, name)
+    }
+    for (const [text, name] of types.matchAll(/^class (\w+) \{[\s\S]*?^\}/gm)) {
+      const members = [...text.matchAll(/^ {2}(?:dynamic|\w+\?) (\w+);$/gm)].map((m) => m[1])
+      strictEqual(new Set(members).size, members.length, name + ' declares a member twice: ' + members)
     }
   })
 

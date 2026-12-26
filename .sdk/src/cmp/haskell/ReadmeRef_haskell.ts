@@ -7,7 +7,9 @@ import {
 } from '@voxgig/apidef'
 
 import { selectablePoints } from './mockExample_haskell'
-import { bodyless, hsCredential, hsDottedNote, hsLit, hsOptionRows, hsVarName } from './utility_haskell'
+import {
+  bodyless, hsCredential, hsDottedNote, hsLit, hsOpArg, hsOptionRows, hsString, hsVarName,
+} from './utility_haskell'
 
 
 // A readable Haskell type name for a field's canonical type.
@@ -264,7 +266,7 @@ ${desc}
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const arg = 0 < matchItems.length
               ? `[${matchItems.map((it: any) =>
-                `("${it.name}", ${hsLit(it.type,
+                `(${hsString(it.name)}, ${hsLit(it.type,
                   it.name === idF ? ent.name + '_id' : it.name)})`).join(', ')}]`
               : '[]'
             Content(`\`\`\`haskell
@@ -279,7 +281,7 @@ ${desc}
           else if ('list' === opname) {
             Content(`\`\`\`haskell
   ent <- Sdk.${eFn} sdk VNoval
-  match <- emptyMap
+  match <- ${hsOpArg(ent, 'list')}
   ctrl <- emptyMap
   results <- Sdk.eList ent match ctrl   -- one ENTITY per record
   datas <- mapM Sdk.eDataGet results
@@ -296,7 +298,7 @@ ${desc}
     [`)
             createItems.map((it: any, i: number) => {
               const bracket = 0 === i ? ' ' : ', '
-              Content(`${bracket}("${it.name}", ${hsLit(it.type, 'example_' + it.name)})   -- ${hsType(it.type)}
+              Content(`${bracket}(${hsString(it.name)}, ${hsLit(it.type, 'example_' + it.name)})   -- ${hsType(it.type)}
     `)
             })
             Content(`]
@@ -314,7 +316,7 @@ ${desc}
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any, i: number) => {
               const bracket = 0 === i ? ' ' : ', '
-              return `${bracket}("${it.name}", ${hsLit(it.type,
+              return `${bracket}(${hsString(it.name)}, ${hsLit(it.type,
                 it.name === idF ? ent.name + '_id' : it.name)})`
             }).join('\n    ')
             Content(`\`\`\`haskell

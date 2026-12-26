@@ -424,7 +424,8 @@ main: kit: flow: BasicScanFlow: {
 `
 
 
-// An entity whose id is a number, as many APIs number their records.
+// An entity whose id is a number, as many APIs number their records, and whose
+// list takes arguments under names that no language here can write as they are.
 const NUMBERED = `
 main: kit: entity: comet: {
   alias: field: {}
@@ -442,7 +443,18 @@ main: kit: entity: comet: {
     list: {
       name: "list"
       points: [ {
-        g: {}, m: "GET", o: "/comet", s: [{ lit: "comet" }]
+        g: {
+          query: [
+            { k: "query", n: "page[size]", or: "page[size]", r: false, t: "\`$INTEGER\`" }
+            { k: "query", n: "page_size", or: "page_size", r: false, t: "\`$INTEGER\`" }
+            { k: "query", n: "$filter", or: "$filter", r: false, t: "\`$STRING\`" }
+            { k: "query", n: "for", or: "for", r: false, t: "\`$STRING\`" }
+          ]
+          header: [
+            { k: "header", n: "X-Request-Id", or: "X-Request-Id", r: false, t: "\`$STRING\`" }
+          ]
+        }
+        m: "GET", o: "/comet", s: [{ lit: "comet" }]
         t: { req: "\`reqdata\`", res: "\`body\`" }
       } ]
     }

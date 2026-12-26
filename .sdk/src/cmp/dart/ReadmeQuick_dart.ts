@@ -8,7 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { dartPackageName } from './Package_dart'
-import { dartClient, dartLit, dartOpArg, hasParamAncestors } from './utility_dart'
+import { dartClient, dartLit, dartOpArg, dartString, hasParamAncestors } from './utility_dart'
 
 import { LANG } from './Language_dart'
 
@@ -92,7 +92,7 @@ try {
       const parentParam = parentItem && parentItem.name
       const parentName = parentParam ? parentParam.replace(/_id$/, '') : 'its parent'
       const neMatch = neRequired.map((it: any) =>
-        `'${it.name}': ${dartLit(it.type,
+        `${dartString(it.name)}: ${dartLit(it.type,
           it.name === neIdF ? 'example_id' : 'example_' + it.name)}`)
 
       Content(`### ${++step}. Load ${neArticle} ${neName.toLowerCase()}
@@ -119,7 +119,7 @@ try {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadRequired.length
         ? `{${loadRequired.map((it: any) =>
-          `'${it.name}': ${dartLit(it.type,
+          `${dartString(it.name)}: ${dartLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}}`
         : ''
 
@@ -150,7 +150,8 @@ try {
       const chosen = 'create' === opname
         ? (required.length ? required : items.slice(0, 2))
         : required.concat(optional).slice(0, Math.max(2, required.length))
-      return chosen.map((it: any) => `'${it.name}': ${dartLit(it.type, 'example_' + it.name)}`)
+      return chosen.map((it: any) =>
+        `${dartString(it.name)}: ${dartLit(it.type, 'example_' + it.name)}`)
     }
 
     const idParamType = (opname: string): any => {
@@ -158,7 +159,7 @@ try {
       return it && it.type
     }
     const idValueFor = (opname: string): string => (null != dataIdF && opnames.includes('create'))
-      ? `created.data()['${dataIdF}']`
+      ? `created.data()[${dartString(dataIdF)}]`
       : dartLit(idParamType(opname), 'example_id')
 
     if (opnames.includes('create') || opnames.includes('update') || opnames.includes('patch') ||
@@ -175,7 +176,7 @@ final created = await client.${eName}().create({${examplePairs('create').join(',
 `)
       }
       if (opnames.includes('update')) {
-        const updatePairs = (idF ? [`'${idF}': ${idValueFor('update')}`] : []).concat(examplePairs('update'))
+        const updatePairs = (idF ? [`${dartString(idF)}: ${idValueFor('update')}`] : []).concat(examplePairs('update'))
         const fromCreated = null != dataIdF && opnames.includes('create')
         Content(`// Update${fromCreated ? " — the id comes off the created entity's data()" : ''}
 await client.${eName}().update({${updatePairs.join(', ')}});
@@ -183,7 +184,7 @@ await client.${eName}().update({${updatePairs.join(', ')}});
 `)
       }
       if (opnames.includes('patch')) {
-        const patchPairs = (idF ? [`'${idF}': ${idValueFor('patch')}`] : []).concat(examplePairs('patch'))
+        const patchPairs = (idF ? [`${dartString(idF)}: ${idValueFor('patch')}`] : []).concat(examplePairs('patch'))
         Content(`// Patch — sends only the fields given
 await client.${eName}().patch({${patchPairs.join(', ')}});
 
@@ -194,9 +195,8 @@ await client.${eName}().patch({${patchPairs.join(', ')}});
           .filter((it: any) => !it.optional || it.name === idF)
           .sort((a: any, b: any) =>
             (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-          .map((it: any) => it.name === idF
-            ? `'${it.name}': ${idValueFor('remove')}`
-            : `'${it.name}': ${dartLit(it.type, 'example_' + it.name)}`)
+          .map((it: any) => `${dartString(it.name)}: ` + (it.name === idF
+            ? idValueFor('remove') : dartLit(it.type, 'example_' + it.name)))
         Content(`// Remove — returns the entity, marked as deleted
 await client.${eName}().remove(${removePairs.length ? `{${removePairs.join(', ')}}` : ''});
 `)

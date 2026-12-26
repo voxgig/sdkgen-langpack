@@ -69,12 +69,12 @@ haskellBlocks src = go (lines src)
 
 -- Balanced (), [], {} outside of double-quoted string literals, with each
 -- closer matching the most-recent opener via a stack (so "([)]" is rejected,
--- not merely counted). The generated snippets never embed an escaped quote
--- inside a string.
+-- not merely counted). An escaped character inside a string closes nothing.
 balanced :: String -> Bool
 balanced = go False []
   where
     go inStr stack [] = not inStr && null stack
+    go True stack ('\\\\' : _ : cs) = go True stack cs
     go inStr stack (c : cs)
       | c == '"'                          = go (not inStr) stack cs
       | inStr                             = go inStr stack cs

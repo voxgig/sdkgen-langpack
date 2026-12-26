@@ -8,7 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { dartPackageName } from './Package_dart'
-import { dartClient, dartLit, dartOpArg } from './utility_dart'
+import { dartClient, dartLit, dartOpArg, dartString } from './utility_dart'
 
 import { LANG } from './Language_dart'
 
@@ -58,7 +58,7 @@ Future<void> main() async {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `{${loadItems.map((it: any) =>
-          `'${it.name}': ${dartLit(it.type,
+          `${dartString(it.name)}: ${dartLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}}`
         : ''
       Content(`

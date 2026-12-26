@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { dartLit, dartOpArg } from './utility_dart'
+import { dartLit, dartOpArg, dartString } from './utility_dart'
 
 import { LANG } from './Language_dart'
 
@@ -106,7 +106,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `{${loadItems.map((it: any) =>
-          `'${it.name}': ${dartLit(it.type,
+          `${dartString(it.name)}: ${dartLit(it.type,
             it.name === idF ? entity.name + '_id' : it.name)}`).join(', ')}}`
         : ''
       Content(`#### Example: Load
@@ -139,7 +139,7 @@ final ${entityListVar(eVar, LANG)} = await client.${entity.Name}().list(${dartOp
 final ${eVar} = await client.${entity.Name}().create({
 `)
       createItems.map((it: any) => {
-        Content(`  '${it.name}': ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, LANG)}
+        Content(`  ${dartString(it.name)}: ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, LANG)}
 `)
       })
       Content(`});

@@ -9,10 +9,13 @@ import {
   canonScalarKey,
   credentialIds,
   each,
+  entityIdField,
   fact,
+  matchExampleItems,
   optionDocs,
   optionPairs,
   optionPath,
+  requiredItems,
   serverVariableOption,
   targetFeatures,
 } from '@voxgig/sdkgen'
@@ -225,6 +228,17 @@ function hsLit(type: any, text: string = 'example'): string {
   if ('BOOLEAN' === k) return 'VBool True'
   if ('ARRAY' === k || 'OBJECT' === k) return 'VNoval'
   return 'Str ' + hsString(text)
+}
+
+
+// An example call's argument: a list's required parameters, else the
+// operation's and the entity's id.
+function hsOpArg(ent: any, op: string): string {
+  const idF = entityIdField(ent)
+  const items = 'list' === op ? requiredItems(ent, 'list') : matchExampleItems(ent, op, idF)
+  if (0 === items.length) return 'emptyMap'
+  return 'jo [' + items.map((it: any) => '(' + hsString(it.name) + ', ' +
+    hsLit(it.type, it.name === idF ? 'example_id' : 'example') + ')').join(', ') + ']'
 }
 
 
@@ -466,6 +480,7 @@ export {
   hsClient,
   hsCredential,
   hsDottedNote,
+  hsOpArg,
   hsOptionRows,
   hsSecrets,
   hsLit,

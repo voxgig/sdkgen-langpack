@@ -8,7 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { selectablePoints } from './mockExample_dart'
-import { dartLit, dartOpArg, unreadOptions } from './utility_dart'
+import { dartLit, dartOpArg, dartString, unreadOptions } from './utility_dart'
 
 import { dartPackageName } from './Package_dart'
 
@@ -275,7 +275,7 @@ ${desc}
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const arg = 0 < matchItems.length
               ? `{${matchItems.map((it: any) =>
-                `'${it.name}': ${dartLit(it.type,
+                `${dartString(it.name)}: ${dartLit(it.type,
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(', ')}}`
               : ''
             Content(`\`\`\`dart
@@ -301,7 +301,7 @@ for (final ${eVar} in results) {
 final result = await client.${ent.Name}().create({
 `)
             createItems.map((it: any) => {
-              Content(`  '${it.name}': ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, LANG)}
+              Content(`  ${dartString(it.name)}: ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, LANG)}
 `)
             })
             Content(`});
@@ -315,10 +315,10 @@ final result = await client.${ent.Name}().create({
               .sort((a: any, b: any) =>
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
-                `  '${it.name}': ${dartLit(it.type,
-                  it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
-                (bodyless(ent.op[opname]) ? '' :
-                  `  // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}\n`)
+              `  ${dartString(it.name)}: ${dartLit(it.type,
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              (bodyless(ent.op[opname]) ? '' :
+                `  // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}\n`)
             Content(`\`\`\`dart
 final result = await client.${ent.Name}().${opname}({
 ${updateLines}});

@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { hsLit, hsVarName } from './utility_haskell'
+import { hsLit, hsOpArg, hsString, hsVarName } from './utility_haskell'
 
 import { LANG } from './Language_haskell'
 
@@ -116,7 +116,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `[${loadItems.map((it: any) =>
-          `("${it.name}", ${hsLit(it.type,
+          `(${hsString(it.name)}, ${hsLit(it.type,
             it.name === idF ? entity.name + '_id' : it.name)})`).join(', ')}]`
         : '[]'
       Content(`#### Example: Load
@@ -138,7 +138,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
 \`\`\`haskell
   ent <- Sdk.${eFn} sdk VNoval
-  match <- emptyMap
+  match <- ${hsOpArg(entity, 'list')}
   ctrl <- emptyMap
   -- One ENTITY per record.
   ${entityListVar(eFn, LANG)} <- Sdk.eList ent match ctrl
@@ -159,7 +159,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     [`)
       createItems.map((it: any, i: number) => {
         const bracket = 0 === i ? ' ' : ', '
-        Content(`${bracket}("${it.name}", ${hsLit(it.type, 'example_' + it.name)})   -- ${hsType(it.type)}
+        Content(`${bracket}(${hsString(it.name)}, ${hsLit(it.type, 'example_' + it.name)})   -- ${hsType(it.type)}
     `)
       })
       Content(`]

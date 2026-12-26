@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { bodyless, hasParamAncestors, hsClient, hsLit, hsVarName } from './utility_haskell'
+import { bodyless, hasParamAncestors, hsClient, hsLit, hsOpArg, hsString, hsVarName } from './utility_haskell'
 
 import { LANG } from './Language_haskell'
 
@@ -73,7 +73,7 @@ error. Read a record with \`eDataGet\`.
 
 \`\`\`haskell
   ent <- Sdk.${eFn} sdk VNoval
-  match <- emptyMap
+  match <- ${hsOpArg(exampleEntity, 'list')}
   ctrl <- emptyMap
   ${entityListVar(eFn, LANG)} <- Sdk.eList ent match ctrl
   mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, LANG)}
@@ -96,7 +96,7 @@ error. Read a record with \`eDataGet\`.
       const parentParam = parentItem && parentItem.name
       const parentName = parentParam ? parentParam.replace(/_id$/, '') : 'its parent'
       const neMatch = neRequired.map((it: any) =>
-        `("${it.name}", ${hsLit(it.type,
+        `(${hsString(it.name)}, ${hsLit(it.type,
           it.name === neIdF ? 'example_id' : 'example_' + it.name)})`)
 
       Content(`### ${++step}. Load ${neArticle} ${neName.toLowerCase()}
@@ -122,7 +122,7 @@ record.
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadRequired.length
         ? `[${loadRequired.map((it: any) =>
-          `("${it.name}", ${hsLit(it.type,
+          `(${hsString(it.name)}, ${hsLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)})`).join(', ')}]`
         : '[]'
 
@@ -154,7 +154,7 @@ record.
       const chosen = 'create' === opname
         ? (required.length ? required : items.slice(0, 2))
         : required.concat(optional).slice(0, Math.max(2, required.length))
-      return chosen.map((it: any) => `("${it.name}", ${hsLit(it.type, 'example_' + it.name)})`)
+      return chosen.map((it: any) => `(${hsString(it.name)}, ${hsLit(it.type, 'example_' + it.name)})`)
     }
 
     const idParamType = (opname: string): any => {
@@ -182,7 +182,7 @@ record.
 `)
       }
       if (opnames.includes('update')) {
-        const updatePairs = (idF ? [`("${idF}", ${idValueFor('update')})`] : []).concat(examplePairs('update'))
+        const updatePairs = (idF ? [`(${hsString(idF)}, ${idValueFor('update')})`] : []).concat(examplePairs('update'))
         Content(`\`\`\`haskell
   updateEnt <- Sdk.${eFn} sdk VNoval
   upd <- jo [${updatePairs.join(', ')}]
@@ -194,7 +194,7 @@ record.
 `)
       }
       if (opnames.includes('patch')) {
-        const patchPairs = (idF ? [`("${idF}", ${idValueFor('patch')})`] : []).concat(examplePairs('patch'))
+        const patchPairs = (idF ? [`(${hsString(idF)}, ${idValueFor('patch')})`] : []).concat(examplePairs('patch'))
         Content(`\`\`\`haskell
   patchEnt <- Sdk.${eFn} sdk VNoval
   pat <- jo [${patchPairs.join(', ')}]${bodyless(exampleEntity.op.patch) ? '' : '  -- only the fields to change'}
@@ -210,9 +210,8 @@ record.
           .filter((it: any) => !it.optional || it.name === idF)
           .sort((a: any, b: any) =>
             (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-          .map((it: any) => it.name === idF
-            ? `("${it.name}", ${idValueFor('remove')})`
-            : `("${it.name}", ${hsLit(it.type, 'example_' + it.name)})`)
+          .map((it: any) => `(${hsString(it.name)}, ` + (it.name === idF
+            ? idValueFor('remove') : hsLit(it.type, 'example_' + it.name)) + ')')
         Content(`\`\`\`haskell
   removeEnt <- Sdk.${eFn} sdk VNoval
   rm <- jo [${removePairs.length ? removePairs.join(', ') : ''}]

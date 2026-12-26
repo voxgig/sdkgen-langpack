@@ -6,7 +6,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { DART_FETCH_EXAMPLE, clientPairs, credentialPairs, dartEntries, dartTestCall } from './utility_dart'
+import {
+  DART_FETCH_EXAMPLE, clientPairs, credentialPairs, dartEntries, dartString, dartTestCall,
+} from './utility_dart'
 
 import { LANG } from './Language_dart'
 
@@ -14,6 +16,9 @@ import { LANG } from './Language_dart'
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+  const directArgs = `'path': ${dartString(dx.path)},
+  'method': ${dartString(dx.method)},
+  'params': {${dartString(dx.param)}: 'example'},`
   const kit = model.main[KIT]
   const ENV = fact(kit, 'env')
 
@@ -41,7 +46,7 @@ for (final item in ${entityListVar(eVar, LANG)}) {
 // data() reads its mock record.
 final ${eVar} = await client.${eName}().${primaryOp}(${testArg});
 print(${eVar}.data());`
-    : `final result = await client.direct({'path': '${dx.path}', 'method': '${dx.method}'});
+    : `final result = await client.direct({'path': ${dartString(dx.path)}, 'method': ${dartString(dx.method)}});
 print(result);`
 
   // What the live tests read: the key, the Basic secret, the server variables.
@@ -65,9 +70,7 @@ For endpoints not covered by entity methods:
 
 \`\`\`dart
 final result = await client.direct({
-  'path': '${dx.path}',
-  'method': '${dx.method}',
-  'params': {'${dx.param}': 'example'},
+  ${directArgs}
 });
 
 if (true == result['ok']) {
@@ -87,9 +90,7 @@ if (true == result['ok']) {
 \`\`\`dart
 // prepare() returns the fetch definition (or an error value on failure).
 final fetchdef = await client.prepare({
-  'path': '${dx.path}',
-  'method': '${dx.method}',
-  'params': {'${dx.param}': 'example'},
+  ${directArgs}
 });
 
 print(fetchdef['url']);

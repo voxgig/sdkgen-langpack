@@ -1,25 +1,13 @@
 
 import {
-  cmp, configDefinition, Content, entityIdField, entityListVar, fact, matchExampleItems,
-  requiredItems, targetFeatures,
+  cmp, configDefinition, Content, entityListVar, fact, targetFeatures,
 } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { hsClient, hsLit, hsString, hsVarName } from './utility_haskell'
+import { hsClient, hsOpArg, hsString, hsVarName } from './utility_haskell'
 
 import { LANG } from './Language_haskell'
-
-
-// An example call's argument: a list's required parameters, else the
-// operation's and the entity's id.
-function hsOpArg(ent: any, op: string): string {
-  const idF = entityIdField(ent)
-  const items = 'list' === op ? requiredItems(ent, 'list') : matchExampleItems(ent, op, idF)
-  if (0 === items.length) return 'emptyMap'
-  return 'jo [' + items.map((it: any) => '(' + hsString(it.name) + ', ' +
-    hsLit(it.type, it.name === idF ? 'example_id' : 'example') + ')').join(', ') + ']'
-}
 
 
 // The features that place the credential after the auth step.

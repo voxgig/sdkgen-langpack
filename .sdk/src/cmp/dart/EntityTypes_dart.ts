@@ -1,7 +1,7 @@
 
 
 import {
-  cmp, each, names,
+  cmp, each, names, snakify,
   File, Content,
 } from '@voxgig/sdkgen'
 
@@ -12,11 +12,14 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
+import { dartString } from './utility_dart'
+
 import { LANG } from './Language_dart'
 
 
-// Dart reserved words that cannot be used as field names.
+// No field's name: Dart's reserved words, and the members every class here has.
 const DART_KEYWORDS = new Set([
+  'hashCode', 'noSuchMethod', 'runtimeType', 'toMap', 'toString',
   'assert', 'break', 'case', 'catch', 'class', 'const', 'continue',
   'default', 'do', 'else', 'enum', 'extends', 'false', 'final', 'finally',
   'for', 'if', 'in', 'is', 'new', 'null', 'rethrow', 'return', 'super',
@@ -29,28 +32,44 @@ function dartIdent(name: string): boolean {
 }
 
 
-function emitClass(typeName: string, items: any[], log?: any): void {
-  const usable = items.filter((it: any) => it && null != it.name && dartIdent(it.name))
+function dartWords(name: string): string {
+  const words = snakify(name.replace(/\W/g, '_')).replace(/^_+|_+$/g, '')
+  return '' === words ? 'field' : (/^\d/.test(words) ? 'n' : '') + words +
+    (DART_KEYWORDS.has(words) ? '_' : '')
+}
 
-  items.forEach((it: any) => {
-    if (it && null != it.name && !dartIdent(it.name) && log && log.warn) {
-      log.warn({
-        point: 'entity-types-skip-field', typeName, field: it.name,
-        note: `dart: field "${it.name}" of ${typeName} has no legal Dart ` +
-          `identifier form; omitted from the typed model (still reachable ` +
-          `via the runtime map)`,
-      })
+
+// The name itself where it is an identifier, else its words, numbered if taken.
+function dartMembers(names: string[]): string[] {
+  const taken = new Set(names.filter(dartIdent))
+  return names.map((name) => {
+    if (dartIdent(name)) {
+      return name
     }
+    const words = dartWords(name)
+    let member = words
+    for (let n = 2; taken.has(member); n++) {
+      member = words + n
+    }
+    taken.add(member)
+    return member
   })
+}
+
+
+function emitClass(typeName: string, items: any[]): void {
+  const usable = items.filter((it: any) => null != it?.name)
+  const members = dartMembers(usable.map((it: any) => it.name))
 
   Content(`class ${typeName} {
 `)
-  usable.forEach((it: any) => {
+  usable.forEach((it: any, i: number) => {
     const base = canonToType(it.type, LANG)
     const t = 'dynamic' === base ? 'dynamic' : base + '?'
     const req = it.optional ? '' : ' (required at the API)'
-    Content(`  /// ${canonKey(it.type) || 'ANY'}${req}
-  ${t} ${it.name};
+    const key = it.name === members[i] ? '' : ', under the key ' + JSON.stringify(it.name)
+    Content(`  /// ${canonKey(it.type) || 'ANY'}${key}${req}
+  ${t} ${members[i]};
 `)
   })
 
@@ -66,33 +85,28 @@ function emitClass(typeName: string, items: any[], log?: any): void {
     Content(`
   ${typeName}({
 `)
-    usable.forEach((it: any) => {
-      Content(`    this.${it.name},
+    members.forEach((member) => {
+      Content(`    this.${member},
 `)
     })
     Content(`  });
 
   factory ${typeName}.fromMap(Map<String, dynamic> m) => ${typeName}(
 `)
-    usable.forEach((it: any) => {
+    usable.forEach((it: any, i: number) => {
       const base = canonToType(it.type, LANG)
-      if ('dynamic' === base) {
-        Content(`        ${it.name}: m['${it.name}'],
+      const held = `m[${dartString(it.name)}]`
+      Content(`        ${members[i]}: ${'dynamic' === base ? held : `${held} is ${base} ? ${held} : null`},
 `)
-      }
-      else {
-        Content(`        ${it.name}: m['${it.name}'] is ${base} ? m['${it.name}'] : null,
-`)
-      }
     })
     Content(`      );
 
   Map<String, dynamic> toMap() {
     final m = <String, dynamic>{};
 `)
-    usable.forEach((it: any) => {
-      Content(`    if (null != ${it.name}) {
-      m['${it.name}'] = ${it.name};
+    usable.forEach((it: any, i: number) => {
+      Content(`    if (null != ${members[i]}) {
+      m[${dartString(it.name)}] = ${members[i]};
     }
 `)
     })
@@ -151,7 +165,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
         name: f.n,
         type: f.t,
         optional: false === f.r,
-      })), log)
+      })))
 
       const ops = ent.op || {}
       ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
@@ -162,7 +176,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
         const typeName = opTypeName(Name, opname)
         const { items } = opTypeShape(ent, opname)
 
-        emitClass(typeName, items, log)
+        emitClass(typeName, items)
       })
     })
   })

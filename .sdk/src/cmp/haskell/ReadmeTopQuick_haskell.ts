@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { hsClient, hsLit, hsVarName } from './utility_haskell'
+import { hsClient, hsLit, hsOpArg, hsString, hsVarName } from './utility_haskell'
 
 import { LANG } from './Language_haskell'
 
@@ -42,7 +42,7 @@ ${client.lines}`)
       Content(`
   -- List all ${entityItemsPhrase(eName.toLowerCase())} (one entity per record, raises on error)
   ent <- Sdk.${eFn} sdk VNoval
-  match <- emptyMap
+  match <- ${hsOpArg(exampleEntity, 'list')}
   ctrl <- emptyMap
   ${entityListVar(eFn, LANG)} <- Sdk.eList ent match ctrl
   mapM_ (\\en -> putStrLn =<< stringify =<< Sdk.eDataGet en) ${entityListVar(eFn, LANG)}
@@ -56,7 +56,7 @@ ${client.lines}`)
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `[${loadItems.map((it: any) =>
-          `("${it.name}", ${hsLit(it.type,
+          `(${hsString(it.name)}, ${hsLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)})`).join(', ')}]`
         : '[]'
       Content(`
