@@ -9,7 +9,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, finally, try)
 import Control.Monad (forM, forM_, when)
 import Data.IORef
-import Data.List (isInfixOf, stripPrefix)
+import Data.List (isInfixOf, isSuffixOf, stripPrefix)
 import Data.Maybe (isNothing)
 import Foreign.C (CInt (..), CString, withCString)
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
@@ -144,7 +144,7 @@ stderrLines act = do
 
 tests :: Counters -> IO ()
 tests c = do
-  pathArguments c >> trailingSlash c >> followedLinks c
+  pathArguments c >> dotSegments c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
   failedStream c >> proxies c >> seededRecords c
 
@@ -175,6 +175,41 @@ pathArguments c = do
   runTest c "call.a_config_naming_no_path_arguments_leaves_the_record_whole" $ do
     (reqs, _) <- update Nothing (Str "`reqdata`")
     pure (reqs == [(line, whole)])
+
+dotSegments :: Counters -> IO ()
+dotSegments c = do
+  let moon = do
+        parts <- ja [Str "moon", Str "{id}"]
+        params <- ja [Str "id"]
+        def <- jo [("name", Str "id"), ("orig", Str "id")]
+        defs <- ja [def]
+        args <- jo [("params", defs)]
+        pure [("orig", Str "/moon/{id}"), ("parts", parts), ("params", params), ("args", args)]
+      load ent ident = do
+        match <- jo [("id", Str ident)]
+        eLoad ent match =<< emptyMap
+      refusal ident (code, msg) = code == "url_param_invalid"
+        && ("URL path parameter id cannot be \"" ++ ident ++ "\".") `isSuffixOf` msg
+
+  runTest c "call.a_path_parameter_that_is_a_dot_segment_is_refused_before_the_transport" $ do
+    (ent, sent) <- (\p -> calls "load" p []) =<< moon
+    refused <- forM [".", ".."] $ \ident -> do
+      raised <- failure (load ent ident)
+      params <- jo [("id", Str ident)]
+      res <- F.direct (eClient ent) =<< jo [("path", Str "/moon/{id}"), ("params", params)]
+      ok <- getp res "ok"
+      err <- getp res "err"
+      said <- (,) <$> errCode err <*> errMsg err
+      pure (maybe False (refusal ident) raised && refusal ident said && not (isTrueV ok))
+    reqs <- readIORef sent
+    pure (and refused && null reqs)
+
+  runTest c "call.a_value_with_more_in_it_than_a_dot_segment_goes_out_as_it_is" $ do
+    (ent, sent) <- (\p -> calls "load" p []) =<< moon
+    let idents = ["...", "..a", "a.b"]
+    mapM_ (load ent) idents
+    reqs <- readIORef sent
+    pure (map fst reqs == map ("GET http://api.test/moon/" ++) idents)
 
 trailingSlash :: Counters -> IO ()
 trailingSlash c = do

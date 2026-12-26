@@ -2120,7 +2120,13 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     for k in (← keysof params) do
       let v ← gp params k
       if !(isNov v) then do
-        let enc ← escurl (.str (← jsString v))
+        let text ← jsString v
+        -- A whole . or .. is a dot segment, which moves the request to another route.
+        if text == "." || text == ".." then
+          let e ← mkErr "url_param_invalid"
+            ("URL path parameter " ++ k ++ " cannot be \"" ++ text ++ "\".")
+          return (.str "", some e)
+        let enc ← escurl (.str text)
         sp resmatch k v
         url := url.replace ("{" ++ k ++ "}") (vs enc)
     -- A placeholder left in the route would send the request to the wrong route.

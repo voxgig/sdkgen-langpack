@@ -2111,6 +2111,8 @@ makeUrlUtil ctx = do
         resmatch <- emptyMap
         params <- getp specV "params"
         pks <- keysof params
+        -- A whole . or .. is a dot segment, which moves the request to another route.
+        dots <- filter ((`elem` [".", ".."]) . snd) <$> mapM (\k -> (,) k . vstring <$> getp params k) pks
         url1 <- foldMS url0 pks $ \u k -> do
           v <- getp params k
           if isNoval v then pure u
@@ -2120,9 +2122,13 @@ makeUrlUtil ctx = do
         let base' = dropWhileEnd (== '/') base
             route = if base' `isPrefixOf` url1 then drop (length base') url1 else url1
             unfilled = placeholders route
-        if not (null unfilled)
-          then do e <- mkErr "url_param_missing" ("URL path has no value for " ++ intercalate ", " unfilled ++ "."); pure (Str "", Just e)
-          else do
+            refusal = case dots of
+              (k, text) : _ -> Just ("url_param_invalid", "URL path parameter " ++ k ++ " cannot be \"" ++ text ++ "\".")
+              [] | null unfilled -> Nothing
+                 | otherwise -> Just ("url_param_missing", "URL path has no value for " ++ intercalate ", " unfilled ++ ".")
+        case refusal of
+          Just (code, msg) -> do e <- mkErr code msg; pure (Str "", Just e)
+          Nothing -> do
             query <- getp specV "query"
             qks <- keysof query
             -- Sent with the request, never recorded as the entity's match.

@@ -287,6 +287,11 @@ changes, each in the targets it names:
   `headers` option replaces a default header of the project's whatever the case
   of either, and in `dart` and `haskell` the `headers` of a direct call replace
   the client's in the same way. Two spellings of one name both went out.
+- **`dart`, `haskell` and `lean`: a path parameter that is `.` or `..` is
+  refused.** The call fails with the code `url_param_invalid` and sends no
+  request, as in every target of sdkgen's own. A URL takes such a value as a step
+  to another path, so the call reached a route other than its operation's. A
+  value with more in it, such as `a.b`, is sent as before.
 - **`dart`, `haskell` and `lean`: an active `station` feature supplies the
   credential**, as an active `secrets` feature does: a project that requires its
   credential builds a client without one, and the message of a `401` names no

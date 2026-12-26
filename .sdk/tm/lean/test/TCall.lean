@@ -80,6 +80,27 @@ def pathArgumentCases : SIO Unit := do
   let (unnamed, _) ← update "" "\"`reqdata`\""
   check (unnamed == #[(line, whole)]) s!"a config that names none leaves the record whole ({unnamed})"
 
+def dotSegmentCases : SIO Unit := do
+  let (client, sent) ← calls "load" ("{\"method\": \"GET\", \"orig\": \"/moon/{id}\", " ++
+    "\"parts\": [\"moon\", \"{id}\"], \"params\": [\"id\"], " ++
+    "\"args\": {\"params\": [{\"name\": \"id\", \"orig\": \"id\"}]}}")
+  let load (id : String) (ctrl : Value) : SIO Unit := do
+    discard <| SdkRuntime.opLoad client "zzmoon" (← newMap #[("id", .str id)]) ctrl
+  for id in [".", ".."] do
+    let ctrl ← emptyMap
+    let raised ← try (do load id ctrl; pure "") catch e => pure (toString e)
+    let code ← SdkUtility.gpS (← SdkUtility.gp ctrl "err") "code"
+    check (code == "url_param_invalid" &&
+        raised.endsWith ("URL path parameter id cannot be \"" ++ id ++ "\"."))
+      s!"a path parameter that is '{id}' is refused ({code}, {raised})"
+  let early ← sent.get
+  check early.isEmpty s!"and no request goes out ({early})"
+  for id in ["...", "..a", "a.b"] do
+    load id (← emptyMap)
+  let lines := (← sent.get).map (·.1)
+  check (lines == #["...", "..a", "a.b"].map ("GET http://api.test/moon/" ++ ·))
+    s!"a value with more in it than a dot segment goes out as it is ({lines})"
+
 def trailingSlashCases : SIO Unit := do
   let line (orig : String) (options : Array (String × Value)) (ctrl : Value) : SIO (Array String) := do
     let (client, sent) ← calls "list" ("{\"method\": \"GET\", \"orig\": \"" ++ orig ++
@@ -326,6 +347,7 @@ def main (args : List String) : IO UInt32 := do
     (proxyProbe options).run sctx
     return 0
   pathArgumentCases.run sctx
+  dotSegmentCases.run sctx
   trailingSlashCases.run sctx
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx

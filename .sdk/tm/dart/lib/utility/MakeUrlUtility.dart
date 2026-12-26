@@ -43,8 +43,15 @@ dynamic makeUrl(dynamic ctx) {
     final key = item[0];
     final val = item[1];
     if (null != val) {
+      // A whole . or .. is a dot segment, which moves the request to another
+      // route.
+      final text = val.toString();
+      if ('.' == text || '..' == text) {
+        return ctx.error('url_param_invalid',
+            'URL path parameter $key cannot be "$text".');
+      }
       url = url.replaceFirst(
-          RegExp('\\{' + vs.escre(key) + '\\}'), vs.escurl(val.toString()));
+          RegExp('\\{' + vs.escre(key) + '\\}'), vs.escurl(text));
       resmatch[key] = val;
     }
   }
