@@ -339,6 +339,18 @@ prepareAuthTests c = do
       absent <- argCtx Nothing
       pure (vstring given == "Basic arg" && vstring absent == "Bearer " ++ sentAs "K" "")
 
+  withPlaced "prepare_auth.no_mark_where_a_feature_supplies_the_credential"
+    [("prefix", Str "Bearer")] $ \cfg -> do
+      let marked names = do
+            entries <- forM names $ \name -> (,) name <$> jo [("active", VBool True)]
+            feature <- jo entries
+            opts <- bearer =<< credOf ""
+            ctx <- authed (("feature", feature) : opts) (Just cfg) =<< bags
+            out <- readIORef (cOut ctx)
+            not . isNoval <$> getp out "credential"
+      found <- mapM marked [[], ["secrets"], ["station"]]
+      pure (found == [True, False, False])
+
   -- A set whose two keys share one name, sent as a query parameter and as a
   -- header: a call's own header of that name is kept, and the parameter
   -- stays this step's to place or clear, step after step on one request.

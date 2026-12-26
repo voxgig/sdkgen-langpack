@@ -2587,6 +2587,27 @@ void tests() {
       equal('Bearer ' + sent('K'), absent.spec.headers['authorization']);
     });
 
+    test('a call leaves no mark where the secrets or station feature supplies the credential',
+        (t) {
+      final cfg = placedAs({'prefix': 'Bearer'});
+      if (null == cfg) {
+        t.skip(unplaced);
+        return;
+      }
+      for (final name in ['', 'secrets', 'station']) {
+        final ctx = authCtx({
+          ...credential(''),
+          'auth': {'prefix': 'Bearer'},
+          if ('' != name)
+            'feature': {
+              name: {'active': true}
+            }
+        }, bags(), cfg);
+        stdutil.prepareAuth(ctx);
+        equal('' == name, null != ctx.out['credential'], 'supplied by: $name');
+      }
+    });
+
     // A set whose two keys share one name, sent as a query parameter and as a
     // header: a call's own header of that name is kept, and the parameter
     // stays this step's to place or clear, step after step on one request.

@@ -995,6 +995,17 @@ void tests() {
       final keyed = await answer(keys);
       equal(keyed, bare);
       print('keyless: 401 with a credential reads ' + keyed);
+      // Station places the credential after the auth step, which leaves no mark.
+      if (null == OPTION['extend']?.retired && !config.hasFeature('station')) {
+        final said = await answer(atPath({
+          'feature': {
+            'station': {'active': true}
+          },
+          'extend': [BaseFeature()..name = 'station'],
+        }));
+        equal(said, bare);
+        print('keyless: 401 with station active reads bare');
+      }
       if (required.isNotEmpty) {
         return;
       }
