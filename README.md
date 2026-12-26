@@ -677,25 +677,28 @@ section prints `primary.<section>: ran N of M case(s)` with N other than M, or
 with none to run, and when `makePoint` or `clean` prints no such line, since
 `lean` skips by name a section its corpus lacks. `run haskell` fails as well when
 its tests allocate more memory on average than the harness allows, because that
-figure rises first when a client takes longer to create. It reports the
-toolchain it ran under.
+figure rises first when a client takes longer to create. After the suite it
+builds and runs the test-mode examples of the READMEs, which under `required`
+show each operation but `remove`, and fails where one does not print the record
+its call reads or writes. It reports the toolchain it ran under.
 
 `generate` turns every secrets plugin group on, and every feature unless the
 model names fewer, so each suite compiles the vendored sekreto and plugin
 sources its groups ship. Its second argument names the model: `open`, the
 default, an API with a bearer `token` it does not require; `required`, an API
 key in an `api_key` header that the project requires, so a client built
-without it is refused; `public`, an API declaring no credential at all, where
-the cases that need one skip; `pair`, an HTTP Basic API that requires both
-`username` and `password`; `basic`, the same API requiring neither, whose
-construction test reads a `401` with only `password` set; `query` and
-`cookie`, an API key the scheme places in the query or in a cookie, where each
-secrets suite re-places a bought token; `moved`, `open` with every option a
-caller sets moved to a path of the model's own; or `few`, `open` with only
-`debug`, `idempotency`, `metrics`, `paging`, `ratelimit`, `retry`, `secrets`
-and `timeout` on. A client that switches on a feature its SDK does not
-generate is refused, so under `few` each test that would do so skips, naming
-the feature. Seven more are sdkgen's set models, each generating the `secrets`
+without it is refused, and an entity whose ids are numbers; `public`, an API
+declaring no credential at all, where the cases that need one skip; `pair`, an
+HTTP Basic API that requires both `username` and `password`; `basic`, the same
+API requiring neither, whose construction test reads a `401` with only
+`password` set; `query` and `cookie`, an API key the scheme places in the query
+or in a cookie, where each secrets suite re-places a bought token; `moved`,
+`open` with every option a caller sets moved to a path of the model's own; or
+`few`, `open` with only `debug`, `idempotency`, `metrics`, `paging`,
+`ratelimit`, `retry`, `secrets` and `timeout` on, and `secrets` started for
+every client. A client that switches on a feature its SDK does not generate is
+refused, so under `few` each test that would do so skips, naming the feature.
+Seven more are sdkgen's set models, each generating the `secrets`
 feature alone: `two-required`, a token, a pair of keys sent together and a key
 of its own, each a set, that the project requires; `two-served`, the same
 API without the requirement and with servers naming two of its sets;

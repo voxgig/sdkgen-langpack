@@ -13,13 +13,18 @@ const { pipeline } = require('node:stream/promises')
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { cmp, Project } = require('@voxgig/sdkgen')
 
-const { PKG, TARGETS, CHILD, SHAPES, BINARY, compile, consumerModel } = require('./stage')
+const { OFFLINE, offlineExamples, runExamples } = require('./examples')
+const { PKG, TARGETS, CHILD, SHAPES, BINARY, NUMBERED, compile, consumerModel, docsRoot, only } = require('./stage')
 
 
 const SCAFFOLD = Path.join('project', 'standard', '.sdk')
 
 // Under the generated root, beside the corpus.
 const RECORD = Path.join('.sdk', 'sdks.json')
+
+// The READMEs of a generated SDK, and where those of each `shown` call go.
+const READMES = ['README.md', ...TARGETS.map((target) => target + '/README.md')]
+const PAGES = Path.join('.sdk', 'pages')
 
 // Every feature a target of this pack carries, so each SDK this builds
 // compiles and tests them all, not the test feature alone, unless its model
@@ -223,6 +228,17 @@ main: kit: info: servers: [
 ]
 `
 
+// Each call an offline README example can make, as an entity left with that
+// operation alone shows it, and what the example prints of its record.
+const SHOWN = [
+  ['planet', 'list', 'id: test01'],
+  ['moon', 'list', 'id: test01'],
+  ['comet', 'load', 'id: 1'],
+  ['planet', 'create', 'title: example'],
+  ['comet', 'update', 'title: example'],
+  ['moon', 'patch', 'title: example'],
+]
+
 // Why a set test of a secrets suite skips: this SDK has no such set.
 const SET_SKIP = /\((every set of this SDK holds one scheme|no set of this SDK [^\n]+)\)$/
 
@@ -245,6 +261,9 @@ const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) 
 // nothing in `needs`, so its 401 names no option.
 // `keyless` is what its SDK's construction and secrets tests print once they
 // have passed, which a run requires, since a skipped test exits cleanly too.
+// A run builds and runs the offline examples of each model's README, which
+// print `prints`. `required` numbers the records of one entity more, which its
+// README shows, and `shown` adds an example of each call.
 // `pair` needs both options, and `basic` neither. `moved` is `open` with every
 // option a caller sets moved, as sdkgen's whole-suite moved-options lane moves
 // them. Its corpus lane alone also requires `auth.scheme`, which would refuse
@@ -278,6 +297,9 @@ const MODELS = {
   },
   required: {
     auth: "main: kit: config: auth: { active: true, prefix: '', name: 'api_key', required: true }\n",
+    entity: NUMBERED,
+    prints: 'id: 1',
+    shown: SHOWN,
     keyless: [
       'keyless: refused without apikey',
       'keyless: with auth off, sent 1 request, no credential',
@@ -603,7 +625,7 @@ async function generate(out, env = process.env, name = 'open') {
     compile(consumer)
 
     const model = (plugins) => consumerModel(consumer.sdk,
-      CHILD + SHAPES + BINARY + active(features) + spec.auth + (plugins ? PLUGINS : ''))
+      CHILD + SHAPES + BINARY + (spec.entity || '') + active(features) + spec.auth + (plugins ? PLUGINS : ''))
 
     const files = await sdkFiles(consumer, model(true))
     if (0 < Object.keys(without).length) {
@@ -616,6 +638,13 @@ async function generate(out, env = process.env, name = 'open') {
         for (const rel of Object.keys(plain)) {
           if (rel.startsWith(target + '/')) files[rel] = plain[rel]
         }
+      }
+    }
+
+    for (const [entity, op] of spec.shown || []) {
+      const pages = await generateInto(consumer, { model: only(model(true), entity, op), root: docsRoot() })
+      for (const page of READMES) {
+        files[Path.join(PAGES, entity + '-' + op, page)] = pages.files[page]
       }
     }
 
@@ -638,6 +667,9 @@ async function generate(out, env = process.env, name = 'open') {
       model: name, features, keyless: spec.keyless, swept: SWEPT, without,
       ...(spec.sets ? { sets: true } : {}), ...(spec.unraw ? { unraw: true } : {}),
       ...(spec.started ? { started: true } : {}),
+      examples: [{ dir: '.', prints: spec.prints || 'id: test01' },
+        ...(spec.shown || []).map(([entity, op, prints]) =>
+          ({ dir: Path.join(PAGES, entity + '-' + op), prints }))],
     }, null, 2) + '\n')
 
   for (const target of TARGETS) {
@@ -647,9 +679,11 @@ async function generate(out, env = process.env, name = 'open') {
 
 
 async function sdkFiles(consumer, model) {
-  const sdk = await generateInto(consumer, { model })
-  if (0 < sdk.leaks.length) {
-    throw new Error('placeholders survived generation: ' + sdk.leaks.join(', '))
+  const sdk = await generateInto(consumer, { model, top: true })
+  // The root's guide names the placeholders a project's own templates take.
+  const leaks = sdk.leaks.filter((leak) => !leak.startsWith('AGENTS.md: '))
+  if (0 < leaks.length) {
+    throw new Error('placeholders survived generation: ' + leaks.join(', '))
   }
   return { ...sdk.files }
 }
@@ -806,13 +840,47 @@ async function run(target, out, env = process.env, held = true) {
     }
   }
 
+  const examples = held ? await runShown(target, out, rec.examples || [], tc) : 0
+
   console.log('\n' + target + ': ' + tallies.map((t) => t.line).join('; ') +
+    (0 < examples ? '\n' + target + ': ' + examples + ' offline README example(s) ran, ' +
+      'each printing its record' : '') +
     '\n' + target + ': under ' + tc.describe)
 
   return {
     toolchain: tc.describe, version: tc.version, bin: tc.bin, tallies, output,
     note: leftOut(target, out),
   }
+}
+
+
+// Builds and runs each offline example of the pages a record names, and
+// answers how many there were. A page without its example fails too.
+async function runShown(target, out, shown, tc) {
+  const examples = shown.flatMap(({ dir, prints }) => {
+    const paths = OFFLINE[target].pages
+    const found = offlineExamples(Object.fromEntries(paths
+      .filter((page) => Fs.existsSync(Path.join(out, dir, page)))
+      .map((page) => [page, Fs.readFileSync(Path.join(out, dir, page), 'utf8')])), target)
+    const bare = paths.filter((page) => !found.some((ex) => page === ex.path))
+    if (0 < bare.length) {
+      throw new Error(target + ': no offline example in ' + bare.map((page) => Path.join(dir, page)).join(', '))
+    }
+    return found.map((ex) => ({ ...ex, path: Path.join(dir, ex.path), prints }))
+  })
+  if (0 === examples.length) return 0
+
+  const results = await runExamples(target, tc.cwd, examples, ([cmd, ...args]) => {
+    console.log('\n$ ' + [cmd, ...args].join(' '))
+    return exec(cmd, args, tc.cwd, tc.env)
+  })
+  const wrong = results.filter((r) => 0 !== r.code ||
+    !new RegExp('\\b' + r.prints.replace(': ', ': ?') + '\\b').test(r.output))
+  if (0 < wrong.length) {
+    throw new Error(target + ': ' + wrong.map((r) => 'the offline example of ' + r.path +
+      (0 === r.code ? ' did not print ' + JSON.stringify(r.prints) : ' exited with ' + r.code)).join('; '))
+  }
+  return results.length
 }
 
 

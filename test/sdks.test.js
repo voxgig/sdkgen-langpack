@@ -34,8 +34,9 @@ before(() => {
   // would run under.
   decoy = Path.join(tmp, 'decoy')
   fakeToolchain(decoy, '4.31.0')
-  // `dart run` plays the suite of the SDK it is run in.
-  Fs.writeFileSync(Path.join(decoy, 'dart'), '#!/bin/sh\n[ "$1" = run ] && exec sh suite.sh\n' +
+  // `dart run` plays the suite of the SDK it is run in, or its example.
+  Fs.writeFileSync(Path.join(decoy, 'dart'), '#!/bin/sh\n' +
+    'case "$1 $2" in "run example/"*) exec sh program.sh;; "run "*) exec sh suite.sh;; esac\n' +
     'echo "Dart SDK version: 0.0.0 (fake)"\n', { mode: 0o755 })
   fakeExe(Path.join(decoy, 'ghc'), 'fake ghc 0.0.0')
 })
@@ -767,6 +768,72 @@ describe('sdks.js requires the lines dart prints of what a deadline ends', () =>
       env())).tallies.length, 1)
     await rejects(run('dart', deadlineSdk('few-all', [WAITS, COST], MODELS.few.features), env()),
       /no line matching \^timeout: 3 wait/)
+  })
+})
+
+
+describe('sdks.js builds and runs the offline examples of the READMEs', () => {
+  const EXAMPLE = {
+    dart: "final client = DemoSDK.test({});\nprint((await client.Planet().load({'id': 'test01'})).data());\n",
+    haskell: 'main :: IO ()\nmain = Sdk.testSdk0 >>= \\sdk -> Sdk.eLoad ent arg ctrl\n',
+    lean: 'def main : IO Unit := do\n  let sdk ← Sdk.testSdk0 seed\n  let planet ← Planet.load sdk arg ctrl\n',
+  }
+  const PAGES = { dart: ['README.md', 'dart/README.md'], haskell: ['README.md', 'haskell/README.md'],
+    lean: ['lean/README.md'] }
+
+  // An SDK whose pages show the example, and whose stand-in for the toolchain
+  // builds a program that prints `printed`, then exits with `code`.
+  function exampleSdk(name, target, printed, code = 0, pages = PAGES[target]) {
+    const out = suiteSdk('example-' + name, target, PRIMARY_LINES)
+    const write = (path, text) => {
+      Fs.mkdirSync(Path.dirname(Path.join(out, path)), { recursive: true })
+      Fs.writeFileSync(Path.join(out, path), text)
+    }
+
+    for (const page of PAGES[target]) {
+      write(page, '# Demo\n\n' + (pages.includes(page) ? '```' + target + '\n' + EXAMPLE[target] + '```\n' : ''))
+    }
+    write(RECORD, JSON.stringify({ examples: [{ dir: '.', prints: 'id: test01' }] }))
+    write(target + '/pubspec.yaml', 'name: demo_sdk\n')
+    write(target + '/lakefile.toml', 'name = "demo"\n')
+    write(target + '/test/main.lean', '')
+    write(target + '/program.sh', 'echo "' + printed + '"\nexit ' + code + '\n')
+    write(target + '/ghc.sh', 'while [ "$1" != -o ]; do shift; done\n' +
+      "printf '#!/bin/sh\\nexec sh program.sh\\n' > \"$2\"\nchmod +x \"$2\"\n")
+    write(target + '/Makefile', '.PHONY: test exe\nBUILDDIR := .hsbuild\nGHC := sh ghc.sh\n' +
+      'test:\n\t@sh suite.sh\nexe:\n\t@grep -q "root = \\"Readme" lakefile.toml && sh program.sh\n')
+    return out
+  }
+
+  for (const target of ['dart', 'haskell', 'lean']) {
+
+    test(target + ' passes where each prints its record, however often it runs', async () => {
+      const out = exampleSdk('ran', target, '{id:test01}')
+      for (const _ of [1, 2]) {
+        match((await run(target, out, env())).output, /PASS 3 {2}FAIL 0/)
+      }
+      strictEqual((await run(target, exampleSdk('spaced', target, '{id: test01, title: x}'), env())).note, null)
+    })
+
+    test(target + ' fails where one prints no record, fails, or is not there', async () => {
+      const page = PAGES[target][0]
+      await rejects(run(target, exampleSdk('none', target, '{}'), env()),
+        new RegExp('^Error: ' + target + ': the offline example of ' + page + ' did not print "id: test01"'))
+      await rejects(run(target, exampleSdk('failed', target, '{id:test01}', 3), env()),
+        new RegExp('^Error: ' + target + ': the offline example of ' + page + ' exited with [1-9]'))
+      const bare = exampleSdk('bare', target, '{id:test01}', 0, PAGES[target].slice(1))
+      await rejects(run(target, bare, env()), { message: target + ': no offline example in ' + page })
+      strictEqual((await run(target, bare, env(), false)).note, null)
+    })
+  }
+
+  test('one model shows an example of each call, a record numbered by its id among them', () => {
+    deepStrictEqual(Object.keys(MODELS).filter((name) => MODELS[name].shown), ['required'])
+    const { shown, entity } = MODELS.required
+    deepStrictEqual([...new Set(shown.map(([, op]) => op))].sort(),
+      ['create', 'list', 'load', 'patch', 'update'])
+    ok(shown.some(([name, op, prints]) => 'comet' === name && 'load' === op && 'id: 1' === prints))
+    match(entity, /entity: comet: \{[\s\S]*n: "id", r: true, t: "`\$INTEGER`"/)
   })
 })
 
