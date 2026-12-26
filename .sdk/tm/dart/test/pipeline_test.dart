@@ -3176,6 +3176,40 @@ void tests() {
       }
     });
 
+    test('a timeout in the fetch definition bounds a redirect chain, not each hop',
+        (t) async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        try {
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          final hop = int.parse(req.uri.path.substring(1));
+          if (hop < 4) {
+            req.response.statusCode = 302;
+            req.response.headers.set('location', '/${hop + 1}');
+          }
+          await req.response.close();
+        } catch (_e) {
+          // The client gave this hop up.
+        }
+      });
+      final url = 'http://127.0.0.1:${server.port}';
+      try {
+        final whole = await httpFetch('$url/1', <String, dynamic>{'method': 'GET'});
+        equal(200, whole['status'], '$whole');
+        final clock = Stopwatch()..start();
+        dynamic failed;
+        try {
+          await httpFetch('$url/1', <String, dynamic>{'method': 'GET', 'timeout': 700});
+        } catch (err) {
+          failed = err;
+        }
+        ok(failed is TimeoutException, 'four hops of 300ms each outlasted 700ms: $failed');
+        ok(clock.elapsedMilliseconds < 1100, '${clock.elapsedMilliseconds}ms');
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
     test('text goes out as UTF-8, or in the charset its content type names, and bytes as they are',
         (t) async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -3583,22 +3617,24 @@ void tests() {
       deepEqual(_credentialed(), fetchdef['headers']);
     });
 
-    test('httpFetch called directly drops the credential names on a hop to another origin',
+    test('httpFetch called directly sends another origin only Accept and Content-Type',
         (t) async {
       final first = await _Moves.start();
       final second = await _Moves.start();
       first.moves['/away'] = [302, '${second.url}/landed'];
       first.moves['/home'] = [302, '/landed'];
-      Map<String, dynamic> sent() =>
-          _credentialed()..removeWhere((name, _v) => 'x-note' == name);
+      const kept = {'accept': 'application/json', 'content-type': 'application/json'};
+      Map<String, dynamic> sent() => _credentialed()
+        ..addAll(kept)
+        ..['user-agent'] = 'caller-agent/1.0';
       try {
         final away = await httpFetch('${first.url}/away', {'method': 'GET', 'headers': sent()});
         equal(200, away['status'], '$away');
         final there = second.seen.single['headers'];
-        for (final name in sent().keys.where((n) => 'x-trace' != n)) {
-          equal(null, there[name], '$name reached another origin');
-        }
-        equal('trace-0006', there['x-trace']);
+        sent().forEach((name, value) => equal(
+            kept[name] ?? ('user-agent' == name ? defaultUserAgent : null),
+            there[name],
+            '$name to another origin'));
 
         final home = await httpFetch('${first.url}/home', {'method': 'GET', 'headers': sent()});
         equal(200, home['status'], '$home');

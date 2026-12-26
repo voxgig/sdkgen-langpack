@@ -103,11 +103,17 @@ String _originOf(String url) {
   }
 }
 
-// What another origin is not sent: a secret, by its name or by its value.
-// With no context, by the default clean keys alone.
-bool _isCredential(dynamic ctx, String name, dynamic value) =>
-    CREDENTIAL_HEADERS.contains(name.toLowerCase()) ||
-    true == (ctx?.utility?.cleanSecret ?? cleanSecret)(ctx, name, value);
+// What a hop to another origin keeps of the caller's headers: a client's
+// call drops each secret, by its name or its value. With no context no secret
+// value is known, so Accept and Content-Type alone go on.
+bool _keptAcross(dynamic ctx, String name, dynamic value) {
+  final lower = name.toLowerCase();
+  if (null == ctx) {
+    return 'accept' == lower || 'content-type' == lower;
+  }
+  return !CREDENTIAL_HEADERS.contains(lower) &&
+      true != (ctx.utility?.cleanSecret ?? cleanSecret)(ctx, name, value);
+}
 
 // HttpClient sends every custom header on wherever a redirect points, so the
 // SDK follows one itself: each hop passes the GET-only guard; past REDIRECT_MAX
@@ -119,6 +125,8 @@ Future<dynamic> _followRedirects(
     dynamic fetchdef) async {
   var url = fullurl.toString();
   dynamic def = fetchdef;
+  final bound = _bound(fetchdef);
+  final clock = Stopwatch()..start();
 
   for (var hops = 0;; hops++) {
     final res = await fetch(url, def);
@@ -158,7 +166,7 @@ Future<dynamic> _followRedirects(
       given.forEach((name, value) {
         final key = name.toString();
         final dropped = (toget && key.toLowerCase().startsWith('content-')) ||
-            (cross && _isCredential(ctx, key, value));
+            (cross && !_keptAcross(ctx, key, value));
         if (!dropped) {
           headers[key] = value;
         }
@@ -176,6 +184,13 @@ Future<dynamic> _followRedirects(
     } else {
       nextdef['body'] = body;
     }
+    if (null != bound) {
+      final left = (bound - clock.elapsed).inMilliseconds;
+      if (left < 1) {
+        throw TimeoutException('redirect chain outlasted its timeout', bound);
+      }
+      nextdef['timeout'] = left;
+    }
 
     final refused = null == ctx ? null : getOnlyRefusal(ctx, next, nextdef);
     if (null != refused) {
@@ -191,7 +206,7 @@ Future<dynamic> _followRedirects(
 // map: { status, statusText, headers, body, json } — the same shape as the
 // test feature's mock, so the result pipeline treats both identically, plus
 // `unreadable` and `parsed`. A `timeout` in the fetch definition bounds the
-// whole of each request, each hop of a redirect apart, in ms.
+// whole request, every hop of a redirect included, in ms.
 //
 // Called directly, each request has a connection of its own. Set as
 // `system.fetch`, the default, an SDK client sends through _clientFetch.
