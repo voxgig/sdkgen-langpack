@@ -345,6 +345,12 @@ each in the targets it names:
   and the chain of `secrets` waited on after the `timeout` feature had given up
   on the attempt, and then sent a request that nobody read, or wrote in the
   `explain` record of a call that had ended.
+- **`dart`: `httpFetch` called directly sends another origin less.** Where a
+  redirect names another origin, only `Accept` and `Content-Type` go with it: no
+  client says which other header is a secret, and one under a name of its own
+  went along. A `timeout` in the fetch definition now covers the whole chain of
+  redirects, where each hop had one to itself. Neither changes a call that a
+  client makes.
 - **`lean`: test mode finds a record by the parameter its route names it by.** A
   route such as `/user/{user_id}/profile` names a profile by its user, and a
   `load` or a `patch` that gives only `user_id` found no record.
