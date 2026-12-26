@@ -790,4 +790,23 @@ describe('sdks.js bounds what a haskell test allocates', () => {
       message: 'haskell: the suite printed no "SDK ALLOC N MB a test" line',
     })
   })
+
+  test('a model that starts a feature has a bound of its own', async () => {
+    const skips = ['keyless', 'keyless_401'].map((name) => 'skip: construction.' + name +
+      ' (keyless: skipped, the secrets feature resolves the credential)')
+    const at = (name, mb) => {
+      const out = suiteSdk('alloc-started-' + name, 'haskell', [...PRIMARY_LINES, ...skips],
+        CONTRACT_LINES, ['SDK    ALLOC ' + mb + ' MB a test'])
+      Fs.mkdirSync(Path.dirname(Path.join(out, RECORD)), { recursive: true })
+      Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ started: true }))
+      return out
+    }
+    const max = SUITES.haskell.startedAlloc
+    ok(SUITES.haskell.alloc < max)
+
+    strictEqual((await run('haskell', at('held', max), env())).tallies.length, 1)
+    await rejects(run('haskell', at('over', max + 1), env()), {
+      message: 'haskell: a test allocates ' + (max + 1) + ' MB on average, over the ' + max + ' MB it may',
+    })
+  })
 })

@@ -1959,8 +1959,13 @@ void tests() {
         },
         'extend': [own, carried, off, optedOut],
       });
-      equal('test,zzcarried,zzown',
-          client.features.map((f) => f.name).join(','));
+      // A project can start features of its own, which take slots here too.
+      equal(
+          'test,zzcarried,zzown',
+          client.features
+              .map((f) => f.name as String)
+              .where((name) => 'test' == name || name.startsWith('zz'))
+              .join(','));
     });
   });
 

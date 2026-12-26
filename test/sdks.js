@@ -548,8 +548,9 @@ const SUITES = {
     printed: dartDeadline,
   },
   // What a test may allocate on average, in MB. Building a client is most of
-  // it, and takes far more where it checks every option left unset.
-  haskell: { version: ['ghc', '--version'], steps: [['make', 'test']], alloc: 200 },
+  // it, and takes far more where it checks every option left unset. Where the
+  // model starts a feature, each client checks that feature's options too.
+  haskell: { version: ['ghc', '--version'], steps: [['make', 'test']], alloc: 200, startedAlloc: 400 },
   lean: { version: ['lean', '--version'], steps: [['make', 'test']], printed: leanMemory },
 }
 
@@ -758,10 +759,11 @@ async function run(target, out, env = process.env, held = true) {
       unmatched.map((re) => re.source).join(', '))
   }
 
-  const alloc = held && null != suite.alloc ? lines.map((line) => ALLOC_LINE.exec(line)).find(Boolean) : null
-  if (held && null != suite.alloc && !(Number(alloc?.[1]) <= suite.alloc)) {
+  const bound = rec.started ? suite.startedAlloc : suite.alloc
+  const alloc = held && null != bound ? lines.map((line) => ALLOC_LINE.exec(line)).find(Boolean) : null
+  if (held && null != bound && !(Number(alloc?.[1]) <= bound)) {
     throw new Error(target + ': ' + (null == alloc ? 'the suite printed no "SDK ALLOC N MB a test" line' :
-      'a test allocates ' + alloc[1] + ' MB on average, over the ' + suite.alloc + ' MB it may'))
+      'a test allocates ' + alloc[1] + ' MB on average, over the ' + bound + ' MB it may'))
   }
 
   const unswept = (held ? record(out).swept || [] : []).filter((name) => !lines.some((line) =>
