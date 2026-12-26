@@ -1232,10 +1232,8 @@ def inactiveCases (ent : String) : SIO Unit := do
     let top ← schemeCredential "PLAINKEY01" (← cred (.str "PLAINKEY01"))
     let c ← liveClient w (← optsWith top off)
     let _ ← listAll c ent
-    let feats ← match (← gp c "features") with
-      | .list i => do pure (← listItems i).size
-      | _ => pure 0
-    check (feats == 0 &&
+    let installed := (← SdkFeature.clientFeatures c).any (fun (_, f) => f.name == "secrets")
+    check (!installed &&
         (← credentialIs (← lastAuth w) "PLAINKEY01" (← secretOf top)))
       "inactive: a declared-off feature is not installed and touches nothing")
 

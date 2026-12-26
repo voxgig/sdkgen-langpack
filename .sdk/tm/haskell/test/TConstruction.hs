@@ -523,16 +523,20 @@ invalidOption = do
       ensure (not ("ZZSECRET1" `isInfixOf` msg)) msg
 
 -- An option is checked beside the ones left unset, whose slots are left open.
+-- One set to null is unset too, which an option the project requires may not be.
 besideUnset :: IO ()
 besideUnset = do
-  let keys = oeKeys (optionEntry "limit.buffer")
+  let entry = optionEntry "limit.buffer"
+      keys = oeKeys entry
+      refusal = if oeRequired entry then Just "option_required" else Nothing
       outcome at v = do
         opts <- off
         placeAt opts at v
         thrown (made opts)
-  forM_ [VNull, VNum 5] $ \v -> do
-    r <- outcome keys v
-    ensure (isNothing r) (show r)
+  unset <- outcome keys VNull
+  ensure (refusal == (fst <$> unset)) (show unset)
+  given <- outcome keys (VNum 5)
+  ensure (isNothing given) (show given)
   forM_ [(keys, [optionPath "limit.buffer"]), (init keys ++ ["stray"], ["Unexpected keys", "stray"])] $
     \(at, wording) -> do
       r <- outcome at (Str "x")
