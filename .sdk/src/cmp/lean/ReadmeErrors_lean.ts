@@ -1,35 +1,27 @@
 
 import {
   cmp, configDefinition, Content, entityIdField, fact, matchExampleItems, requiredItems,
-  canonScalarKey, targetFeatures,
+  targetFeatures,
 } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { leanClientOptions, leanString } from './utility_lean'
+import { leanClientOptions, leanLit, leanOptions } from './utility_lean'
 
 
-function leanLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('INTEGER' === k || 'NUMBER' === k) return '.num 1'
-  if ('BOOLEAN' === k) return '.bool true'
-  return '.str "example"'
-}
-
-
-// An example call's arguments, after the client: a list's required
-// parameters, else the operation's and the entity's id, and a data map for
-// an operation that sends one.
+// What an example call takes before its control map: a list's required
+// parameters, else the operation's and the entity's id.
 function leanOpArgs(ent: any, op: string): string {
   const idF = entityIdField(ent)
   const items = 'list' === op ? requiredItems(ent, 'list') : matchExampleItems(ent, op, idF)
-  const map = 0 === items.length ? '(← emptyMap)' : '(← newMap #[' + items.map((it: any) =>
-    '(' + leanString(it.name) + ', ' + (it.name === idF ? '.str "example_id"' : leanLit(it.type)) +
-    ')').join(', ') + '])'
-  if ('create' === op) return map
-  if ('update' === op || 'patch' === op) return '(← emptyMap) ' + map
-  return map
+  const map = leanOptions(items.map((it: any) =>
+    [it.name, leanLit(it.type, it.name === idF ? 'example_id' : 'example')]))
+  return 'update' === op || 'patch' === op ? '(← emptyMap) ' + map : map
 }
+
+
+// The features that place the credential after the auth step.
+const PLACERS = ['secrets', 'station']
 
 
 // The paragraph on a 401 or 403 sent without a credential: none without
@@ -41,14 +33,20 @@ function unauthenticated(model: any, target: any): string {
   if (0 === needs.length || schemes.some((s) => s.primary && 'hmac' === s.kind)) {
     return ''
   }
-  const secrets = Object.values(targetFeatures(model, target))
-    .some((f: any) => 'secrets' === f?.name && false !== f.active)
-  const secretsLine = secrets ? `
-Nor does a client whose \`secrets\` feature is active, since the feature
-places its credential after the step that decides the ending.` : ''
-  const bought = secrets && (fact(model.main[KIT], 'sets') as any[])
+  const placers = PLACERS.filter((name) => Object.values(targetFeatures(model, target))
+    .some((f: any) => name === f?.name && false !== f.active))
+  const features = placers.map((name) => '`' + name + '`').join(' or ')
+  const placed = 0 === placers.length ? '' : 1 === placers.length ? `
+Nor does a client whose ${features} feature is active, since the feature
+places its credential after the step that decides the ending.` : `
+Nor does a client whose ${features} feature is active,
+since either feature places its credential after the step that decides
+the ending.`
+  // A set that buys its token goes without one where the feature is off.
+  const bought = placers.includes('secrets') && (fact(model.main[KIT], 'sets') as any[])
     .some((s: any) => (s.feature ?? []).includes('secrets')) ? `
-Where the \`secrets\` feature is not active and the client holds no token, a
+Where ${1 === placers.length ? 'the `secrets` feature is not active' :
+      'neither the `secrets` nor the `station` feature is active'} and the client holds no token, a
 request of a set that buys its token goes without one, and the message ends
 by naming the option and the feature.` : ''
 
@@ -56,15 +54,15 @@ by naming the option and the feature.` : ''
   if (0 < (def.credential ?? []).length) {
     return `An operation answered \`401\` or \`403\` fails with the code
 \`request_status\` and that status. A client made with its
-${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${secrets
-    ? ' unless its `secrets` feature\nis active' : ''}, so outside test mode the one ending the message can gain
+${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${0 < placers.length
+    ? ' unless its ' + features + ' feature\nis active' : ''}, so outside test mode the one ending the message can gain
 is for a client with auth switched off:
 \`request: 401: Unauthorized: auth is switched off for this client\`.
 The ending states a fact about the client's options, not about what
 reached the server, so a credential added another way, such as another
 header, a cookie, a hook or the caller's own transport, does not change
 it. A request gets no ending where it carries a header the caller set in
-the \`headers\` option under the scheme's own header name.${secretsLine}
+the \`headers\` option under the scheme's own header name.${placed}
 
 `
   }
@@ -84,15 +82,15 @@ instead. The ending states a fact about the client's options, not about
 what reached the server, so a credential added another way, such as
 another header, a cookie, a hook or the caller's own transport, does not
 change it. A request gets neither ending where the client put a credential
-on it from its options, or where it carries a header the caller set in
-the \`headers\` option under the scheme's own header name.${secretsLine}${bought}
+on it, from its options or from a header the call passed, or where it
+carries a header the caller set in the \`headers\` option under the
+scheme's own header name.${placed}${bought}
 
 `
 }
 
 
-// The README's error section. lean has no direct(): every call is an entity
-// operation, which throws, or returns with the error in its control map.
+// lean has no direct(): a call throws, or returns with the error in its control map.
 const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
   const { entity, op, target, ctx$: { model } } = props
 

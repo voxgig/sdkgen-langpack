@@ -999,6 +999,25 @@ describe('sdkgen-langpack', () => {
   })
 
 
+  // A project installs one target alone, so each carries its own copy.
+  test('the targets plan their examples and word a rule alike', () => {
+    const text = (target, file, name) => {
+      const src = Fs.readFileSync(Path.join(PKG, '.sdk', 'src', 'cmp', target, file + '_' + target + '.ts'), 'utf8')
+      return null == name ? src : new RegExp('^function ' + name + '\\([\\s\\S]*?^}$', 'm').exec(src)?.[0]
+    }
+    for (const [file, name, targets] of [
+      ['mockExample', null, TARGETS],
+      ['ReadmeErrors', 'unauthenticated', TARGETS],
+      ['ReadmeRef', 'taken', ['dart', 'haskell']],
+      ['ReadmeRef', 'fieldUse', ['dart', 'haskell']],
+    ]) {
+      const texts = targets.map((target) => text(target, file, name))
+      ok(texts[0], file + ': no ' + name)
+      texts.forEach((other, i) => strictEqual(other, texts[0], targets[i] + ': ' + file + ' ' + (name ?? '')))
+    }
+  })
+
+
   // Run where the toolchain is: a load-led and a list-led model, each example
   // built against its own generated SDK, printing the record seeded for it.
   for (const target of Object.keys(TOOL)) {
@@ -1250,6 +1269,85 @@ describe('sdkgen-langpack', () => {
       const ref = String(files[target + '/REFERENCE.md'])
       ok(/^\| `test` \| [^|]+ \| /m.test(ref), target + ': the reference lists no test feature')
       ok(!/`elsewhere`/.test(ref), target + ': the reference lists a feature that does not apply')
+    }
+  })
+
+
+  // A client that starts with a feature on has nothing to switch.
+  test('each reference switches on, by example, the features that start off and no other', async () => {
+    const READY = "main: kit: feature: ready: { active: true, title: 'Ready', config: options: active: true }\n"
+    const TESTING = 'main: kit: feature: test: config: options: active: true\n'
+    const SWITCH = {
+      dart: ["final client = DemoSDK({\n  'feature': {\n    'test': {'active': true},\n  },\n});\n", /'ready': \{/],
+      haskell: ['  featureCfg <- jo\n    [ ("test", active)\n    ]\n', /\("ready", active\)/],
+    }
+    const some = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, READY), root: docsRoot(),
+    })
+    const none = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, READY + TESTING), root: docsRoot(),
+    })
+    for (const [target, [code, started]] of Object.entries(SWITCH)) {
+      const ref = String(some.files[target + '/REFERENCE.md'])
+      ok(/^\| `ready` \| /m.test(ref), target + ': the reference lists no feature that starts on')
+      ok(ref.includes('Features are activated via the `feature` option:\n\n```' + target + '\n'),
+        target + ': the reference shows no switch')
+      ok(ref.includes(code), target + ': the switch is not the test feature\'s alone:\n' + code)
+      ok(!started.test(ref), target + ': the reference switches on a feature that starts on')
+      ok(!String(none.files[target + '/REFERENCE.md']).includes('Features are activated'),
+        target + ': the reference switches on what every client starts with')
+    }
+  })
+
+
+  // What a call takes: its parameters and the fields its body declares.
+  test('each reference marks the fields a call of each operation takes', async () => {
+    const model = consumerModel(consumer.sdk, '')
+    const { fields, op } = model.main.kit.entity.planet
+    fields.title.op = { create: { r: true } }
+    op.create.points[0].bf = ['radius', 'title']
+    op.update.points[0].bf = ['title']
+    const { files } = await generateInto(consumer, { model, root: docsRoot() })
+    const plain = await docs('crud')
+    for (const target of ['dart', 'haskell']) {
+      ok(String(files[target + '/REFERENCE.md']).includes(`### Field Usage by Operation
+
+This table shows the fields that a call of each operation takes, not those it returns.
+
+| Field | load | list | create | update | patch |
+| --- | --- | --- | --- | --- | --- |
+| \`id\` | Yes | - | - | Yes | Yes |
+| \`radius\` | - | - | Yes | - | Yes |
+| \`title\` | - | - | Yes | Yes | Yes |
+
+`), target + ': the fields each operation takes')
+      ok(!String(plain[target + '/REFERENCE.md']).includes('Field Usage'),
+        target + ': a table where no field differs between operations')
+    }
+  })
+
+
+  // Each feature that places a credential does so after the step that decides
+  // how the message ends.
+  test('each README names the features that leave a 401 without an ending', async () => {
+    const paragraph = (readme) => /^An operation answered `401`[\s\S]*?\n\n/m.exec(readme)?.[0]
+    const feature = (name) => 'main: kit: feature: ' + name + ": { active: true, title: '" + name + "' }\n"
+    for (const [names, said] of [
+      [[], null],
+      [['secrets'], 'Nor does a client whose `secrets` feature is active, since the feature\n'],
+      [['station'], 'Nor does a client whose `station` feature is active, since the feature\n'],
+      [['secrets', 'station'], 'Nor does a client whose `secrets` or `station` feature is active,\n'],
+    ]) {
+      const { files } = await generateInto(consumer, {
+        model: consumerModel(consumer.sdk, AUTH_MODELS.bearer + '\n' + names.map(feature).join('')),
+        root: docsRoot(),
+      })
+      const texts = TARGETS.map((target) => paragraph(String(files[target + '/README.md'])))
+      ok(null != texts[0], names + ': no paragraph on a 401')
+      deepStrictEqual(texts.slice(1), texts.slice(0, -1), names + ': the targets\' paragraphs differ')
+      ok(texts[0].includes('from its options or from a header the call passed'),
+        names + ': the paragraph leaves out a header the call passed')
+      ok(null == said ? !/feature/.test(texts[0]) : texts[0].includes(said), names + ':\n' + texts[0])
     }
   })
 

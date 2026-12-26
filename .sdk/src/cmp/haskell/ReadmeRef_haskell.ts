@@ -1,22 +1,13 @@
 
-import { cmp, each, Content, bodyNote, canonKey, codecTier, File, entityIdField, opRequestShape, featureDocs, fact, entityOps, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, bodyNote, canonKey, codecTier, File, entityIdField, opRequestShape, opTypeShape, featureDocs, fact, entityOps, requiredItems } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { hsCredential, hsDottedNote, hsOptionRows, hsVarName } from './utility_haskell'
-
-
-// A type-correct Haskell `Value` literal for a field's canonical type.
-function hsLit(type: any, placeholder: string = 'example'): string {
-  const k = canonKey(type)
-  if ('INTEGER' === k || 'NUMBER' === k) return 'VNum 1'
-  if ('BOOLEAN' === k) return 'VBool True'
-  if ('ARRAY' === k || 'OBJECT' === k) return 'VNoval'
-  return `Str "${placeholder}"`
-}
+import { selectablePoints } from './mockExample_haskell'
+import { hsCredential, hsDottedNote, hsLit, hsOptionRows, hsVarName } from './utility_haskell'
 
 
 // A readable Haskell type name for a field's canonical type.
@@ -28,6 +19,36 @@ function hsType(type: any): string {
   if ('BOOLEAN' === k) return 'Bool'
   if ('ARRAY' === k) return '[Value]'
   return 'Value'
+}
+
+
+// The names a call of an operation takes, less those the model only assumes.
+function taken(ent: any, op: string): string[] {
+  const { items, fromParams } = opTypeShape(ent, op)
+  const isData = 'create' === op || 'update' === op || 'patch' === op
+  const sent = new Set(selectablePoints(ent.op[op]).flatMap((pt: any) => pt.bf ?? []))
+  return items.filter((it: any) => isData ? !it.assumed :
+    fromParams || null != it.in || sent.has(it.name)).map((it: any) => it.name)
+}
+
+
+// The table of the operations that take each field, where the model gives one
+// a need or a type of its own in some operation.
+function fieldUse(ent: any, fields: any[]): string {
+  const ops = ['load', 'list', 'create', 'update', 'patch', 'remove']
+    .filter((op) => entityOps(ent).includes(op))
+  const by = ops.map((op) => taken(ent, op))
+  if (!fields.some((f) => 0 < Object.keys(f.op ?? {}).length) ||
+    !fields.some((f) => by.some((names) => names.includes(f.n)))) {
+    return ''
+  }
+  const row = (cells: string[]) => '| ' + cells.join(' | ') + ' |\n'
+  return `### Field Usage by Operation
+
+This table shows the fields that a call of each operation takes, not those it returns.
+
+` + row(['Field', ...ops]) + row(['---', ...ops.map(() => '---')]) + fields.map((f) =>
+    row(['`' + f.n + '`', ...by.map((names) => names.includes(f.n) ? 'Yes' : '-')])).join('') + '\n'
 }
 
 
@@ -211,31 +232,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        Content(fieldUse(ent, fields))
       }
 
 
@@ -389,27 +386,22 @@ The entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
-`)
-
-      Content(`\`\`\`haskell
+\`\`\`haskell
   active <- jo [("active", VBool True)]
   featureCfg <- jo
-    [`)
-      activeFeatures.map((f: any, i: number) => {
-        const bracket = 0 === i ? ' ' : ', '
-        Content(`${bracket}("${f.name}", active)
-    `)
-      })
-      Content(`]
+    [ ${off.map((f: any) => `("${f.name}", active)\n`).join('    , ')}    ]
   opts <- jo [("feature", featureCfg)]
   client <- Sdk.newSdk opts
 \`\`\`
 
 `)
+      }
     }
 
   })

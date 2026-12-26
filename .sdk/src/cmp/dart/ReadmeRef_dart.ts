@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, bodyNote, codecTier, canonToType, canonKey, canonScalarKey, File, entityIdField, opRequestShape, safeVarName, exampleVarName, optionDocs, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, bodyNote, codecTier, canonToType, File, entityIdField, opRequestShape, opTypeShape, safeVarName, exampleVarName, optionDocs, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefOptions } from '@voxgig/sdkgen'
 
 import {
@@ -7,27 +7,42 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { dartOpArg, unreadOptions } from './utility_dart'
+import { selectablePoints } from './mockExample_dart'
+import { dartLit, dartOpArg, unreadOptions } from './utility_dart'
 
 import { dartPackageName } from './Package_dart'
 
 import { LANG } from './Language_dart'
 
 
-// Type names are those of `LANG`, which the typed models read too.
-
-// A type-correct Dart literal for a field's canonical type. Strings render
-// the quoted placeholder (single-quoted, matching the generated Dart style).
-function dartLit(type: any, placeholder: string = 'example'): string {
-  const k = canonScalarKey(type)
-  if ('INTEGER' === k || 'NUMBER' === k) return '1'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k) return '<dynamic>[]'
-  if ('OBJECT' === k) return '<String, dynamic>{}'
-  return `'${placeholder}'`
+// The names a call of an operation takes, less those the model only assumes.
+function taken(ent: any, op: string): string[] {
+  const { items, fromParams } = opTypeShape(ent, op)
+  const isData = 'create' === op || 'update' === op || 'patch' === op
+  const sent = new Set(selectablePoints(ent.op[op]).flatMap((pt: any) => pt.bf ?? []))
+  return items.filter((it: any) => isData ? !it.assumed :
+    fromParams || null != it.in || sent.has(it.name)).map((it: any) => it.name)
 }
 
 
+// The table of the operations that take each field, where the model gives one
+// a need or a type of its own in some operation.
+function fieldUse(ent: any, fields: any[]): string {
+  const ops = ['load', 'list', 'create', 'update', 'patch', 'remove']
+    .filter((op) => entityOps(ent).includes(op))
+  const by = ops.map((op) => taken(ent, op))
+  if (!fields.some((f) => 0 < Object.keys(f.op ?? {}).length) ||
+    !fields.some((f) => by.some((names) => names.includes(f.n)))) {
+    return ''
+  }
+  const row = (cells: string[]) => '| ' + cells.join(' | ') + ' |\n'
+  return `### Field Usage by Operation
+
+This table shows the fields that a call of each operation takes, not those it returns.
+
+` + row(['Field', ...ops]) + row(['---', ...ops.map(() => '---')]) + fields.map((f) =>
+    row(['`' + f.n + '`', ...by.map((names) => names.includes(f.n) ? 'Yes' : '-')])).join('') + '\n'
+}
 
 
 const LIST_ALL = ' The match is optional — call `list()` with no argument to list all records.'
@@ -219,31 +234,7 @@ final ${eVar} = client.${ent.Name}();
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        Content(fieldUse(ent, fields))
       }
 
 
@@ -381,25 +372,21 @@ Return the entity options.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
-`)
-
-      Content(`\`\`\`dart
+\`\`\`dart
 final client = ${model.const.Name}SDK({
   'feature': {
-`)
-      activeFeatures.map((f: any) => {
-        Content(`    '${f.name}': {'active': true},
-`)
-      })
-      Content(`  },
+${off.map((f: any) => `    '${f.name}': {'active': true},\n`).join('')}  },
 });
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 
