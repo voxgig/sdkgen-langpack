@@ -11,7 +11,8 @@
 {-# LANGUAGE PatternSynonyms #-}
 module SdkRuntime where
 
-import Control.Exception (throwIO, try)
+import Control.Exception
+  ( SomeAsyncException (..), SomeException, displayException, fromException, throwIO, try )
 import Control.Monad (filterM, foldM, forM, forM_, unless, when, (<=<))
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import Data.Char (chr, isAlphaNum, isAsciiLower, isAsciiUpper, isDigit, isHexDigit, isSpace, digitToInt, ord, toLower, toUpper)
@@ -1546,11 +1547,12 @@ transformRequestUtil ctx = do
   omitKeys out ["$action"]
 
 -- A header, cookie or query argument travels where prepareHeaders or
--- prepareQuery sends it, so the body is built from the request data without it,
--- unless the point marks it as a field the body keeps.
+-- prepareQuery sends it, and a `path` one in the URL, so the body is built
+-- from the request data without it, unless the point marks it as a field the
+-- body keeps.
 routedArgNames :: Context -> IO [String]
 routedArgNames ctx = do
-  args <- mapM (callArgs ctx) ["header", "cookie", "query"]
+  args <- mapM (callArgs ctx) ["header", "cookie", "query", "path"]
   fields <- fieldArgNames ctx
   pure [name | (name, _, _) <- concat args, name `notElem` fields]
 
@@ -2049,8 +2051,20 @@ makeUrlUtil ctx = do
         prefix <- getStrD specV "prefix" ""
         path <- getStrD specV "path" ""
         suffix <- getStrD specV "suffix" ""
-        arr <- ja [Str base, Str prefix, Str path, Str suffix]
-        url0 <- join_ arr
+        followed <- isTrueV <$> getp specV "followed"
+        -- join merges a // that a followed link holds, and where the base has
+        -- no origin, a path that starts with // names a host.
+        let (lead, rest) = span (== '/') path
+            linked = base ++ "/" ++ (if null base then "" else drop 1 lead) ++ rest
+        joined <- if followed then pure linked
+                  else join_ =<< ja [Str base, Str prefix, Str path, Str suffix]
+        -- A route that ends in a slash keeps it, and so does a path given to
+        -- direct. A followed link keeps its own ending, whatever the route's.
+        point <- readIORef (cPoint ctx)
+        orig <- if followed then pure "" else getStrD point "orig" ""
+        let slashed = ("/" `isSuffixOf`)
+            url0 | any slashed [orig, path] && null suffix && not (slashed joined) = joined ++ "/"
+                 | otherwise = joined
         resmatch <- emptyMap
         params <- getp specV "params"
         pks <- keysof params
@@ -2071,7 +2085,6 @@ makeUrlUtil ctx = do
             -- Sent with the request, never recorded as the entity's match.
             aqV <- getp specV "authquery"
             authq <- case aqV of { VList _ -> do { its <- listItems aqV; pure [x | Str x <- its] }; _ -> pure [] }
-            point <- readIORef (cPoint ctx)
             (url2, _) <- foldMS2 (url1, "?") qks $ \(u, qsep) k -> do
               v <- getp query k
               if isNoval v then pure (u, qsep)
@@ -2184,6 +2197,20 @@ makeFetchDefUtil ctx = do
           pure (fetchdef, Nothing)
     _ -> do e <- mkErr "fetchdef_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)
 
+-- What a transport throws is carried as an error it returns. An exception
+-- sent from another thread, such as a timeout around the call, is thrown on.
+carried :: Either SomeException (Value, Maybe Value) -> IO (Value, Maybe Value)
+carried (Right out) = pure out
+carried (Left e)
+  | Just (SomeAsyncException _) <- fromException e = throwIO e
+  | Just (SdkException ev) <- fromException e = do
+      known <- isErr ev
+      err <- if known then pure ev else mkErr "request_fetch" =<< errMsg ev
+      pure (VNoval, Just err)
+  | otherwise = do
+      err <- mkErr "request_fetch" (displayException e)
+      pure (VNoval, Just err)
+
 makeRequestUtil :: Context -> UResult
 makeRequestUtil ctx = do
   out <- readIORef (cOut ctx)
@@ -2214,7 +2241,7 @@ makeRequestUtil ctx = do
               url <- getStrD fetchdef "url" ""
               u <- cu ctx
               fetcher <- readIORef (uFetcher u)
-              (fetched, fetchErr) <- fetcher ctx url fetchdef
+              (fetched, fetchErr) <- carried =<< try (fetcher ctx url fetchdef)
               response <- case fetchErr of
                 Just fe -> do setp response0 "err" fe; pure response0
                 Nothing ->
@@ -2499,9 +2526,11 @@ makeOptionsUtil ctx = do
     isSet <- isSetAt merged (oeKeys e)
     unless isSet (placeAt merged (oeKeys e) =<< buildCV d)
   addSecrets cleancfg merged
-  optspec <- optSpec
-  attempt <- try (validate INone merged optspec) :: IO (Either StructError Value)
-  validated <- case attempt of
+  let check :: Bool -> IO (Either StructError Value)
+      check inner = try . validate INone merged =<< givenOptspec inner merged
+  -- A refusal lists the alternatives of its slot, so they stay whole for it.
+  checked <- either (const (check False)) (pure . Right) =<< check True
+  validated <- case checked of
     Right v -> pure v
     Left (StructError m) -> refuse "options_invalid" m
   opts <- case validated of VMap _ -> pure validated; _ -> emptyMap
@@ -2788,6 +2817,31 @@ setExchange config cfgopts set = do
       setp config' "feature" feature'
       pure (config', placed)
     _ -> pure (config, cfgopts)
+
+-- The option spec, with a slot left open where the options leave it unset. An
+-- unset option passes its slot as it is, and the struct port runs every
+-- alternative of a slot as a validation of its own. `inner` opens the unset
+-- slots inside those alternatives too.
+givenOptspec :: Bool -> Value -> IO Value
+givenOptspec inner opts = do
+  whole <- optSpec
+  whole <$ open whole opts
+  where
+    open spec given = case spec of
+      VMap _ -> do
+        names <- filter (not . isPrefixOf "`$") <$> keysof spec
+        forM_ names $ \k -> do
+          slot <- getpropRaw spec k
+          value <- getpropRaw given k
+          parts <- valueList slot
+          case parts of
+            Str "`$NOF`" : count : alts
+              | not (isNoval value) -> when inner (forM_ alts (`open` value))
+              | not (null [() | Str "`$NIL`" <- alts]) -> do
+                  lo <- getpropRaw count "min"; n <- size count
+                  when (1 == n && vstring lo == "1") (setp spec k (Str "`$ANY`"))
+            _ -> open slot value
+      _ -> pure ()
 
 -- The model's options for a feature sit beneath the caller's.
 featureDefaults :: Value -> Value -> IO Value

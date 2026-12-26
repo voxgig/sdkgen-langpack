@@ -356,12 +356,18 @@ def drive (client : Value) (target : Target) (ctrl : Value)
   let held ← SdkRuntime.gp ctrl "explain"
   lastThrown.set ""
   let mut threw := false
-  try
-    let out ← target.1.run client (← newMap target.2) (← newMap data) ctrl
-    pushValue "result" out
-  catch e =>
-    pushSink "error:message" (toString e)
-    lastThrown.set (toString e)
+  let args ← newMap target.2
+  let given ← newMap data
+  -- The log feature's lines go to stderr.
+  let (written, outcome) ← IO.FS.withIsolatedStreams do
+    try pure (Except.ok (← target.1.run client args given ctrl))
+    catch e => pure (Except.error (toString e))
+  if written != "" then pushSink "stderr" written
+  match outcome with
+  | .ok out => pushValue "result" out
+  | .error e =>
+    pushSink "error:message" e
+    lastThrown.set e
     threw := true
   let e ← SdkRuntime.gp ctrl "err"
   if SdkUtility.isMapV e then pushValue "error" e

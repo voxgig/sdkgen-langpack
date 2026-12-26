@@ -1,0 +1,458 @@
+// Whole calls, on a config and over a transport of this file's own, so every
+// SDK runs every case.
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'harness.dart';
+import 'utility.dart' show live;
+
+import '../lib/ProjectNameSDK.dart';
+import '../lib/Spec.dart';
+
+// A client whose config holds one entity with one operation, and whose
+// transport keeps each request and answers an empty list, once it has thrown
+// on the first `throws` of them. An answer carries the next of `links`.
+class _Calls {
+  final String action;
+  final List<Map<String, dynamic>> sent = [];
+  final List<String> links = [];
+  late final ProjectNameSDK client;
+  late final ProjectNameEntityBase entity;
+
+  _Calls(this.action, Map<String, dynamic> point,
+      [Map<String, dynamic> options = const {}, int throws = 0]) {
+    client = ProjectNameSDK(live(<String, dynamic>{
+      'base': 'http://api.test',
+      'auth': {'active': false},
+      ...options,
+    }));
+    client.utility().fetcher = (dynamic _ctx, dynamic url, dynamic fetchdef) async {
+      final body = fetchdef['body'];
+      sent.add({
+        'line': '${fetchdef['method']} $url',
+        'body': body is String ? jsonDecode(body) : body,
+      });
+      if (sent.length <= throws) {
+        throw StateError('no route to host');
+      }
+      return <String, dynamic>{
+        'status': 200,
+        'statusText': 'OK',
+        'headers': <String, dynamic>{
+          if (links.isNotEmpty) 'link': '<${links.removeAt(0)}>; rel="next"',
+        },
+        'body': '[]',
+        'json': () => <dynamic>[],
+      };
+    };
+    client.rootctx.config = <String, dynamic>{
+      ...client.rootctx.config as Map,
+      'entity': {
+        'zzmoon': {
+          'op': {
+            action: {
+              'points': [
+                <String, dynamic>{
+                  'method': 'GET',
+                  'args': <String, dynamic>{},
+                  'transform': {'req': r'`reqdata`', 'res': r'`body`'},
+                  ...point,
+                }
+              ]
+            }
+          }
+        }
+      },
+    };
+    entity = ProjectNameEntityBase(client, null)..name = 'zzmoon';
+  }
+
+  // One call, and the request it sent.
+  Future<Map<String, dynamic>> call(Map<String, dynamic> args,
+      [Map<String, dynamic>? ctrl]) async {
+    await entity.stream(action, args, {'ctrl': ctrl}).toList();
+    return sent.last;
+  }
+}
+
+// Throws at the hooks named, and keeps the last context it was handed.
+class _Boom extends BaseFeature {
+  final List<String> at;
+  dynamic ctx;
+
+  _Boom(this.at) {
+    name = 'boom';
+  }
+
+  @override
+  dynamic invokeHook(String hook, dynamic ctx) {
+    this.ctx = ctx;
+    if (at.contains(hook)) {
+      throw StateError('boom at $hook');
+    }
+    return null;
+  }
+}
+
+// Streams its own items, whatever the result.
+class _Streams extends BaseFeature {
+  final List<dynamic> items;
+
+  _Streams(this.items) {
+    name = 'streams';
+  }
+
+  @override
+  dynamic PreResult(dynamic ctx) {
+    ctx.result.stream = () => Stream<dynamic>.fromIterable(items);
+    return null;
+  }
+}
+
+void tests() {
+  describe('call:path-arguments', () {
+    Map<String, dynamic> update(
+            {bool named = true, dynamic req = r'`reqdata`'}) =>
+        {
+          'method': 'PUT',
+          'orig': '/planet/{planetId}/moon/{moonId}',
+          'parts': ['planet', '{planet_id}', 'moon', '{id}'],
+          'params': ['planet_id', 'id'],
+          'args': {
+            'params': [
+              {'name': 'planet_id', 'orig': 'planetId'},
+              {'name': 'id', 'orig': 'moonId'}
+            ],
+            if (named)
+              'path': [
+                {'name': 'planet_id'},
+                {'name': 'id'},
+                {'name': 'moon_id'}
+              ],
+          },
+          'transform': {'req': req, 'res': r'`body`'},
+        };
+
+    Map<String, dynamic> record() => {
+          'planet_id': 'p1',
+          'id': 'm1',
+          'moon_id': 'm1',
+          'title': 'T',
+        };
+
+    test('what the config names as a path argument goes in the URL alone', (t) async {
+      final given = record();
+      final req = await _Calls('update', update()).call({'reqdata': given});
+      equal(req['line'], 'PUT http://api.test/planet/p1/moon/m1');
+      deepEqual(req['body'], {'title': 'T'});
+      deepEqual(given, record(), 'the record given');
+    });
+
+    test('a transform that wraps the record wraps it without them', (t) async {
+      final calls = _Calls('update', update(req: {'moon': r'`reqdata`'}));
+      final req = await calls.call({'reqdata': record()});
+      equal(req['line'], 'PUT http://api.test/planet/p1/moon/m1');
+      deepEqual(req['body'], {
+        'moon': {'title': 'T'}
+      });
+    });
+
+    test('a config that names none leaves the record whole', (t) async {
+      final req = await _Calls('update', update(named: false)).call({'reqdata': record()});
+      equal(req['line'], 'PUT http://api.test/planet/p1/moon/m1');
+      deepEqual(req['body'], record());
+    });
+  });
+
+  describe('call:trailing-slash', () {
+    Map<String, dynamic> list(String orig) => {
+          'orig': orig,
+          'parts': ['planet', '{planet_id}', 'moon'],
+          'params': ['planet_id'],
+          'args': {
+            'params': [
+              {'name': 'planet_id', 'orig': 'planetId'}
+            ]
+          },
+        };
+    final slashed = list('/planet/{planetId}/moon/');
+
+    Future<String> line(Map<String, dynamic> point,
+        {Map<String, dynamic> options = const {}, Map<String, dynamic>? ctrl}) async {
+      final given = {
+        'reqmatch': {'planet_id': 'p1', 'q': 'x y'}
+      };
+      return (await _Calls('list', point, options).call(given, ctrl))['line'];
+    }
+
+    test('a route that ends in one keeps it, and no other route gets one', (t) async {
+      equal(await line(slashed), 'GET http://api.test/planet/p1/moon/?q=x%20y');
+      equal(await line(list('/planet/{planetId}/moon')),
+          'GET http://api.test/planet/p1/moon?q=x%20y');
+    });
+
+    test('a suffix ends the path in its place', (t) async {
+      equal(await line(slashed, options: {
+            'path': {'suffix': 'v1'}
+          }),
+          'GET http://api.test/planet/p1/moon/v1?q=x%20y');
+    });
+
+    test('a path given to direct keeps its own', (t) async {
+      final calls = _Calls('list', slashed);
+      for (final path in ['/a/b/', '/a/b']) {
+        await calls.client.direct({'path': path});
+        equal(calls.sent.last['line'], 'GET http://api.test' + path);
+      }
+    });
+
+    test('a followed link keeps the ending the server gave it', (t) async {
+      if (!config.hasFeature('paging')) {
+        t.skip('no paging feature');
+        return;
+      }
+      for (final link in ['/c1/page?cursor=n2', '/c2/page/?cursor=n3']) {
+        equal(
+            await line(slashed, options: {
+              'feature': {
+                'paging': {'active': true}
+              }
+            }, ctrl: {
+              'paging': {'next': link}
+            }),
+            'GET http://api.test' + link);
+      }
+    });
+  });
+
+  describe('call:followed-link', () {
+    // `lines` are the requests of a walk after its first, where the server
+    // answers with `links` in turn.
+    void walk(String name, String base, List<String> links, List<String> lines) =>
+        test(name, (t) async {
+          if (!config.hasFeature('paging')) {
+            t.skip('no paging feature');
+            return;
+          }
+          final calls = _Calls('list', {
+            'orig': '/moon',
+            'parts': ['moon'],
+          }, {
+            'base': base,
+            'feature': {
+              'paging': {'active': true}
+            },
+          });
+          calls.links.addAll(links);
+          // A stream copies its control, so the walk hands its record on.
+          dynamic paging;
+          for (final _ in ['', ...links]) {
+            await calls.call({}, {'paging': paging});
+            paging = calls.client.track['paging']['last'];
+          }
+          deepEqual([for (final req in calls.sent.skip(1)) req['line']], lines);
+        });
+
+    walk('is sent as the server wrote it', 'http://api.test', [
+      '/v1//items?page=2',
+      'more/?page=3',
+    ], [
+      'GET http://api.test/v1//items?page=2',
+      'GET http://api.test/v1//more/?page=3',
+    ]);
+
+    walk('that starts with two slashes stays on the host', 'http://api.test',
+        ['/.//other.test/items?page=2'], ['GET http://api.test//other.test/items?page=2']);
+
+    walk('names no host where the base has none', '/api',
+        ['/.//other.test/items?page=2'], ['GET /other.test/items?page=2']);
+  });
+
+  describe('call:log-level', () {
+    const stages = ['PrePoint', 'PreSpec', 'PreRequest', 'PreResponse', 'PreResult'];
+
+    _Calls logging(Map<String, dynamic> log) => _Calls('list', {
+          'orig': '/moon',
+          'parts': ['moon'],
+        }, {
+          'feature': {
+            'log': {'active': true, ...log}
+          }
+        });
+
+    // The hooks the built-in logger prints a line for while `body` runs.
+    Future<List<dynamic>> printed(Future<dynamic> Function() body) async {
+      final hooks = <dynamic>[];
+      await runZoned(body, zoneSpecification: ZoneSpecification(
+          print: (self, parent, zone, line) =>
+              hooks.add(RegExp(r'^\[info\] (\w+) \{').firstMatch(line)?.group(1) ?? line)));
+      return hooks;
+    }
+
+    void leveled(String name, Future<void> Function() body) => test(name, (t) async {
+          if (!config.hasFeature('log')) {
+            t.skip('no log feature');
+            return;
+          }
+          await body();
+        });
+
+    leveled('up to info, and for a name no level has, a line is printed per hook', () async {
+      for (final log in [
+        <String, dynamic>{},
+        for (final level in ['trace', 'debug', 'info', 'verbose']) {'level': level}
+      ]) {
+        final hooks = await printed(() => logging(log).call({}));
+        deepEqual(hooks.where(stages.contains).toList(), stages, '$log');
+      }
+    });
+
+    leveled('above info nothing is printed', () async {
+      for (final level in ['warn', 'error', 'fatal', 'silent']) {
+        deepEqual(await printed(() => logging({'level': level}).call({})), [], level);
+      }
+    });
+
+    leveled('a client keeps its level when another is made', () async {
+      final hooks = await printed(() {
+        final first = logging({'level': 'info'});
+        logging({'level': 'silent'});
+        return first.call({});
+      });
+      deepEqual(hooks.where(stages.contains).toList(), stages);
+    });
+
+    leveled('a logger the caller supplies takes every record', () async {
+      final taken = <dynamic>[];
+      final hooks = await printed(() => logging({
+            'level': 'silent',
+            'logger': (dynamic record) => taken.add(record['hook'])
+          }).call({}));
+      deepEqual(taken.where(stages.contains).toList(), stages);
+      deepEqual(hooks, []);
+    });
+
+    leveled('setting and reading the match are printed', () async {
+      final hooks = await printed(() async => logging({}).entity.match({'id': 'm1'}));
+      deepEqual(hooks, ['PostConstruct', 'PostConstructEntity', 'SetMatch', 'GetMatch']);
+    });
+  });
+
+  describe('call:thrown-error', () {
+    // A list over a transport that throws on its first requests, under two
+    // retries: its error, and how many requests the transport was handed.
+    Future<List<dynamic>> list(int throws) async {
+      final calls = _Calls('list', {
+        'orig': '/moon',
+        'parts': ['moon'],
+      }, const {}, throws);
+      config.makeFeature('retry').init(calls.client.rootctx,
+          {'active': true, 'retries': 2, 'minDelay': 1});
+      dynamic failed;
+      try {
+        await calls.call({});
+      } catch (err) {
+        failed = err;
+      }
+      return [failed?.message, calls.sent.length];
+    }
+
+    test('a transport that throws fails the operation by name, once retry gives up', (t) async {
+      if (!config.hasFeature('retry')) {
+        t.skip('no retry feature');
+        return;
+      }
+      deepEqual(await list(3), ['ProjectNameSDK: list: no route to host', 3]);
+      deepEqual(await list(2), [null, 3]);
+    });
+  });
+
+  describe('call:no-throw', () {
+    test('what a hook throws is raised, and under throw false left on ctrl.err', (t) async {
+      for (final at in [
+        ['PreSpec'],
+        ['PreDone'],
+        ['PreSpec', 'PreUnexpected']
+      ]) {
+        final calls = _Calls('list', {
+          'orig': '/moon',
+          'parts': ['moon'],
+        });
+        final boom = _Boom(at);
+        calls.client.utility().featureAdd(calls.client.rootctx, boom);
+        dynamic raised;
+        try {
+          await calls.entity.stream('list', {}).toList();
+        } catch (err) {
+          raised = err;
+        }
+        equal(raised?.message, 'boom at ${at.last}');
+        final quiet = calls.entity.stream('list', {}, {
+          'ctrl': {'throw': false}
+        });
+        deepEqual(await quiet.toList(), []);
+        equal(boom.ctx.ctrl['err'].message, 'boom at ${at.last}');
+      }
+    });
+  });
+
+  describe('call:failed-stream', () {
+    test('a failed result that a feature streams is read', (t) async {
+      final calls = _Calls('list', {
+        'orig': '/moon',
+        'parts': ['moon'],
+      });
+      final utility = calls.client.utility();
+      final inner = utility.fetcher;
+      utility.fetcher = (dynamic ctx, dynamic url, dynamic fetchdef) async =>
+          {...(await inner(ctx, url, fetchdef)) as Map, 'status': 500};
+      utility.featureAdd(calls.client.rootctx, _Streams(['a', 'b']));
+      deepEqual(await calls.entity.stream('list', {}).toList(), ['a', 'b']);
+    });
+  });
+
+  describe('call:explain-record', () {
+    const key = 'k0123456789abcdef';
+    _Calls list() => _Calls('list', {
+          'orig': '/moon',
+          'parts': ['moon'],
+        }, {
+          'clean': {
+            'values': [key]
+          }
+        });
+
+    test('a record is masked in place, whatever the caller typed it', (t) async {
+      for (final record in <dynamic>[
+        <String, dynamic>{},
+        <String, Object>{},
+        <Object, Object>{}
+      ]) {
+        final req = await list().call({
+          'reqmatch': {'q': key}
+        }, {
+          'explain': record
+        });
+        ok(req['line'].contains(key));
+        final fetchdef = jsonEncode(record['fetchdef']);
+        ok(fetchdef.contains('http://api.test/moon') && !fetchdef.contains(key),
+            '${record.runtimeType}: $fetchdef');
+        ok(record['spec'] is Map, '${record.runtimeType}: ${record['spec']}');
+      }
+    });
+
+    test('a record with no room for the masked value loses the raw one', (t) {
+      final calls = list();
+      final record = <String, Spec>{
+        'spec': Spec({'url': 'http://api.test/$key'})
+      };
+      final ctx = calls.client.utility().makeContext({
+        'ctrl': <String, dynamic>{'explain': record},
+      }, calls.client.rootctx);
+      calls.client.utility().cleanExplain(ctx);
+      deepEqual(record, {});
+      equal(ctx.ctrl['explain']['spec']['url'], 'http://api.test/[redacted]');
+    });
+  });
+}

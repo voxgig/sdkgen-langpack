@@ -373,10 +373,13 @@ def partC : SIO Unit := do
   let loop (feats : Array (String × Value)) : SIO (Tally × Sizes × Sizes) := do
     let sv ← mkServer
     let c ← TestUtility.mkClientWith (← liveOpts feats) (← memFeatured) (serve sv)
-    let _ ← runLoop withScope c 2
-    let warm ← sizes
-    let t ← runLoop withScope c ROUNDS 2
-    pure (t, warm, ← sizes)
+    -- Isolated, or the log feature's lines fill the suite's output.
+    let (_, out) ← IO.FS.withIsolatedStreams do
+      let _ ← runLoop withScope c 2
+      let warm ← sizes
+      let t ← runLoop withScope c ROUNDS 2
+      pure (t, warm, ← sizes)
+    pure out
   let (base, _, _) ← loop #[]
   let lists := ROUNDS
   IO.println s!"memory: C: with no feature, {base.calls} operations grow the heap by {base.grown}, all held by results, errors and arguments ({base.held})"

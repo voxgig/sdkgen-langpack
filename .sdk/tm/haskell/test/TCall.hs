@@ -1,0 +1,522 @@
+-- Whole calls, on a config and over a transport of this suite's own, so every
+-- SDK runs every case.
+
+{-# LANGUAGE PatternSynonyms #-}
+
+module TCall (tests) where
+
+import Control.Concurrent (threadDelay)
+import Control.Exception (SomeException, finally, try)
+import Control.Monad (forM, forM_, when)
+import Data.IORef
+import Data.List (isInfixOf, stripPrefix)
+import Data.Maybe (isNothing)
+import Foreign.C (CInt (..), CString, withCString)
+import GHC.IO.Handle (hDuplicate, hDuplicateTo)
+import System.Environment (lookupEnv, setEnv, unsetEnv)
+import System.IO
+import System.Timeout (timeout)
+
+import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, jsonify, listItems)
+import SdkTypes
+import SdkHelpers
+import SdkConfig (makeConfig, makeFeature)
+import qualified SdkFeatures as F
+import Testutil
+
+-- The one entity of a client's config, with one operation, once `setup` has
+-- given the client its transport.
+entityOf :: String -> [(String, Value)] -> [(String, Value)] -> (Client -> IO ()) -> IO Entity
+entityOf action point options setup = do
+  cfg <- clone =<< makeConfig
+  args <- emptyMap
+  tr <- jo [("req", Str "`reqdata`"), ("res", Str "`body`")]
+  pt <- jo [("method", Str "GET"), ("args", args), ("transform", tr)]
+  mapM_ (uncurry (setp pt)) point
+  setp cfg "entity" =<< nest ["zzmoon", "op", action, "points"] =<< ja [pt]
+  off <- authOff
+  opts <- jo [("base", Str "http://api.test"), ("auth", off)]
+  mapM_ (uncurry (setp opts)) options
+  sdk <- F.makeClientBase cfg makeFeature =<< withRequired =<< atPath opts
+  setup sdk
+  F.makeEntity sdk "zzmoon" VNoval
+  where nest keys inner = foldr (\k made -> jo . (: []) . (,) k =<< made) (pure inner) keys
+
+-- That entity, and each request its transport was handed, as its method and URL
+-- and its body. Every one is answered with an empty list.
+calls :: String -> [(String, Value)] -> [(String, Value)] -> IO (Entity, IORef [(String, String)])
+calls action point options = do
+  sent <- newIORef []
+  ent <- entityOf action point options $ \sdk ->
+    writeIORef (uFetcher (clUtility sdk)) $ \_ url fetchdef -> do
+      method <- getStrD fetchdef "method" ""
+      body <- getStrD fetchdef "body" ""
+      modifyIORef' sent (++ [(method ++ " " ++ url, body)])
+      answer 200
+  pure (ent, sent)
+
+-- An empty list, under a status.
+answer :: Double -> IO (Value, Maybe Value)
+answer status = do
+  headers <- emptyMap
+  items <- ja []
+  res <- jo [ ("status", VNum status), ("statusText", Str "OK"), ("body", Str "[]")
+            , ("headers", headers), ("json", jsonThunk items) ]
+  pure (res, Nothing)
+
+moonPoint :: IO [(String, Value)]
+moonPoint = do
+  parts <- ja [Str "moon"]
+  pure [("orig", Str "/moon"), ("parts", parts)]
+
+-- An entity over a transport that answers `status`, whose client has a feature
+-- that runs `hook`.
+hooked :: String -> [(String, Value)] -> Double -> (String -> Context -> IO ()) -> IO Entity
+hooked action options status hook = do
+  point <- moonPoint
+  entityOf action point options $ \sdk -> do
+    writeIORef (uFetcher (clUtility sdk)) $ \_ _ _ -> answer status
+    active <- newIORef True
+    opts <- newIORef VNoval
+    let probe = Feature { fName = "probe", fVersion = "0.0.1", fActive = active, fOptions = opts
+                        , fInit = \_ _ -> pure (), fHook = hook }
+    modifyIORef' (clFeatures sdk) (++ [probe])
+
+-- A client in test mode, seeded with these records of one entity, whose route
+-- takes these parameters and whose list takes a size.
+seeded :: [String] -> [(String, [(String, Value)])] -> IO Client
+seeded names records = do
+  cfg <- clone =<< makeConfig
+  let required = mapM (\n -> jo [("name", Str n), ("reqd", VBool True)])
+      point path query = do
+        parts <- ja (Str "moon" : [Str ("{" ++ n ++ "}") | n <- path])
+        params <- ja =<< required path
+        queries <- ja =<< required query
+        args <- jo [("params", params), ("query", queries)]
+        tr <- jo [("req", Str "`reqdata`"), ("res", Str "`body`")]
+        jo [("parts", parts), ("args", args), ("transform", tr)]
+  ops <- forM ["load", "create", "update", "remove", "list"] $ \action -> do
+    points <- ja . (: []) =<< (if action == "list" then point [] ["size"] else point names [])
+    (,) action <$> jo [("points", points)]
+  moon <- jo . (: []) . (,) "op" =<< jo ops
+  setp cfg "entity" =<< jo [("zzmoon", moon)]
+  seeds <- jo =<< mapM (\(key, fields) -> (,) key <$> jo fields) records
+  entity <- jo [("zzmoon", seeds)]
+  topts <- jo [("entity", entity)]
+  F.sdkTest cfg makeFeature topts VNoval
+
+-- An operation's error, as its code and message.
+failure :: IO a -> IO (Maybe (String, String))
+failure act = do
+  r <- try act
+  case r of
+    Left (SdkException e) -> Just <$> ((,) <$> errCode e <*> errMsg e)
+    Right _ -> pure Nothing
+
+-- The point of an update whose route names the planet and the moon, with the
+-- names its config keeps out of the body.
+updatePoint :: Maybe [String] -> Value -> IO [(String, Value)]
+updatePoint named req = do
+  parts <- ja [Str "planet", Str "{planet_id}", Str "moon", Str "{id}"]
+  params <- ja [Str "planet_id", Str "id"]
+  planet <- jo [("name", Str "planet_id"), ("orig", Str "planetId")]
+  moon <- jo [("name", Str "id"), ("orig", Str "moonId")]
+  defs <- ja [planet, moon]
+  path <- mapM (\n -> jo [("name", Str n)]) (maybe [] id named) >>= ja
+  args <- jo (("params", defs) : [("path", path) | named /= Nothing])
+  tr <- jo [("req", req), ("res", Str "`body`")]
+  pure [ ("method", Str "PUT"), ("orig", Str "/planet/{planetId}/moon/{moonId}"), ("parts", parts)
+       , ("params", params), ("args", args), ("transform", tr) ]
+
+foreign import ccall unsafe "remove" removeFile :: CString -> IO CInt
+
+-- What an action writes to stderr, a line each.
+stderrLines :: IO a -> IO [String]
+stderrLines act = do
+  (path, h) <- openTempFile "." "stderr.txt"
+  _ <- withCString path removeFile
+  saved <- hDuplicate stderr
+  hDuplicateTo h stderr
+  _ <- act `finally` (hDuplicateTo saved stderr >> hClose saved)
+  hSeek h AbsoluteSeek 0
+  text <- hGetContents h
+  length text `seq` pure (lines text)
+
+tests :: Counters -> IO ()
+tests c = do
+  pathArguments c >> trailingSlash c >> followedLinks c
+  logLevels c >> thrownErrors c >> quietErrors c
+  failedStream c >> proxies c >> seededRecords c
+
+pathArguments :: Counters -> IO ()
+pathArguments c = do
+  let record = jo [("planet_id", Str "p1"), ("id", Str "m1"), ("moon_id", Str "m1"), ("title", Str "T")]
+      whole = "{\"planet_id\":\"p1\",\"id\":\"m1\",\"moon_id\":\"m1\",\"title\":\"T\"}"
+      routed = Just ["planet_id", "id", "moon_id"]
+      update named req = do
+        (ent, sent) <- (\p -> calls "update" p []) =<< updatePoint named req
+        given <- record
+        ctrl <- emptyMap
+        _ <- eUpdate ent given ctrl
+        left <- jsonifyCompact given
+        reqs <- readIORef sent
+        pure (reqs, left)
+      line = "PUT http://api.test/planet/p1/moon/m1"
+
+  runTest c "call.path_arguments_go_in_the_url_alone" $ do
+    (reqs, left) <- update routed (Str "`reqdata`")
+    pure (reqs == [(line, "{\"title\":\"T\"}")] && left == whole)
+
+  runTest c "call.a_transform_wraps_the_record_without_path_arguments" $ do
+    wrapped <- jo [("moon", Str "`reqdata`")]
+    (reqs, _) <- update routed wrapped
+    pure (reqs == [(line, "{\"moon\":{\"title\":\"T\"}}")])
+
+  runTest c "call.a_config_naming_no_path_arguments_leaves_the_record_whole" $ do
+    (reqs, _) <- update Nothing (Str "`reqdata`")
+    pure (reqs == [(line, whole)])
+
+trailingSlash :: Counters -> IO ()
+trailingSlash c = do
+  let host = "GET http://api.test"
+      point orig = do
+        parts <- ja [Str "planet", Str "{planet_id}", Str "moon"]
+        params <- ja [Str "planet_id"]
+        planet <- jo [("name", Str "planet_id"), ("orig", Str "planetId")]
+        defs <- ja [planet]
+        args <- jo [("params", defs)]
+        pure [("orig", Str orig), ("parts", parts), ("params", params), ("args", args)]
+      slashed = "/planet/{planetId}/moon/"
+      list orig options paging = do
+        pt <- point orig
+        (ent, sent) <- calls "list" pt options
+        match <- jo [("planet_id", Str "p1"), ("q", Str "x y")]
+        ctrl <- jo [("paging", paging)]
+        _ <- eList ent match ctrl
+        map fst <$> readIORef sent
+
+  runTest c "call.a_route_that_ends_in_a_slash_keeps_it_and_no_other_gets_one" $ do
+    with <- list slashed [] VNoval
+    without <- list "/planet/{planetId}/moon" [] VNoval
+    pure (with == [host ++ "/planet/p1/moon/?q=x%20y"] && without == [host ++ "/planet/p1/moon?q=x%20y"])
+
+  runTest c "call.a_suffix_ends_the_path_in_place_of_the_slash" $ do
+    path <- jo [("suffix", Str "v1")]
+    lines' <- list slashed [("path", path)] VNoval
+    pure (lines' == [host ++ "/planet/p1/moon/v1?q=x%20y"])
+
+  runTest c "call.a_path_given_to_direct_keeps_its_own_ending" $ do
+    (ent, sent) <- (\p -> calls "list" p []) =<< point slashed
+    let paths = ["/a/b/", "/a/b"]
+    forM_ paths $ \path -> F.direct (eClient ent) =<< jo [("path", Str path)]
+    reqs <- readIORef sent
+    pure (map fst reqs == map (host ++) paths)
+
+  runWith c ["paging"] "call.a_followed_link_keeps_the_ending_the_server_gave_it" $ do
+    let links = ["/c1/page?cursor=n2", "/c2/page/?cursor=n3"]
+    lines' <- forM links $ \link -> do
+      on <- jo [("active", VBool True)]
+      feature <- jo [("paging", on)]
+      list slashed [("feature", feature)] =<< jo [("next", Str link)]
+    pure (concat lines' == map (host ++) links)
+
+followedLinks :: Counters -> IO ()
+followedLinks c = do
+  -- The requests of a walk after its first, where the server answers with
+  -- these links in turn.
+  let walk base links = do
+        sent <- newIORef []
+        point <- moonPoint
+        on <- jo [("active", VBool True)]
+        feature <- jo [("paging", on)]
+        ent <- entityOf "list" point [("base", Str base), ("feature", feature)] $ \sdk ->
+          writeIORef (uFetcher (clUtility sdk)) $ \_ url _ -> do
+            n <- length <$> readIORef sent
+            modifyIORef' sent (++ [url])
+            (res, err) <- answer 200
+            headers <- jo [("link", Str ("<" ++ link ++ ">; rel=\"next\"")) | link <- take 1 (drop n links)]
+            (res, err) <$ setp res "headers" headers
+        match <- emptyMap
+        paging <- emptyMap
+        ctrl <- jo [("paging", paging)]
+        forM_ ("" : links) $ \_ -> eList ent match ctrl
+        drop 1 <$> readIORef sent
+
+  runWith c ["paging"] "call.a_followed_link_is_sent_as_the_server_wrote_it" $ do
+    urls <- walk "http://api.test" ["/v1//items?page=2", "more/?page=3"]
+    pure (urls == ["http://api.test/v1//items?page=2", "http://api.test/v1//more/?page=3"])
+
+  runWith c ["paging"] "call.a_followed_link_that_starts_with_two_slashes_stays_on_the_host" $ do
+    urls <- walk "http://api.test" ["/.//other.test/items?page=2"]
+    pure (urls == ["http://api.test//other.test/items?page=2"])
+
+  runWith c ["paging"] "call.a_followed_link_names_no_host_where_the_base_has_none" $ do
+    urls <- walk "/api" ["/.//other.test/items?page=2"]
+    pure (urls == ["/other.test/items?page=2"])
+
+logLevels :: Counters -> IO ()
+logLevels c = do
+  let stages = ["PrePoint", "PreSpec", "PreRequest", "PreResponse", "PreResult"]
+      staged = filter (`elem` stages)
+      logging opts = do
+        logOpts <- jo (("active", VBool True) : opts)
+        feature <- jo [("log", logOpts)]
+        point <- moonPoint
+        fst <$> calls "list" point [("feature", feature)]
+      list ent = do
+        match <- emptyMap
+        ctrl <- emptyMap
+        eList ent match ctrl
+      level name = [("level", Str name)]
+      -- The hooks the built-in logger writes a line for while an action runs.
+      written act = map hookOf <$> stderrLines act
+      hookOf line = maybe line (takeWhile (/= ' ')) (stripPrefix "name=log hook=" line)
+
+  runWith c ["log"] "call.log_writes_a_line_per_hook_up_to_info_and_for_an_unknown_level" $ do
+    hooks <- forM ([] : map level ["trace", "debug", "info", "verbose"]) $ \opts ->
+      written (logging opts >>= list)
+    pure (all ((== stages) . staged) hooks)
+
+  runWith c ["log"] "call.log_writes_nothing_above_info" $ do
+    hooks <- forM ["warn", "error", "fatal", "silent"] $ \name ->
+      written (logging (level name) >>= list)
+    pure (all null hooks)
+
+  runWith c ["log"] "call.a_client_keeps_its_log_level_when_another_is_made" $ do
+    hooks <- written $ do
+      first <- logging (level "info")
+      _ <- logging (level "silent")
+      list first
+    pure (staged hooks == stages)
+
+  runWith c ["log"] "call.a_supplied_logger_takes_every_record" $ do
+    taken <- newIORef []
+    let logger = vfunc1 $ \record -> do
+          hook <- getStrD record "hook" ""
+          VNoval <$ modifyIORef' taken (++ [hook])
+    hooks <- written (logging (("logger", logger) : level "silent") >>= list)
+    records <- readIORef taken
+    pure (staged records == stages && null hooks)
+
+  runWith c ["log"] "call.log_writes_a_line_for_setting_and_reading_the_match" $ do
+    hooks <- written $ do
+      ent <- logging []
+      F.entityMatch ent . Just =<< jo [("id", Str "m1")]
+    pure (hooks == ["PostConstruct", "PostConstructEntity", "SetMatch", "GetMatch"])
+
+  runWith c ["log", "paging"] "call.log_masks_a_credential_in_its_line" $ do
+    let key = "k0123456789abcdef"
+    point <- moonPoint
+    on <- jo [("active", VBool True)]
+    feature <- jo [("log", on), ("paging", on)]
+    match <- emptyMap
+    ctrl <- (\next -> jo [("paging", next)]) =<< jo [("next", Str ("/" ++ key ++ "/page"))]
+    secret <- secretPairs key
+    lines' <- stderrLines $ do
+      (ent, _) <- calls "list" point (("feature", feature) : secret)
+      eList ent match ctrl
+    pure (any ("/page" `isInfixOf`) lines' && not (any (key `isInfixOf`) lines'))
+
+thrownErrors :: Counters -> IO ()
+thrownErrors c = do
+  -- A list over a transport that throws on the first `n` requests it is
+  -- handed, under a retry feature of two retries, and how many it was handed.
+  let throwing n = do
+        handed <- newIORef (0 :: Int)
+        point <- moonPoint
+        ent <- entityOf "list" point [] $ \sdk -> do
+          writeIORef (uFetcher (clUtility sdk)) $ \_ _ _ -> do
+            modifyIORef' handed (+ 1)
+            k <- readIORef handed
+            if k <= n then ioError (userError "no route to host") else answer 200
+          retry sdk
+        pure (ent, handed)
+      retry sdk = do
+        feature <- makeFeature "retry"
+        opts <- jo [("active", VBool True), ("retries", VNum 2), ("minDelay", VNum 1)]
+        root <- readIORef (clRootctx sdk)
+        forM_ root $ \ctx -> fInit feature ctx opts
+      list ent = do { match <- emptyMap; ctrl <- emptyMap; eList ent match ctrl }
+
+  runTest c "call.a_transport_that_throws_fails_the_operation_by_name" $ do
+    (ent, handed) <- throwing 3
+    failed <- failure (list ent)
+    n <- readIORef handed
+    pure (n == 3 && failed == Just ("request_fetch", "ProjectNameSDK: list: user error (no route to host)"))
+
+  runTest c "call.retry_tries_again_what_a_transport_throws" $ do
+    (ent, handed) <- throwing 2
+    failed <- failure (list ent)
+    n <- readIORef handed
+    pure (n == 3 && isNothing failed)
+
+  runTest c "call.a_timeout_around_an_operation_ends_it" $ do
+    handed <- newIORef (0 :: Int)
+    point <- moonPoint
+    ent <- entityOf "list" point [] $ \sdk -> do
+      writeIORef (uFetcher (clUtility sdk)) $ \_ _ _ -> do
+        modifyIORef' handed (+ 1)
+        threadDelay 5000000
+        answer 200
+      retry sdk
+    ended <- timeout 50000 (list ent)
+    n <- readIORef handed
+    pure (n == 1 && isNothing ended)
+
+quietErrors :: Counters -> IO ()
+quietErrors c = do
+  let boomAt stages name _ = when (name `elem` stages) (ioError (userError ("boom at " ++ name)))
+      -- What a call returns, as a count of items, with its control map.
+      quiet call ent = do
+        match <- emptyMap
+        ctrl <- jo [("throw", VBool False)]
+        n <- call ent match ctrl
+        err <- getp ctrl "err"
+        found <- isErr err
+        left <- if found then Just <$> ((,) <$> errCode err <*> errMsg err) else pure Nothing
+        gone <- readIORef (eDeleted ent)
+        pure (n, left, gone)
+      list ent match ctrl = length <$> eList ent match ctrl
+      load ent match ctrl = 0 <$ eLoad ent match ctrl
+      remove ent match ctrl = 0 <$ eRemove ent match ctrl
+      stream ent match ctrl = do { opts <- jo [("ctrl", ctrl)]; length <$> eStream ent "list" match opts }
+      ops = [("list", list), ("load", load), ("remove", remove), ("list", stream)]
+
+  forM_ ["PreSpec", "PreDone"] $ \stage ->
+    runTest c ("call.no_throw_returns_past_a_throw_at_" ++ stage) $
+      fmap and $ forM ops $ \(action, call) -> do
+        got <- quiet call =<< hooked action [] 200 (boomAt [stage])
+        pure (got == (0, Just ("unexpected", "user error (boom at " ++ stage ++ ")"), False))
+
+  runTest c "call.no_throw_leaves_the_last_error_a_hook_threw" $ do
+    let refuse name ctx = when (name == "PrePoint") $ do
+          e <- mkErr "probe_refused" "refused by the probe"
+          out <- readIORef (cOut ctx)
+          setp out "point" e
+    unexpected <- quiet list =<< hooked "list" [] 200 (boomAt ["PreSpec", "PreUnexpected"])
+    late <- quiet list =<< hooked "list" [] 200 (\name ctx -> refuse name ctx >> boomAt ["PreDone"] name ctx)
+    pure ( unexpected == (0, Just ("unexpected", "user error (boom at PreUnexpected)"), False)
+        && late == (0, Just ("unexpected", "user error (boom at PreDone)"), False) )
+
+  runTest c "call.a_hook_s_throw_is_raised_unless_switched_off" $ do
+    ent <- hooked "list" [] 200 (boomAt ["PreSpec"])
+    match <- emptyMap
+    ctrl <- emptyMap
+    failed <- failure (eList ent match ctrl)
+    pure (failed == Just ("unexpected", "user error (boom at PreSpec)"))
+
+  runTest c "call.no_throw_marks_an_entity_removed_only_when_it_was" $ do
+    failed <- quiet remove =<< hooked "remove" [] 500 (boomAt [])
+    removed <- quiet remove =<< hooked "remove" [] 200 (boomAt [])
+    pure ( failed == (0, Just ("request_status", "ProjectNameSDK: remove: request: 500: OK"), False)
+        && removed == (0, Nothing, True) )
+
+  runTest c "call.no_throw_lets_a_timeout_end_the_call" $ do
+    ent <- hooked "list" [] 200 (\name _ -> when (name == "PreSpec") (threadDelay 5000000))
+    isNothing <$> timeout 50000 (quiet list ent)
+
+failedStream :: Counters -> IO ()
+failedStream c = do
+  let key = "k0123456789abcdef"
+      -- What a stream of a failed result yields, and its explain record.
+      stream give = do
+        secret <- secretPairs key
+        ent <- hooked "list" secret 500 $ \name ctx -> when (name == "PreResult") $ do
+          result <- readIORef (cResult ctx)
+          when give (setp result "stream" . vfunc0 $ ja [Str "a", Str "b"])
+        explain <- emptyMap
+        ctrl <- jo [("explain", explain)]
+        opts <- jo [("ctrl", ctrl)]
+        match <- jo [("q", Str key)]
+        got <- try (eStream ent "list" match opts)
+        record <- jsonify explain VNoval
+        pure (either (\(SdkException _) -> Nothing) (Just . map vstring) got, record)
+
+  runTest c "call.a_failed_result_that_a_feature_streams_is_read" $ do
+    (items, record) <- stream True
+    pure (items == Just ["a", "b"] && "fetchdef" `isInfixOf` record && not (key `isInfixOf` record))
+
+  runTest c "call.a_failed_result_with_no_stream_raises_its_error" $ do
+    (items, record) <- stream False
+    pure (isNothing items && not (key `isInfixOf` record))
+
+proxies :: Counters -> IO ()
+proxies c = do
+  let names = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"]
+      put (name, value) = maybe (unsetEnv name) (setEnv name) value
+      -- The proxy a request to api.test is marked with, under an environment
+      -- and the options `url`, `bypass` and `env`.
+      marked env url hosts fromEnv = do
+        seen <- newIORef []
+        bypass <- ja (map Str hosts)
+        proxy <- jo [ ("active", VBool True), ("url", Str url), ("bypass", bypass)
+                    , ("env", VBool fromEnv) ]
+        feature <- jo [("proxy", proxy)]
+        system <- jo [("fetch", VFunc (\_ args _ _ -> do
+          sent <- listItems args
+          given <- mapM (`getStr` "proxy") (drop 1 (take 2 sent))
+          modifyIORef' seen (++ given)
+          fst <$> answer 200))]
+        point <- moonPoint
+        before <- forM names $ \name -> (,) name <$> lookupEnv name
+        flip finally (mapM_ put before) $ do
+          forM_ names $ \name -> put (name, lookup name env)
+          ent <- entityOf "list" point [("feature", feature), ("system", system)] (const (pure ()))
+          match <- emptyMap
+          ctrl <- emptyMap
+          _ <- eList ent match ctrl
+          readIORef seen
+      routed = [("HTTP_PROXY", "http://env.test:1"), ("no_proxy", "other.test, pi.test")]
+      direct hosts = [("http_proxy", "http://env.test:1"), ("NO_PROXY", hosts)]
+
+  runWith c ["proxy"] "call.proxy_from_env_reads_the_proxy_and_the_hosts_that_bypass_it" $ do
+    sent <- marked routed "" [] True
+    named <- forM ["other.test, api.test", ".test", "*"] $ \hosts -> marked (direct hosts) "" [] True
+    pure (sent == [Just "http://env.test:1"] && all (== [Nothing]) named)
+
+  runWith c ["proxy"] "call.proxy_from_env_leaves_an_option_that_is_set" $ do
+    url <- marked routed "http://mine.test:2" [] True
+    listed <- marked (direct "api.test") "" ["other.test"] True
+    pure (url == [Just "http://mine.test:2"] && listed == [Just "http://env.test:1"])
+
+  runWith c ["proxy"] "call.proxy_without_a_url_marks_no_request" $ do
+    sent <- marked routed "" [] False
+    pure (sent == [Nothing])
+
+seededRecords :: Counters -> IO ()
+seededRecords c = do
+  let call sdk op args = do
+        ent <- F.makeEntity sdk "zzmoon" VNoval
+        given <- jo args
+        ctrl <- emptyMap
+        op ent given ctrl
+      -- The title of the record a load finds, if it finds one.
+      title sdk args = do
+        r <- try (call sdk eLoad args) :: IO (Either SomeException Entity)
+        either (const (pure "missed")) (\ent -> eDataGet ent >>= \d -> getStrD d "title" "") r
+
+  runTest c "call.test_mode_finds_a_record_by_a_number" $ do
+    sdk <- seeded ["id"] [("7", [("title", Str "seven")]), ("8", [("title", Str "eight")])]
+    found <- mapM (\v -> title sdk [("id", v)]) [VNum 8, Str "8", VNum 9]
+    _ <- call sdk eUpdate [("id", VNum 7), ("title", Str "sept")]
+    updated <- title sdk [("id", VNum 7)]
+    _ <- call sdk eCreate [("id", VNum 5), ("title", Str "five")]
+    created <- title sdk [("id", VNum 5)]
+    _ <- call sdk eRemove [("id", VNum 7)]
+    removed <- title sdk [("id", VNum 7)]
+    pure (found == ["eight", "eight", "missed"] && [updated, created, removed] == ["sept", "five", "missed"])
+
+  runTest c "call.test_mode_matches_a_number_and_its_text" $ do
+    sdk <- seeded ["id"] [("a", [("size", VNum 2)]), ("b", [("size", Str "2")]), ("c", [("size", VNum 3)])]
+    found <- forM [VNum 2, Str "2", VNum 4] $ \size ->
+      mapM (\ent -> eDataGet ent >>= \d -> getStrD d "id" "") =<< call sdk eList [("size", size)]
+    pure (found == [["a", "b"], ["b"], []])
+
+  runTest c "call.test_mode_keeps_what_a_seed_says_beside_the_id" $ do
+    sdk <- seeded ["planet_id", "id", "filename"]
+      [ ("m1", [("planet_id", Str "p1"), ("filename", Str "one.txt"), ("title", Str "one")])
+      , ("m2", [("planet_id", Str "p2"), ("title", Str "two")]) ]
+    found <- forM [("m1", "p1", "one.txt"), ("m1", "p1", "m1"), ("m2", "p2", "m2")] $
+      \(moon, planet, filename) ->
+        title sdk [("id", Str moon), ("planet_id", Str planet), ("filename", Str filename)]
+    pure (found == ["one", "missed", "two"])

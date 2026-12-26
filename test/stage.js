@@ -241,8 +241,46 @@ main: kit: flow: BasicMoonFlow: {
 // saw them: a list whose two routes are both actions (pet.list), a load whose
 // only route is an action (store.load), an update whose route carries no id
 // (pet.update), and a remove whose route names its parameter for the entity
-// rather than id. The flow is the one apidef writes for such an entity.
+// rather than id. The flow is the one apidef writes for such an entity. The
+// ring is found by its planet alone, as a settings record is by its user.
 const SHAPES = `
+main: kit: entity: ring: {
+  alias: field: {}
+  name: "ring"
+  id: { field: "id", name: "id" }
+  relations: ancestors: ${PLANET_PARENT}
+  field: {
+    id:        { name: "id",        kind: "field", type: "\`$STRING\`", required: true }
+    planet_id: { name: "planet_id", kind: "field", type: "\`$STRING\`", required: true }
+    title:     { name: "title",     kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "planet_id": { h: 'PlanetId', n: "planet_id", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "planet_id", or: "planet_id", r: true, t: "\`$STRING\`" }
+        ] }
+        m: "GET", o: "/planet/{planet_id}/ring"
+        s: [{ lit: "planet" }, { var: "planet_id" }, { lit: "ring" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+main: kit: flow: BasicRingFlow: {
+  entity: "ring", kind: "basic", name: "BasicRingFlow"
+  step: [
+    { o: "load", m: { id: "ring01" }, i: {
+        ref: "ring_ref01", srcdatavar: "ring_ref01_data", suffix: "_dt0" } }
+  ]
+}
+
 main: kit: entity: star: {
   alias: field: {}
   name: "star"

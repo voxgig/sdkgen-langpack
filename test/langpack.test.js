@@ -785,7 +785,8 @@ describe('sdkgen-langpack', () => {
     for (const line of [
       '    em1 <- emptyMap; em2 <- emptyMap\n    entmap <- getp existing "moon"',
       '    setp em1 "planet_id" =<< getp rec0 "planet_id"\n    lst <- eList ent em1 em2',
-      '        setp m "planet_id" =<< getp rec0 "planet_id"\n        loaded <- eLoad ent m ctrl',
+      '        rec0 <- seededRecord sdk "moon" entmap id0\n        setp m "planet_id" =<< getp rec0 "planet_id"\n' +
+        '        loaded <- eLoad ent m ctrl',
       '  let parentVals = [("planet_id", Str "P1")]',
       '    setp d "planet_id" =<< getp rec0 "planet_id"\n    ctrl <- emptyMap\n    created <- eCreate ent d ctrl',
     ]) {
@@ -1291,7 +1292,9 @@ describe('sdkgen-langpack', () => {
       model: consumerModel(consumer.sdk, BINARY), root: docsRoot(),
     })
     const said = {
-      dart: 'Declares a binary `image/png` body, which this SDK cannot send yet.',
+      dart: 'Sends its body unencoded, as `image/png`: pass it as `$body`, a `String`, a `Uint8List`, ' +
+        'a `List<int>` of bytes, a `ByteBuffer` or a `Stream<List<int>>`. A stream is read in full ' +
+        'before the request is sent, so that a retry sends the same bytes.\n',
       haskell: 'Sends its body unencoded, as `image/png`: pass it as `$body`, ' +
         'a `VStr` holding the bytes.',
       lean: 'Declares a binary `image/png` body, which this SDK cannot send yet.',
@@ -1622,7 +1625,8 @@ describe('sdkgen-langpack', () => {
       String(files['dart/lib/utility/MakeOptionsUtility.dart'])
         .includes('opts = vs.validate(opts, _givenOptspec(OPTSPEC, opts));'),
     'dart: makeOptions does not validate against the generated spec')
-    ok(String(files['haskell/src/SdkRuntime.hs']).includes('optspec <- optSpec\n') &&
+    ok(String(files['haskell/src/SdkRuntime.hs']).includes('validate INone merged =<< givenOptspec inner merged\n') &&
+      String(files['haskell/src/SdkRuntime.hs']).includes('givenOptspec inner opts = do\n  whole <- optSpec\n') &&
       !/^optSpecValue\b/m.test(String(files['haskell/src/SdkRuntime.hs'])),
     'haskell: makeOptions does not validate against the generated spec')
 

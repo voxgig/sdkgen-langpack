@@ -48,6 +48,7 @@ ${seedLines}
   }
   else {
     Content(`  sdk <- Sdk.testSdk0
+  putStrLn "client ready"
 `)
   }
 

@@ -1,0 +1,339 @@
+/- ProjectName SDK call test: whole calls, on a config and over a transport of
+   this suite's own, so every SDK runs every case. -/
+
+import VoxgigStruct
+import SdkUtility
+import SdkFeature
+import SdkFeatures
+import SdkRuntime
+import TestUtility
+
+open VoxgigStruct
+
+initialize npass : IO.Ref Nat ← IO.mkRef 0
+initialize nfail : IO.Ref Nat ← IO.mkRef 0
+
+def check (cond : Bool) (msg : String) : SIO Unit := do
+  (if cond then npass else nfail).modify (· + 1)
+  IO.println s!"{if cond then "ok   -" else "FAIL -"} {msg}"
+
+/-- A request as its transport was handed it: method and URL, and the body. -/
+abbrev Sent := String × String
+
+/-- A client whose config holds one entity with one operation, its point given
+    as JSON, and this SDK's features, over the transport given. -/
+def clientOver (base : SdkFeature.Fetcher) (action point : String)
+    (options : Array (String × Value)) : SIO Value := do
+  let config ← SdkJson.jsonRead <|
+    "{\"main\": {\"name\": \"Call\"}, \"options\": {\"base\": \"http://api.test\"}, " ++
+    "\"entity\": {\"zzmoon\": {\"name\": \"zzmoon\", \"op\": {\"" ++ action ++ "\": {\"name\": \"" ++
+    action ++ "\", \"points\": [" ++ point ++ "]}}}}}"
+  SdkUtility.sp config "feature" (← SdkUtility.gp (← SdkJson.jsonRead SdkConfig.configJson) "feature")
+  TestUtility.mkClientWith (← TestUtility.nested options) (← jsonEncode config) base
+
+def emptyList200 : SIO (Value × Option Value) := do
+  pure (← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
+    ("body", ← emptyList), ("headers", ← emptyMap)], none)
+
+/-- That client, and each request its transport was handed. Every one is
+    answered with an empty list. -/
+def calls (action point : String) (options : Array (String × Value) := #[]) :
+    SIO (Value × IO.Ref (Array Sent)) := do
+  let sent ← IO.mkRef #[]
+  let client ← clientOver (action := action) (point := point) (options := options)
+    fun _ url fetchdef => do
+      let body ← match (← SdkUtility.gp fetchdef "body") with
+        | .noval => pure ""
+        | b => jsonify b (← newMap #[("indent", .num 0.0)])
+      sent.modify (·.push ((← SdkUtility.gpS fetchdef "method") ++ " " ++ url, body))
+      emptyList200
+  pure (client, sent)
+
+def moonPoint : String :=
+  "{\"method\": \"GET\", \"orig\": \"/moon\", \"parts\": [\"moon\"], \"args\": {}}"
+
+/-- An update whose route names the planet and the moon, with the names its
+    config keeps out of the body, and the request transform given. -/
+def updatePoint (path req : String) : String :=
+  "{\"method\": \"PUT\", \"orig\": \"/planet/{planetId}/moon/{moonId}\", " ++
+  "\"parts\": [\"planet\", \"{planet_id}\", \"moon\", \"{id}\"], \"params\": [\"planet_id\", \"id\"], " ++
+  "\"args\": {\"params\": [{\"name\": \"planet_id\", \"orig\": \"planetId\"}, " ++
+  "{\"name\": \"id\", \"orig\": \"moonId\"}]" ++ path ++ "}, " ++
+  "\"transform\": {\"req\": " ++ req ++ ", \"res\": \"`body`\"}}"
+
+def pathArgumentCases : SIO Unit := do
+  let routed := ", \"path\": [{\"name\": \"planet_id\"}, {\"name\": \"id\"}, {\"name\": \"moon_id\"}]"
+  let whole := "{\"planet_id\":\"p1\",\"id\":\"m1\",\"moon_id\":\"m1\",\"title\":\"T\"}"
+  let line := "PUT http://api.test/planet/p1/moon/m1"
+  let update (path req : String) : SIO (Array Sent × String) := do
+    let (client, sent) ← calls "update" (updatePoint path req)
+    let given ← newMap #[("planet_id", .str "p1"), ("id", .str "m1"), ("moon_id", .str "m1"),
+                         ("title", .str "T")]
+    let _ ← SdkRuntime.opUpdate client "zzmoon" (← emptyMap) given (← emptyMap)
+    pure (← sent.get, ← jsonify given (← newMap #[("indent", .num 0.0)]))
+  let (named, left) ← update routed "\"`reqdata`\""
+  check (named == #[(line, "{\"title\":\"T\"}")] && left == whole)
+    s!"what the config names as a path argument goes in the URL alone ({named})"
+  let (wrapped, _) ← update routed "{\"moon\": \"`reqdata`\"}"
+  check (wrapped == #[(line, "{\"moon\":{\"title\":\"T\"}}")])
+    s!"a transform that wraps the record wraps it without them ({wrapped})"
+  let (unnamed, _) ← update "" "\"`reqdata`\""
+  check (unnamed == #[(line, whole)]) s!"a config that names none leaves the record whole ({unnamed})"
+
+def trailingSlashCases : SIO Unit := do
+  let line (orig : String) (options : Array (String × Value)) (ctrl : Value) : SIO (Array String) := do
+    let (client, sent) ← calls "list" ("{\"method\": \"GET\", \"orig\": \"" ++ orig ++
+      "\", \"parts\": [\"planet\", \"{planet_id}\", \"moon\"], \"params\": [\"planet_id\"], " ++
+      "\"args\": {\"params\": [{\"name\": \"planet_id\", \"orig\": \"planetId\"}]}}") options
+    let given ← newMap #[("planet_id", .str "p1"), ("q", .str "x y")]
+    let _ ← SdkRuntime.opList client "zzmoon" given ctrl
+    pure ((← sent.get).map (·.1))
+  let slashed := "/planet/{planetId}/moon/"
+  let kept ← line slashed #[] (← emptyMap)
+  check (kept == #["GET http://api.test/planet/p1/moon/?q=x%20y"])
+    s!"a route that ends in a slash keeps it ({kept})"
+  let bare ← line "/planet/{planetId}/moon" #[] (← emptyMap)
+  check (bare == #["GET http://api.test/planet/p1/moon?q=x%20y"])
+    s!"a route that ends in none gets none ({bare})"
+  let suffixed ← line slashed #[("path.suffix", .str "v1")] (← emptyMap)
+  check (suffixed == #["GET http://api.test/planet/p1/moon/v1?q=x%20y"])
+    s!"a suffix ends the path in the slash's place ({suffixed})"
+  TestUtility.whenGenerated #["paging"] "a followed link keeps its ending" do
+    for link in ["/c1/page?cursor=n2", "/c2/page/?cursor=n3"] do
+      let next ← newMap #[("paging", ← newMap #[("next", .str link)])]
+      let followed ← line slashed #[("feature.paging.active", .bool true)] next
+      check (followed == #["GET http://api.test" ++ link])
+        s!"a followed link keeps the ending the server gave it ({followed})"
+
+def followedLinkCases : SIO Unit := do
+  -- The requests of a walk after its first, where the server answers with
+  -- these links in turn.
+  let walk (base : String) (links : Array String) : SIO (Array String) := do
+    let sent ← IO.mkRef #[]
+    let client ← clientOver (action := "list") (point := moonPoint)
+      (options := #[("base", .str base), ("feature.paging.active", .bool true)]) fun _ url _ => do
+        let headers := match links[(← sent.get).size]? with
+          | some link => #[("link", Value.str s!"<{link}>; rel=\"next\"")]
+          | none => #[]
+        sent.modify (·.push url)
+        let (res, err) ← emptyList200
+        SdkUtility.sp res "headers" (← newMap headers)
+        pure (res, err)
+    let ctrl ← emptyMap
+    for _ in #[""] ++ links do
+      let _ ← SdkRuntime.opList client "zzmoon" (← emptyMap) ctrl
+    pure ((← sent.get).toList.drop 1).toArray
+  for (base, links, want, msg) in [
+      ("http://api.test", #["/v1//items?page=2", "more/?page=3"],
+        #["http://api.test/v1//items?page=2", "http://api.test/v1//more/?page=3"],
+        "is sent as the server wrote it"),
+      ("http://api.test", #["/.//other.test/items?page=2"],
+        #["http://api.test//other.test/items?page=2"], "that starts with two slashes stays on the host"),
+      ("/api", #["/.//other.test/items?page=2"], #["/other.test/items?page=2"],
+        "names no host where the base has none")] do
+    let sent ← walk base links
+    check (sent == want) s!"a followed link {msg} ({sent})"
+
+def logLevelCases : SIO Unit := do
+  let stages := ["PrePoint", "PreSpec", "PreRequest", "PreResponse", "PreResult"]
+  let logging (opts : Array (String × Value)) : SIO Value := do
+    let log ← newMap (#[("active", .bool true)] ++ opts)
+    let (client, _) ← calls "list" moonPoint #[("feature", ← newMap #[("log", log)])]
+    pure client
+  -- The hooks of the lines a call writes to stderr.
+  let written (client : Value) : SIO (List String) := do
+    let (out, _) ← IO.FS.withIsolatedStreams do
+      SdkRuntime.opList client "zzmoon" (← emptyMap) (← emptyMap)
+    pure ((out.splitOn "\n").filter (· != "") |>.map fun line =>
+      match line.splitOn "name=log hook=" with
+      | ["", rest] => (rest.splitOn " ").headD ""
+      | _ => line)
+  for level in ["", "trace", "debug", "info", "verbose"] do
+    let hooks ← written (← logging (if level == "" then #[] else #[("level", .str level)]))
+    check (hooks == stages) s!"log level '{level}' writes a line per hook ({hooks})"
+  for level in ["warn", "error", "fatal", "silent"] do
+    let client ← logging #[("level", .str level)]
+    let hooks ← written client
+    let bucket ← SdkUtility.gp (← SdkUtility.gp client "track") "log"
+    let hook ← SdkUtility.gpS (← SdkUtility.gp bucket "last") "hook"
+    check (hooks == [] && hook == "PreRequest")
+      s!"log level '{level}' writes none and keeps the record ({hooks}, {hook})"
+  let first ← logging #[("level", .str "info")]
+  let _ ← logging #[("level", .str "silent")]
+  let hooks ← written first
+  check (hooks == stages) s!"a client keeps its log level when another is made ({hooks})"
+  TestUtility.whenGenerated #["paging"] "a log line masks a credential" do
+    let key := "k0123456789abcdef"
+    let (client, _) ← calls "list" moonPoint #[("feature.log.active", .bool true),
+      ("feature.paging.active", .bool true), ("clean.values", ← newList #[.str key])]
+    let next ← newMap #[("paging", ← newMap #[("next", .str s!"/{key}/page")])]
+    let (out, _) ← IO.FS.withIsolatedStreams do
+      SdkRuntime.opList client "zzmoon" (← emptyMap) next
+    check ((out.splitOn "/page").length > 1 && (out.splitOn key).length == 1)
+      s!"a log line masks a credential ({out})"
+
+def thrownErrorCases : SIO Unit := do
+  -- A list over a transport that throws on the first `n` requests it is
+  -- handed, under two retries: its error, the error's code, and how many the
+  -- transport was handed.
+  let throwing (n : Nat) : SIO (String × String × Nat) := do
+    let handed ← IO.mkRef 0
+    let client ← clientOver (action := "list") (point := moonPoint)
+      (options := #[("feature.retry.active", .bool true), ("feature.retry.count", .num 2.0),
+        ("feature.retry.delay.min", .num 1.0)]) fun _ _ _ => do
+        handed.modify (· + 1)
+        if (← handed.get) ≤ n then throw (IO.userError "no route to host")
+        emptyList200
+    let ctrl ← emptyMap
+    let failed ← try (do let _ ← SdkRuntime.opList client "zzmoon" (← emptyMap) ctrl; pure "")
+      catch e => pure (toString e)
+    pure (failed, ← SdkUtility.gpS (← SdkUtility.gp ctrl "err") "code", ← handed.get)
+  let spent ← throwing 3
+  check (spent == ("CallSDK: list: no route to host", "request_fetch", 3))
+    s!"a transport that throws fails the operation by name ({spent})"
+  let answered ← throwing 2
+  check (answered == ("", "", 3)) s!"retry tries again what a transport throws ({answered})"
+
+def quietErrorCases : SIO Unit := do
+  -- A list whose client has a feature that runs `hook`: what it returned or
+  -- raised, and the code and message on its control map.
+  let list (hook : String → Value → SIO Unit) (options : Array (String × Value)) :
+      SIO (String × String × String) := do
+    let client ← TestUtility.extendClient
+      (← clientOver (action := "list") (point := moonPoint) (options := #[]) fun _ _ _ => emptyList200)
+      #[{ name := "probe", hook := hook }]
+    let ctrl ← newMap options
+    let out ← try (do stringify (← SdkRuntime.opList client "zzmoon" (← emptyMap) ctrl))
+      catch e => pure (toString e)
+    let err ← SdkUtility.gp ctrl "err"
+    pure (out, ← SdkUtility.gpS err "code", ← SdkUtility.gpS err "message")
+  let boomAt (stages : List String) (stage : String) (_ : Value) : SIO Unit := do
+    if stages.contains stage then throw (IO.userError s!"boom at {stage}")
+  let refuse (stage : String) (ctx : Value) : SIO Unit := do
+    if stage == "PrePoint" then
+      SdkUtility.sp (← SdkUtility.gp ctx "out") "point"
+        (← SdkUtility.mkErr "probe_refused" "refused by the probe")
+    boomAt ["PreDone"] stage ctx
+  let quiet := #[("throw", Value.bool false)]
+  for (hook, stage) in [(boomAt ["PreSpec"], "PreSpec"), (boomAt ["PreDone"], "PreDone"),
+      (boomAt ["PreSpec", "PreUnexpected"], "PreUnexpected"), (refuse, "PreDone")] do
+    let left := ("unexpected", s!"boom at {stage}")
+    let kept ← list hook quiet
+    check (kept == (← stringify .noval, left))
+      s!"under throw false a throw at {stage} is left on ctrl.err ({kept})"
+    let thrown ← list hook #[]
+    check (thrown == (s!"boom at {stage}", left)) s!"a throw at {stage} is raised ({thrown})"
+
+/-- Sends one live request to port 1 of this machine under these proxy options,
+    given as JSON, in the environment this process was started with. Nothing
+    listens there, so curl's error names the host it went to. -/
+def proxyProbe (options : String) : SIO Unit := do
+  let feature ← newMap #[("proxy", ← SdkJson.jsonRead options)]
+  let client ← clientOver SdkRuntime.liveFetcher "list" moonPoint
+    #[("base", .str "http://127.0.0.1:1"), ("feature", feature)]
+  let out ← try (do stringify (← SdkRuntime.opList client "zzmoon" (← emptyMap) (← emptyMap)))
+    catch e => pure (toString e)
+  IO.println out
+
+def proxyCases : SIO Unit := do
+  let names := #["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+    "NO_PROXY", "no_proxy"]
+  -- curl's error can name the server beside the proxy, so a proxy is looked
+  -- for first.
+  let reached (env : List (String × String)) (options : String) : SIO String := do
+    let out ← IO.Process.output {
+      cmd := (← IO.appPath).toString
+      args := #["proxy-probe", "{\"active\": true, " ++ options ++ "}"]
+      env := names.map fun name => (name, env.lookup name) }
+    let named := ["env.localhost", "own.localhost", "127.0.0.1"].find? fun host =>
+      (out.stdout.splitOn host).length > 1
+    pure (named.getD (out.stdout ++ out.stderr))
+  let ownProxy := "\"url\": \"http://own.localhost:1\""
+  let upper := ("HTTP_PROXY", "http://env.localhost:1")
+  let lower := ("http_proxy", "http://env.localhost:1")
+  let unset := "\"url\": \"\", \"bypass\": []"
+  for (env, options, want, msg) in [
+      ([upper, ("no_proxy", "other.test")], unset ++ ", \"env\": true", "env.localhost",
+        "env reads the proxy from the environment"),
+      ([upper, ("NO_PROXY", "other.test, 127.0.0.1")], unset ++ ", \"env\": true", "127.0.0.1",
+        "and the hosts that bypass it"),
+      ([upper], ownProxy ++ ", \"env\": true", "own.localhost",
+        "a url that is set wins over the environment"),
+      ([lower, ("NO_PROXY", "127.0.0.1")], "\"bypass\": [\"other.test\"], \"env\": true",
+        "env.localhost", "and so does a bypass that is set"),
+      ([lower], "\"bypass\": [\"127.0.0.1\"], \"env\": true", "127.0.0.1",
+        "a host that bypass names is reached directly, whatever curl reads"),
+      ([("NO_PROXY", "127.0.0.1")], ownProxy, "own.localhost",
+        "and any other through the proxy, whatever curl reads"),
+      ([upper], unset, "127.0.0.1", "an empty url is no proxy")] do
+    let got ← reached env options
+    check (got == want) s!"{msg} ({got})"
+  for (host, named) in [("api.test", true), ("test", true), (".test", true), ("*", true),
+      ("pi.test", false), ("other.test", false)] do
+    check (SdkFeatures.namesHost #["none.test", host] "http://api.test:80/moon" == named)
+      s!"bypass {host} {if named then "names" else "does not name"} api.test"
+
+/-- A test client seeded with these records, as JSON, of one entity whose route
+    takes these parameters and whose list takes a size. -/
+def seeded (names : List String) (records : String) : SIO Value := do
+  let required (ns : List String) :=
+    ",".intercalate (ns.map fun n => "{\"name\": \"" ++ n ++ "\", \"reqd\": true}")
+  let op (action : String) (path query : List String) :=
+    "\"" ++ action ++ "\": {\"name\": \"" ++ action ++ "\", \"points\": [{\"parts\": [" ++
+    ",".intercalate ("\"moon\"" :: path.map fun n => "\"{" ++ n ++ "}\"") ++
+    "], \"args\": {\"params\": [" ++ required path ++ "], \"query\": [" ++ required query ++
+    "]}, \"transform\": {\"req\": \"`reqdata`\", \"res\": \"`body`\"}}]}"
+  let ops := (["load", "create", "update", "remove"].map fun action => op action names []) ++
+    [op "list" [] ["size"]]
+  TestUtility.mkTestClientV (← emptyMap)
+    ("{\"main\": {\"name\": \"Call\"}, \"options\": {\"base\": \"http://api.test\"}, " ++
+      "\"entity\": {\"zzmoon\": {\"name\": \"zzmoon\", \"op\": {" ++ ",".intercalate ops ++ "}}}}")
+    (← SdkJson.jsonRead ("{\"existing\": {\"zzmoon\": " ++ records ++ "}}"))
+
+def seededRecordCases : SIO Unit := do
+  let moons ← seeded ["id"] "{\"7\": {\"title\": \"seven\"}, \"8\": {\"title\": \"eight\"}}"
+  let title (id : Value) : SIO String := do
+    SdkUtility.gpS (← SdkRuntime.opLoad moons "zzmoon" (← newMap #[("id", id)]) (← emptyMap)) "title"
+  let found := #[← title (.num 8.0), ← title (.str "8"), ← title (.num 9.0)]
+  check (found == #["eight", "eight", ""]) s!"test mode: a number finds the record its text names ({found})"
+  let _ ← SdkRuntime.opUpdate moons "zzmoon" (← emptyMap)
+    (← newMap #[("id", .num 7.0), ("title", .str "sept")]) (← emptyMap)
+  let updated ← title (.num 7.0)
+  let _ ← SdkRuntime.opCreate moons "zzmoon" (← newMap #[("id", .num 5.0), ("title", .str "five")]) (← emptyMap)
+  let created ← title (.num 5.0)
+  let _ ← SdkRuntime.opRemove moons "zzmoon" (← newMap #[("id", .num 7.0)]) (← emptyMap)
+  let changed := #[updated, created, ← title (.num 7.0)]
+  check (changed == #["sept", "five", ""]) s!"and so do an update, a create and a remove ({changed})"
+
+  let sized ← seeded ["id"] "{\"a\": {\"size\": 2}, \"b\": {\"size\": \"2\"}, \"c\": {\"size\": 3}}"
+  let ids (size : Value) : SIO (Array String) := do
+    let records ← SdkRuntime.opList sized "zzmoon" (← newMap #[("size", size)]) (← emptyMap)
+    (← listItemsOf records).mapM fun record => SdkUtility.gpS record "id"
+  let listed := #[← ids (.num 2.0), ← ids (.str "2"), ← ids (.num 4.0)]
+  check (listed == #[#["a", "b"], #["b"], #[]]) s!"a number matches itself and its text, and text only text ({listed})"
+
+  let beside ← seeded ["planet_id", "id", "filename"]
+    "{\"m1\": {\"planet_id\": \"p1\", \"filename\": \"one.txt\"}, \"m2\": {\"planet_id\": \"p2\"}}"
+  let filename (id planet : String) : SIO String := do
+    let given ← newMap #[("id", .str id), ("planet_id", .str planet), ("filename", .str id)]
+    SdkUtility.gpS (← SdkRuntime.opLoad beside "zzmoon" given (← emptyMap)) "filename"
+  let kept := #[← filename "m1" "p1", ← filename "m2" "p2"]
+  check (kept == #["one.txt", "m2"]) s!"a parameter beside the id keeps the value its seed gives ({kept})"
+
+def main (args : List String) : IO UInt32 := do
+  let sctx ← mkCtx
+  if let ["proxy-probe", options] := args then
+    (proxyProbe options).run sctx
+    return 0
+  pathArgumentCases.run sctx
+  trailingSlashCases.run sctx
+  (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
+  (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx
+  (TestUtility.whenGenerated #["retry"] "what a transport throws" thrownErrorCases).run sctx
+  quietErrorCases.run sctx
+  (TestUtility.whenGenerated #["proxy"] "the proxy" proxyCases).run sctx
+  seededRecordCases.run sctx
+  let p ← npass.get
+  let f ← nfail.get
+  IO.println s!"\ncall: PASS {p}  FAIL {f}"
+  return if f > 0 then 1 else 0

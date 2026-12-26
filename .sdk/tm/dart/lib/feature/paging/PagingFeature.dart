@@ -341,6 +341,7 @@ class PagingFeature extends BaseFeature {
     spec.prefix = '';
     spec.path = link.group(1);
     spec.suffix = '';
+    spec.followed = true;
     spec.query = query;
   }
 

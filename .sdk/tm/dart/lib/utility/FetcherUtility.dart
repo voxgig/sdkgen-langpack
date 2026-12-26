@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show BytesBuilder, Uint8List;
+import 'dart:typed_data';
 
 import 'voxgig_struct.dart' as vs;
 
 import 'CleanUtility.dart' show cleanSecret;
+import 'MediaUtility.dart' show headerValue;
 import 'OptionUtility.dart' show OPTION, featureOption, option;
 
 // Several CDNs refuse a library's own agent, so a request without one
@@ -490,6 +491,25 @@ Future<dynamic> _send(
 // U+FFFD, so a redirect's page in another charset is still followed.
 String _text(List<int> bytes) => utf8.decode(bytes, allowMalformed: true);
 
+// Text goes out in the charset its content type names, and as UTF-8 where that
+// names none.
+List<int>? _bodyBytes(dynamic body, String type) {
+  if (null == body) {
+    return null;
+  }
+  if (body is TypedData) {
+    return body.buffer.asUint8List(body.offsetInBytes, body.lengthInBytes);
+  }
+  if (body is ByteBuffer) {
+    return body.asUint8List();
+  }
+  if (body is List<int>) {
+    return body;
+  }
+  return (Encoding.getByName(ContentType.parse(type).charset) ?? utf8)
+      .encode(body.toString());
+}
+
 // A body is decoded straight from its bytes to JSON, and its text is kept only
 // where something reads it, or where it is not JSON or not a success.
 Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
@@ -497,6 +517,14 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
   final uri = Uri.parse(fullurl.toString());
   final method =
       (vs.getprop(fetchdef, 'method', 'GET') ?? 'GET').toString();
+
+  var headers = vs.getprop(fetchdef, 'headers');
+  if (headers is! Map && fetchdef is Map) {
+    headers = <String, dynamic>{};
+    fetchdef['headers'] = headers;
+  }
+  final body = _bodyBytes(
+      vs.getprop(fetchdef, 'body'), headerValue(headers, 'content-type'));
 
   final HttpClientRequest req;
   try {
@@ -514,32 +542,34 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
   // A redirect is the answer, or _followRedirects follows it.
   req.followRedirects = false;
 
-  var headers = vs.getprop(fetchdef, 'headers');
-  if (headers is! Map && fetchdef is Map) {
-    headers = <String, dynamic>{};
-    fetchdef['headers'] = headers;
-  }
   var hasAgent = false;
-  if (headers is Map) {
-    headers.forEach((k, v) {
-      if (null != v) {
-        if ('user-agent' == k.toString().toLowerCase()) hasAgent = true;
-        req.headers.set(k.toString(), v.toString());
-      }
-    });
-  }
-  // Recorded with the headers the request sent.
-  if (!hasAgent) {
-    req.headers.set('user-agent', defaultUserAgent);
-    if (headers is Map) headers['user-agent'] = defaultUserAgent;
-  }
-
-  final body = vs.getprop(fetchdef, 'body');
-  if (null != body) {
-    if (null == req.headers.value('content-type')) {
-      req.headers.set('content-type', 'application/json');
+  try {
+    if (headers is Map) {
+      headers.forEach((k, v) {
+        if (null != v) {
+          if ('user-agent' == k.toString().toLowerCase()) hasAgent = true;
+          req.headers.set(k.toString(), v.toString());
+        }
+      });
     }
-    req.write(body.toString());
+    // Recorded with the headers the request sent.
+    if (!hasAgent) {
+      req.headers.set('user-agent', defaultUserAgent);
+      if (headers is Map) headers['user-agent'] = defaultUserAgent;
+    }
+
+    if (null != body) {
+      if (null == req.headers.value('content-type')) {
+        req.headers.set('content-type', 'application/json');
+      }
+      req.contentLength = body.length;
+      req.add(body);
+    }
+  } catch (_e) {
+    // A request left open keeps the program from exiting.
+    req.done.ignore();
+    req.abort();
+    rethrow;
   }
 
   final HttpClientResponse res;

@@ -197,8 +197,8 @@ dynamic _field(dynamic obj, String name, dynamic Function(dynamic) read) {
 // with the body so that it is made once.
 final _sent = Expando<String>();
 
-String? _sentForm(dynamic raw) {
-  if (!vs.isnode(raw)) {
+String? _sentForm(dynamic raw, dynamic point) {
+  if (!vs.isnode(raw) || isBytes(raw, point)) {
     return null;
   }
   return _sent[raw] ??= vs.jsonify(raw, {'indent': 0});
@@ -222,7 +222,7 @@ List<_BinaryBody> _binaryBodies(dynamic ctx, Map cfg) {
   if ('raw' == kind && true == vs.getprop(body, 'binary')) {
     final raw = rawBody(_field(ctx, 'reqdata', (c) => c.reqdata));
     final media = vs.getprop(body, 'media');
-    bodies.add(_BinaryBody([specBody, raw, _sentForm(raw)].where(known).toList(),
+    bodies.add(_BinaryBody([specBody, raw, _sentForm(raw, point)].where(known).toList(),
         media is String ? media : null, true));
   }
 

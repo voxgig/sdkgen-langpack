@@ -11,7 +11,12 @@ generated per entity, every entity and every API follow exactly the same path.
 
 The HTTP transport shells out to \`curl\` via \`IO.Process\` — Lean 4 has no HTTP
 library in its standard distribution, and this keeps the package free of Lake
-dependencies.
+dependencies. curl reads \`https_proxy\`, \`http_proxy\` and \`NO_PROXY\` itself,
+so a client goes through the environment's proxy unless its \`proxy\` feature
+has one to use.
+
+No feature calls a function that an option holds. An option listed with the
+type \`function\`, such as a clock or a sink, has no effect in this SDK.
 
 **Memory.** Every \`Value\` map and list is a slot on a heap that the struct
 context (\`Ctx\`) owns, and function values, modify functions and injections

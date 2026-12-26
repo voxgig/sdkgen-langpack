@@ -16,8 +16,25 @@ dynamic makeUrl(dynamic ctx) {
   }
 
   // TODO: use parts to avoid regexp?
-  var url =
-      vs.join([spec.base, spec.prefix, spec.path, spec.suffix], '/', true);
+  // join merges a // that a followed link holds, and where the base has no
+  // origin, a path that starts with // names a host.
+  final followed = true == spec.followed;
+  var url = followed
+      ? spec.base +
+          '/' +
+          (spec.path ?? '').replaceFirst(RegExp('' == spec.base ? r'^/+' : r'^/'), '')
+      : vs.join([spec.base, spec.prefix, spec.path, spec.suffix], '/', true);
+
+  // A route that ends in a slash keeps it, and so does a path given to direct.
+  // A followed link keeps its own ending, whatever the route's.
+  final orig = followed ? null : pointProp(ctx.point, 'orig');
+  bool slashed(dynamic path) => path is String && path.endsWith('/');
+  if ((slashed(orig) || slashed(spec.path)) &&
+      '' == (spec.suffix ?? '') &&
+      !slashed(url)) {
+    url = url + '/';
+  }
+
   final resmatch = <String, dynamic>{};
 
   final params = spec.params;

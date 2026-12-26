@@ -15,7 +15,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception
   ( SomeAsyncException, SomeException, displayException, fromException, throwIO
   , toException, try )
-import Control.Monad (filterM, foldM, forM_, replicateM, unless, when)
+import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, when)
 import Data.Bits ((.&.), (.|.), rotateL, shiftL, xor)
 import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, toLower)
 import Data.IORef
@@ -25,7 +25,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Numeric (showHex)
 import System.Environment (lookupEnv)
-import System.IO (IOMode (ReadMode), hGetChar, withBinaryFile)
+import System.IO (IOMode (ReadMode), hGetChar, hPutStrLn, stderr, withBinaryFile)
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), emptyList, emptyMap, mkList
@@ -140,27 +140,44 @@ baseFeature = do
   pure Feature { fName = "base", fVersion = "0.0.1", fActive = active, fOptions = fopts
                , fInit = \_ _ -> pure (), fHook = \_ _ -> pure () }
 
--- A log line leaves the pipeline, so it carries the cleaned record: the spec
--- after auth holds the credential, and a logger prints what it is handed.
--- The record goes to the `logger` option (a struct function); with none
--- set the feature records nothing.
+-- An unknown name is read as info.
+logLevel :: String -> Int
+logLevel name = case name of
+  "trace" -> 10
+  "debug" -> 20
+  "warn" -> 40
+  "error" -> 50
+  "fatal" -> 60
+  "silent" -> 70
+  _ -> 30
+
+-- A log line leaves the pipeline, so it is cleaned: the spec after auth holds
+-- the credential, and a logger prints what it is handed. Every hook logs at
+-- info: a supplied `logger` (a struct function) takes each record whatever the
+-- level, and without one a line goes to stderr where `level` lets it through.
 logFeature :: IO Feature
 logFeature = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
-  let logHooks = [ "PostConstruct", "PostConstructEntity", "SetData", "GetData", "GetMatch"
-                 , "PrePoint", "PreSpec", "PreRequest", "PreResponse", "PreResult" ]
+  let logHooks = [ "PostConstruct", "PostConstructEntity", "SetData", "GetData", "SetMatch"
+                 , "GetMatch", "PrePoint", "PreSpec", "PreRequest", "PreResponse", "PreResult" ]
       hookFn name ctx = do
         a <- readIORef active
         opts <- readIORef options
         logger <- getp opts "logger"
-        when (a && isCallable logger && name `elem` logHooks) $ do
-          op <- readIORef (cOp ctx)
-          spec <- readIORef (cSpec ctx)
-          cv <- contextToValue ctx
-          record <- jo [("hook", Str name), ("op", Str (opName op)), ("spec", spec), ("ctx", cv)]
-          cleaned <- cleanUtil ctx record
-          () <$ callVfn logger cleaned
+        level <- optStr opts "level" "info"
+        op <- opName <$> readIORef (cOp ctx)
+        spec <- readIORef (cSpec ctx)
+        when (a && name `elem` logHooks) $
+          if isCallable logger
+            then do
+              cv <- contextToValue ctx
+              record <- jo [("hook", Str name), ("op", Str op), ("spec", spec), ("ctx", cv)]
+              () <$ (callVfn logger =<< cleanUtil ctx record)
+            else when (logLevel level <= logLevel "info") $ do
+              route <- unwords . filter (not . null) <$> mapM (\k -> getStrD spec k "") ["method", "path"]
+              line <- cleanUtil ctx (Str ("name=log hook=" ++ name ++ " op=" ++ op ++ " spec=" ++ route))
+              quietly (hPutStrLn stderr (vstring line))
       initFn _ opts = do om <- toOptsMap opts; writeIORef options om; a <- optActive opts; writeIORef active a
   pure Feature { fName = "log", fVersion = "0.0.1", fActive = active, fOptions = fopts
                , fInit = initFn, fHook = hookFn }
@@ -207,10 +224,11 @@ retryFeature = do
         opts <- readIORef options
         retries <- optInt opts "retries" 2
         let loop attempt = do
-              (r, e) <- inner ctx url fd
-              ret <- retryable r e
-              if not ret || attempt >= retries then pure (r, e)
-              else do w <- backoff r attempt; track ctx; sleepOf opts w; loop (attempt + 1)
+              out <- try (inner ctx url fd)
+              ret <- either (pure . not . isAsyncException) (uncurry retryable) out
+              -- What the last attempt threw is thrown on, as it came.
+              if not ret || attempt >= retries then either throwIO pure out
+              else do w <- backoff (either (const VNoval) fst out) attempt; track ctx; sleepOf opts w; loop (attempt + 1)
         loop 0
       initFn ctx opts = do
         om <- toOptsMap opts; writeIORef options om
@@ -1099,6 +1117,7 @@ followLink spec link = do
   setp spec "prefix" (Str "")
   setp spec "path" (Str lpath)
   setp spec "suffix" (Str "")
+  setp spec "followed" (VBool True)
   setp spec "query" query
 
 -- Relay pagination: the cursor is the `after` variable (or whatever the model
@@ -1386,11 +1405,13 @@ proxyFeature = do
       breakOn pat s = go s
         where go [] = Nothing
               go xs@(_ : rest) = if take (length pat) xs == pat then Just (drop (length pat) xs) else go rest
+      -- An empty `url`, the model's default, is no proxy.
+      unset v = case v of Str "" -> True; _ -> isNullish v
       bypass url = do np <- readIORef noproxy; if null np then pure False else do { let { host = urlHost url }; pure (any (\p -> p == "*" || host == p || endsWith host ("." ++ stripLeadDot p)) np) }
       route ctx url fd = do
         pv <- readIORef purl
         byp <- bypass url
-        if isNullish pv || byp then pure fd
+        if unset pv || byp then pure fd
         else do
           fdC <- clone fd; out <- case fdC of VMap _ -> pure fdC; _ -> emptyMap
           setp out "proxy" pv
@@ -1411,7 +1432,7 @@ proxyFeature = do
           fromEnv <- getp om "fromEnv"
           when (isTrueV fromEnv) $ do
             pcur <- readIORef purl
-            when (isNullish pcur) $ do
+            when (unset pcur) $ do
               mv <- firstEnv ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
               case mv of Just v -> writeIORef purl (Str v); Nothing -> pure ()
             npc <- readIORef npListRef
@@ -1545,6 +1566,32 @@ ownIdFields cfg entname = do
   let own = case declared of Str f | f /= "" && f /= "id" -> f; _ -> route
   pure (filter (/= "id") (nub [own, route]))
 
+-- Whether a route takes this parameter beside `{id}`. The key then stands for
+-- `id` alone, and the seed says what the parameter holds.
+besideId :: Value -> String -> String -> IO Bool
+besideId cfg entname field = do
+  declared <- getpathS cfg ("entity." ++ entname ++ ".id.field")
+  if vstring declared == field then pure False
+    else or <$> mapM taken ["load", "remove", "update", "patch"]
+  where
+    taken opname = do
+      pv <- getpathS cfg ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
+      points <- case pv of VList _ -> filter ismap <$> listItems pv; _ -> pure []
+      or <$> mapM (\pt -> do
+        ps <- getp pt "parts"
+        parts <- case ps of VList _ -> map vstring <$> listItems ps; _ -> pure []
+        pure (all (`elem` parts) ["{id}", "{" ++ field ++ "}"])) points
+
+-- A seeded record's key, under `id` and each other name it is found by.
+seedKey :: Value -> String -> Value -> Value -> IO ()
+seedKey cfg entname key record = do
+  setp record "id" key
+  own <- ownIdFields cfg entname
+  forM_ own $ \field -> do
+    held <- getp record field
+    beside <- besideId cfg entname field
+    when (isNullish held || not beside) (setp record field key)
+
 routeIdField :: Value -> String -> IO String
 routeIdField cfg entname = go ["load", "remove", "update", "patch"] ""
   where
@@ -1635,14 +1682,18 @@ testFeature = do
             unless (isNullish v) $ do
               kaV <- case opAlias op of VMap _ -> getp (opAlias op) key; _ -> pure VNoval
               kfV <- case idfrom of VMap _ -> getp idfrom key; _ -> pure VNoval
-              orItem1 <- jo [(key, v)]
-              alias <- case kaV of Str ka -> (: []) <$> jo [(ka, v)]; _ -> pure []
-              -- An ALTERNATIVE, never a replacement: a seed may keep the part
-              -- flat or where `id.from` locates it.
-              nested <- case kfV of
-                Str kf | kf /= key -> (: []) <$> foldM (\acc seg -> jo [(seg, acc)]) v (reverse (splitOnChar '.' kf))
-                _ -> pure []
-              orList <- ja (orItem1 : alias ++ nested)
+              -- A record's id is its map key, so a number is also tried as its
+              -- text.
+              orItems <- forM (v : [Str (vstring v) | VNum _ <- [v]]) $ \form -> do
+                plain <- jo [(key, form)]
+                alias <- case kaV of Str ka -> (: []) <$> jo [(ka, form)]; _ -> pure []
+                -- An ALTERNATIVE, never a replacement: a seed may keep the
+                -- part flat or where `id.from` locates it.
+                nested <- case kfV of
+                  Str kf | kf /= key -> (: []) <$> foldM (\acc seg -> jo [(seg, acc)]) form (reverse (splitOnChar '.' kf))
+                  _ -> pure []
+                pure (plain : alias ++ nested)
+              orList <- ja (concat orItems)
               orMap <- jo [("`$OR`", orList)]
               modifyIORef qandRef (++ [orMap])
         qand <- readIORef qandRef; qandL <- ja qand
@@ -1706,7 +1757,7 @@ testFeature = do
                 forM_ own $ \field -> do
                   held <- getp ent field
                   when (isNullish held) (setp ent field eid)
-                case eid of { Str s -> setp entmap s ent; _ -> pure () }
+                setp entmap (vstring eid) ent
                 delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
               _ -> respondM fctx 200 ent Nothing
           _ -> respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Unknown operation")]
@@ -1738,10 +1789,8 @@ testFeature = do
         let walkFn key v _parent path = do
               d <- size path
               when (d == 2 && ismap v && not (isNullish key)) $ do
-                setp v "id" key
                 names <- listItems path
-                own <- case names of (Str entname : _) -> ownIdFields cfg entname; _ -> pure []
-                forM_ own $ \field -> setp v field key
+                case names of (Str entname : _) -> seedKey cfg entname key v; _ -> pure ()
               pure v
         _ <- walk (Just walkFn) Nothing VNoval entity
         let mock = makeMock entity
@@ -1981,18 +2030,19 @@ sdkTest config makeFeature testopts sdkopts = do
 -- ------------------------------------------------------------------
 
 runOpPipeline :: Context -> IO () -> IO Value
-runOpPipeline ctx postDone = withLateDone ctx (\predone -> runOpStages ctx predone postDone)
+runOpPipeline ctx postDone = withLateDone ctx VNoval $ \predone ->
+  runOpStages ctx predone (postDone >> doneUtil ctx)
 
 -- An operation's stages, with PreDone on every exit, as a `finally` runs: a
 -- refusal, a failed step or a throw leaves before it, so it runs late, after
--- PreUnexpected.
-withLateDone :: Context -> (IORef Bool -> IO a) -> IO a
-withLateDone ctx body = do
+-- PreUnexpected. Under `throw: false` a throw resolves to `nothing`.
+withLateDone :: Context -> a -> (IORef Bool -> IO a) -> IO a
+withLateDone ctx nothing body = do
   predone <- newIORef False
   r <- try (body predone)
   out <- case r of
     Right v -> pure (Right v)
-    Left e -> Left <$> unexpectedOnce ctx e
+    Left e -> maybe (Right nothing) Left <$> (raised ctx =<< unexpectedOnce ctx e)
   pd <- readIORef predone
   unless pd (lateDone ctx)
   either throwIO pure out
@@ -2018,19 +2068,22 @@ unexpectedOnce ctx e
             Left he -> cleanUnexpected ctx he
 
 -- PreDone on an exit that left before it. What the hook throws leaves
--- cleaned, in place of the error already on its way out; under
--- `throw: false` it is dropped.
+-- cleaned, in place of the error already on its way out.
 lateDone :: Context -> IO ()
 lateDone ctx = do
   r <- try (featureHookUtil ctx "PreDone")
-  case r of
-    Right () -> pure ()
-    Left e
-      | isAsyncException e -> throwIO e
-      | otherwise -> do
-          ce <- cleanUnexpected ctx e
-          ctrl <- readIORef (cCtrl ctx); thr <- getp ctrl "throw"
-          case thr of VBool False -> pure (); _ -> throwIO ce
+  either (\e -> mapM_ throwIO =<< raised ctx =<< cleanUnexpected ctx e) pure r
+
+-- What an operation raises of a cleaned error that escaped it: the error is
+-- left on `ctrl.err`, and `throw: false` raises nothing.
+raised :: Context -> SomeException -> IO (Maybe SomeException)
+raised ctx e
+  | isAsyncException e = pure (Just e)
+  | otherwise = do
+      ctrl <- readIORef (cCtrl ctx)
+      forM_ (fromException e) $ \(SdkException ev) -> setp ctrl "err" ev
+      thr <- getp ctrl "throw"
+      pure (case thr of VBool False -> Nothing; _ -> Just e)
 
 -- An error a hook, the fetcher or a parser threw never passed through
 -- makeError, whose own error and explain record are already clean.
@@ -2051,8 +2104,9 @@ cleanUnexpected ctx e
     sameNode (VMap a) (VMap b) = a == b
     sameNode _ _ = False
 
-runOpStages :: Context -> IORef Bool -> IO () -> IO Value
-runOpStages ctx predone postDone = do
+-- The stages, then `finish`, which hands back what the operation resolves to.
+runOpStages :: Context -> IORef Bool -> IO Value -> IO Value
+runOpStages ctx predone finish = do
   let fh n = featureHookUtil ctx n
       setOut k v = do out <- readIORef (cOut ctx); setp out k v
   fh "PrePoint"
@@ -2087,8 +2141,7 @@ runOpStages ctx predone postDone = do
                       setOut "result" result
                       writeIORef predone True
                       fh "PreDone"
-                      postDone
-                      doneUtil ctx
+                      finish
 
 -- Truncate a materialised stream when the signal fn returns true (checked
 -- before each element, mirroring an async iterator's per-yield cancellation).
@@ -2121,12 +2174,23 @@ makeEntity client name entopts = do
         let base = defaultCtxSpec { csOpname = Just opname, csCtrl = Just ctrlM, csMatch = Just mC, csData = Just dC }
             cspec = if inputKind == "data" then base { csReqdata = Just reqval } else base { csReqmatch = Just reqval }
         ctx <- makeContextImpl cspec (Just ec)
-        runOpPipeline ctx (postDone ctx)
+        out <- runOpPipeline ctx (postDone ctx)
+        leaveErr ctx ctrlM
+        pure out
+      -- A context copies its control, and a call under `throw: false` returns:
+      -- the caller reads the error on the map it passed.
+      leaveErr ctx ctrl = do
+        err <- (`getp` "err") =<< readIORef (cCtrl ctx)
+        unless (isNoval err) (setp ctrl "err" err)
       postLoad ctx = do rv <- readIORef (cResult ctx); case rv of VMap _ -> do { setMatchFrom rv; setDataFrom rv }; _ -> pure ()
       postList ctx = do rv <- readIORef (cResult ctx); case rv of VMap _ -> setMatchFrom rv; _ -> pure ()
       postCreate ctx = do rv <- readIORef (cResult ctx); case rv of VMap _ -> setDataFrom rv; _ -> pure ()
       postUpdate = postLoad
-      postRemove = postLoad
+      -- A removed entity keeps its data but is no longer a live record.
+      postRemove ctx = do
+        postLoad ctx
+        ok <- (`getp` "ok") =<< readIORef (cResult ctx)
+        when (isTrueV ok) (writeIORef deletedR True)
   let ent = Entity
         { eName = name, eClient = client, eUtility = utility, eEntopts = entopts'
         , eData = dataR, eMatch = matchR, eEntctx = entctxR
@@ -2154,11 +2218,7 @@ makeEntity client name entopts = do
         , eCreate = \rd ctrl -> mkOp "create" "data" rd ctrl postCreate >> pure ent
         , eUpdate = \rd ctrl -> mkOp "update" "data" rd ctrl postUpdate >> pure ent
         , ePatch = \rd ctrl -> mkOp "patch" "data" rd ctrl postUpdate >> pure ent
-        , eRemove = \rm ctrl -> do
-            _ <- mkOp "remove" "match" rm ctrl postRemove
-            -- A removed entity keeps its data but is no longer a live record.
-            writeIORef deletedR True
-            pure ent
+        , eRemove = \rm ctrl -> mkOp "remove" "match" rm ctrl postRemove >> pure ent
         , eDeleted = deletedR
         , eMarkDeleted = writeIORef deletedR True
         -- Streaming operation. Runs `action` through the full pipeline and
@@ -2182,20 +2242,22 @@ makeEntity client name entopts = do
             ctx <- makeContextImpl cspec (Just ec)
             -- The stream is read inside the operation's catch path: a feature's
             -- stream that fails leaves cleaned, like any other failure.
-            withLateDone ctx $ \predone -> do
-              _ <- runOpStages ctx predone (pure ())
-              rv <- readIORef (cResult ctx)
-              raw <- case rv of
-                VMap _ -> do
-                  sf <- getp rv "stream"
-                  case sf of
-                    VFunc _ -> do r <- callVfn sf VNoval; case r of VList _ -> listItems r; _ -> pure []
-                    _ -> do resdata <- getp rv "resdata"; case resdata of VList _ -> listItems resdata; VNoval -> pure []; v -> pure [v]
-                _ -> pure []
+            items <- withLateDone ctx [] $ \predone -> do
+              out <- runOpStages ctx predone $ do
+                sf <- (`getp` "stream") =<< readIORef (cResult ctx)
+                case sf of
+                  -- done does not run on this path, so its record is cleaned here.
+                  VFunc _ -> cleanExplain ctx >> callVfn sf VNoval
+                  _ -> doneUtil ctx
+              raw <- case out of
+                VList _ -> listItems out
+                _ -> pure [out | not (isNullish out)]
               sig <- getp coV "signal"
               case sig of
                 VFunc _ -> streamTakeUntil sig raw
                 _ -> pure raw
+            leaveErr ctx ctrl
+            pure items
         }
   root <- readIORef (clRootctx client)
   entctx <- makeContextImpl (defaultCtxSpec { csEntity = Just ent, csEntopts = Just entopts' }) root

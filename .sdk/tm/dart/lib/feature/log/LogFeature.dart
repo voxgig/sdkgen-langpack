@@ -2,9 +2,20 @@
 
 import '../base/BaseFeature.dart';
 
+const _levels = {
+  'trace': 10,
+  'debug': 20,
+  'info': 30,
+  'warn': 40,
+  'error': 50,
+  'fatal': 60,
+  'silent': 70,
+};
+
 // Structured operation logging. Dependency-free: log records are written
 // with print (or a caller-supplied `logger` function receiving the record
 // map), one line per hook, mirroring the donor log feature's record shape.
+// Every hook logs at info.
 class LogFeature extends BaseFeature {
   dynamic _client;
   dynamic _logger;
@@ -24,13 +35,13 @@ class LogFeature extends BaseFeature {
     if (active) {
       var logger = options['logger'];
 
-      if (null == logger) {
-        final level = options['level'] ?? 'info';
+      // The level is the built-in logger's: a supplied one takes every
+      // record. An unknown level is read as info.
+      final info = _levels['info']!;
+      if (null == logger && (_levels[options['level']] ?? info) <= info) {
         logger = (dynamic record) {
           // ignore: avoid_print
-          print('[' +
-              level.toString() +
-              '] ' +
+          print('[info] ' +
               (record is Map ? record['hook'].toString() : '') +
               ' ' +
               record.toString());
@@ -53,6 +64,9 @@ class LogFeature extends BaseFeature {
 
   @override
   dynamic GetData(dynamic ctx) => _loghook('GetData', ctx);
+
+  @override
+  dynamic SetMatch(dynamic ctx) => _loghook('SetMatch', ctx);
 
   @override
   dynamic GetMatch(dynamic ctx) => _loghook('GetMatch', ctx);

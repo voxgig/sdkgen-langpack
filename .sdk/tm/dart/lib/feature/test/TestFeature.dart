@@ -53,6 +53,17 @@ String? declaredIdField(dynamic config, String entname) {
 String ownIdField(dynamic config, String entname) =>
     declaredIdField(config, entname) ?? routeIdField(config, entname);
 
+// Whether a route takes this parameter beside `{id}`. The key then stands for
+// `id` alone, and the seed says what the parameter holds.
+bool _besideId(dynamic config, String entname, String field) =>
+    field != declaredIdField(config, entname) &&
+    ['load', 'remove', 'update', 'patch'].any((opname) {
+      final points = vs.getpath(config, ['entity', entname, 'op', opname, 'points']);
+      return points is List &&
+          points.map((pt) => vs.getprop(pt, 'parts')).any((parts) =>
+              parts is List && parts.contains('{id}') && parts.contains('{$field}'));
+    });
+
 // The keys besides `id` a record is found by: declared field, then route param.
 List<String> ownIdFields(dynamic config, String entname) {
   final out = <String>[];
@@ -147,7 +158,9 @@ class TestFeature extends BaseFeature {
       if (2 == vs.size(path)) {
         vs.setprop(v, 'id', k);
         for (final field in ownIdFields(ctx.config, '${path[0]}')) {
-          vs.setprop(v, field, k);
+          if (null == vs.getprop(v, field) || !_besideId(ctx.config, '${path[0]}', field)) {
+            vs.setprop(v, field, k);
+          }
         }
       }
       return v;
@@ -446,15 +459,16 @@ class TestFeature extends BaseFeature {
         }
         // NOTE: mirrors the donor: op.alias is not present on Operation,
         // so no alias alternates are generated here.
-        final qor = <dynamic>[
-          {k: v}
-        ];
-
-        // An ALTERNATIVE, never a replacement: a seed may keep the part flat
-        // or where `id.from` locates it.
         final kf = vs.getprop(idfrom, k);
-        if (kf is String && k != kf) {
-          qor.add(nest(kf, v));
+        final qor = <dynamic>[];
+        // A record's id is its map key, so a number is also tried as its text.
+        for (final form in v is num ? [v, vs.numToString(v)] : [v]) {
+          qor.add({k: form});
+          // An ALTERNATIVE, never a replacement: a seed may keep the part flat
+          // or where `id.from` locates it.
+          if (kf is String && k != kf) {
+            qor.add(nest(kf, form));
+          }
         }
 
         qand.add({'`\$OR`': qor});

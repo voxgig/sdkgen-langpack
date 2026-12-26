@@ -1604,11 +1604,12 @@ def fieldArg (ctx : Value) (name : String) : SIO Bool := do
   pure false
 
 /-- A header, cookie or query argument travels where prepareHeaders or
-    prepareQuery sends it, so the body is built from the request data without it,
-    unless the point marks it as a field the body keeps. -/
+    prepareQuery sends it, and a `path` one in the URL, so the body is built
+    from the request data without it, unless the point marks it as a field the
+    body keeps. -/
 def routedArgNames (ctx : Value) : SIO (Array String) := do
   let mut names : Array String := #[]
-  for kind in #["header", "cookie", "query"] do
+  for kind in #["header", "cookie", "query", "path"] do
     for (name, _, _) in (← callArgs ctx kind) do
       unless (← fieldArg ctx name) do names := names.push name
   pure names
@@ -2084,10 +2085,20 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     let pfx ← gpS specV "prefix"
     let path ← gpS specV "path"
     let suffix ← gpS specV "suffix"
-    let arr ← newList #[.str base, .str pfx, .str path, .str suffix]
-    let url0 ← joinurl arr
+    let followed := truthy (← gp specV "followed")
+    -- joinurl merges a // that a followed link holds, and where the base has no
+    -- origin, a path that starts with // names a host.
+    let mut url ← if followed then
+        let lead := (path.toList.takeWhile (· == '/')).length
+        pure (base ++ "/" ++ String.ofList (path.toList.drop (if base == "" then lead else min 1 lead)))
+      else joinurl (← newList #[.str base, .str pfx, .str path, .str suffix])
+    -- A route that ends in a slash keeps it. A followed link keeps its own
+    -- ending, whatever the route's.
+    let point ← gp ctx "point"
+    let orig ← if followed then pure "" else gpS point "orig"
+    if (orig.endsWith "/" || path.endsWith "/") && suffix == "" && !url.endsWith "/" then
+      url := url ++ "/"
     let resmatch ← emptyMap
-    let mut url := url0
     let params ← gp specV "params"
     for k in (← keysof params) do
       let v ← gp params k
@@ -2108,7 +2119,6 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     let query ← gp specV "query"
     -- Sent with the request, never recorded as the entity's match.
     let authq := (← listItemsOf (← gp specV "authquery")).map vs
-    let point ← gp ctx "point"
     let mut qsep := "?"
     for k in (← keysof query) do
       let v ← gp query k
