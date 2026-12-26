@@ -241,13 +241,12 @@ def refusal (msg : String) : SIO Value := SdkUtility.mkErr "secrets_refused" msg
 def requery (url name token : String) : SIO String := do
   let key ← SdkUtility.escurlS name
   let pair := key ++ "=" ++ (← SdkUtility.escurlS token)
-  let (path, pairs) := match url.splitOn "?" with
-    | path :: rest@(_ :: _) => (path, ("?".intercalate rest).splitOn "&")
-    | _ => (url, [])
+  let (base, query, fragment) := SdkUtility.partUrl url
+  let pairs := if query.length < 2 then [] else (query.drop 1).toString.splitOn "&"
   let named (p : String) : Bool := (p.splitOn "=").headD "" == key
   let before := pairs.takeWhile (!named ·)
   let after := (pairs.filter (!named ·)).drop before.length
-  pure (path ++ "?" ++ "&".intercalate (before ++ [pair] ++ after))
+  pure (base ++ "?" ++ "&".intercalate (before ++ [pair] ++ after) ++ fragment)
 
 /-- Rewrite THIS request's credential for a scheme from the resolved token as
     prepareAuth builds it, so the two cannot drift: in the header, query or

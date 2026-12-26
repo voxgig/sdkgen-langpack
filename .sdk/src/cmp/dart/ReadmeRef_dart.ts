@@ -170,10 +170,10 @@ Make a direct HTTP request to any API endpoint. Returns a result \`Map\` with \`
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs['path']\` | \`String\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs['path']\` | \`String\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs['method']\` | \`String\` | HTTP method (default: \`'GET'\`). |
 | \`fetchargs['params']\` | \`Map\` | Path parameter values. |
-| \`fetchargs['query']\` | \`Map\` | Query string parameters. |
+| \`fetchargs['query']\` | \`Map\` | Query string parameters, added after a query in the path. |
 | \`fetchargs['headers']\` | \`Map\` | Request headers (merged with defaults). |
 | \`fetchargs['body']\` | \`dynamic\` | Request body. A map or a list is sent as JSON, a \`String\` as it is, in UTF-8 unless the content type names another charset, and a \`Uint8List\` as its bytes. |
 

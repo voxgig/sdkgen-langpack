@@ -1084,6 +1084,40 @@ tests c = do
     n <- getp ro "resdata" >>= size
     pure (isNothing merr && n == 2)
 
+  -- What makeUrl answers for a path beside these parameters: the URL or the
+  -- refusal's code, unless what the entity matched holds the credential.
+  let asked base prefix path query = do
+        cl <- client; ctx <- mkCtx cl "load"
+        params <- jo [("id", Str "u1")]
+        qs <- jo [(k, Str v) | (k, v) <- query]
+        sp <- newSpec =<< jo [("base", Str base), ("prefix", Str prefix), ("path", Str path), ("params", params), ("query", qs)]
+        setp sp "authquery" =<< strList ["api_key"]
+        writeIORef (cSpec ctx) sp
+        writeIORef (cResult ctx) =<< newResult =<< emptyMap
+        (url, merr) <- makeUrlUtil ctx
+        matched <- flip getp "resmatch" =<< readIORef (cResult ctx)
+        kept <- getp matched "api_key"
+        maybe (pure (if isNoval kept then vstring url else "matched the credential")) errCode merr
+
+  runTest c "make_url.parameters_follow_the_query_a_path_holds_and_its_fragment_ends_the_url" $ do
+    let size = [("size", "5")]
+        cases =
+          [ ("/x?page=2", [], "/x?page=2"), ("/x?page=2", size, "/x?page=2&size=5")
+          , ("/x?page=2&", size, "/x?page=2&size=5")
+          , ("/x?page=2", [("api_key", "KEY01")], "/x?page=2&api_key=KEY01")
+          , ("/x?page=2#top", size, "/x?page=2&size=5#top"), ("/x#top", size, "/x?size=5#top")
+          , ("/x?", size, "/x?size=5"), ("/x/?next=https://a/b", [], "/x/?next=https://a/b")
+          , ("/x/{id}?user={id}", [], "/x/u1?user=u1"), ("?page=2", [], "/?page=2"), ("", size, "/?size=5") ]
+    held <- mapM (\(path, query, _) -> asked "http://h" "" path query) cases
+    prefixed <- asked "http://h" "/v1/" "/x/?page=2" []
+    based <- asked "https://api.test/v1" "" "?page=2" []
+    pure (held == ["http://h" ++ url | (_, _, url) <- cases] && prefixed == "http://h/v1/x/?page=2"
+          && based == "https://api.test/v1?page=2")
+
+  runTest c "make_url.a_query_or_a_fragment_with_no_value_for_its_parameter_is_refused" $ do
+    codes <- mapM (\path -> asked "http://h" "" path []) ["/x?user={name}", "/x#{name}"]
+    pure (codes == ["url_param_missing", "url_param_missing"])
+
   runTest c "make_request.guard_no_spec" $ do
     cl <- client; ctx <- mkCtx cl "load"
     writeIORef (cSpec ctx) VNoval

@@ -2095,33 +2095,43 @@ makeUrlUtil ctx = do
         path <- getStrD specV "path" ""
         suffix <- getStrD specV "suffix" ""
         followed <- isTrueV <$> getp specV "followed"
-        -- join merges a // that a followed link holds, and where the base has
-        -- no origin, a path that starts with // names a host.
-        let (lead, rest) = span (== '/') path
+        -- join merges a // that a path's own query or a followed link holds,
+        -- and where the base has no origin, a path that starts with // names
+        -- a host.
+        let (route, _, _) = partUrl path
+            tail0 = drop (length route) path
+            (lead, rest) = span (== '/') route
             linked = base ++ "/" ++ (if null base then "" else drop 1 lead) ++ rest
         joined <- if followed then pure linked
-                  else join_ =<< ja [Str base, Str prefix, Str path, Str suffix]
+                  else join_ =<< ja [Str base, Str prefix, Str route, Str suffix]
         -- A route that ends in a slash keeps it, and so does a path given to
         -- direct. A followed link keeps its own ending, whatever the route's.
+        -- A host with no path takes one.
         point <- readIORef (cPoint ctx)
         orig <- if followed then pure "" else getStrD point "orig" ""
-        let slashed = ("/" `isSuffixOf`)
-            url0 | any slashed [orig, path] && null suffix && not (slashed joined) = joined ++ "/"
-                 | otherwise = joined
+        let (origRoute, _, _) = partUrl orig
+            slashed = ("/" `isSuffixOf`)
+            ended | any slashed [origRoute, route] && null suffix && not (slashed joined) = joined ++ "/"
+                  | otherwise = joined
+            url0 | hostAlone ended = ended ++ "/"
+                 | otherwise = ended
         resmatch <- emptyMap
         params <- getp specV "params"
         pks <- keysof params
         -- A whole . or .. is a dot segment, which moves the request to another route.
         dots <- filter ((`elem` [".", ".."]) . snd) <$> mapM (\k -> (,) k . vstring <$> getp params k) pks
-        url1 <- foldMS url0 pks $ \u k -> do
+        (url1, tail1) <- foldMS (url0, tail0) pks $ \(u, t) k -> do
           v <- getp params k
-          if isNoval v then pure u
-          else do enc <- escurlS (vstring v); setp resmatch k v; pure (strReplaceAll u ("{" ++ k ++ "}") enc)
+          if isNoval v then pure (u, t)
+          else do
+            enc <- escurlS (vstring v); setp resmatch k v
+            let fill s = strReplaceAll s ("{" ++ k ++ "}") enc
+            pure (fill u, fill t)
         -- A placeholder left in the route would send the request to the wrong route.
         -- The base's own placeholders are server variables, resolved with the options.
         let base' = dropWhileEnd (== '/') base
-            route = if base' `isPrefixOf` url1 then drop (length base') url1 else url1
-            unfilled = placeholders route
+            unbased = if base' `isPrefixOf` url1 then drop (length base') url1 else url1
+            unfilled = placeholders (unbased ++ tail1)
             refusal = case dots of
               (k, text) : _ -> Just ("url_param_invalid", "URL path parameter " ++ k ++ " cannot be \"" ++ text ++ "\".")
               [] | null unfilled -> Nothing
@@ -2134,7 +2144,11 @@ makeUrlUtil ctx = do
             -- Sent with the request, never recorded as the entity's match.
             aqV <- getp specV "authquery"
             authq <- case aqV of { VList _ -> do { its <- listItems aqV; pure [x | Str x <- its] }; _ -> pure [] }
-            (url2, _) <- foldMS2 (url1, "?") qks $ \(u, qsep) k -> do
+            let (_, own, fragment) = partUrl tail1
+                sep0 | null own = "?"
+                     | last own `elem` "?&" = ""
+                     | otherwise = "&"
+            (url2, _) <- foldMS2 (url1 ++ own, sep0) qks $ \(u, qsep) k -> do
               v <- getp query k
               if isNoval v then pure (u, qsep)
               else do
@@ -2142,9 +2156,22 @@ makeUrlUtil ctx = do
                 when (k `notElem` authq) (setp resmatch k v)
                 pure (foldl (\(acc, sep) p -> (acc ++ sep ++ p, "&")) (u, qsep) pairs)
             setp resultV "resmatch" resmatch
-            pure (Str url2, Nothing)
+            pure (Str (url2 ++ fragment), Nothing)
       _ -> do e <- mkErr "url_no_result" "Expected context result property to be defined."; pure (Str "", Just e)
     _ -> do e <- mkErr "url_no_spec" "Expected context spec property to be defined."; pure (Str "", Just e)
+
+-- A URL's or a path's route, its query with the ?, and its fragment with the #.
+partUrl :: String -> (String, String, String)
+partUrl url = (route, query, fragment)
+  where
+    (before, fragment) = break (== '#') url
+    (route, query) = break (== '?') before
+
+-- An origin with nothing after its host.
+hostAlone :: String -> Bool
+hostAlone url = case break (== ':') url of
+  (scheme, ':' : '/' : '/' : rest) -> not (null scheme) && not (any (`elem` "/?#") rest)
+  _ -> False
 
 queryDelimiter :: String -> String
 queryDelimiter "spaceDelimited" = "%20"

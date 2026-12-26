@@ -174,10 +174,10 @@ escape hatch never raises — branch on \`getp result "ok"\`.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| \`path\` | \`String\` | URL path with optional \`{param}\` placeholders. |
+| \`path\` | \`String\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`method\` | \`String\` | HTTP method (default: \`"GET"\`). |
 | \`params\` | \`Value\` | Path parameter values. |
-| \`query\` | \`Value\` | Query string parameters. |
+| \`query\` | \`Value\` | Query string parameters, added after a query in the path. |
 | \`headers\` | \`Value\` | Request headers (merged with defaults). |
 | \`body\` | \`Value\` | Request body (maps are JSON-serialized). |
 

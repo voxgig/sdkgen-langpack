@@ -37,7 +37,7 @@ import SdkTypes
 import SdkHelpers
 import SdkRuntime
   ( authDeclared, base64Encode, cleanAddUtil, cookieKeep, dropCallerHeaders, dropHeaders, escurlS
-  , fetcherUtil, findM, getOnlyRefusal, ownHeaders, schemeHeaders, utf8Bytes )
+  , fetcherUtil, findM, getOnlyRefusal, ownHeaders, partUrl, schemeHeaders, utf8Bytes )
 import SdkOption
   ( byId, configOption, declaredSet, featureOption, featurePath, optionEntry, optionPath, setSchemes
   , slotId )
@@ -293,12 +293,12 @@ requery :: String -> String -> String -> IO String
 requery url name token = do
   key <- escurlS name
   val <- escurlS token
-  let (path, rest) = break (== '?') url
-      pairs = if null rest then [] else splitOn '&' (drop 1 rest)
+  let (base, query, fragment) = partUrl url
+      pairs = if length query < 2 then [] else splitOn '&' (drop 1 query)
       named pair = key == takeWhile (/= '=') pair
       kept = filter (not . named) pairs
       (before, after) = splitAt (length (takeWhile (not . named) pairs)) kept
-  pure (path ++ "?" ++ intercalate "&" (before ++ [key ++ "=" ++ val] ++ after))
+  pure (base ++ "?" ++ intercalate "&" (before ++ [key ++ "=" ++ val] ++ after) ++ fragment)
   where
     splitOn c str = case break (== c) str of
       (a, []) -> [a]

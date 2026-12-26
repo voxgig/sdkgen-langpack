@@ -9,6 +9,7 @@ import '../../utility/ErrUtility.dart';
 import '../../utility/voxgig_struct.dart' as vs;
 import '../../utility/FetcherUtility.dart'
     show fetcher, getOnlyRefusal, untilAbort;
+import '../../utility/MakeUrlUtility.dart' show partUrl;
 import '../../utility/PrepareHeadersUtility.dart'
     show cookieKeep, dropCallerHeaders, dropHeaders, ownHeaders, schemeHeaders;
 import '../../utility/OptionUtility.dart'
@@ -51,12 +52,12 @@ import 'sekreto/src/support.dart';
 // holding the token in place of the one the API refused.
 String _requery(String url, String name, String token) {
   final key = '${vs.escurl(name)}';
-  final at = url.indexOf('?');
-  final pairs = at < 0 ? <String>[] : url.substring(at + 1).split('&');
+  final (route: base, :query, :fragment) = partUrl(url);
+  final pairs = query.length < 2 ? <String>[] : query.substring(1).split('&');
   final first = pairs.indexWhere((pair) => key == pair.split('=')[0]);
   final kept = pairs.where((pair) => key != pair.split('=')[0]).toList();
   kept.insert(first < 0 ? kept.length : first, key + '=' + '${vs.escurl(token)}');
-  return (at < 0 ? url : url.substring(0, at)) + '?' + kept.join('&');
+  return base + '?' + kept.join('&') + fragment;
 }
 
 

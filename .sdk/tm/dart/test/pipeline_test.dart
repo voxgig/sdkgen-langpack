@@ -1467,6 +1467,57 @@ void tests() {
     });
   });
 
+  describe('pipeline:makeUrl', () {
+    dynamic asked(String path,
+        [Map<String, dynamic> query = const {},
+        Map<String, dynamic> at = const {}]) {
+      final ctx = base({
+        'result': <String, dynamic>{},
+        'spec': {
+          'base': 'http://h',
+          'path': path,
+          'params': {'id': 'u1'},
+          'query': query,
+          'authquery': ['api_key'],
+          ...at,
+        },
+      });
+      final url = stdutil.makeUrl(ctx);
+      final Map match = ctx.result.resmatch ?? {};
+      ok(!match.containsKey('api_key'), '$path: $match');
+      return url;
+    }
+
+    test('the parameters follow the query a path holds, and its fragment ends the URL',
+        (t) {
+      const size = <String, dynamic>{'size': 5};
+      for (final (path, query, url) in [
+        ('/x?page=2', const <String, dynamic>{}, '/x?page=2'),
+        ('/x?page=2', size, '/x?page=2&size=5'),
+        ('/x?page=2&', size, '/x?page=2&size=5'),
+        ('/x?page=2', {'api_key': 'KEY01'}, '/x?page=2&api_key=KEY01'),
+        ('/x?page=2#top', size, '/x?page=2&size=5#top'),
+        ('/x#top', size, '/x?size=5#top'),
+        ('/x?', size, '/x?size=5'),
+        ('/x/?next=https://a/b', const <String, dynamic>{}, '/x/?next=https://a/b'),
+        ('/x/{id}?user={id}', const <String, dynamic>{}, '/x/u1?user=u1'),
+        ('?page=2', const <String, dynamic>{}, '/?page=2'),
+        ('', size, '/?size=5'),
+      ]) {
+        equal('http://h' + url, asked(path, query), path);
+      }
+      equal('http://h/v1/x/?page=2', asked('/x/?page=2', {}, {'prefix': '/v1/'}));
+      equal('https://api.test/v1?page=2',
+          asked('?page=2', {}, {'base': 'https://api.test/v1'}));
+    });
+
+    test('a query or a fragment with no value for its parameter is refused', (t) {
+      for (final path in ['/x?user={name}', '/x#{name}']) {
+        equal('url_param_missing', errcode(asked(path)), path);
+      }
+    });
+  });
+
   describe('pipeline:makeRequest', () {
     test('guards a missing spec', (t) async {
       equal('request_no_spec',

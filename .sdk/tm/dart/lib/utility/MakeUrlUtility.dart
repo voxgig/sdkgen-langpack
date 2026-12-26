@@ -15,23 +15,30 @@ dynamic makeUrl(dynamic ctx) {
         'url_no_result', 'Expected context result property to be defined.');
   }
 
-  // TODO: use parts to avoid regexp?
-  // join merges a // that a followed link holds, and where the base has no
-  // origin, a path that starts with // names a host.
+  // join merges a // that a path's own query or a followed link holds, and
+  // where the base has no origin, a path that starts with // names a host.
+  final path = spec.path is String ? spec.path as String : '';
+  final route = partUrl(path).route;
+  var tail = path.substring(route.length);
   final followed = true == spec.followed;
   var url = followed
       ? spec.base +
           '/' +
-          (spec.path ?? '').replaceFirst(RegExp('' == spec.base ? r'^/+' : r'^/'), '')
-      : vs.join([spec.base, spec.prefix, spec.path, spec.suffix], '/', true);
+          route.replaceFirst(RegExp('' == spec.base ? r'^/+' : r'^/'), '')
+      : vs.join([spec.base, spec.prefix, route, spec.suffix], '/', true);
 
   // A route that ends in a slash keeps it, and so does a path given to direct.
-  // A followed link keeps its own ending, whatever the route's.
+  // A followed link keeps its own ending, whatever the route's. A host with no
+  // path takes one.
   final orig = followed ? null : pointProp(ctx.point, 'orig');
-  bool slashed(dynamic path) => path is String && path.endsWith('/');
-  if ((slashed(orig) || slashed(spec.path)) &&
+  if (((orig is String && partUrl(orig).route.endsWith('/')) ||
+          route.endsWith('/')) &&
       '' == (spec.suffix ?? '') &&
-      !slashed(url)) {
+      !url.endsWith('/')) {
+    url = url + '/';
+  }
+  final authority = url.indexOf('://');
+  if (0 < authority && !url.contains(RegExp(r'[/?#]'), authority + 3)) {
     url = url + '/';
   }
 
@@ -50,8 +57,9 @@ dynamic makeUrl(dynamic ctx) {
         return ctx.error('url_param_invalid',
             'URL path parameter $key cannot be "$text".');
       }
-      url = url.replaceFirst(
-          RegExp('\\{' + vs.escre(key) + '\\}'), vs.escurl(text));
+      final sent = vs.escurl(text);
+      url = url.replaceFirst(RegExp('\\{' + vs.escre(key) + '\\}'), sent);
+      tail = tail.replaceAll('{$key}', sent);
       resmatch[key] = val;
     }
   }
@@ -60,10 +68,9 @@ dynamic makeUrl(dynamic ctx) {
   // The base's own placeholders are server variables, resolved with the options.
   final base = (spec.base is String ? spec.base as String : '')
       .replaceFirst(RegExp(r'/+$'), '');
-  final String route =
-      url.startsWith(base) ? url.substring(base.length) : url;
+  final String rest = url.startsWith(base) ? url.substring(base.length) : url;
   final unfilled = RegExp(r'\{[^{}/]+\}')
-      .allMatches(route)
+      .allMatches(rest + tail)
       .map((m) => m.group(0))
       .toList();
   if (unfilled.isNotEmpty) {
@@ -77,7 +84,13 @@ dynamic makeUrl(dynamic ctx) {
   // Sent with the request, never recorded as the entity's match.
   final authquery = spec.authquery is List ? spec.authquery as List : const [];
 
-  var qsep = '?';
+  final (route: _, query: own, :fragment) = partUrl(tail);
+  url = url + own;
+  var qsep = '' == own
+      ? '?'
+      : own.endsWith('?') || own.endsWith('&')
+          ? ''
+          : '&';
   for (final item in vs.items(spec.query)) {
     final key = item[0];
     final val = item[1];
@@ -94,7 +107,19 @@ dynamic makeUrl(dynamic ctx) {
 
   result.resmatch = resmatch;
 
-  return url;
+  return url + fragment;
+}
+
+// A URL's or a path's route, its query with the ?, and its fragment with the #.
+({String route, String query, String fragment}) partUrl(String url) {
+  final hash = url.indexOf('#');
+  final before = hash < 0 ? url : url.substring(0, hash);
+  final mark = before.indexOf('?');
+  return (
+    route: mark < 0 ? before : before.substring(0, mark),
+    query: mark < 0 ? '' : before.substring(mark),
+    fragment: hash < 0 ? '' : url.substring(hash),
+  );
 }
 
 const _queryDelimiter = {

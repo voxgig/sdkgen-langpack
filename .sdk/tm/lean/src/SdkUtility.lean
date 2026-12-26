@@ -754,6 +754,14 @@ partial def placeholders : List Char → List String
   | _ :: rest => placeholders rest
   | [] => []
 
+/-- A URL's or a path's route, its query with the `?`, and its fragment with
+    the `#`. -/
+def partUrl (url : String) : String × String × String :=
+  let chars := url.toList
+  let before := chars.takeWhile (· != '#')
+  let route := before.takeWhile (· != '?')
+  (String.ofList route, String.ofList (before.drop route.length), String.ofList (chars.drop before.length))
+
 /-- `[$NOF, {min: 1}, ..., $NIL]`: an absent value passes it and stays absent. -/
 def optionalEntry (spec : Value) : SIO Bool := do
   let .list _ := spec | return false
@@ -2093,6 +2101,13 @@ def queryPairs (point : Value) (key : String) (val : Value) : SIO (Array String)
       pairs := pairs.push ((← escurlS key) ++ "=" ++ (queryDelimiter style).intercalate parts.toList)
     pure pairs
 
+/-- An origin with nothing after its host. -/
+def hostAlone (url : String) : Bool :=
+  match url.splitOn "://" with
+  | scheme :: rest@(_ :: _) =>
+    scheme != "" && !(("://".intercalate rest).toList.any fun c => c == '/' || c == '?' || c == '#')
+  | _ => false
+
 /-- base/prefix/path/suffix joined, `{param}` substituted, query appended. -/
 def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
   let specV ← gp ctx "spec"
@@ -2103,18 +2118,21 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     let path ← gpS specV "path"
     let suffix ← gpS specV "suffix"
     let followed := truthy (← gp specV "followed")
-    -- joinurl merges a // that a followed link holds, and where the base has no
-    -- origin, a path that starts with // names a host.
+    let (route, pathq, pathf) := partUrl path
+    let mut tail := pathq ++ pathf
+    -- joinurl merges a // that a path's own query or a followed link holds,
+    -- and where the base has no origin, a path that starts with // names a host.
     let mut url ← if followed then
-        let lead := (path.toList.takeWhile (· == '/')).length
-        pure (base ++ "/" ++ String.ofList (path.toList.drop (if base == "" then lead else min 1 lead)))
-      else joinurl (← newList #[.str base, .str pfx, .str path, .str suffix])
+        let lead := (route.toList.takeWhile (· == '/')).length
+        pure (base ++ "/" ++ String.ofList (route.toList.drop (if base == "" then lead else min 1 lead)))
+      else joinurl (← newList #[.str base, .str pfx, .str route, .str suffix])
     -- A route that ends in a slash keeps it. A followed link keeps its own
-    -- ending, whatever the route's.
+    -- ending, whatever the route's. A host with no path takes one.
     let point ← gp ctx "point"
     let orig ← if followed then pure "" else gpS point "orig"
-    if (orig.endsWith "/" || path.endsWith "/") && suffix == "" && !url.endsWith "/" then
+    if ((partUrl orig).1.endsWith "/" || route.endsWith "/") && suffix == "" && !url.endsWith "/" then
       url := url ++ "/"
+    if hostAlone url then url := url ++ "/"
     let resmatch ← emptyMap
     let params ← gp specV "params"
     for k in (← keysof params) do
@@ -2129,12 +2147,13 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
         let enc ← escurl (.str text)
         sp resmatch k v
         url := url.replace ("{" ++ k ++ "}") (vs enc)
+        tail := tail.replace ("{" ++ k ++ "}") (vs enc)
     -- A placeholder left in the route would send the request to the wrong route.
     -- The base's own placeholders are server variables, resolved with the options.
     let base' := (base.toList.reverse.dropWhile (· == '/')).reverse
     let chars := url.toList
-    let route := if base'.isPrefixOf chars then chars.drop base'.length else chars
-    let unfilled := placeholders route
+    let unbased := if base'.isPrefixOf chars then chars.drop base'.length else chars
+    let unfilled := placeholders (unbased ++ tail.toList)
     if !unfilled.isEmpty then
       let e ← mkErr "url_param_missing"
         ("URL path has no value for " ++ ", ".intercalate unfilled ++ ".")
@@ -2142,7 +2161,10 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     let query ← gp specV "query"
     -- Sent with the request, never recorded as the entity's match.
     let authq := (← listItemsOf (← gp specV "authquery")).map vs
-    let mut qsep := "?"
+    let (_, own, fragment) := partUrl tail
+    url := url ++ own
+    let mut qsep := if own == "" then "?"
+      else if own.endsWith "?" || own.endsWith "&" then "" else "&"
     for k in (← keysof query) do
       let v ← gp query k
       if !(isNov v) then do
@@ -2154,7 +2176,7 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     match resultV with
     | .map _ => sp resultV "resmatch" resmatch
     | _ => pure ()
-    pure (.str url, none)
+    pure (.str (url ++ fragment), none)
   | _ => do
     let e ← mkErr "url_no_spec" "Expected context spec property to be defined."
     pure (.str "", some e)
