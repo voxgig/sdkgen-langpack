@@ -2149,6 +2149,19 @@ describe('sdkgen-langpack: dart secrets', () => {
   }
 
 
+  // What a module the manifest names imports from the package, unnamed: a build
+  // finds it in the checkout, and an installed package lacks it.
+  function cabalUnnamed(files, text) {
+    const named = [...cabalField(text, 'exposed-modules'), ...cabalField(text, 'other-modules')]
+    const sources = new Map(cabalField(text, 'hs-source-dirs').flatMap((dir) => Object.keys(files)
+      .filter((p) => Path.posix.dirname(p) === 'haskell/' + dir && p.endsWith('.hs'))
+      .map((p) => [Path.posix.basename(p, '.hs'), String(files[p])])))
+    const wanted = named.flatMap((mod) => [...String(sources.get(mod))
+      .matchAll(/^import\s+(?:qualified\s+)?([A-Z][\w.]*)/gm)].map((m) => m[1]))
+    return [...new Set(wanted)].filter((mod) => sources.has(mod) && !named.includes(mod))
+  }
+
+
   // The package names a cabal manifest's build-depends declares.
   function cabalDepends(text) {
     const lines = text.slice(text.indexOf('    build-depends:')).split('\n')
@@ -2493,6 +2506,7 @@ describe('sdkgen-langpack: dart secrets', () => {
     deepStrictEqual(others.filter((mod) => !Object.keys(out).some((p) =>
       p.startsWith(F) && p.endsWith('/' + mod + '.hs'))), [],
     'haskell: the cabal manifest names a module the SDK does not ship')
+    deepStrictEqual(cabalUnnamed(out, cabal), [], 'haskell: a module the cabal manifest does not name')
     deepStrictEqual([cabalField(cabal, 'c-sources'), cabalField(cabal, 'extra-libraries')],
       [[P + 'minivault.c', P + 'tls.c'].map((p) => p.replace(/^haskell\//, '')), ['ssl', 'crypto']],
       'haskell: the cabal manifest does not compile and link the selected groups\' C')
@@ -2524,6 +2538,7 @@ describe('sdkgen-langpack: dart secrets', () => {
       !bothers.includes('Tls') && !bothers.includes('Hashicorp') &&
       0 === cabalField(bcabal, 'c-sources').length,
     'haskell: built-ins only must build the feature and its cores, and no plugin or C')
+    deepStrictEqual(cabalUnnamed(bout, bcabal), [], 'haskell: built-ins only leaves a module unnamed')
 
     // DECLARED AND OFF, and installed but off: nothing of the feature ships.
     const { files: off } = await generateSecrets('', true)
