@@ -47,6 +47,12 @@ const GROUPS = ['aws', 'cloud', 'minivault', 'saas', 'secretspec', 'vault']
 const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
   GROUPS.map((g) => '  ' + g + ': active: true\n').join('') + '}\n'
 
+// What a project writes to start every client with the secrets feature.
+const SECRETS_STARTED = 'main: kit: feature: secrets: config: options: active: true\n'
+
+// Why a keyless case skips there, which at least two of a suite's must say.
+const KEYLESS_RESOLVED = 'keyless: skipped, the secrets feature resolves the credential'
+
 // The clean sweeps the staged model gives an operation, each printing
 // `clean: <name> swept N surface(s), 0 leak(s)` once it has run clean: a
 // sweep that found nothing to drive skips, and its suite passes all the same.
@@ -243,7 +249,9 @@ const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) 
 // option a caller sets moved, as sdkgen's whole-suite moved-options lane moves
 // them. Its corpus lane alone also requires `auth.scheme`, which would refuse
 // every live client these suites build, since none sets one. `few` is `open`
-// generating only the features in FEW, where every other model generates all.
+// generating only the features in FEW, where every other model generates all,
+// and `started`: its clients start the secrets feature, so its suites, the
+// clean sweep among them, run with it and their keyless cases skip.
 // The seven set models are sdkgen's, one to one, each generating the secrets
 // feature alone, and `keyless` holds the lines their construction and secrets
 // suites print once every set case has run. This pack carries no hmac
@@ -261,8 +269,11 @@ const MODELS = {
       'keyless: 401 names token',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
+      "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
   required: {
@@ -273,8 +284,10 @@ const MODELS = {
       'keyed: apikey set, sent 1 request with api_key: k1',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "renamed: the caller's header went out 4 time(s) and gave way 4 time(s)",
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
   public: {
@@ -297,7 +310,9 @@ const MODELS = {
       'keyed: username, password set, sent 1 request with authorization: Basic azE6czE=',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "renamed: the caller's header went out 4 time(s) and gave way 4 time(s)",
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
   basic: {
@@ -310,7 +325,10 @@ const MODELS = {
       'keyless: 401 with password set names username',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
+      "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
   query: {
@@ -349,22 +367,23 @@ const MODELS = {
       'keyless: 401 names token',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
+      "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
   few: {
-    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
+    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + SECRETS_STARTED,
     features: FEW,
+    started: true,
     keyless: [
-      'keyless: sent 1 request, no credential',
       'keyless: with auth off, sent 1 request, no credential',
       'keyed: token set, sent 1 request with authorization: Bearer k1',
-      'keyless: 401 names token',
-      'keyless: 401 with auth off says so',
-      'keyless: 401 with a credential reads request: 401: Unauthorized',
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
   'two-required': {
@@ -377,6 +396,9 @@ const MODELS = {
       'sets: refused naming 3 set(s), and 3 named set(s) without their own options',
       'sets: refused auth.name and auth.prefix for 1 set(s) of several schemes',
       'keyless: refused without token',
+      "renamed: the caller's header went out 4 time(s) and gave way 4 time(s)",
+      "secrets: the caller's header went out beside 4 set(s) resolved in part, gave way to 4 other set(s), " +
+        'and went out for 4 that resolved none',
     ],
   },
   'two-served': {
@@ -389,6 +411,12 @@ const MODELS = {
       'sets: refused auth.name and auth.prefix for 1 set(s) of several schemes',
       'keyless: sent 1 request, no credential',
       'keyless: 401 names token',
+      "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
+      "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
+      "sets: the caller's header went out beside 4 credential(s), gave way to 4 other set(s), and went " +
+        'out for 4 that sent none',
+      "secrets: the caller's header went out beside 4 set(s) resolved in part, gave way to 4 other set(s), " +
+        'and went out for 4 that resolved none',
       'secrets: sets asked the chain for 2 record(s) of 1 set(s) of several schemes, 0 Basic set(s) ' +
         "and 0 signing set(s), and spent the caller's token first in 0 client set(s)",
     ],
@@ -401,6 +429,8 @@ const MODELS = {
     keyless: [
       'sets: named 2 set(s), 1 by kind, refused 1 name(s)',
       'sets: chose 2 of 2 set(s) by their values, 2 by the server',
+      'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused, ' +
+        "the caller's header sent for one on 2 request(s)",
       'secrets: sets asked the chain for 2 record(s) of 0 set(s) of several schemes, 1 Basic set(s) ' +
         "and 0 signing set(s), and spent the caller's token first in 0 client set(s)",
       'secrets: a set with no scheme to place a bought token sent 1 request(s) with the exchange on ' +
@@ -414,6 +444,8 @@ const MODELS = {
     unraw: true,
     keyless: [
       'sets: refused naming 2 set(s), and 1 named set(s) without their own options',
+      'features: 0 set(s) constructed with a feature off and a 401 named it, 1 refused, ' +
+        "the caller's header sent for one on 0 request(s)",
     ],
   },
   client: {
@@ -423,6 +455,8 @@ const MODELS = {
     keyless: [
       'sets: named 2 set(s), 2 by kind, refused 1 name(s)',
       'sets: chose 2 of 2 set(s) by their values, 0 by the server',
+      'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused, ' +
+        "the caller's header sent for one on 2 request(s)",
       'keyless: sent 1 request, no credential',
       'secrets: sets asked the chain for 0 record(s) of 0 set(s) of several schemes, 0 Basic set(s) ' +
         "and 0 signing set(s), and spent the caller's token first in 1 client set(s)",
@@ -435,6 +469,8 @@ const MODELS = {
     keyless: [
       'sets: named 2 set(s), 2 by kind, refused 1 name(s)',
       'sets: chose 2 of 2 set(s) by their values, 0 by the server',
+      'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused, ' +
+        "the caller's header sent for one on 2 request(s)",
       'keyless: sent 1 request, no credential',
       'secrets: refresh sets asked the chain for the refresh token by its own id in 1 set(s), ' +
         "and by the credential's name where that held none in 1",
@@ -445,6 +481,8 @@ const MODELS = {
     features: ['secrets'],
     sets: true,
     keyless: [
+      'features: 4 set(s) constructed with a feature off and a 401 named it, 0 refused, ' +
+        "the caller's header sent for one on 4 request(s)",
       'secrets: 2 value(s) given in code reached their own scheme, 2 token request(s) carried ' +
         "their scheme's scope, and 2 set(s) resolved in part were asked again",
     ],
@@ -489,14 +527,17 @@ function dartDeadline(rec) {
 }
 
 // What every suite prints once its construction and secrets tests have
-// passed: the values construction refused where an option takes a map, and,
-// where the SDK generates the secrets feature, the clients an exchange with no
-// name built with auth off.
+// passed: the values construction refused where an option takes a map, where
+// the SDK generates the secrets feature, the clients an exchange with no name
+// built with auth off, and, where its model counts the client's own header,
+// the requests that each kept the call's.
 function contract(rec) {
   return [
     /^construction: refused [1-9]\d* value\(s\) given where a map is expected$/,
     ...((rec.features || FEATURES).includes('secrets') ?
       [/^secrets: auth off with an unnamed exchange: 2 client\(s\) built$/] : []),
+    ...((rec.keyless || []).some((line) => line.startsWith("secrets: the client's header sent on")) ?
+      [/^secrets: the call's own header kept on ([1-9]\d*) of \1 request\(s\)$/] : []),
   ]
 }
 
@@ -595,6 +636,7 @@ async function generate(out, env = process.env, name = 'open') {
     JSON.stringify({
       model: name, features, keyless: spec.keyless, swept: SWEPT, without,
       ...(spec.sets ? { sets: true } : {}), ...(spec.unraw ? { unraw: true } : {}),
+      ...(spec.started ? { started: true } : {}),
     }, null, 2) + '\n')
 
   for (const target of TARGETS) {
@@ -698,6 +740,17 @@ async function run(target, out, env = process.env, held = true) {
   }
 
   const rec = record(out)
+  if (held && rec.started) {
+    const ran = lines.filter((line) => /^keyless: (sent|refused|401)\b/.test(line))
+    const resolved = lines.filter((line) => line.includes(KEYLESS_RESOLVED)).length
+    if (0 < ran.length || resolved < 2) {
+      throw new Error(target + ': ' + (0 < ran.length ?
+        'a keyless case ran though its clients start the secrets feature: ' +
+          ran.map((line) => JSON.stringify(line)).join(', ') :
+        resolved + ' keyless case(s) skipped saying "' + KEYLESS_RESOLVED + '", where at least 2 must'))
+    }
+  }
+
   const unmatched = (held ? [...contract(rec), ...(suite.printed ? suite.printed(rec) : [])] : [])
     .filter((re) => !lines.some((l) => re.test(l)))
   if (0 < unmatched.length) {

@@ -503,9 +503,13 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     ok(MODELS.cookie.keyless.includes('keyless: 401 names no option'))
   })
 
-  test('few is open with fewer features, among them none of proxy, cost and audit', () => {
-    strictEqual(MODELS.few.auth, MODELS.open.auth)
-    deepStrictEqual(MODELS.few.keyless, MODELS.open.keyless)
+  test('few is open with fewer features, among them none of proxy, cost and audit, and starts secrets', () => {
+    strictEqual(MODELS.few.auth, MODELS.open.auth +
+      'main: kit: feature: secrets: config: options: active: true\n')
+    ok(MODELS.few.started)
+    deepStrictEqual(Object.keys(MODELS).filter((name) => MODELS[name].started), ['few'])
+    deepStrictEqual(MODELS.few.keyless, MODELS.open.keyless.filter((line) =>
+      !/^(keyless: (sent|401)|renamed:)/.test(line)))
     ok(MODELS.few.features.every((name) => FEATURES.includes(name)))
     ok(MODELS.few.features.length < FEATURES.length)
     for (const name of ['proxy', 'cost', 'audit', 'cache']) ok(!MODELS.few.features.includes(name), name)
@@ -513,6 +517,44 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     for (const name of Object.keys(MODELS).filter((n) => 'few' !== n && !SET_MODELS.includes(n))) {
       strictEqual(MODELS[name].features, undefined, name)
     }
+  })
+
+  test('a model that starts secrets must skip its keyless cases for it, and run none', async () => {
+    const why = 'keyless: skipped, the secrets feature resolves the credential'
+    const skips = ['skip: construction > keyless (' + why + ')', 'SKIP construction.keyless_401: ' + why]
+    const started = (name, printed) => {
+      const out = keylessSdk('started-' + name, [], printed)
+      const file = Path.join(out, RECORD)
+      Fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(Fs.readFileSync(file, 'utf8')), started: true }))
+      return out
+    }
+
+    strictEqual((await run('lean', started('both', skips), env())).note, null)
+    await rejects(run('lean', started('one', skips.slice(0, 1)), env()),
+      /lean: 1 keyless case\(s\) skipped saying "keyless: skipped, the secrets feature .*", where at least 2 must$/)
+    for (const line of ['keyless: sent 1 request, no credential', 'keyless: refused without token',
+      'keyless: 401 names token']) {
+      const out = started('ran-' + line.split(' ')[1], [...skips, line])
+      await rejects(run('lean', out, env()), {
+        message: 'lean: a keyless case ran though its clients start the secrets feature: ' +
+          JSON.stringify(line),
+      })
+      strictEqual((await run('lean', out, env(), false)).note, null)
+    }
+  })
+
+  test('a model that counts the client\'s own header needs the count of the call\'s, all kept', async () => {
+    const client = "secrets: the client's header sent on 10 request(s), replaced on 8"
+    const kept = (n, of) => "secrets: the call's own header kept on " + n + ' of ' + of + ' request(s)'
+
+    strictEqual((await run('lean', keylessSdk('own-all', [client], [client, kept(16, 16)]), env())).note, null)
+    for (const [name, printed] of [
+      ['own-lost', [client, kept(15, 16)]], ['own-none', [client, kept(0, 0)]], ['own-silent', [client]],
+    ]) {
+      await rejects(run('lean', keylessSdk(name, [client], printed), env()),
+        /lean: the suite printed no line matching \^secrets: the call's own header kept on /)
+    }
+    strictEqual((await run('lean', keylessSdk('own-uncounted', [], [kept(0, 0)]), env())).note, null)
   })
 
   test('the set models are sdkgen\'s, each generating the secrets feature alone', () => {
