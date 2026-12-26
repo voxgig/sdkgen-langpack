@@ -863,9 +863,46 @@ def mockRouteConfig : String := r#"{
         "transform": {"req": "`reqdata`", "res": "`body`"},
         "args": {"params": [{"name": "post_id", "reqd": true}, {"name": "id", "reqd": true}]},
         "select": {}}]}
+    }},
+    "profile": {"name": "profile", "op": {
+      "load": {"name": "load", "points": [{"kind": "http", "method": "GET",
+        "parts": ["user", "{user_id}", "profile"], "params": ["user_id"],
+        "transform": {"req": "`reqdata`", "res": "`body`"},
+        "args": {"params": [{"name": "user_id", "reqd": true}]},
+        "select": {}}]},
+      "patch": {"name": "patch", "points": [{"kind": "http", "method": "PATCH",
+        "parts": ["user", "{user_id}", "profile"], "params": ["user_id"],
+        "transform": {"req": "`reqdata`", "res": "`body`"},
+        "args": {"params": [{"name": "user_id", "reqd": true}]},
+        "select": {}}]}
     }}
   }
 }"#
+
+/-- The test mock finds a record by the one parameter that its entity's route
+    names it by, given as text or as a number. -/
+def mockOwnRouteCases : SIO Unit := do
+  let row ← newMap #[("text", .str "x")]
+  let seed ← newMap #[("existing", ← newMap #[("profile", ← newMap #[("1", row)])])]
+  let c ← TestUtility.mkTestClientV (← emptyMap) mockRouteConfig seed
+  let loaded (user : Value) : SIO String := do
+    let got ← SdkRuntime.opLoad c "profile" (← newMap #[("user_id", user)]) (← emptyMap)
+    gpS got "text"
+  let byText ← loaded (.str "1")
+  let byNumber ← loaded (.num 1.0)
+  check (byText == "x" && byNumber == "x")
+    s!"test mode: a load finds the record its own route names ({byText}, {byNumber})"
+  let other ← loaded (.str "2")
+  check (other == "") s!"test mode: a load of another record finds nothing ({other})"
+  let change (user : Value) : SIO String := do
+    let d ← newMap #[("user_id", user), ("text", .str "y")]
+    thrown (SdkRuntime.opPatch c "profile" (← emptyMap) d (← emptyMap))
+  let found ← change (.num 1.0)
+  let after ← loaded (.str "1")
+  check (found == "" && after == "y")
+    s!"test mode: a patch changes the record its own route names ({found}, {after})"
+  let missing ← change (.str "2")
+  check (hasSub missing "404") s!"test mode: a patch of another record answers 404 ({missing})"
 
 /-- The test mock: an update or patch finds the record by its id and the
     parameters its route requires, and answers 404 when there is none. -/
@@ -1415,6 +1452,7 @@ def routeCases : SIO Unit := do
   pagingCases
   exitCases
   mockRouteCases
+  mockOwnRouteCases
   guardCases
 
 def requestCases : SIO Unit := do
