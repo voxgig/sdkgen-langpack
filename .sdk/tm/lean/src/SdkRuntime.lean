@@ -200,12 +200,13 @@ def curlConfig (method url : String) (secs : Float) (headers : Array (String × 
   String.join (lines.toList.map (· ++ "\n"))
 
 /-- curl's command line, the same for every request: how it prints the
-    response, and where it reads the config. `--suppress-connect-headers`
-    keeps a proxy's CONNECT reply out of the `-i` stream in the first place;
-    parseCurlOutput skips one anyway, for the curl builds that do not honour
-    it. -/
+    response, and where it reads the config. `-q` works only as the first
+    argument, and keeps a `.curlrc` from adding a header, a credential or a
+    redirect to every request. `--suppress-connect-headers` keeps a proxy's
+    CONNECT reply out of the `-i` stream in the first place; parseCurlOutput
+    skips one anyway, for the curl builds that do not honour it. -/
 def curlArgs : Array String :=
-  #["-s", "-S", "-i", "--suppress-connect-headers", "-w", "\n%{http_code}", "--config", "-"]
+  #["-q", "-s", "-S", "-i", "--suppress-connect-headers", "-w", "\n%{http_code}", "--config", "-"]
 
 /-- Run curl over one request's config, given on its standard input. -/
 def curlRun (config : String) : IO CurlResponse := do
