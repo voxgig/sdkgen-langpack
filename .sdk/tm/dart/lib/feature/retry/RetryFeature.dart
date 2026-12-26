@@ -145,7 +145,7 @@ class RetryFeature extends BaseFeature {
     track['retry']['retries'].add({
       'attempt': attempt,
       'status': vs.getprop(res, 'status'),
-      'error': iserr(res) ? errmsg(res) : null,
+      'error': iserr(res) ? ctx.utility.clean(ctx, errmsg(res)) : null,
       'wait': wait,
     });
   }
