@@ -49,7 +49,8 @@ function selectablePoints(op: any): any[] {
 
 
 // The parameter the mock sets to a seeded record's key: the last of a path that
-// ends in one, the only query parameter required, or else the last of a path.
+// ends in one, the only query parameter a call must give, or else the last of a
+// path. The client gives the one that carries its credential.
 function ownRouteParam(ent: any): string | undefined {
   const lastInPath = (pt: any): string | undefined =>
     pointSegments(pt).map((seg) => seg.var).filter((name) => null != name).pop()
@@ -60,7 +61,8 @@ function ownRouteParam(ent: any): string | undefined {
     if (pointTerminalParam(pt)) {
       return lastInPath(pt)
     }
-    const query = (activeArgs(pt?.g).query || []).filter((q: any) => true === q.r)
+    const query = (activeArgs(pt?.g).query || [])
+      .filter((q: any) => true === q.r && 'credential' !== q.fact?.sent)
     if (1 === query.length) {
       return query[0].n
     }

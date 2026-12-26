@@ -1386,8 +1386,8 @@ This table shows the fields that a call of each operation takes, not those it re
       const texts = TARGETS.map((target) => paragraph(String(files[target + '/README.md'])))
       ok(null != texts[0], names + ': no paragraph on a 401')
       deepStrictEqual(texts.slice(1), texts.slice(0, -1), names + ': the targets\' paragraphs differ')
-      ok(texts[0].includes('from its options or from a header the call passed'),
-        names + ': the paragraph leaves out a header the call passed')
+      ok(texts[0].includes("or where it carries one the caller set under the scheme's own name."),
+        names + ': the paragraph leaves out a credential the caller set')
       ok(null == said ? !/feature/.test(texts[0]) : texts[0].includes(said), names + ':\n' + texts[0])
     }
   })
@@ -2483,7 +2483,7 @@ describe('credential placement in the templates', () => {
     ok(src.includes("if ('basic' == vs.getprop(scheme, 'kind') && 'header' == where) {"),
       'dart: the Basic branch is not gated on the header placement')
     ok(src.includes('vs.setprop(spec.query, name, value)') &&
-      src.includes('_setCookie(spec.headers, name, value)'),
+      src.includes("[...sentCookies(spec.headers, [name]), name + '=' + value]"),
     'dart: prepareAuth places no credential in the query or a cookie')
     ok(!/HEADER_auth|'authorization'/.test(src), 'dart: prepareAuth names the authorization header itself')
 
@@ -2581,7 +2581,7 @@ describe('argument routing in the templates', () => {
       const src = body(lang, 'headers')
       ok(calls('header').test(src), lang + ': prepareHeaders reads no header arguments')
       ok(calls('cookie').test(src), lang + ': prepareHeaders reads no cookie arguments')
-      ok(/cookiePair/.test(src) && /cookieKeep/.test(src),
+      ok(/cookiePair/.test(src) && /sentCookies/.test(src),
         lang + ': prepareHeaders does not pair the cookies or read the cookie header')
       ok(/mediaHeaders/.test(src), lang + ': prepareHeaders sets no media headers')
     })

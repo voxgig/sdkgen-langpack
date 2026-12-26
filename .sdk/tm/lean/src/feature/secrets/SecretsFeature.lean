@@ -237,16 +237,19 @@ def NOTAPROVIDER : String := "sekreto: not a provider or a provider spec: "
 def refusal (msg : String) : SIO Value := SdkUtility.mkErr "secrets_refused" msg
 
 /-- The URL with the credential's pair in its query, as makeUrl writes one,
-    holding the token in place of the one the API refused. -/
-def requery (url name token : String) : SIO String := do
+    holding the token in place of what stood there, or with no token no pair. -/
+def requery (url name : String) (token : Option String) : SIO String := do
   let key ← SdkUtility.escurlS name
-  let pair := key ++ "=" ++ (← SdkUtility.escurlS token)
   let (base, query, fragment) := SdkUtility.partUrl url
   let pairs := if query.length < 2 then [] else (query.drop 1).toString.splitOn "&"
   let named (p : String) : Bool := (p.splitOn "=").headD "" == key
+  if token.isNone && !(pairs.any named) then return url
+  let mut mine : List String := []
+  if let some t := token then mine := [key ++ "=" ++ (← SdkUtility.escurlS t)]
   let before := pairs.takeWhile (!named ·)
   let after := (pairs.filter (!named ·)).drop before.length
-  pure (base ++ "?" ++ "&".intercalate (before ++ [pair] ++ after) ++ fragment)
+  let written := before ++ mine ++ after
+  pure (base ++ (if written.isEmpty then "" else "?" ++ "&".intercalate written) ++ fragment)
 
 /-- Rewrite THIS request's credential for a scheme from the resolved token as
     prepareAuth builds it, so the two cannot drift: in the header, query or
@@ -258,10 +261,11 @@ def reauth (ctx fetchdef scheme : Value) (lone : Bool) (pass url token : String)
   let headers ← gp fetchdef "headers"
   if !(← SdkUtility.authOn ctx) then return url
   let p ← SdkUtility.schemePlacement ctx scheme lone
-  if p.at' == "query" then return ← requery url p.name token
+  if p.at' == "query" then return ← requery url p.name (some token)
   if !SdkUtility.isMapV headers then return url
   if p.at' == "cookie" then
-    SdkUtility.setCookie headers p.name (some token)
+    let cookies ← SdkUtility.sentCookies headers #[p.name]
+    SdkUtility.setCookies headers (cookies.push (p.name ++ "=" ++ token))
     return url
   let value ← if (← gpS scheme "kind") == "basic" then do
       let pair := SdkUtility.base64Encode (token ++ ":" ++ pass)
@@ -602,15 +606,15 @@ def secretsFeature : SIO Feature := do
       attempt := attempt + 1
     pure out
 
-  -- Whether a call's own headers hold the one a scheme's credential goes in.
-  let owns (ctx scheme : Value) (own : Array String) : SIO Bool := do
+  -- Whether what a call passes itself holds a scheme's credential.
+  let owns (ctx scheme : Value) (own : Array (String × String)) : SIO Bool := do
     if !SdkUtility.isMapV scheme then return false
-    pure ((← SdkUtility.schemeHeaders ctx #[scheme] (← loneR.get)).any own.contains)
+    pure ((← SdkUtility.schemeNames ctx #[scheme] (← loneR.get)).any own.contains)
 
   -- Writes what the chain resolved where prepareAuth places each scheme's
-  -- credential, over the caller's headers under a scheme's name and beside
+  -- credential, over what the caller set under a scheme's name and beside
   -- the call's own. The hmac feature reads a signing scheme's records itself.
-  let place (ctx : Value) (own : Array String) (u : String) (f : Value) : SIO String := do
+  let place (ctx : Value) (own : Array (String × String)) (u : String) (f : Value) : SIO String := do
     let signing := (← SdkOption.featureOption ctx "hmac" "active") == .bool true
     let cred ← credR.get
     let held ← heldR.get
@@ -626,8 +630,9 @@ def secretsFeature : SIO Feature := do
       if token == "" then lacking := lacking.push scheme
       else sends := sends.push (scheme, token)
     if sends.isEmpty || !(← SdkUtility.authOn ctx) then return u
-    SdkUtility.dropCallerHeaders ctx (← gp f "headers") own lacking
     let mut sendTo := u
+    for name in (← SdkUtility.dropCaller ctx (← gp f "headers") own lacking) do
+      sendTo ← requery sendTo name none
     for (scheme, token) in sends do sendTo ← placeAs ctx scheme f sendTo token
     pure sendTo
 
@@ -638,15 +643,18 @@ def secretsFeature : SIO Feature := do
     | some msg => pure (.noval, some (← refusal msg))
     | none =>
       let client ← clientOf ctx
-      let own ← SdkUtility.ownHeaders ctx
+      let own ← SdkUtility.ownNames ctx
       let owned ← owns ctx (← targetR.get) own
       -- A call that passes the client's one credential itself needs none
       -- resolved or bought.
-      if owned && (← loneR.get) then return ← inner ctx u f
+      if owned && (← loneR.get) then
+        SdkUtility.registerQuery ctx u
+        return ← inner ctx u f
       match ← resolve client with
       | some e => pure (.noval, some e)
       | none =>
         let sendTo ← place ctx own u f
+        SdkUtility.registerQuery ctx sendTo
         match ← exchangeR.get with
         | none => inner ctx sendTo f
         | some x =>

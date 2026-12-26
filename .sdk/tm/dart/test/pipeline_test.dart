@@ -2463,11 +2463,9 @@ void tests() {
           }));
     });
 
-    // Where no credential is placed, a header under the scheme's name is the
-    // caller's and goes out; a query or cookie credential is dropped.
-    final left = null == cred || 'headers' != cred['where'] || '' != cred['pair']
-        ? null
-        : 'stale';
+    // Where no credential is placed, what holds the scheme's name is the
+    // caller's and goes out.
+    final left = null == cred ? null : cred['pair']! + 'stale';
 
     test('an empty credential places none', (t) {
       equal(
@@ -2493,6 +2491,57 @@ void tests() {
           placed({
             'auth': {'prefix': 'Bearer'}
           }, 'stale'));
+    });
+
+    // A header's name has no case, the header that holds the cookies included;
+    // a cookie's and a query parameter's name has one. A query argument gives
+    // way to the credential.
+    test('a credential replaces the caller\'s under its name, and what a call passes stays',
+        (t) {
+      if (null == cred) {
+        return;
+      }
+      final where = cred['where']!;
+      final pair = cred['pair']!;
+      final name =
+          '' == pair ? cred['name']! : pair.substring(0, pair.length - 1);
+      final kind = '' != pair ? 'cookie' : ('query' == where ? where : 'header');
+      final upper = name.toUpperCase() == name
+          ? name.toLowerCase()
+          : name.toUpperCase();
+      final seeded = <String, Map<String, dynamic>>{
+        'header': {'x-other': '1', upper: 'stale'},
+        'cookie': {'Cookie': 'other=1; $upper=2; $name=stale'},
+        'query': {'other': '1', upper: '2', name: 'stale'},
+      }[kind]!;
+      final wanted = <String, Map<String, dynamic>>{
+        'header': {'x-other': '1', name: sent('K')},
+        'cookie': {'cookie': 'other=1; $upper=2; $name=K'},
+        'query': {'other': '1', upper: '2', name: 'K'},
+      }[kind]!;
+      for (final (given, want) in [
+        (<String, dynamic>{}, wanted),
+        (<String, dynamic>{'own': 'stale'}, 'query' == kind ? wanted : seeded),
+      ]) {
+        final ctx = authCtx({
+          ...credential('K'),
+          'auth': {'prefix': ''}
+        }, {
+          ...bags(),
+          where: {...seeded}
+        });
+        ctx.point = {
+          'args': {
+            kind: [
+              {'name': 'own', 'orig': name, 'kind': kind}
+            ]
+          }
+        };
+        ctx.reqmatch = given;
+        stdutil.prepareAuth(ctx);
+        deepEqual(want, 'query' == where ? ctx.spec.query : ctx.spec.headers,
+            '$given');
+      }
     });
 
     // HTTP Basic joins the user with a password, which may be empty (RFC
@@ -2677,8 +2726,8 @@ void tests() {
     });
 
     // A set whose two keys share one name, sent as a query parameter and as a
-    // header: a call's own header of that name is kept, and the parameter
-    // stays this step's to place or clear, step after step on one request.
+    // header: a call's own header of that name is kept, and the parameter is
+    // the caller's until this step places its key there.
     test('a call header leaves a parameter of its name to this step', (t) {
       if (null == placedAs({})) {
         t.skip(unplaced);
@@ -2709,9 +2758,8 @@ void tests() {
         'query': {'key': 'OLD', 'page': '2'},
       });
       final steps = [
-        (null, true, 'OWN', null),
+        (null, true, 'OWN', 'OLD'),
         ('Q', true, 'OWN', 'Q'),
-        (null, true, 'OWN', null),
         ('Q', false, 'Q', 'Q'),
       ];
       for (final (i, (value, own, header, param)) in steps.indexed) {
@@ -2732,8 +2780,7 @@ void tests() {
         stdutil.prepareAuth(ctx);
         deepEqual(ctx.spec.headers, {'accept': 'application/json', 'key': header},
             'step $i headers');
-        deepEqual(ctx.spec.query, {'page': '2', if (null != param) 'key': param},
-            'step $i query');
+        deepEqual(ctx.spec.query, {'page': '2', 'key': param}, 'step $i query');
       }
     });
   });

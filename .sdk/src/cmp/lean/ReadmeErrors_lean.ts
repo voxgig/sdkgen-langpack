@@ -59,10 +59,10 @@ ${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${0
 is for a client with auth switched off:
 \`request: 401: Unauthorized: auth is switched off for this client\`.
 The ending states a fact about the client's options, not about what
-reached the server, so a credential added another way, such as another
-header, a cookie, a hook or the caller's own transport, does not change
-it. A request gets no ending where it carries a header the caller set in
-the \`headers\` option under the scheme's own header name.${placed}
+reached the server, so a credential added another way, such as under
+another name, by a hook or by the caller's own transport, does not change
+it. A request gets no ending where it carries a credential the caller set
+under the scheme's own name.${placed}
 
 `
   }
@@ -80,11 +80,9 @@ so:`}
 With auth switched off, it ends \`auth is switched off for this client\`
 instead. The ending states a fact about the client's options, not about
 what reached the server, so a credential added another way, such as
-another header, a cookie, a hook or the caller's own transport, does not
+under another name, by a hook or by the caller's own transport, does not
 change it. A request gets neither ending where the client put a credential
-on it, from its options or from a header the call passed, or where it
-carries a header the caller set in the \`headers\` option under the
-scheme's own header name.${placed}${bought}
+on it, or where it carries one the caller set under the scheme's own name.${placed}${bought}
 
 `
 }

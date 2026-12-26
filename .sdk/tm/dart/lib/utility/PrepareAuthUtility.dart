@@ -14,18 +14,20 @@ import 'OptionUtility.dart'
         slotOption;
 import 'PrepareHeadersUtility.dart'
     show
-        cookieKeep,
         declaredName,
-        dropCallerHeaders,
+        dropCaller,
         dropHeaders,
         firstSchemes,
-        ownHeaders,
-        registerHeaders,
-        schemeHeaders,
+        ownNames,
+        registerCaller,
+        schemeNames,
         schemePlace,
+        sentCookies,
+        sentNames,
+        setCookies,
         setSchemes;
 
-typedef _Placement = ({String where, String declared, String name, String prefix});
+typedef _Placement = ({String where, String name, String prefix});
 
 dynamic prepareAuth(dynamic ctx) {
   final spec = ctx.spec;
@@ -37,8 +39,7 @@ dynamic prepareAuth(dynamic ctx) {
 
   // A config that declares no set is an SDK configured with authentication
   // off: it places no credential and clears none.
-  final first = firstSchemes(ctx);
-  if (first.isEmpty) {
+  if (firstSchemes(ctx).isEmpty) {
     return spec;
   }
 
@@ -46,23 +47,11 @@ dynamic prepareAuth(dynamic ctx) {
   final schemes = setSchemes(set);
   final lone = 1 == schemes.length;
   final off = false == option(ctx, OPTION['auth.active']);
-  final own = ownHeaders(ctx);
-  registerHeaders(ctx);
+  final own = ownNames(ctx);
 
-  // Every query parameter and cookie the API's first set and this set send
-  // under is this step's, and what it does not send there goes: a credential
-  // left under one would travel beside the set's.
-  for (final scheme in [...first, ...schemes]) {
-    final at = _placement(ctx, scheme, lone && schemes.contains(scheme));
-    if ('header' != at.where) {
-      _place(spec, at.where, at.declared, null);
-      _place(spec, at.where, at.name, null);
-    }
-  }
-
-  // A call's own header under the scheme's name is its credential.
+  // What a call passes itself under the scheme's name is its credential.
   bool ownCarries(dynamic scheme) =>
-      schemeHeaders(ctx, [scheme], lone).any(own.contains);
+      schemeNames(ctx, [scheme], lone).any(own.contains);
 
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
@@ -111,14 +100,13 @@ dynamic prepareAuth(dynamic ctx) {
   }
 
   if (signed || sends.isNotEmpty) {
-    dropCallerHeaders(ctx, spec.headers, own, lacking);
+    for (final name in dropCaller(ctx, spec.headers, own, lacking)) {
+      vs.delprop(spec.query, name);
+    }
   }
-  // What the caller's own headers carry, read before the credentials go in.
-  final headers = spec.headers;
-  final carried = <String>[
-    if (headers is Map)
-      for (final name in headers.keys) '$name'.toLowerCase()
-  ];
+  // What the caller set carries, read before the credentials go in.
+  registerCaller(ctx, own);
+  final carried = sentNames(ctx);
   for (final send in sends) {
     _place(spec, send.at.where, send.at.name, send.value);
   }
@@ -134,14 +122,14 @@ dynamic prepareAuth(dynamic ctx) {
 // make-options sets the scheme's own.
 _Placement _placement(dynamic ctx, dynamic scheme, bool lone) {
   final where = schemePlace(scheme);
-  final declared = _authName(declaredName(scheme), where);
   final asked = lone ? option(ctx, OPTION['auth.name']) : null;
+  final name = asked is String && '' != asked ? asked : declaredName(scheme);
   final prefix =
       lone ? option(ctx, OPTION['auth.prefix']) : vs.getpath(scheme, 'auth.prefix');
   return (
     where: where,
-    declared: declared,
-    name: asked is String && '' != asked ? _authName(asked, where) : declared,
+    // A header name travels lower-cased.
+    name: 'header' == where ? name.toLowerCase() : name,
     prefix: prefix is String ? prefix : '',
   );
 }
@@ -170,8 +158,8 @@ dynamic _credential(dynamic ctx, dynamic scheme, String where) {
 
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
-// lacked. A scheme this step did not place counts as sent where the caller's
-// own header carries it, and with every one so carried there is no mark. None
+// lacked. A scheme this step did not place counts as sent where what the
+// caller set carries it, and with every one so carried there is no mark. None
 // where the secrets or station feature places the credential, later.
 void _credentialMark(dynamic ctx, dynamic set, List<dynamic> lacking,
     List<String> carried, String? feature) {
@@ -181,7 +169,7 @@ void _credentialMark(dynamic ctx, dynamic set, List<dynamic> lacking,
   final lone = 1 == setSchemes(set).length;
   final missing = lacking
       .where((scheme) =>
-          !schemeHeaders(ctx, [scheme], lone).any(carried.contains))
+          !schemeNames(ctx, [scheme], lone).any(carried.contains))
       .toList();
   if (missing.isEmpty) {
     if (lacking.isEmpty) {
@@ -212,40 +200,16 @@ void _credentialMark(dynamic ctx, dynamic set, List<dynamic> lacking,
   };
 }
 
-// A header name travels lower-cased.
-String _authName(String name, String where) =>
-    'header' == where ? name.toLowerCase() : name;
-
-// Sets the credential under a name, or with none removes it.
-void _place(dynamic spec, String where, String name, String? value) {
+// Sets the credential under a name.
+void _place(dynamic spec, String where, String name, String value) {
   if ('query' == where) {
-    if (null == value) {
-      vs.delprop(spec.query, name);
-    } else {
-      vs.setprop(spec.query, name, value);
-    }
+    vs.setprop(spec.query, name, value);
   } else if ('cookie' == where) {
-    _setCookie(spec.headers, name, value);
+    // A cookie has no header of its own: its pair sits in the cookie header.
+    setCookies(spec.headers,
+        [...sentCookies(spec.headers, [name]), name + '=' + value]);
   } else {
     dropHeaders(spec.headers, [name.toLowerCase()]);
-    if (null != value) {
-      vs.setprop(spec.headers, name, value);
-    }
-  }
-}
-
-// A cookie has no header of its own: the credential is one `name=value`
-// piece of the cookie header, beside the caller's other cookies.
-void _setCookie(dynamic headers, String name, String? value) {
-  final existing = vs.getprop(headers, 'cookie');
-  final kept =
-      existing is String ? cookieKeep(existing, [name]) : <String>[];
-  if (null != value) {
-    kept.add(name + '=' + value);
-  }
-  if (kept.isEmpty) {
-    vs.delprop(headers, 'cookie');
-  } else {
-    vs.setprop(headers, 'cookie', kept.join('; '));
+    vs.setprop(spec.headers, name, value);
   }
 }

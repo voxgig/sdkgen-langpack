@@ -504,17 +504,73 @@ String? carried(Map<String, dynamic> call, dynamic scheme) {
       }
     }
   } else if ('cookie' == where) {
-    for (final piece in '${headers['cookie'] ?? ''}'.split(';')) {
+    for (final piece in valuesOf(headers, 'cookie').join(';').split(';')) {
       final kv = piece.trim();
       final eq = kv.indexOf('=');
       if (0 < eq && name == kv.substring(0, eq)) {
         found.add(kv.substring(eq + 1));
       }
     }
-  } else if (null != headers[name.toLowerCase()]) {
-    found.add('${headers[name.toLowerCase()]}');
+  } else {
+    found.addAll(valuesOf(headers, name));
   }
   return found.isEmpty ? null : found.join(', ');
+}
+
+// The options that set a value under a scheme's name for every call: a header
+// or a cookie, in each spelling of the header, or a parameter's default.
+List<Map<String, dynamic>> ways(dynamic scheme, String value) {
+  final where = '${vs.getpath(scheme, 'auth.in') ?? 'header'}';
+  final name = '${vs.getpath(scheme, 'auth.name') ?? 'Authorization'}';
+  return [
+    if ('query' == where)
+      {
+        'params': {name: value}
+      }
+    else
+      for (final header in spellings('cookie' == where ? 'cookie' : name))
+        {
+          'headers': {
+            header: 'cookie' == where ? 'theme=dark; $name=$value' : value
+          }
+        },
+  ];
+}
+
+// Whether a value that went out as a credential is one the cleaned copies mask.
+bool registered(ProjectNameSDK sdk, String value) =>
+    !jsonEncode(sdk.utility().clean(sdk.rootctx, {'probe': value}))
+        .contains(value);
+
+// An operation that declares the scheme's name as an argument, which its match
+// gives or not, through the steps it takes to its response.
+Future<void> operate(ProjectNameSDK sdk, dynamic scheme,
+    [Map<String, dynamic> match = const {}]) async {
+  final where = '${vs.getpath(scheme, 'auth.in') ?? 'header'}';
+  final name = '${vs.getpath(scheme, 'auth.name') ?? 'Authorization'}';
+  final utility = sdk.utility();
+  final ctx = utility.makeContext(<String, dynamic>{
+    'opname': 'load',
+    'point': <String, dynamic>{
+      'parts': ['thing'],
+      'args': {
+        'params': [],
+        where: [
+          {'name': name, 'orig': name, 'kind': where}
+        ],
+      },
+      'params': [],
+      'alias': {},
+      'transform': {},
+    },
+    'reqmatch': <String, dynamic>{...match},
+  }, sdk.rootctx);
+  for (final step in [utility.makeSpec, utility.makeRequest]) {
+    final out = await Future.value(step(ctx));
+    if (iserr(out)) {
+      throw out;
+    }
+  }
 }
 
 String formed(dynamic scheme, String value) {
@@ -1996,12 +2052,14 @@ void _authon() {
   });
 
 
-  // The caller's own header under the credential's name. One that a call passes
-  // is kept, and one of the client's headers option gives way to a credential
-  // the client holds. A query or cookie credential has no header to set.
-  describe('secrets beside a header the caller set', () {
+  // A value the caller sets under the credential's name. One that a call
+  // passes is kept, and one of the client's options gives way to a credential
+  // the client holds, as an argument sent as a query parameter does.
+  describe('secrets beside a credential the caller set', () {
     const OWNBASE = 'http://own.test/api';
-    final owned = 'header' == CREDIN ? spellings(CREDNAME) : const <String>[];
+    final owned = {
+      'auth': {'in': CREDIN, 'name': CREDNAME}
+    };
     final seen = <String, int>{'own': 0, 'kept': 0, 'sent': 0, 'replaced': 0};
 
     // The key as the client's option with the feature off, or the feature on
@@ -2031,47 +2089,37 @@ void _authon() {
           },
         }));
 
-    // A call giving the header as an argument that its operation declares.
-    Future<void> byArgument(ProjectNameSDK sdk, String name) async {
-      final utility = sdk.utility();
-      final ctx = utility.makeContext(<String, dynamic>{
-        'opname': 'load',
-        'point': <String, dynamic>{
-          'args': {
-            'header': [
-              {'name': 'own', 'orig': name}
-            ]
-          },
-        },
-        'reqmatch': <String, dynamic>{'own': 'OWN01'},
-      }, sdk.rootctx);
-      await utility.fetcher(ctx, '$OWNBASE/thing', <String, dynamic>{
-        'method': 'GET',
-        'headers': <String, dynamic>{name: 'OWN01'},
-      });
-    }
-
-
-    test("a call's own header goes out as passed, and its refusal buys "
+    test('what a call passes itself goes out as passed, and its refusal buys '
         'nothing', (t) async {
       for (final state in ['option', 'empty', 'key', 'token']) {
-        for (final name in owned) {
-          final own = <String, dynamic>{name: 'OWN01'};
+        for (final way in ways(owned, 'OWN01')) {
           final wire = Wire(apiStatus: [401]);
           final sdk = ownSdk(wire, state, <String, dynamic>{});
-          await sdk.direct(<String, dynamic>{
-            'path': '/thing',
-            'ctrl': <String, dynamic>{'headers': own},
-          });
-          await sdk.direct(<String, dynamic>{'path': '/thing', 'headers': own});
-          await byArgument(sdk, name);
+          final calls = 'query' == CREDIN
+              ? <Map<String, dynamic>>[
+                  {
+                    'query': {CREDNAME: 'OWN01'}
+                  },
+                  {'path': '/thing?$CREDNAME=OWN01'},
+                ]
+              : <Map<String, dynamic>>[
+                  {'ctrl': way},
+                  way
+                ];
+          for (final call in calls) {
+            await sdk.direct(<String, dynamic>{'path': '/thing', ...call});
+          }
+          // A query argument is not the call's own.
+          if ('query' != CREDIN) {
+            await operate(sdk, owned, {CREDNAME: 'OWN01'});
+          }
 
+          final want = 'query' == CREDIN ? 2 : 3;
           equal(0, wire.token().length, '$state: a token was bought');
-          equal(3, wire.api().length, '$state: a refusal was retried');
+          equal(want, wire.api().length, '$state: a refusal was retried');
           seen['own'] = seen['own']! + wire.api().length;
           for (final call in wire.api()) {
-            deepEqual(['OWN01'], valuesOf(call['headers'], name),
-                '$state: $name');
+            equal('OWN01', carried(call, owned), '$state: $way');
             seen['kept'] = seen['kept']! + 1;
           }
         }
@@ -2079,36 +2127,41 @@ void _authon() {
     });
 
 
-    test("the client's header gives way to a credential the client holds, and "
+    test('what the client sets gives way to a credential the client holds, and '
         'to nothing else', (t) async {
       for (final on in [true, false]) {
         for (final state in ['option', 'empty', 'key', 'token']) {
-          for (final name in owned) {
+          for (final (way, match) in <(Map<String, dynamic>, Map<String, dynamic>)>[
+            for (final way in ways(owned, 'OWN01')) (way, {}),
+            if ('query' == CREDIN) ({}, {CREDNAME: 'OWN01'}),
+          ]) {
             final wire = Wire(apiStatus: [401]);
             final sdk = ownSdk(wire, state, <String, dynamic>{
-              'headers': <String, dynamic>{name: 'OWN01'},
+              ...way,
               if (!on) 'auth': <String, dynamic>{'active': false},
             });
-            await sdk.direct(<String, dynamic>{'path': '/thing'});
+            await operate(sdk, owned, match);
 
             final held = on && 'empty' != state;
             final refused = held && 'token' == state;
-            final which = '${on ? 'on' : 'off'} $state: $name';
+            final which = '${on ? 'on' : 'off'} $state: $way $match';
             equal(refused ? 2 : 0, wire.token().length, which);
             equal(refused ? 2 : 1, wire.api().length, which);
             for (final (i, call) in wire.api().indexed) {
-              final values = valuesOf(call['headers'], name);
-              equal(1, values.length, '$which: ${call['headers']}');
+              final value = carried(call, owned);
               if (held) {
                 credentialIs(
-                    values[0],
+                    value,
                     refused ? 'ACCESS0${1 + i}' : 'HELDKEY01',
                     'option' == state ? 'PASS01' : '');
                 seen['replaced'] = seen['replaced']! + 1;
               } else {
-                equal('OWN01', values[0], which);
+                equal('OWN01', value, which);
                 seen['sent'] = seen['sent']! + 1;
               }
+            }
+            if (match.isNotEmpty) {
+              equal(!held, registered(sdk, 'OWN01'), which);
             }
           }
         }
@@ -2116,10 +2169,40 @@ void _authon() {
     });
 
 
-    test("reports what the caller's headers did", (t) {
-      print("secrets: the call's own header kept on ${seen['kept']} of "
+    test('what the client sets goes out where an uncached chain stops '
+        'answering', (t) async {
+      for (final way in ways(owned, 'OWN01')) {
+        final store = NamedProvider(<String, String>{CREDID: 'REVOCABLE01'});
+        final wire = Wire();
+        final sdk = ProjectNameSDK(keyedLive(<String, dynamic>{
+          ...way,
+          'base': OWNBASE,
+          'system': <String, dynamic>{'fetch': wire.fetch},
+          'feature': <String, dynamic>{
+            'secrets': <String, dynamic>{
+              'active': true,
+              'cache': false,
+              'providers': [store],
+            },
+          },
+        }));
+        await operate(sdk, owned);
+        store.values.clear();
+        await operate(sdk, owned);
+        await operate(sdk, owned);
+
+        final values = [for (final call in wire.api()) carried(call, owned)];
+        credentialIs(values[0], 'REVOCABLE01');
+        deepEqual(['OWN01', 'OWN01'], values.sublist(1), '$way');
+        ok(registered(sdk, 'OWN01'), '$way went out unregistered');
+      }
+    });
+
+
+    test('reports what became of what the caller set', (t) {
+      print("secrets: the call's own $CREDIN kept on ${seen['kept']} of "
           '${seen['own']} request(s)');
-      print("secrets: the client's header sent on ${seen['sent']} request(s), "
+      print("secrets: the client's $CREDIN sent on ${seen['sent']} request(s), "
           "replaced on ${seen['replaced']}");
     });
   });
@@ -2275,61 +2358,61 @@ void _authon() {
     });
 
 
-    // As the auth step has it for the options' own credentials: the caller's
-    // header stands in for the scheme it names, and under the first set's name
+    // As the auth step has it for the options' own credentials: what the caller
+    // sets stands in for the scheme it names, and under the first set's name
     // gives way to another set the chain resolves.
-    test("the caller's header goes out beside a set the chain resolves in "
+    test('what the caller sets goes out beside a set the chain resolves in '
         'part, and not beside another', (t) async {
       bool raw(dynamic set) => _schemesOf(set)
           .every((x) => _RAWKINDS.contains(vs.getprop(x, 'kind')));
-      String named(dynamic scheme) =>
-          'header' == '${vs.getpath(scheme, 'auth.in') ?? 'header'}'
-              ? '${vs.getpath(scheme, 'auth.name') ?? 'Authorization'}'
-              : '';
+      // Where a scheme sends, and under what name, whatever a header's case.
+      String named(dynamic scheme) {
+        final where = '${vs.getpath(scheme, 'auth.in') ?? 'header'}';
+        final name = '${vs.getpath(scheme, 'auth.name') ?? 'Authorization'}';
+        return '$where ${'header' == where ? name.toLowerCase() : name}';
+      }
+
       final several =
           _SETS.where((s) => 1 < _schemesOf(s).length && raw(s)).toList();
       final first = [
         for (final scheme in _schemesOf(_SETS.firstOrNull))
-          if ('hmac' != vs.getprop(scheme, 'kind') && '' != named(scheme))
-            named(scheme)
+          if ('hmac' != vs.getprop(scheme, 'kind')) scheme
       ];
-      final taken = [for (final name in first) name.toLowerCase()];
+      final taken = first.map(named).toSet();
       final others = _SETS
           .skip(1)
           .where((s) =>
               raw(s) &&
               first.isNotEmpty &&
-              !_schemesOf(s).any((x) => taken.contains(named(x).toLowerCase())))
+              !_schemesOf(s).any((x) => taken.contains(named(x))))
           .toList();
       if (several.isEmpty && others.isEmpty) {
-        t.skip('no set of this SDK leaves a header for the caller to set');
+        t.skip('no set of this SDK leaves a name for the caller to set');
         return;
       }
-      Future<Map<String, dynamic>> send(
-          dynamic set, String own, List<String> ids) async {
+      Future<Map<String, dynamic>> send(dynamic set, dynamic scheme,
+          Map<String, dynamic> way, List<String> ids) async {
         final wire = Wire();
-        final sdk = setSdk(wire, set, <String, dynamic>{
-          'headers': <String, dynamic>{own: 'CALLER01'}
-        }, <String, dynamic>{
+        final sdk = setSdk(wire, set, way, <String, dynamic>{
           'providers': [
             NamedProvider(
                 <String, String>{for (final id in ids) id: 'CHAINED01'})
           ],
         });
-        await sdk.direct(<String, dynamic>{'path': '/thing'});
+        await operate(sdk, scheme);
         equal(1, wire.api().length, '${set['name']}');
         return wire.api()[0];
       }
 
       for (final set in several) {
-        for (final scheme in _schemesOf(set).where((x) => '' != named(x))) {
+        for (final scheme in _schemesOf(set)) {
           final rest =
               _schemesOf(set).where((x) => !identical(scheme, x)).toList();
-          for (final own in spellings(named(scheme))) {
-            final call = await send(
-                set, own, [for (final other in rest) ...slotIds(other)]);
-            deepEqual(['CALLER01'], valuesOf(call['headers'], own),
-                '${set['name']}: ${call['headers']}');
+          for (final way in ways(scheme, 'CALLER01')) {
+            final call = await send(set, scheme, way,
+                [for (final other in rest) ...slotIds(other)]);
+            equal('CALLER01', carried(call, scheme),
+                '${set['name']}: ${call['url']} ${call['headers']}');
             for (final other in rest) {
               equal(formed(other, 'CHAINED01'), carried(call, other),
                   '${set['name']}: ${vs.getprop(other, 'name')}');
@@ -2339,17 +2422,16 @@ void _authon() {
         }
       }
       for (final set in others) {
-        for (final own in first.expand(spellings)) {
-          deepEqual(
-              <String>[],
-              valuesOf((await send(set, own, setIds(set)))['headers'], own),
-              '${set['name']}: $own');
-          seen['gave'] = seen['gave']! + 1;
-          deepEqual(
-              ['CALLER01'],
-              valuesOf((await send(set, own, <String>[]))['headers'], own),
-              '${set['name']}: $own');
-          seen['alone'] = seen['alone']! + 1;
+        for (final scheme in first) {
+          for (final way in ways(scheme, 'CALLER01')) {
+            final which = '${set['name']}: $way';
+            equal(null,
+                carried(await send(set, scheme, way, setIds(set)), scheme), which);
+            seen['gave'] = seen['gave']! + 1;
+            equal('CALLER01',
+                carried(await send(set, scheme, way, <String>[]), scheme), which);
+            seen['alone'] = seen['alone']! + 1;
+          }
         }
       }
     });
@@ -2665,7 +2747,7 @@ void _authon() {
           "own scheme, ${seen['scope']} token request(s) carried their "
           "scheme's scope, and ${seen['again']} set(s) resolved in part were "
           'asked again');
-      print("secrets: the caller's header went out beside ${seen['beside']} "
+      print("secrets: the caller's credential went out beside ${seen['beside']} "
           "set(s) resolved in part, gave way to ${seen['gave']} other set(s), "
           "and went out for ${seen['alone']} that resolved none");
     });

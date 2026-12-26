@@ -552,18 +552,30 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     }
   })
 
-  test('a model that counts the client\'s own header needs the count of the call\'s, all kept', async () => {
-    const client = "secrets: the client's header sent on 10 request(s), replaced on 8"
-    const kept = (n, of) => "secrets: the call's own header kept on " + n + ' of ' + of + ' request(s)'
+  test('a model that counts what the client\'s options set needs the count of the call\'s, all kept', async () => {
+    const client = "secrets: the client's query sent on 10 request(s), replaced on 8"
+    const kept = (n, of, place = 'query') =>
+      "secrets: the call's own " + place + ' kept on ' + n + ' of ' + of + ' request(s)'
 
-    strictEqual((await run('lean', keylessSdk('own-all', [client], [client, kept(16, 16)]), env())).note, null)
+    strictEqual((await run('lean', keylessSdk('own-all', [client], [client, kept(8, 8)]), env())).note, null)
     for (const [name, printed] of [
-      ['own-lost', [client, kept(15, 16)]], ['own-none', [client, kept(0, 0)]], ['own-silent', [client]],
+      ['own-lost', [client, kept(7, 8)]], ['own-none', [client, kept(0, 0)]], ['own-silent', [client]],
+      ['own-elsewhere', [client, kept(8, 8, 'header')]],
     ]) {
       await rejects(run('lean', keylessSdk(name, [client], printed), env()),
-        /lean: the suite printed no line matching \^secrets: the call's own header kept on /)
+        /lean: the suite printed no line matching \^secrets: the call's own query kept on /)
     }
     strictEqual((await run('lean', keylessSdk('own-uncounted', [], [kept(0, 0)]), env())).note, null)
+  })
+
+  test('a model names where its credential goes in each line that counts the caller\'s own', () => {
+    const place = (auth) => '' === auth ? 'credential' : /\bin: '(query|cookie)'/.exec(auth)?.[1] ?? 'header'
+    for (const name of Object.keys(MODELS).filter((n) => !MODELS[n].sets)) {
+      const named = MODELS[name].keyless.flatMap((line) =>
+        /(?:with the caller's own|the caller's|the client's) (\w+)/.exec(line)?.[1] ?? [])
+      ok(0 < named.length, name)
+      deepStrictEqual([...new Set(named)], [place(MODELS[name].auth)], name)
+    }
   })
 
   test('the set models are sdkgen\'s, each generating the secrets feature alone', () => {

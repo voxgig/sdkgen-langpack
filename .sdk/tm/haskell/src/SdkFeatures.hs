@@ -1844,6 +1844,7 @@ prepare client fetchargs = do
   ctrl <- directCtrl fa
   root <- readIORef (clRootctx client)
   ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "prepare", csCtrl = Just ctrl }) root
+  recordDirect ctx fa
   path <- getStrD fa "path" ""
   given <- getStrD fa "method" "GET"
   let method = upper (if null given then "GET" else given)
@@ -1855,7 +1856,8 @@ prepare client fetchargs = do
       ++ optionPath "allow.method" ++ " value: \"" ++ amv ++ "\"")
     throwIO (SdkException e)
   params <- directParams ctx path =<< getp fa "params"
-  queryV <- toMap <$> getp fa "query"; query <- case queryV of VMap _ -> pure queryV; _ -> emptyMap
+  -- A query of its own: the caller's map never holds the credential.
+  query <- copyMap =<< getp fa "query"
   headers <- prepareHeadersUtil ctx
   base <- optionString ctx "base"; prefix <- optionString ctx "path.prefix"; suffix <- optionString ctx "path.suffix"
   body <- getp fa "body"
@@ -1866,6 +1868,15 @@ prepare client fetchargs = do
   case merr of Just e -> throwIO (SdkException e); Nothing -> pure ()
   (fd, merr2) <- makeFetchDefUtil ctx
   case merr2 of Just e -> throwIO (SdkException e); Nothing -> pure fd
+
+-- What a direct call sends in its URL, for the steps that ask what the call
+-- passes itself.
+recordDirect :: Context -> Value -> IO ()
+recordDirect ctx fa = do
+  query <- getp fa "query"
+  path <- getp fa "path"
+  out <- readIORef (cOut ctx)
+  setp out "direct" =<< jo [("query", query), ("path", path)]
 
 -- An option of the client, from the table its root context carries.
 clientOption :: Client -> OptionEntry -> IO Value
@@ -1947,6 +1958,7 @@ rawRequest client fetchargs = do
       ctrl <- directCtrl fa
       root <- readIORef (clRootctx client)
       ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "direct", csCtrl = Just ctrl }) root
+      recordDirect ctx fa
       url <- getStrD fetchdef "url" ""
       fetcher <- readIORef (uFetcher u)
       -- A throw, from the transport or a caller's system.fetch, leaves through

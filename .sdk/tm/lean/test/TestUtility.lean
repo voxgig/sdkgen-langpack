@@ -201,6 +201,71 @@ def valuesOf (headers : Value) (name : String) : SIO (Array String) := do
 def spellings (name : String) : Array String :=
   if name == "" then #[] else #[name.toLower, name.toLower.capitalize]
 
+-- ---- where a credential travels ----
+
+/-- A place and a name in it; the config omits the name where it is the
+    default. -/
+abbrev At := String × String
+
+def authAt (auth : Value) : SIO At := do
+  let place ← SdkUtility.gpS auth "in"
+  let name ← SdkUtility.gpS auth "name"
+  pure (if place == "" then "header" else place.toLower, if name == "" then "Authorization" else name)
+
+def atOf (scheme : Value) : SIO At := do authAt (← SdkUtility.gp scheme "auth")
+
+/-- The options that set a value under a name for every call: a header or a
+    cookie, in each spelling of the header, or a parameter's default. -/
+def ways (under : At) (value : String) : SIO (Array (String × Value)) := do
+  let (place, name) := under
+  if place == "query" then return #[("params", ← newMap #[(name, .str value)])]
+  let (header, text) := if place == "cookie" then ("cookie", "theme=dark; " ++ name ++ "=" ++ value)
+    else (name, value)
+  (spellings header).mapM fun own => do pure ("headers", ← newMap #[(own, .str text)])
+
+/-- What one request, its URL and its headers, carries under a name, where it
+    is placed. -/
+def carriesAt (wire : String × Value) (under : At) : SIO (Array String) := do
+  let (url, headers) := wire
+  let (place, name) := under
+  if place == "header" then return ← valuesOf headers name
+  let pairs ← if place == "cookie" then do
+      pure ((← valuesOf headers "cookie").toList.flatMap (·.splitOn ";"))
+    else do
+      let query := (((url.splitOn "#").headD "").splitOn "?").drop 1
+      pure (("?".intercalate query).splitOn "&")
+  let decoded (text : String) : String := (SdkUtility.percentDecode text).getD text
+  pure (pairs.toArray.filterMap fun pair => match pair.splitOn "=" with
+    | key :: rest@(_ :: _) =>
+      if decoded key.trimAscii.toString == name then some (decoded ("=".intercalate rest)) else none
+    | _ => none)
+
+/-- Whether a value that went out as a credential is one the cleaned copies
+    mask. -/
+def registered (client : Value) (value : String) : SIO Bool := do
+  let cleaned ← SdkUtility.cleanWithCfg (← SdkUtility.gp client "cleancfg") (.str ("sent " ++ value))
+  pure (((SdkUtility.vs cleaned).splitOn value).length < 2)
+
+/-- A `list` over a point of its own, through every stage an operation takes,
+    with its failure kept on the call's context rather than thrown. The
+    operation declares a name as an argument, which its match gives or not,
+    and a path parameter `key` where its path names one. -/
+def operate (client : Value) (ctrl : Array (String × Value) := #[]) (named : Option At := none)
+    (given : Array (String × Value) := #[]) (path : String := "probe") : SIO Value := do
+  let ctrl ← newMap (#[("throw", .bool false)] ++ ctrl)
+  let ctx ← SdkRuntime.opContext client "probe" "list" (← newMap given) (← emptyMap) ctrl
+  let args ← emptyMap
+  let declare (kind name : String) : SIO Unit := do
+    SdkUtility.sp args kind (← newList #[← newMap #[("name", .str name), ("orig", .str name)]])
+  if path.contains '{' then declare "params" "key"
+  if let some (place, name) := named then declare place name
+  let point ← newMap #[("kind", .str "http"), ("method", .str "GET"), ("orig", .str ("/" ++ path)),
+    ("parts", ← newList #[.str path]), ("args", args), ("select", ← emptyMap),
+    ("transform", ← newMap #[("req", .str "`reqdata`"), ("res", .str "`body`")])]
+  SdkUtility.sp (← SdkUtility.gp ctx "out") "point" point
+  let _ ← SdkRuntime.runOpStages client ctx (← IO.mkRef false)
+  pure ctx
+
 /-- The active feature that resolves the credential, in these options. -/
 def resolver (opts : Value) : SIO (Option String) :=
   #["secrets", "station"].findM? fun name => do

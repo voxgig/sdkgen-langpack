@@ -8,13 +8,13 @@
 
 module Testutil where
 
-import Control.Exception (SomeException, evaluate, fromException, try)
+import Control.Exception (SomeException, evaluate, fromException, throwIO, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.Char (isAlphaNum, isSpace, isUpper, toLower, toUpper)
 import Data.IORef
-import Data.List (dropWhileEnd, elemIndex, isPrefixOf, maximumBy, nub, sortBy, sortOn)
+import Data.List (dropWhileEnd, elemIndex, isInfixOf, isPrefixOf, maximumBy, nub, sortBy, sortOn)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, maybeToList)
 import Data.Ord (Down (..), comparing)
 import System.Exit (exitFailure)
 import qualified Data.Text.IO as TIO
@@ -23,13 +23,15 @@ import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
 
 import VoxgigStruct (Value (..), pattern Str, clone, delprop, emptyMap, getpropRaw, isNoval, isNullish, keysof, listItems, mkList)
-import SdkHelpers (CV (..), OptionEarlier (..), OptionEntry (..), buildCV, errCode, errMsg, getp, getpathS, isTrueV, jo, setp, vstring)
-import SdkTypes (Client (..), Context (..), Feature (..), SdkException (..))
+import SdkHelpers (CV (..), OptionEarlier (..), OptionEntry (..), buildCV, errCode, errMsg, getp, getpathS, isTrueV, jo, setp, splitOnChar, vstring)
+import SdkTypes (Client (..), Context (..), CtxSpec (..), Feature (..), SdkException (..), defaultCtxSpec)
 import SdkConfig (makeConfig)
 import SdkFeatures (seedKey)
 import SdkJson (jsonRead)
 import SdkOption (featurePath, kindOf, optionEntries, optionEntry, placeAt, splitPath, walkKeys)
-import SdkRuntime (options, featureAddUtil)
+import SdkRuntime
+  ( cleanUtil, featureAddUtil, makeContextImpl, makeRequestUtil, makeResponseUtil, makeSpecUtil, options
+  , percentDecode )
 import SdkSchema (optSpec)
 import qualified SdkClient as C
 
@@ -382,6 +384,84 @@ spellings :: String -> [String]
 spellings name = case map toLower name of
   [] -> []
   low@(first : rest) -> [low, toUpper first : rest]
+
+-- ---- where a credential travels ----
+
+-- Where a placement puts the credential, and the name it gives it there.
+whereOf, givenOf :: Value -> IO String
+whereOf auth = case auth of
+  VMap _ -> do
+    v <- getp auth "in"
+    pure (case v of Str s | not (null s) -> map toLower s; _ -> "header")
+  _ -> pure "header"
+givenOf auth = case auth of
+  VMap _ -> do v <- getp auth "name"; pure (case v of Str s -> s; _ -> "")
+  _ -> pure ""
+
+-- A place and a name in it; the config omits the name where it is the default.
+type At = (String, String)
+
+atOf :: Value -> IO At
+atOf scheme = authAt =<< getp scheme "auth"
+
+authAt :: Value -> IO At
+authAt auth = do
+  at <- whereOf auth
+  name <- givenOf auth
+  pure (at, if null name then "Authorization" else name)
+
+-- The options that set a value under a name for every call: a header or a
+-- cookie, in each spelling of the header, or a parameter's default.
+ways :: At -> String -> IO [(String, Value)]
+ways (at, name) value = case at of
+  "query" -> (\given -> [("params", given)]) <$> jo [(name, Str value)]
+  "cookie" -> headed "cookie" ("theme=dark; " ++ name ++ "=" ++ value)
+  _ -> headed name value
+  where headed header text = forM (spellings header) $ \own -> (,) "headers" <$> jo [(own, Str text)]
+
+-- What one request, a URL and its headers, carries under a name, where it is
+-- placed.
+carriesAt :: (String, Value) -> At -> IO [String]
+carriesAt (url, headers) (at, name)
+  | "header" == at = valuesOf headers name
+  | otherwise = do
+      cookies <- valuesOf headers "cookie"
+      let query = takeWhile (/= '#') (drop 1 (dropWhile (/= '?') url))
+          pairs = if "cookie" == at then concatMap (splitOnChar ';') cookies else splitOnChar '&' query
+          plain text = fromMaybe text (percentDecode text)
+      pure [ plain (drop 1 val) | pair <- pairs, let (key, val) = break (== '=') (dropWhile (== ' ') pair)
+           , name == plain key ]
+
+-- Whether a value that went out as a credential is one the cleaned copies mask.
+registered :: Client -> String -> IO Bool
+registered cl value = do
+  root <- readIORef (clRootctx cl) >>= maybe (ioError (userError "a client has no root context")) pure
+  cleaned <- vstring <$> cleanUtil root (Str ("sent " ++ value))
+  pure (not (value `isInfixOf` cleaned))
+
+-- An operation that declares a name as an argument, which its match gives or
+-- not, as far as its response.
+operate :: Client -> Maybe At -> [(String, Value)] -> IO Context
+operate cl named match = do
+  root <- readIORef (clRootctx cl)
+  ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "list", csClient = Just cl
+                                         , csUtility = Just (clUtility cl) }) root
+  params <- mkList []
+  declared <- forM (maybeToList named) $ \(at, name) -> do
+    arg <- jo [("name", Str name), ("orig", Str name), ("kind", Str at)]
+    (,) at <$> mkList [arg]
+  args <- jo (("params", params) : declared)
+  plist <- mkList []
+  alias <- emptyMap
+  transform <- emptyMap
+  parts <- mkList []
+  writeIORef (cPoint ctx) =<< jo [ ("parts", parts), ("args", args), ("params", plist)
+                                 , ("alias", alias), ("transform", transform) ]
+  writeIORef (cReqmatch ctx) =<< jo match
+  forM_ [makeSpecUtil, makeRequestUtil, makeResponseUtil] $ \step -> do
+    (_, merr) <- step ctx
+    forM_ merr (throwIO . SdkException)
+  pure ctx
 
 -- The active feature that resolves the credential, in these options.
 resolver :: Value -> IO (Maybe String)

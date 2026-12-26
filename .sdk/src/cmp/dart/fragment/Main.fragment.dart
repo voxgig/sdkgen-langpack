@@ -156,6 +156,8 @@ class ProjectNameSDK {
       'opname': 'prepare',
       'ctrl': directCtrl(fetchargs),
     }, rootctx);
+    final query = fetchargs['query'];
+    ctx.out['direct'] = {'query': query, 'path': fetchargs['path']};
 
     final given = fetchargs['method'];
     final method =
@@ -168,7 +170,8 @@ class ProjectNameSDK {
               ' value: "${allowText(option(ctx, OPTION['allow.method']))}"');
     }
 
-    // Build spec directly from SDK options + user-provided fetch args.
+    // Build spec directly from SDK options + user-provided fetch args, with a
+    // query of its own: the caller's map never holds the credential.
     final spec = Spec({
       'base': option(ctx, OPTION['base']),
       'prefix': option(ctx, OPTION['path.prefix']),
@@ -176,7 +179,7 @@ class ProjectNameSDK {
       'path': fetchargs['path'] ?? '',
       'method': method,
       'params': directParams(ctx, fetchargs['path'], fetchargs['params']),
-      'query': fetchargs['query'] ?? {},
+      'query': query is Map ? Map.of(query) : <String, dynamic>{},
       'body': fetchargs['body'],
       'step': 'start',
     });
@@ -237,6 +240,10 @@ class ProjectNameSDK {
       'opname': 'direct',
       'ctrl': directCtrl(fetchargs),
     }, rootctx);
+    ctx.out['direct'] = {
+      'query': fetchargs?['query'],
+      'path': fetchargs?['path'],
+    };
 
     try {
       await holdBody(fetchdef);

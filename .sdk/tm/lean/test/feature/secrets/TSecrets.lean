@@ -167,30 +167,8 @@ def schemeNamed (name : String) : SIO Value := do
     carrying it more than once reads as every copy, joined, so one still
     holding the refused credential fails. -/
 def placedWith (place name url : String) (hs : Value) : SIO (Option String) := do
-  let header (n : String) : SIO (Option String) := do
-    match hs with
-    | .map _ => match (← gp hs n) with
-      | .str v => pure (some v)
-      | _ => pure none
-    | _ => pure none
-  let decode (t : String) : String := (SdkUtility.percentDecode t).getD t
-  let found : Array String ← match place with
-    | "query" =>
-      let q := String.intercalate "?" ((url.splitOn "?").drop 1)
-      pure ((q.splitOn "&").toArray.filterMap fun pair =>
-        match pair.splitOn "=" with
-        | k :: v => if decode k == name then some (decode (String.intercalate "=" v)) else none
-        | [] => none)
-    | "cookie" =>
-      let c := (← header "cookie").getD ""
-      pure ((c.splitOn ";").toArray.filterMap fun piece =>
-        match piece.trimAscii.toString.splitOn "=" with
-        | k :: v =>
-          let val := String.intercalate "=" v
-          if k != "" && val != "" && k == name then some val else none
-        | [] => none)
-    | _ => pure (← header name).toArray
-  pure (if found.isEmpty then none else some (String.intercalate ", " found.toList))
+  let found ← TestUtility.carriesAt (url, hs) (place, name)
+  pure (if found.isEmpty then none else some (", ".intercalate found.toList))
 
 /-- The credential a request carries where the scheme places it. -/
 def placedIn (url : String) (hs : Value) : SIO Value := do
@@ -492,22 +470,6 @@ def bareCases (ent : String) : SIO Unit := do
   IO.println (s!"secrets: 401 bare with a resolved credential: {count resolved}, " ++
     s!"after a purchase: {count purchased}, with none: {count nothing}")
 
-/-- One request of a client over a point of its own, through every stage an
-    operation takes, with these control options, and a header argument of the
-    given name where there is one. -/
-def ownCall (client ctrl : Value) (argument : String := "") : SIO Unit := do
-  sp ctrl "throw" (.bool false)
-  let given := argument != ""
-  let reqmatch ← if given then newMap #[("own", .str "OWN01")] else emptyMap
-  let ctx ← SdkRuntime.opContext client "own" "list" reqmatch (← emptyMap) ctrl
-  let point ← SdkJson.jsonRead r#"{"kind": "http", "method": "GET", "parts": ["own"],
-    "args": {}, "select": {}, "transform": {"req": "`reqdata`", "res": "`body`"}}"#
-  if given then
-    let declared ← newMap #[("name", .str "own"), ("orig", .str argument)]
-    sp (← gp point "args") "header" (← newList #[declared])
-  sp (← gp ctx "out") "point" point
-  let _ ← SdkRuntime.runOpStages client ctx (← IO.mkRef false)
-
 /-- A client holding the credential in each of the ways it can: as its option
     with the feature off, or with the feature on and a chain that resolves
     nothing, the key, or a refresh token that buys one. -/
@@ -524,45 +486,61 @@ def ownClient (ep : Endpoint) (w : Wire) (state : String) (extra : Array (String
     sp secrets "exchange" (← newMap #[("active", .bool true)])
   endpointClient ep w (← optsWith (#[("base", .str "http://own.test/api")] ++ extra ++ held) secrets)
 
-/-- The caller's own header under the credential's name: one that a call
-    passes is kept, and one of the client's headers option gives way to a
-    credential the client holds. A query or cookie credential has no header
-    to set. -/
-def ownHeaderCases : SIO Unit := do
-  let s ← scheme
-  let owned := if s.place == "header" then TestUtility.spellings s.under else #[]
-  let states := #["option", "empty", "key", "token"]
+/-- What each request carried under a name. -/
+def wireValues (w : Wire) (under : TestUtility.At) : SIO (Array (Array String)) := do
+  ((← w.urls.get).zip (← sentHeaders w)).mapM (TestUtility.carriesAt · under)
+
+/-- A value that a call passes under the credential's name, in its control's
+    headers, as a header or cookie argument, or in its path's own query, is
+    kept. Counts the requests, and those that kept it. -/
+def callOwnCases (under : TestUtility.At) (states : Array String) : SIO (Nat × Nat) := do
+  let own : Array (String × Value) := #[(under.2, .str "OWN01")]
   let mut asked := 0
   let mut kept := 0
-  let mut sent := 0
-  let mut replaced := 0
   for state in states do
-    for name in owned do
+    for way in (← TestUtility.ways under "OWN01") do
       let ep ← mkEndpoint
       let w ← mkWire 401.0
       let client ← ownClient ep w state #[]
-      ownCall client (← newMap #[("headers", ← newMap #[(name, .str "OWN01")])])
-      ownCall client (← emptyMap) name
+      if under.1 == "query" then
+        discard <| TestUtility.operate client (path := "own?" ++ under.2 ++ "=OWN01")
+        discard <| TestUtility.operate client (given := #[("key", .str "OWN01")])
+          (path := "own?" ++ under.2 ++ "={key}")
+      else
+        discard <| TestUtility.operate client #[way]
+        discard <| TestUtility.operate client #[] (some under) own
       let bought := (← ep.bought.get).size
-      let values ← (← sentHeaders w).mapM (TestUtility.valuesOf · name)
-      check (bought == 0 && values.size == 2 && values.all (· == #["OWN01"]))
-        (s!"own header: a call's own goes out as passed, and its refusal buys nothing: {state}, " ++
-          s!"{name} ({bought} bought, sent {values})")
-      asked := asked + values.size
-      kept := kept + (values.filter (· == #["OWN01"])).size
+      let sent ← wireValues w under
+      check (bought == 0 && sent.size == 2 && sent.all (· == #["OWN01"]))
+        (s!"own: what a call passes goes out as passed, and its refusal buys nothing: {state}, " ++
+          s!"{under.2} ({bought} bought, sent {sent})")
+      asked := asked + sent.size
+      kept := kept + (sent.filter (· == #["OWN01"])).size
+  pure (asked, kept)
+
+/-- A value of the client's options under the credential's name gives way to a
+    credential the client holds, as an argument sent as a query parameter
+    does, and to nothing else. Counts those sent, and those replaced. -/
+def clientOwnCases (under : TestUtility.At) (states : Array String) : SIO (Nat × Nat) := do
+  let argued : Array (String × Value) := #[(under.2, .str "OWN01")]
+  let options := (← TestUtility.ways under "OWN01").map fun way => (#[way], (#[] : Array (String × Value)))
+  let settings := if under.1 == "query" then options.push (#[], argued) else options
+  let mut sent := 0
+  let mut replaced := 0
   for on in #[true, false] do
     for state in states do
-      for name in owned do
+      for (extra, given) in settings do
         let ep ← mkEndpoint
         let w ← mkWire 401.0
-        let client ← ownClient ep w state (#[("headers", ← newMap #[(name, .str "OWN01")])] ++
-          (if on then #[] else #[TestUtility.authOff]))
-        ownCall client (← emptyMap)
+        let client ← ownClient ep w state (extra ++ (if on then #[] else #[TestUtility.authOff]))
+        discard <| TestUtility.operate client #[] (some under) given
         let bought := (← ep.bought.get).size
-        let values ← (← sentHeaders w).mapM (TestUtility.valuesOf · name)
+        let values ← wireValues w under
+        let masked ← TestUtility.registered client "OWN01"
         let holds := on && state != "empty"
         let again := holds && state == "token"
-        let mut right := bought == (if again then 2 else 0) && values.size == (if again then 2 else 1)
+        let mut right := bought == (if again then 2 else 0) &&
+          values.size == (if again then 2 else 1) && (given.isEmpty || masked != holds)
         for i in [0:values.size] do
           let got := values[i]!
           let token := if again then s!"AT{i + 1}" else "HELDKEY01"
@@ -570,11 +548,41 @@ def ownHeaderCases : SIO Unit := do
             else pure (got == #["OWN01"])
           right := right && got.size == 1 && mine
         check right
-          (s!"own header: the client's gives way to a credential the client holds, and to nothing else: " ++
-            s!"{if on then "on" else "off"}, {state}, {name} ({bought} bought, sent {values})")
+          (s!"own: what the client sets gives way to a credential the client holds, and to nothing else: " ++
+            s!"{if on then "on" else "off"}, {state}, {if given.isEmpty then "an option" else "an argument"} " ++
+            s!"({bought} bought, sent {values})")
         if holds then replaced := replaced + values.size else sent := sent + values.size
-  IO.println s!"secrets: the call's own header kept on {kept} of {asked} request(s)"
-  IO.println s!"secrets: the client's header sent on {sent} request(s), replaced on {replaced}"
+  pure (sent, replaced)
+
+/-- With the chain asked on every request, what the client sets goes out once
+    the chain stops answering. -/
+def revokedCase (under : TestUtility.At) : SIO Unit := do
+  let key ← credKey
+  for way in (← TestUtility.ways under "OWN01") do
+    writeSecret key "REVOCABLE01"
+    let disk ← newMap #[("kind", .str "file"), ("name", .str "disk"), ("dir", .str SCRATCH)]
+    let w ← mkWire
+    let client ← liveClient w (← optsWith #[("base", .str "http://own.test/api"), way]
+      (← secretsOpts #[disk] #[("cache", .bool false)]))
+    discard <| TestUtility.operate client #[] (some under)
+    dropSecret key
+    for _ in [0:2] do discard <| TestUtility.operate client #[] (some under)
+    let values ← wireValues w under
+    let masked ← TestUtility.registered client "OWN01"
+    let held := (values[0]?).bind fun got => got[0]?
+    check (masked && values.map (·.size) == #[1, 1, 1] && (← credentialIs held "REVOCABLE01") &&
+        values.extract 1 3 == #[#["OWN01"], #["OWN01"]])
+      s!"own: what the client sets goes out where an uncached chain stops answering ({values})"
+
+def ownCases : SIO Unit := do
+  let s ← scheme
+  let under : TestUtility.At := (s.place, s.under)
+  let states := #["option", "empty", "key", "token"]
+  let (asked, kept) ← callOwnCases under states
+  let (sent, replaced) ← clientOwnCases under states
+  revokedCase under
+  IO.println s!"secrets: the call's own {under.1} kept on {kept} of {asked} request(s)"
+  IO.println s!"secrets: the client's {under.1} sent on {sent} request(s), replaced on {replaced}"
 
 /-- The purchase goes through the base transport: its fetch definition, the
     GET-only guard, and the redirects it follows. A definition of its own, as
@@ -839,9 +847,14 @@ def placementCases (ent : String) : SIO Unit := do
 /-- Under a query or cookie scheme the credential goes there, and in no header
     of its own, whether the chain resolved it or a purchase replaced it. -/
 def queryCookieCases (ent : String) : SIO Unit := do
-  let url ← SecretsFeature.requery "http://api.test/a?b=1&api_key=old&c=2&api_key=twice" "api_key" "k 1"
-  check (url == "http://api.test/a?b=1&api_key=k%201&c=2")
+  let url ← SecretsFeature.requery "http://api.test/a?b=1&api_key=old&c=2&api_key=twice#top" "api_key"
+    (some "k 1")
+  check (url == "http://api.test/a?b=1&api_key=k%201&c=2#top")
     s!"secrets: the credential takes its place in the query once, beside the other pairs ({url})"
+  let rest ← #["http://api.test/a?b=1&api_key=old#top", "http://api.test/a?api_key=old", "http://api.test/a?"].mapM
+    (SecretsFeature.requery · "api_key" none)
+  check (rest == #["http://api.test/a?b=1#top", "http://api.test/a", "http://api.test/a?"])
+    s!"secrets: a value that gives way leaves the query, and the rest of the URL stays ({rest})"
 
   let s ← scheme
   if s.place != "query" && s.place != "cookie" then
@@ -1652,20 +1665,13 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
 -- sets of schemes
 -- ---------------------------------------------------------------------------
 
-/-- Where a scheme of a set places its credential, and under which name. -/
-def placeOf (sch : Value) : SIO (String × String) := do
-  let auth ← gp sch "auth"
-  let at' ← gpS auth "in"
-  let name ← gpS auth "name"
-  pure (if at' == "" then "header" else at', if name == "" then "Authorization" else name)
-
 /-- What a request carries under one scheme of a set, where it places it. -/
 def setCarried (url : String) (hs sch : Value) : SIO (Option String) := do
-  let (at', name) ← placeOf sch
-  placedWith at' (if at' == "header" then name.toLower else name) url hs
+  let (at', name) ← TestUtility.atOf sch
+  placedWith at' name url hs
 
 def formed (sch : Value) (value : String) : SIO String := do
-  let (at', _) ← placeOf sch
+  let (at', _) ← TestUtility.atOf sch
   let pfx ← gpS (← gp sch "auth") "prefix"
   pure (if at' == "header" && pfx != "" then pfx ++ " " ++ value else value)
 
@@ -2015,44 +2021,49 @@ def setAgainCases (ent : String) : SIO Nat := do
     skipCase name "no set of this SDK sends a key beside a scheme that buys its token"
   pure count
 
-/-- As the auth step has it for the options' own credentials: the caller's
-    header stands in for the scheme it names, and under the first set's name
+/-- As the auth step has it for the options' own credentials: what the caller
+    sets stands in for the scheme it names, and under the first set's name
     gives way to another set the chain resolves. -/
 def setCallerCases : SIO Unit := do
-  let name := "secrets sets: the caller's header goes out beside a set the chain resolves in part, and not beside another"
-  let headerOf (sch : Value) : SIO String := do
-    let (at', under) ← placeOf sch
-    pure (if (← gpS sch "kind") == "hmac" || at' != "header" then "" else under)
-  let send (set : Value) (own : String) (ids : Array String) :
-      SIO (String × String × Value × Array String) := do
+  let name := "secrets sets: what the caller sets goes out beside a set the chain resolves in part, and not beside another"
+  -- Where a scheme sends, whatever a header's case.
+  let named (sch : Value) : SIO TestUtility.At := do
+    let (at', under) ← TestUtility.atOf sch
+    pure (at', if at' == "header" then under.toLower else under)
+  let callers (sch : Value) : SIO (Array (String × Value)) := do
+    TestUtility.ways (← TestUtility.atOf sch) "CALLER01"
+  let send (set sch : Value) (way : String × Value) (ids : Array String) :
+      SIO (String × String × Value × Option String) := do
     let chain ← memoryOf (ids.map fun id => (envKey id, Value.str "CHAINED01"))
     let ep ← mkEndpoint
     let w ← mkWire
-    let client ← setClient w ep "auth/token" (← setOptions set
-      #[("headers", ← newMap #[(own, .str "CALLER01")])] #[("providers", ← newList #[chain])])
-    ownCall client (← emptyMap)
-    let seen := s!"{name}: {← gpS set "name"}, {own}"
+    let client ← setClient w ep "auth/token" (← setOptions set #[way]
+      #[("providers", ← newList #[chain])])
+    let under ← TestUtility.atOf sch
+    discard <| TestUtility.operate client #[] (some under)
+    let seen := s!"{name}: {← gpS set "name"}, {under.2}"
     let urls ← w.urls.get
     let hs ← sentHeaders w
     if urls.size != 1 || hs.size != 1 then
-      return (s!"{seen} ({urls.size} requests)", "", .noval, #["?"])
-    pure (s!"{seen} ({urls[0]!})", urls[0]!, hs[0]!, ← TestUtility.valuesOf hs[0]! own)
+      return (s!"{seen} ({urls.size} requests)", "", .noval, some "?")
+    pure (s!"{seen} ({urls[0]!})", urls[0]!, hs[0]!, ← setCarried urls[0]! hs[0]! sch)
   let sets ← TestUtility.configSets
   let first := (sets[0]?).getD .noval
   let firstName ← gpS first "name"
-  let firstHeaders := (← (← TestUtility.setSchemesOf first).mapM headerOf).filter (· != "")
-  let taken := firstHeaders.map (·.toLower)
+  let placing ← (← TestUtility.setSchemesOf first).filterM fun sch => do
+    pure ((← gpS sch "kind") != "hmac")
+  let taken ← placing.mapM named
   let mut several : Array Value := #[]
   let mut others : Array Value := #[]
   for set in sets do
     let schemes ← TestUtility.setSchemesOf set
     if !(← kinds schemes).all rawKinds.contains || envMeet (← TestUtility.setIds set) then continue
     if 1 < schemes.size then several := several.push set
-    let headers ← schemes.mapM headerOf
-    if (← gpS set "name") != firstName && !firstHeaders.isEmpty &&
-        !(headers.any fun h => taken.contains h.toLower) then others := others.push set
+    let theirs ← schemes.mapM named
+    if (← gpS set "name") != firstName && !taken.isEmpty && !(theirs.any taken.contains) then
+      others := others.push set
   if several.isEmpty && others.isEmpty then
-    skipCase name "no set of this SDK leaves a header for the caller to set"
+    skipCase name "no set of this SDK leaves a name for the caller to set"
   let mut beside := 0
   for set in several do
     let schemes ← TestUtility.setSchemesOf set
@@ -2063,22 +2074,23 @@ def setCallerCases : SIO Unit := do
         if i != j then
           rest := rest.push schemes[j]!
           ids := ids ++ (← TestUtility.slotIds schemes[j]!)
-      for own in TestUtility.spellings (← headerOf schemes[i]!) do
-        let (seen, url, hs, values) ← send set own ids
+      for way in (← callers schemes[i]!) do
+        let (seen, url, hs, value) ← send set schemes[i]! way ids
         let wanted ← rest.mapM (formed · "CHAINED01")
         let got ← rest.mapM (setCarried url hs ·)
-        check (values == #["CALLER01"] && got == wanted.map some) s!"{seen}: {values}, {got}"
+        check (value == some "CALLER01" && got == wanted.map some) s!"{seen}: {value}, {got}"
         beside := beside + 1
   let mut gave := 0
   for set in others do
     let ids ← TestUtility.setIds set
-    for own in firstHeaders.flatMap TestUtility.spellings do
-      let (seen, _, _, resolved) ← send set own ids
-      check resolved.isEmpty s!"{seen}: resolved, {resolved}"
-      let (alone, _, _, values) ← send set own #[]
-      check (values == #["CALLER01"]) s!"{alone}: none resolved, {values}"
-      gave := gave + 1
-  IO.println (s!"secrets: the caller's header went out beside {beside} set(s) resolved in part, " ++
+    for sch in placing do
+      for way in (← callers sch) do
+        let (seen, _, _, resolved) ← send set sch way ids
+        check resolved.isNone s!"{seen}: resolved, {resolved}"
+        let (alone, _, _, value) ← send set sch way #[]
+        check (value == some "CALLER01") s!"{alone}: none resolved, {value}"
+        gave := gave + 1
+  IO.println (s!"secrets: the caller's credential went out beside {beside} set(s) resolved in part, " ++
     s!"gave way to {gave} other set(s), and went out for {gave} that resolved none")
 
 def setResolveCases (ent : String) : SIO Unit := do
@@ -2128,7 +2140,7 @@ def main : IO UInt32 := do
         IO.println s!"skip: secrets with auth on ({TestUtility.unkeyedReason})"
       else
         run ent
-        ownHeaderCases
+        ownCases
         setCallerCases
       authOffCases ent noauth
     heapCases

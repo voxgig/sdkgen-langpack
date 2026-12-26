@@ -11,7 +11,14 @@ import '../../utility/FetcherUtility.dart'
     show fetcher, getOnlyRefusal, untilAbort;
 import '../../utility/MakeUrlUtility.dart' show partUrl;
 import '../../utility/PrepareHeadersUtility.dart'
-    show cookieKeep, dropCallerHeaders, dropHeaders, ownHeaders, schemeHeaders;
+    show
+        dropCaller,
+        dropHeaders,
+        ownNames,
+        registerQuery,
+        schemeNames,
+        sentCookies,
+        setCookies;
 import '../../utility/OptionUtility.dart'
     show
         OPTION,
@@ -49,15 +56,21 @@ import 'sekreto/src/support.dart';
 
 
 // The URL with the credential's pair in its query, as makeUrl writes one,
-// holding the token in place of the one the API refused.
-String _requery(String url, String name, String token) {
+// holding the token in place of what stood there, or with no token no pair.
+String _requery(String url, String name, String? token) {
   final key = '${vs.escurl(name)}';
   final (route: base, :query, :fragment) = partUrl(url);
   final pairs = query.length < 2 ? <String>[] : query.substring(1).split('&');
   final first = pairs.indexWhere((pair) => key == pair.split('=')[0]);
+  if (null == token && first < 0) {
+    return url;
+  }
   final kept = pairs.where((pair) => key != pair.split('=')[0]).toList();
-  kept.insert(first < 0 ? kept.length : first, key + '=' + '${vs.escurl(token)}');
-  return base + '?' + kept.join('&') + fragment;
+  if (null != token) {
+    kept.insert(
+        first < 0 ? kept.length : first, key + '=' + '${vs.escurl(token)}');
+  }
+  return base + (kept.isEmpty ? '' : '?' + kept.join('&')) + fragment;
 }
 
 
@@ -532,9 +545,10 @@ class SecretsFeature extends BaseFeature {
       dynamic ctx, dynamic url, dynamic fetchdef, dynamic inner) async {
     // A call that passes the client's one credential itself needs none
     // resolved or bought. A chain that would not build refuses it all the same.
-    final own = ownHeaders(ctx);
+    final own = ownNames(ctx);
     final owned = _owns(own, _target);
     if (null == _initerr && _lone && owned) {
+      registerQuery(_initctx, url);
       return Future.value(inner(ctx, url, fetchdef));
     }
 
@@ -555,6 +569,7 @@ class SecretsFeature extends BaseFeature {
     }
 
     url = _place(own, url, fetchdef);
+    registerQuery(_initctx, url);
 
     // A refusal of the call's own credential is not one of an expired token.
     if (null == _exchange || owned) {
@@ -564,13 +579,13 @@ class SecretsFeature extends BaseFeature {
     return _withRefresh(ctx, url, fetchdef, inner);
   }
 
-  // Whether a call's own headers hold the one a scheme's credential goes in.
+  // Whether what a call passes itself holds a scheme's credential.
   bool _owns(List<String> own, dynamic scheme) =>
       null != scheme &&
-      schemeHeaders(_initctx, [scheme], _lone).any(own.contains);
+      schemeNames(_initctx, [scheme], _lone).any(own.contains);
 
   // Writes what the chain resolved where prepareAuth places each scheme's
-  // credential, over the caller's headers under a scheme's name and beside
+  // credential, over what the caller set under a scheme's name and beside
   // the call's own. The hmac feature reads a signing scheme's records itself.
   dynamic _place(List<String> own, dynamic url, dynamic fetchdef) {
     final signing = true == featureOption(_initctx, 'hmac', 'active');
@@ -594,8 +609,10 @@ class SecretsFeature extends BaseFeature {
     }
 
     if (sends.isNotEmpty && _authon()) {
-      dropCallerHeaders(
-          _initctx, vs.getprop(fetchdef, 'headers'), own, lacking);
+      for (final name in dropCaller(
+          _initctx, vs.getprop(fetchdef, 'headers'), own, lacking)) {
+        url = _requery('$url', name, null);
+      }
     }
     for (final send in sends) {
       url = _reauth(url, fetchdef, send.token, send.scheme);
@@ -894,11 +911,8 @@ class SecretsFeature extends BaseFeature {
     }
 
     if ('cookie' == where) {
-      final existing = headers['cookie'];
-      final kept =
-          existing is String ? cookieKeep(existing, [name]) : <String>[];
-      kept.add(name + '=' + token);
-      headers['cookie'] = kept.join('; ');
+      setCookies(
+          headers, [...sentCookies(headers, [name]), name + '=' + token]);
       return url;
     }
 

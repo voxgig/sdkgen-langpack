@@ -182,7 +182,9 @@ function leanOptionDocs(model: any, target: any): any[] {
 const LEAN_OPTION_DESC: Record<string, string> = {
   params: 'Defaults for the path and query parameters an operation declares, keyed by ' +
     'the model\'s name or the API\'s: used where the call gives none. ' +
-    'A parameter no operation declares is never sent.',
+    'A parameter no operation declares is never sent. Where the API takes its ' +
+    'credential in a parameter, a default for it goes out only while the client ' +
+    'places no credential there.',
 }
 
 function leanOptionRows(model: any, target: any): string {

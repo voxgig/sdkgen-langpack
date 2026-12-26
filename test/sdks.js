@@ -311,6 +311,7 @@ const MODELS = {
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
       "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
+      'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
       "secrets: the client's header sent on 10 request(s), replaced on 8",
@@ -340,7 +341,8 @@ const MODELS = {
       'keyless: with auth off, sent 1 request, no credential',
       'keyless: 401 names no option',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
-      "keyless: 401 with the caller's own header: none, the scheme places no header",
+      "keyless: 401 with the caller's own credential: none, the first set has no one name",
+      'call: what a call passed went out 4 time(s) and gave way 0 time(s)',
     ],
   },
   pair: {
@@ -383,9 +385,12 @@ const MODELS = {
       'keyless: 401 names apikey',
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
-      "keyless: 401 with the caller's own header: none, the scheme places no header",
+      "keyless: 401 with the caller's own query: sent 2, replaced 1, bare 3",
+      "renamed: the caller's query went out 4 time(s) and gave way 2 time(s)",
+      'call: what a call passed went out 10 time(s) and gave way 2 time(s)',
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the query as prepareAuth places one',
+      "secrets: the client's query sent on 10 request(s), replaced on 8",
     ],
   },
   cookie: {
@@ -398,9 +403,12 @@ const MODELS = {
       'keyed: apikey set, sent 1 request with cookie: session=k1',
       'keyless: 401 names no option',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
-      "keyless: 401 with the caller's own header: none, the scheme places no header",
+      "keyless: 401 with the caller's own cookie: sent 4, replaced 2, bare 6",
+      "renamed: the caller's cookie went out 8 time(s) and gave way 4 time(s)",
+      'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the cookie as prepareAuth places one',
+      "secrets: the client's cookie sent on 10 request(s), replaced on 8",
     ],
   },
   moved: {
@@ -417,6 +425,7 @@ const MODELS = {
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
       "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
+      'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
       "secrets: the client's header sent on 10 request(s), replaced on 8",
@@ -429,6 +438,7 @@ const MODELS = {
     keyless: [
       'keyless: with auth off, sent 1 request, no credential',
       'keyed: token set, sent 1 request with authorization: Bearer k1',
+      'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
       "secrets: the client's header sent on 10 request(s), replaced on 8",
@@ -445,8 +455,8 @@ const MODELS = {
       'sets: refused auth.name and auth.prefix for 1 set(s) of several schemes',
       'keyless: refused without token',
       "renamed: the caller's header went out 4 time(s) and gave way 4 time(s)",
-      "secrets: the caller's header went out beside 4 set(s) resolved in part, gave way to 4 other set(s), " +
-        'and went out for 4 that resolved none',
+      "secrets: the caller's credential went out beside 4 set(s) resolved in part, gave way to 4 other " +
+        'set(s), and went out for 4 that resolved none',
     ],
   },
   'two-served': {
@@ -461,10 +471,10 @@ const MODELS = {
       'keyless: 401 names token',
       "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
       "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
-      "sets: the caller's header went out beside 4 credential(s), gave way to 4 other set(s), and went " +
-        'out for 4 that sent none',
-      "secrets: the caller's header went out beside 4 set(s) resolved in part, gave way to 4 other set(s), " +
-        'and went out for 4 that resolved none',
+      "sets: the caller's credential went out beside 4 credential(s), gave way to 4 other set(s), and " +
+        'went out for 4 that sent none',
+      "secrets: the caller's credential went out beside 4 set(s) resolved in part, gave way to 4 other " +
+        'set(s), and went out for 4 that resolved none',
       'secrets: sets asked the chain for 2 record(s) of 1 set(s) of several schemes, 0 Basic set(s) ' +
         "and 0 signing set(s), and spent the caller's token first in 0 client set(s)",
     ],
@@ -478,7 +488,7 @@ const MODELS = {
       'sets: named 2 set(s), 1 by kind, refused 1 name(s)',
       'sets: chose 2 of 2 set(s) by their values, 2 by the server',
       'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused, ' +
-        "the caller's header sent for one on 2 request(s)",
+        "the caller's credential sent for one on 2 request(s)",
       'secrets: sets asked the chain for 2 record(s) of 0 set(s) of several schemes, 1 Basic set(s) ' +
         "and 0 signing set(s), and spent the caller's token first in 0 client set(s)",
       'secrets: a set with no scheme to place a bought token sent 1 request(s) with the exchange on ' +
@@ -493,7 +503,7 @@ const MODELS = {
     keyless: [
       'sets: refused naming 2 set(s), and 1 named set(s) without their own options',
       'features: 0 set(s) constructed with a feature off and a 401 named it, 1 refused, ' +
-        "the caller's header sent for one on 0 request(s)",
+        "the caller's credential sent for one on 0 request(s)",
     ],
   },
   client: {
@@ -504,7 +514,7 @@ const MODELS = {
       'sets: named 2 set(s), 2 by kind, refused 1 name(s)',
       'sets: chose 2 of 2 set(s) by their values, 0 by the server',
       'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused, ' +
-        "the caller's header sent for one on 2 request(s)",
+        "the caller's credential sent for one on 2 request(s)",
       'keyless: sent 1 request, no credential',
       'secrets: sets asked the chain for 0 record(s) of 0 set(s) of several schemes, 0 Basic set(s) ' +
         "and 0 signing set(s), and spent the caller's token first in 1 client set(s)",
@@ -518,7 +528,7 @@ const MODELS = {
       'sets: named 2 set(s), 2 by kind, refused 1 name(s)',
       'sets: chose 2 of 2 set(s) by their values, 0 by the server',
       'features: 1 set(s) constructed with a feature off and a 401 named it, 0 refused, ' +
-        "the caller's header sent for one on 2 request(s)",
+        "the caller's credential sent for one on 2 request(s)",
       'keyless: sent 1 request, no credential',
       'secrets: refresh sets asked the chain for the refresh token by its own id in 1 set(s), ' +
         "and by the credential's name where that held none in 1",
@@ -530,7 +540,10 @@ const MODELS = {
     sets: true,
     keyless: [
       'features: 4 set(s) constructed with a feature off and a 401 named it, 0 refused, ' +
-        "the caller's header sent for one on 4 request(s)",
+        "the caller's credential sent for one on 4 request(s)",
+      "keyless: 401 with the caller's own query: sent 2, replaced 1, bare 3",
+      "sets: the caller's credential went out beside 4 credential(s), gave way to 3 other set(s), and " +
+        'went out for 3 that sent none',
       'secrets: 2 value(s) given in code reached their own scheme, 2 token request(s) carried ' +
         "their scheme's scope, and 2 set(s) resolved in part were asked again",
     ],
@@ -577,15 +590,18 @@ function dartDeadline(rec) {
 // What every suite prints once its construction and secrets tests have
 // passed: the values construction refused where an option takes a map, where
 // the SDK generates the secrets feature, the clients an exchange with no name
-// built with auth off, and, where its model counts the client's own header,
-// the requests that each kept the call's.
+// built with auth off, and, where its model counts the credential the client's
+// options set, the requests that each kept the call's.
 function contract(rec) {
   return [
     /^construction: refused [1-9]\d* value\(s\) given where a map is expected$/,
     ...((rec.features || FEATURES).includes('secrets') ?
       [/^secrets: auth off with an unnamed exchange: 2 client\(s\) built$/] : []),
-    ...((rec.keyless || []).some((line) => line.startsWith("secrets: the client's header sent on")) ?
-      [/^secrets: the call's own header kept on ([1-9]\d*) of \1 request\(s\)$/] : []),
+    ...((rec.keyless || []).flatMap((line) => {
+      const place = /^secrets: the client's (\w+) sent on /.exec(line)?.[1]
+      return null == place ? [] :
+        [new RegExp("^secrets: the call's own " + place + ' kept on ([1-9]\\d*) of \\1 request\\(s\\)$')]
+    })),
   ]
 }
 

@@ -823,14 +823,13 @@ prepareHeadersUtil ctx = do
     names <- fmap concat $ mapM (\(_, wire, val) -> case val of
       VMap _ -> keysof val >>= mapM escurlS
       _ -> pure [wire]) sent
-    ks <- keysof out
-    kept0 <- fmap concat $ mapM (\k -> if lowerS k /= "cookie" then pure [] else do
-      v <- getp out k
-      delp out k
-      pure (case v of Str s -> cookieKeep s names; _ -> [])) ks
+    kept <- sentCookies out names
     pairs <- mapM (\(_, wire, val) -> cookiePair wire val) sent
-    let kept = kept0 ++ filter (/= "") pairs
-    when (not (null kept)) (setp out "cookie" (Str (intercalate "; " kept)))
+    setCookies out (kept ++ filter (/= "") pairs)
+
+  -- One cookie header goes out, however often the caller spells its name.
+  spelled <- filter ((== "cookie") . lowerS) <$> keysof out
+  when (1 < length spelled) (setCookies out =<< sentCookies out [])
 
   pure out
 
@@ -840,13 +839,13 @@ dropHeaders headers names = case headers of
   VMap _ -> keysof headers >>= mapM_ (delp headers) . filter ((`elem` names) . lowerS)
   _ -> pure ()
 
--- The headers a map holds a value for, their names lower-cased.
-heldHeaders :: Value -> IO [(String, Value)]
-heldHeaders headers = case headers of
+-- The names a map holds a value for, each with it.
+heldPairs :: Value -> IO [(String, Value)]
+heldPairs bag = case bag of
   VMap _ -> do
-    ks <- keysof headers
-    vals <- mapM (getpropRaw headers) ks
-    pure [(lowerS k, v) | (k, v) <- zip ks vals, not (isNullish v)]
+    ks <- keysof bag
+    vals <- mapM (getpropRaw bag) ks
+    pure [(k, v) | (k, v) <- zip ks vals, not (isNullish v)]
   _ -> pure []
 
 -- The control of a direct call, with the headers it passes beside it over the
@@ -867,13 +866,61 @@ directCtrl fetchargs = do
       pure out
     _ -> pure ctrl
 
--- The lower-case names of the headers a call passes itself.
-ownHeaders :: Context -> IO [String]
-ownHeaders ctx = do
-  args <- callArgs ctx "header"
-  ctrl <- readIORef (cCtrl ctx)
-  call <- heldHeaders =<< (case ctrl of VMap _ -> getp ctrl "headers"; _ -> pure VNoval)
-  pure ([lowerS wire | (_, wire, val) <- args, not (isNullish val)] ++ map fst call)
+-- A name after the place it is sent in. A header's has no case; a cookie's
+-- and a query parameter's have one.
+placed :: String -> String -> (String, String)
+placed at name = (at, if "header" == at then lowerS name else name)
+
+parted :: String -> (String, String)
+parted pair = let (name, rest) = break (== '=') pair in (trimWs name, trimWs (drop 1 rest))
+
+unescaped :: String -> String
+unescaped text = maybe text id (percentDecode text)
+
+pathQuery :: Value -> [(String, String)]
+pathQuery path = case path of
+  Str p | (_, query, _) <- partUrl p ->
+    [ (unescaped name, val) | pair <- splitOnChar '&' (drop 1 query), not (null pair)
+    , let (name, val) = parted pair ]
+  _ -> []
+
+cookieNames :: [String] -> [(String, String)]
+cookieNames = map (placed "cookie" . fst . parted)
+
+namesIn :: Value -> Value -> Value -> IO [(String, String)]
+namesIn headers query path = do
+  held <- heldPairs headers
+  cookies <- sentCookies headers []
+  asked <- heldPairs query
+  pure (map (placed "header" . fst) held ++ cookieNames cookies
+    ++ map (placed "query" . fst) (asked ++ [(name, Str val) | (name, val) <- pathQuery path]))
+
+-- The names a call passes itself: in its headers, in the header and cookie
+-- arguments its operation declares, and in the query of a direct call or of
+-- the path. A query argument gives way to the client's credential: the types
+-- name it, so a call may pass a placeholder there.
+ownNames :: Context -> IO [(String, String)]
+ownNames ctx = do
+  let given kind = filter (\(_, _, val) -> not (isNullish val)) <$> callArgs ctx kind
+      under key m = case m of VMap _ -> getp m key; _ -> pure VNoval
+  hargs <- given "header"
+  cookies <- mapM (\(_, wire, val) -> cookiePair wire val) =<< given "cookie"
+  call <- under "headers" =<< readIORef (cCtrl ctx)
+  direct <- under "direct" =<< readIORef (cOut ctx)
+  query <- under "query" direct
+  asked <- under "path" direct
+  path <- if isNullish asked then under "orig" =<< readIORef (cPoint ctx) else pure asked
+  names <- namesIn call query path
+  pure ([placed "header" wire | (_, wire, _) <- hargs]
+    ++ cookieNames (cookieKeep (intercalate ";" cookies) []) ++ names)
+
+-- The names under which a request carries what the caller wrote.
+sentNames :: Value -> IO [(String, String)]
+sentNames specV = do
+  headers <- getp specV "headers"
+  query <- getp specV "query"
+  path <- getp specV "path"
+  namesIn headers query path
 
 trimWs :: String -> String
 trimWs = dropWhileEnd isSpace . dropWhile isSpace
@@ -902,6 +949,18 @@ cookieKeep :: String -> [String] -> [String]
 cookieKeep header names =
   [ cookie | piece <- splitOnChar ';' header, let cookie = trimWs piece
   , cookie /= "", trimWs (takeWhile (/= '=') cookie) `notElem` names ]
+
+-- The cookies these headers send, however the header is spelled, less the
+-- named ones.
+sentCookies :: Value -> [String] -> IO [String]
+sentCookies headers names = do
+  held <- heldPairs headers
+  pure (concat [cookieKeep s names | (k, Str s) <- held, "cookie" == lowerS k])
+
+setCookies :: Value -> [String] -> IO ()
+setCookies headers cookies = do
+  dropHeaders headers ["cookie"]
+  unless (null cookies) (setp headers "cookie" (Str (intercalate "; " cookies)))
 
 isJsonMedia :: String -> Bool
 isJsonMedia t =
@@ -1371,16 +1430,9 @@ prepareAuthUtil ctx = do
       headers <- getp specV "headers"
       let lone = 1 == length schemes
       off <- (\v -> case v of VBool False -> True; _ -> False) <$> option ctx (optionEntry "auth.active")
-      own <- ownHeaders ctx
-      registerHeaders ctx headers
-      -- Every query parameter and cookie the API's first set and this set send
-      -- under is this step's, and what it does not send there goes: a credential
-      -- left under one would travel beside the set's.
-      forM_ ([(s, False) | s <- first] ++ [(s, lone) | s <- schemes]) $ \(scheme, single) -> do
-        ats <- schemeNames ctx scheme single
-        forM_ ats $ \(at, name) -> unless ("header" == at) (placeCredential specV at name Nothing)
-      -- A call's own header under the scheme's name is its credential.
-      let ownCarries scheme = any (`elem` own) <$> schemeHeaders ctx [scheme] lone
+      own <- ownNames ctx
+      -- What a call passes itself under the scheme's name is its credential.
+      let ownCarries scheme = any (`elem` own) <$> schemeNames ctx [scheme] lone
       -- A client with auth switched off sends no credential, and is marked
       -- before its set is read.
       lacking0 <- if off then filterM (fmap not . ownCarries) schemes else pure []
@@ -1410,12 +1462,14 @@ prepareAuthUtil ctx = do
                 pure st { asMarked = True, asSends = asSends st ++ [(at, value)] })
         AuthStep { asMarked = off, asSigned = False, asSends = [], asLacking = lacking0, asFeature = Nothing }
         (if off then [] else schemes)
-      when (asSigned done || not (null (asSends done))) $
-        dropCallerHeaders ctx headers own (asLacking done)
-      -- What the caller's own headers carry, read before the credentials go in.
-      carried <- case headers of VMap _ -> map lowerS <$> keysof headers; _ -> pure []
+      when (asSigned done || not (null (asSends done))) $ do
+        query <- getp specV "query"
+        mapM_ (delp query) =<< dropCaller ctx headers own (asLacking done)
+      -- What the caller set carries, read before the credentials go in.
+      registerCaller ctx specV own
+      carried <- sentNames specV
       forM_ (asSends done) $ \(at, value) ->
-        placeCredential specV (plWhere at) (plName at) (Just value)
+        placeCredential specV (plWhere at) (plName at) value
       when (asMarked done) (credentialMark ctx set (asLacking done) carried (asFeature done))
       pure (specV, Nothing)
     _ -> do e <- mkErr "auth_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)
@@ -1448,18 +1502,32 @@ schemePlacement ctx scheme lone = do
     , plName = case asked of Str s | not (null s) -> fold s; _ -> declared
     , plPrefix = case prefixV of Str p -> p; _ -> "" }
 
--- The names a scheme's credential may sit under: the declared one and the
--- client's own; a signature's header, which the hmac feature writes.
-schemeNames :: Context -> Value -> Bool -> IO [(String, String)]
-schemeNames ctx scheme lone = do
+-- The names the schemes send a credential under, each after its place: the
+-- declared one and the client's own; a signature's header, which the hmac
+-- feature writes.
+schemeNames :: Context -> [Value] -> Bool -> IO [(String, String)]
+schemeNames ctx schemes lone = fmap concat $ forM schemes $ \scheme -> do
   kind <- vstring <$> getp scheme "kind"
   if "hmac" == kind
     then do
       header <- schemeAt scheme "hmac.header"
-      pure (case header of Str n | not (null n) -> [("header", lowerS n)]; _ -> [])
+      pure [placed "header" n | Str n <- [header], not (null n)]
     else do
       at <- schemePlacement ctx scheme lone
       pure [(plWhere at, plDeclared at), (plWhere at, plName at)]
+
+-- The names these schemes and the client's own set send a credential under.
+namesWith :: Context -> [Value] -> IO [(String, String)]
+namesWith ctx schemes = do
+  set <- setSchemes =<< declaredSet ctx
+  (++) <$> schemeNames ctx schemes False <*> schemeNames ctx set (1 == length set)
+
+-- The names any set of the API sends a credential under.
+credentialNames :: Context -> IO [(String, String)]
+credentialNames ctx = do
+  cfg <- readIORef (cConfig ctx)
+  every <- mapM setSchemes =<< valueList =<< getp cfg "sets"
+  namesWith ctx (concat every)
 
 -- What a scheme sends: the option its kind binds. The secrets feature places
 -- what it resolves at the transport, after this step.
@@ -1480,46 +1548,68 @@ schemeCredential ctx scheme at = do
       cleanAddUtil ctx (Str b64)
       pure (Just b64)
 
--- The lower-case names of the headers the schemes send a credential in.
-schemeHeaders :: Context -> [Value] -> Bool -> IO [String]
-schemeHeaders ctx schemes lone = do
-  ats <- concat <$> mapM (\s -> schemeNames ctx s lone) schemes
-  pure [name | ("header", name) <- ats]
-
--- Beside a credential of the client's, a caller's header under a scheme's name
--- stays only where the call passes it or its scheme lacks a credential.
-dropCallerHeaders :: Context -> Value -> [String] -> [Value] -> IO ()
-dropCallerHeaders ctx headers own lacking = do
+-- Beside a credential of the client's, what the caller set under a scheme's
+-- name stays only where the call passes it or its scheme lacks a credential.
+-- Takes the rest out of the headers, and returns the query parameters that go.
+dropCaller :: Context -> Value -> [(String, String)] -> [Value] -> IO [String]
+dropCaller ctx headers own lacking = do
   first <- setSchemes =<< firstSet ctx
-  schemes <- setSchemes =<< declaredSet ctx
-  let lone = 1 == length schemes
-  kept <- (own ++) <$> schemeHeaders ctx lacking lone
-  names <- (++) <$> schemeHeaders ctx first False <*> schemeHeaders ctx schemes lone
-  dropHeaders headers (filter (`notElem` kept) names)
+  set <- setSchemes =<< declaredSet ctx
+  kept <- (own ++) <$> schemeNames ctx lacking (1 == length set)
+  names <- filter (`notElem` kept) <$> namesWith ctx first
+  let sentIn at = [name | (place, name) <- names, at == place]
+  dropHeaders headers (sentIn "header")
+  every <- sentCookies headers []
+  cookies <- sentCookies headers (sentIn "cookie")
+  when (length cookies < length every) (setCookies headers cookies)
+  pure (sentIn "query")
 
--- A redirect to another origin drops only the headers the registry knows.
-registerHeaders :: Context -> Value -> IO ()
-registerHeaders ctx headers = do
-  cfg <- readIORef (cConfig ctx)
-  every <- fmap concat . mapM setSchemes =<< valueList =<< getp cfg "sets"
-  schemes <- setSchemes =<< declaredSet ctx
-  names <- (++) <$> schemeHeaders ctx every False <*> schemeHeaders ctx schemes (1 == length schemes)
-  held <- heldHeaders headers
-  forM_ [v | (k, v) <- held, k `elem` names] $ \v -> cleanAddUtil ctx . Str =<< stringify v
+registerNamed :: Context -> [(String, String)] -> (String, String) -> [Value] -> IO ()
+registerNamed ctx names name vals = when (name `elem` names) $
+  forM_ (filter (not . isNullish) vals) $ \v -> cleanAddUtil ctx . Str =<< stringify v
+
+-- A value the caller sends under a scheme's name is a credential: a redirect
+-- to another origin and a cleaned copy drop only what the registry knows. A
+-- parameter the call does not pass itself may yet give way to what the secrets
+-- feature resolves, so that feature registers those it leaves.
+registerCaller :: Context -> Value -> [(String, String)] -> IO ()
+registerCaller ctx specV own = do
+  names <- credentialNames ctx
+  headers <- getp specV "headers"
+  held <- heldPairs headers
+  forM_ held $ \(k, v) -> registerNamed ctx names (placed "header" k) [v]
+  cookies <- map parted <$> sentCookies headers []
+  forM_ cookies $ \(k, v) -> registerNamed ctx names (placed "cookie" k) [Str v, Str (unescaped v)]
+  resolves <- isTrueV <$> featureOption ctx "secrets" "active"
+  asked <- heldPairs =<< getp specV "query"
+  forM_ [(placed "query" k, v) | (k, v) <- asked, not resolves || placed "query" k `elem` own] $
+    \(name, v) -> registerNamed ctx names name [v]
+  path <- getp specV "path"
+  registerQuery ctx path =<< getp specV "params"
+
+-- Registers what the query of a URL or a path carries under a scheme's name.
+registerQuery :: Context -> Value -> Value -> IO ()
+registerQuery ctx url params = do
+  names <- credentialNames ctx
+  forM_ (pathQuery url) $ \(name, val) -> do
+    vals <- case (placeholderName val, params) of
+      (Just key, VMap _) -> pure <$> getp params key
+      _ -> pure [Str val, Str (unescaped val)]
+    registerNamed ctx names (placed "query" name) vals
 
 -- Whether the set's credential went onto this request, kept on the call's
 -- context for the error a 401 or 403 becomes, with the feature it needed and
--- lacked. A scheme this step did not place counts as sent where the caller's
--- own header carries it, and with every one so carried there is no mark.
+-- lacked. A scheme this step did not place counts as sent where what the
+-- caller set carries it, and with every one so carried there is no mark.
 -- None where the secrets or station feature places the credential, later and
 -- perhaps on another thread.
-credentialMark :: Context -> Value -> [Value] -> [String] -> Maybe String -> IO ()
+credentialMark :: Context -> Value -> [Value] -> [(String, String)] -> Maybe String -> IO ()
 credentialMark ctx set lacking carried feature = do
   secrets <- SdkOption.secretsActive ctx
   unless secrets $ do
     schemes <- setSchemes set
     let lone = 1 == length schemes
-    missing <- filterM (\s -> not . any (`elem` carried) <$> schemeHeaders ctx [s] lone) lacking
+    missing <- filterM (\s -> not . any (`elem` carried) <$> schemeNames ctx [s] lone) lacking
     out <- readIORef (cOut ctx)
     if null missing
       then when (null lacking) (setp out "credential" =<< jo [("sent", VBool True)])
@@ -1544,31 +1634,23 @@ valueStrings v = case v of
   VList ref -> do xs <- readIORef ref; pure [s | Str s <- xs]
   _ -> pure []
 
--- Sets the credential under a name, or with none removes it. A cookie has no
--- header of its own: the credential is one name=value piece of the cookie
--- header, beside the caller's other cookies.
-placeCredential :: Value -> String -> String -> Maybe String -> IO ()
-placeCredential specV at name val = case at of
-  "query" -> do
-    q <- getp specV "query"
-    case (q, val) of
-      (VMap _, Just v) -> setp q name (Str v)
-      (VMap _, Nothing) -> delp q name
-      _ -> pure ()
-  "cookie" -> do h <- getp specV "headers"; setCookie h name val
-  _ -> do
-    h <- getp specV "headers"
-    dropHeaders h [lowerS name]
-    case (h, val) of
-      (VMap _, Just v) -> setp h name (Str v)
-      _ -> pure ()
-
-setCookie :: Value -> String -> Maybe String -> IO ()
-setCookie headers name val = do
-  existing <- getp headers "cookie"
-  let kept = (case existing of Str s -> cookieKeep s [name]; _ -> [])
-        ++ maybe [] (\v -> [name ++ "=" ++ v]) val
-  if null kept then delp headers "cookie" else setp headers "cookie" (Str (intercalate "; " kept))
+-- Sets the credential under a name. A cookie has no header of its own: the
+-- credential is one name=value piece of the cookie header, beside the
+-- caller's other cookies.
+placeCredential :: Value -> String -> String -> String -> IO ()
+placeCredential specV at name val = do
+  headers <- getp specV "headers"
+  query <- getp specV "query"
+  case (at, headers, query) of
+    ("query", _, VMap _) -> setp query name (Str val)
+    ("query", _, _) -> pure ()
+    ("cookie", VMap _, _) -> do
+      cookies <- sentCookies headers [name]
+      setCookies headers (cookies ++ [name ++ "=" ++ val])
+    (_, VMap _, _) -> do
+      dropHeaders headers [lowerS name]
+      setp headers name (Str val)
+    _ -> pure ()
 
 -- ----- transforms / result helpers -----
 
@@ -2068,8 +2150,8 @@ makeSpecUtil ctx = do
           ctrl <- readIORef (cCtrl ctx)
           explain <- getp ctrl "explain"
           case explain of { VMap _ -> do { snap <- specToValue sp; setp explain "spec" snap }; _ -> pure () }
-          -- Whatever prepareAuth sets in the query, under whichever name, is
-          -- the credential; a key it leaves as it was is the caller's.
+          -- Whatever prepareAuth sets in the query, under whichever name, is a
+          -- credential, and so is what the caller sends under a scheme's name.
           before <- do q <- getp sp "query"; ks <- keysof q; mapM (\k -> (,) k <$> getp q k) ks
           (sp2, merr) <- prepareAuthUtil ctx
           case merr of
@@ -2077,9 +2159,10 @@ makeSpecUtil ctx = do
             Nothing -> do
               q2 <- getp sp2 "query"
               ks2 <- case q2 of VMap _ -> keysof q2; _ -> pure []
+              names <- credentialNames ctx
               authq <- filterM (\k -> do
                 v <- getp q2 k
-                pure (case lookup k before of Just old -> not (valEqScalar old v); Nothing -> True)) ks2
+                pure (placed "query" k `elem` names || maybe True (not . (`valEqScalar` v)) (lookup k before))) ks2
               setp sp2 "authquery" =<< ja (map Str authq)
               writeIORef (cSpec ctx) sp2; pure (sp2, Nothing)
 

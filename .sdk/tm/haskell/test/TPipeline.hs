@@ -186,11 +186,9 @@ prepareAuthTests c = do
         set <- jo [("name", name), ("scheme", schemes), ("option", ids), ("credential", none)]
         sets <- ja [set]
         Just <$> jo [("options", o), ("schemes", schemes), ("sets", sets)]
-      -- Where no credential is placed, a header under the scheme's name is the
-      -- caller's and goes out; a query or cookie credential is dropped.
-      left = case cred of
-        Just ("headers", _, _, "") -> Just "stale"
-        _ -> Nothing
+      -- Where no credential is placed, what holds the scheme's name is the
+      -- caller's and goes out.
+      left = (\(_, _, _, pair) -> pair ++ "stale") <$> cred
       unplaced = "this SDK declares no scheme that places a credential"
       withPlaced name auth body = do
         cfg <- placedAs auth
@@ -232,6 +230,42 @@ prepareAuthTests c = do
 
   runTest c "prepare_auth.missing_credential_option_places_no_credential" $
     (left ==) <$> (placed (Just "stale") =<< bearer [])
+
+  -- A header's name has no case, the header that holds the cookies included; a
+  -- cookie's and a query parameter's name has one. A query argument gives way.
+  let replaces = "prepare_auth.credential_replaces_the_callers_and_what_a_call_passes_stays"
+  case cred of
+    Nothing -> skipTest c replaces unplaced
+    Just (bag, found, _, pair) -> runTest c replaces $ do
+      let name = if null pair then found else init pair
+          other = if upper name == name then lower name else upper name
+          kind | not (null pair) = "cookie"
+               | "query" == bag = "query"
+               | otherwise = "header"
+          cookies = "other=1; " ++ other ++ "=2; " ++ name
+          (seeded, wanted) = case kind of
+            "cookie" -> ([("Cookie", cookies ++ "=stale")], [("cookie", cookies ++ "=K")])
+            "query" -> ( [("other", "1"), (other, "2"), (name, "stale")]
+                       , [("other", "1"), (other, "2"), (name, "K")] )
+            _ -> ([("x-other", "1"), (other, "stale")], [("x-other", "1"), (name, sentAs "K" "")])
+          cases = [([], wanted), ([("own", "stale")], if "query" == kind then wanted else seeded)]
+      results <- forM cases $ \(given, want) -> do
+        cl <- client; ctx <- mkCtx cl "load"
+        ownOptions ctx =<< jo =<< withAuth [("prefix", Str "")] =<< credOf "K"
+        arg <- jo [("name", Str "own"), ("orig", Str name), ("kind", Str kind)]
+        declared <- ja [arg]
+        args <- jo [(kind, declared)]
+        writeIORef (cPoint ctx) =<< jo [("args", args)]
+        writeIORef (cReqmatch ctx) =<< jo [(k, Str v) | (k, v) <- given]
+        spec <- bags
+        forM_ (lookup bag spec) $ \held -> forM_ seeded $ \(k, v) -> setp held k (Str v)
+        writeIORef (cSpec ctx) =<< newSpec =<< jo spec
+        _ <- prepareAuthUtil ctx
+        got <- bagOf ctx bag
+        ks <- keysof got
+        kept <- mapM (\k -> (,) k . vstring <$> getp got k) ks
+        pure (sort kept == sort want)
+      pure (and results)
 
   -- HTTP Basic joins the user with a password, which may be empty (RFC
   -- 7617): Lob documents its key as the user with a blank password.
@@ -352,8 +386,9 @@ prepareAuthTests c = do
       pure (found == [True, False, False])
 
   -- A set whose two keys share one name, sent as a query parameter and as a
-  -- header: a call's own header of that name is kept, and the parameter
-  -- stays this step's to place or clear, step after step on one request.
+  -- header: a call's own header of that name is kept, and the parameter is the
+  -- caller's until this step places its key there, step after step on one
+  -- request.
   withPlaced "prepare_auth.call_header_leaves_a_parameter_of_its_name" [] $ \_ -> do
     let oid = head firstIds
         keyed (name, at) = do
@@ -370,8 +405,8 @@ prepareAuthTests c = do
     hs <- jo [("accept", Str "application/json"), ("key", Str "OWN")]
     qs <- jo [("key", Str "OLD"), ("page", Str "2")]
     sp <- newSpec =<< jo [("headers", hs), ("query", qs)]
-    let steps = [ (Nothing, True, "OWN", Nothing), (Just "Q", True, "OWN", Just "Q")
-                , (Nothing, True, "OWN", Nothing), (Just "Q", False, "Q", Just "Q") ]
+    let steps = [ (Nothing, True, "OWN", "OLD"), (Just "Q", True, "OWN", "Q")
+                , (Just "Q", False, "Q", "Q") ]
     results <- forM steps $ \(value, own, header, param) -> do
       cl <- client; ctx <- mkCtx cl "load"
       writeIORef (cConfig ctx) cfg
@@ -387,7 +422,7 @@ prepareAuthTests c = do
       hv <- mapM (\k -> (,) k . vstring <$> getp h k) hks
       qv <- mapM (\k -> (,) k . vstring <$> getp q k) qks
       pure (sort hv == sort [("accept", "application/json"), ("key", header)]
-        && sort qv == sort (("page", "2") : [("key", p) | Just p <- [param]]))
+        && sort qv == sort [("page", "2"), ("key", param)])
     pure (and results)
 
 tests :: Counters -> IO ()

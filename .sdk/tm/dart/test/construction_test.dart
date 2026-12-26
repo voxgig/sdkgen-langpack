@@ -479,17 +479,83 @@ bool _buildable(dynamic set) =>
 List<String> _credentialPaths(dynamic set) =>
     (set['credential'] as List).map((id) => _idPath('$id')).toList();
 
-// The message of a request the server refused as unauthorized, for a client
-// of these options, whose headers go into `given`.
-Future<String> _answer401(Map<String, dynamic> options,
-    [Map<String, dynamic>? given]) async {
+String _whereOf(dynamic scheme) => _where(vs.getprop(scheme, 'auth'));
+
+// The config omits the name where it is the default.
+String _nameOf(dynamic scheme) =>
+    '${vs.getpath(scheme, 'auth.name') ?? 'Authorization'}';
+
+dynamic _schemeAt(String where, String name) => {
+      'auth': {'in': where, 'name': name}
+    };
+
+// Whether both schemes send under one name in one place.
+bool _alike(dynamic one, dynamic two) {
+  String fold(dynamic scheme) => 'header' == _whereOf(scheme)
+      ? _nameOf(scheme).toLowerCase()
+      : _nameOf(scheme);
+  return _whereOf(one) == _whereOf(two) && fold(one) == fold(two);
+}
+
+// The schemes that place a credential, where a signer signs.
+List<dynamic> _placers(List<dynamic> schemes) =>
+    schemes.where((s) => 'hmac' != vs.getprop(s, 'kind')).toList();
+
+// The options that set a value under a scheme's name for every call: a header
+// or a cookie, in each spelling of the header, or a parameter's default.
+List<Map<String, dynamic>> _ways(dynamic scheme, String value) {
+  final where = _whereOf(scheme);
+  final name = _nameOf(scheme);
+  return [
+    if ('query' == where)
+      {
+        'params': {name: value}
+      }
+    else
+      for (final header in spellings('cookie' == where ? 'cookie' : name))
+        {
+          'headers': {
+            header: 'cookie' == where ? 'theme=dark; $name=$value' : value
+          }
+        },
+  ];
+}
+
+// What a transport was given: the URL, and the headers as they are spelled.
+typedef _Wire = ({String url, Map<String, dynamic> headers});
+
+// What one request carries under a scheme's name, where that scheme places it.
+List<String> _carries(_Wire wire, dynamic scheme) {
+  final where = _whereOf(scheme);
+  final name = _nameOf(scheme);
+  if ('header' == where) {
+    return valuesOf(wire.headers, name);
+  }
+  final at = wire.url.indexOf('?');
+  final pairs = 'cookie' == where
+      ? valuesOf(wire.headers, 'cookie').join(';').split(';')
+      : (at < 0 ? '' : wire.url.substring(at + 1).split('#')[0]).split('&');
+  return [
+    for (final pair in pairs.map((pair) => pair.trim().split('=')))
+      if (name == Uri.decodeComponent(pair[0]))
+        Uri.decodeComponent(pair.sublist(1).join('=')),
+  ];
+}
+
+// A request the server refuses as unauthorized, for a client of these options:
+// what it sent, and the message. Its operation declares the scheme's name as
+// an argument, which the match gives or not.
+Future<({ProjectNameSDK client, _Wire wire, String said})> _answer401(
+    Map<String, dynamic> options,
+    [dynamic scheme,
+    Map<String, dynamic> match = const {}]) async {
+  late _Wire wire;
   dynamic fetch(dynamic url, dynamic fetchdef) {
-    given
-      ?..clear()
-      ..addAll(_headers(fetchdef));
+    wire = (url: '$url', headers: _headers(fetchdef));
     return _response(401, 'Unauthorized');
   }
-  final client = ProjectNameSDK(atPath({
+
+  final client = ProjectNameSDK(_withRequired({
     'base': _BASE,
     'system': {'fetch': fetch},
     ...options
@@ -497,13 +563,26 @@ Future<String> _answer401(Map<String, dynamic> options,
   final utility = client.utility();
   final point = {
     'parts': [],
-    'args': {'params': []},
+    'args': {
+      'params': [],
+      if (null != scheme)
+        _whereOf(scheme): [
+          {
+            'name': _nameOf(scheme),
+            'orig': _nameOf(scheme),
+            'kind': _whereOf(scheme)
+          }
+        ],
+    },
     'params': [],
     'alias': {},
     'transform': {},
   };
-  final ctx =
-      utility.makeContext({'opname': 'list', 'point': point}, client.rootctx);
+  final ctx = utility.makeContext({
+    'opname': 'list',
+    'point': point,
+    'reqmatch': {...match}
+  }, client.rootctx);
   for (final step in [
     utility.makeSpec,
     utility.makeRequest,
@@ -514,17 +593,18 @@ Future<String> _answer401(Map<String, dynamic> options,
       throw out;
     }
   }
+  equal(errcode(ctx.result.err), 'request_status', errmsg(ctx.result.err));
   equal(ctx.result.status, 401, errmsg(ctx.result.err));
-  return errmsg(ctx.result.err);
+  return (client: client, wire: wire, said: errmsg(ctx.result.err));
 }
 
-// The headers of one request by a client of these options.
-Future<({ProjectNameSDK client, Map<String, dynamic> given})> _headersOf(
+// What one direct call of a client of these options sent.
+Future<({ProjectNameSDK client, _Wire wire})> _directly(
     Map<String, dynamic> options,
     [Map<String, dynamic> args = const {}]) async {
-  final seen = <Map<String, dynamic>>[];
+  final seen = <_Wire>[];
   dynamic fetch(dynamic url, dynamic fetchdef) {
-    seen.add(_headers(fetchdef));
+    seen.add((url: '$url', headers: _headers(fetchdef)));
     return _response(200, 'OK');
   }
 
@@ -537,17 +617,13 @@ Future<({ProjectNameSDK client, Map<String, dynamic> given})> _headersOf(
       await client.direct({'path': '/probe', 'method': 'GET', ...args});
   ok(true == res['ok'], 'the request failed: ' + errmsg(res['err']));
   equal(seen.length, 1, 'one request');
-  return (client: client, given: seen[0]);
+  return (client: client, wire: seen[0]);
 }
 
-String _declaredHeader(dynamic scheme) {
-  final auth = vs.getprop(scheme, 'auth');
-  return null == scheme ||
-          'hmac' == vs.getprop(scheme, 'kind') ||
-          'header' != _where(auth)
-      ? ''
-      : (vs.getprop(auth, 'name') ?? 'Authorization').toString();
-}
+// A value that went out as a credential is one the cleaned copies mask.
+bool _registered(ProjectNameSDK client, String value) =>
+    !jsonEncode(client.utility().clean(client.rootctx, {'probe': value}))
+        .contains(value);
 
 class _Carrier {
   final String name;
@@ -927,47 +1003,8 @@ void tests() {
         return;
       }
 
-      // The headers the transport was given last.
-      var given = <String, dynamic>{};
-      dynamic fetch(dynamic url, dynamic fetchdef) {
-        given = _headers(fetchdef);
-        return _response(401, 'Unauthorized');
-      }
-
-      final point = {
-        'parts': [],
-        'args': {'params': []},
-        'params': [],
-        'alias': {},
-        'transform': {},
-      };
-
-      // Options at the paths this SDK sets them, with the base and transport.
-      Future<String> answer(Map<String, dynamic> options) async {
-        final placed = _withRequired({
-          'base': _BASE,
-          'system': {'fetch': fetch},
-        });
-        options.forEach((key, value) => place(placed, key, value));
-        final client = ProjectNameSDK(placed);
-        final utility = client.utility();
-        final ctx = utility.makeContext(
-            {'opname': 'list', 'point': point}, client.rootctx);
-        for (final step in [
-          utility.makeSpec,
-          utility.makeRequest,
-          utility.makeResponse
-        ]) {
-          final out = await Future.value(step(ctx));
-          if (iserr(out)) {
-            throw out;
-          }
-        }
-        equal(errcode(ctx.result.err), 'request_status',
-            errmsg(ctx.result.err));
-        equal(ctx.result.status, 401);
-        return errmsg(ctx.result.err);
-      }
+      Future<String> answer(Map<String, dynamic> options) async =>
+          (await _answer401(options)).said;
 
       const bare = 'request: 401: Unauthorized';
       String unset(List<String> names) =>
@@ -994,19 +1031,18 @@ void tests() {
             bare + ': auth is switched off for this client');
         print('keyless: 401 with auth off says so');
       }
-      final Map<String, dynamic> keys =
-          needs.isNotEmpty ? _holding(needs, 'k1') : atPath(credential('k1'));
+      final keys = needs.isNotEmpty ? _holding(needs, 'k1') : credential('k1');
       final keyed = await answer(keys);
       equal(keyed, bare);
       print('keyless: 401 with a credential reads ' + keyed);
       // Station places the credential after the auth step, which leaves no mark.
       if (null == OPTION['extend']?.retired && !config.hasFeature('station')) {
-        final said = await answer(atPath({
+        final said = await answer({
           'feature': {
             'station': {'active': true}
           },
           'extend': [BaseFeature()..name = 'station'],
-        }));
+        });
         equal(said, bare);
         print('keyless: 401 with station active reads bare');
       }
@@ -1014,46 +1050,39 @@ void tests() {
         return;
       }
 
-      // The caller's own header under the scheme's name, in lower case and with
-      // its first letter upper case: it goes out where the client places no
-      // credential and gives way to the one it places, one header either way,
-      // and the refusal names no option. The config omits the name where it is
-      // the default. A set of several schemes has no one name.
-      final auth = _auth();
-      final lower = (auth is Map && null != auth['name']
-              ? auth['name']
-              : (needs.isNotEmpty ? 'authorization' : ''))
-          .toString()
-          .toLowerCase();
-      if (1 < _FIRSTSCHEMES.length || 'header' != _where(auth) || '' == lower) {
-        print("keyless: 401 with the caller's own header: none, "
-            'the scheme places no header');
+      // What the caller sets under the scheme's name goes out where the client
+      // places no credential and gives way to the one it places, once either
+      // way, and the refusal names no option. A set of several schemes has no
+      // one name.
+      final scheme = _FIRSTSCHEMES.firstOrNull ?? {'auth': _auth()};
+      if (1 < _FIRSTSCHEMES.length ||
+          (null == vs.getpath(scheme, 'auth.name') && needs.isEmpty)) {
+        print("keyless: 401 with the caller's own credential: none, "
+            'the first set has no one name');
         return;
       }
       var sent = 0;
       var replaced = 0;
       var read = 0;
-      for (final own in spellings(lower)) {
+      for (final way in _ways(scheme, 'OWN01')) {
         for (final options in [<String, dynamic>{}, _off(), keys]) {
-          final said = await answer({
-            pathOf('headers'): {own: 'OWN01'},
-            ...options
-          });
-          final values = valuesOf(given, lower);
-          equal(values.length, 1, '$own with $options: $given');
+          final (client: _, :wire, :said) =
+              await _answer401({...way, ...options}, scheme);
+          final values = _carries(wire, scheme);
+          final which = '$way with $options: $values';
           if (identical(keys, options)) {
-            ok('OWN01' != values[0], '$own was not replaced by the credential');
+            ok(1 == values.length && !values[0].contains('OWN01'), which);
             replaced++;
           } else {
-            equal(values[0], 'OWN01', '$own with $options');
+            deepEqual(['OWN01'], values, which);
             sent++;
           }
-          equal(said, bare, '$own with $options: $said');
+          equal(said, bare, '$which: $said');
           read++;
         }
       }
-      print("keyless: 401 with the caller's own header: sent $sent, "
-          'replaced $replaced, bare $read');
+      print("keyless: 401 with the caller's own ${_whereOf(scheme)}: "
+          'sent $sent, replaced $replaced, bare $read');
     });
 
     test('refuses an option at a key it has left', (t) async {
@@ -1702,15 +1731,16 @@ void tests() {
           'set(s) of several schemes');
     });
 
-    // auth.name moves the credential of a set of one scheme. The caller's
-    // header under either name goes out where the client places none, and is a
+    // auth.name moves the credential of a set of one scheme. What the caller
+    // sets under either name goes out where the client places none, and is a
     // value to clean; both names give way to a credential the client places.
-    test("a caller's header under a renamed credential", (t) async {
-      final declared =
-          1 == _FIRSTSCHEMES.length ? _declaredHeader(_FIRSTSCHEMES[0]) : '';
-      if ('' == declared || _KEYED) {
-        t.skip('the first set of this SDK places no one header a client could '
-            'rename');
+    test('what a caller sets under a renamed credential', (t) async {
+      final declared = 1 == _FIRSTSCHEMES.length
+          ? _placers(_FIRSTSCHEMES).firstOrNull
+          : null;
+      if (null == declared || _KEYED) {
+        t.skip('the first set of this SDK places no one credential a client '
+            'could rename');
         return;
       }
       final why = _resolved();
@@ -1726,37 +1756,32 @@ void tests() {
         },
         if (_required().isEmpty) {'auth': auth},
       ];
+      final where = _whereOf(declared);
       var sent = 0;
       var replaced = 0;
-      for (final own in [...spellings(declared), ...spellings(renamed)]) {
-        final headers = {own: 'RENAMED01'};
-        for (final options in without) {
-          final got = await _headersOf({'headers': headers, ...options});
-          deepEqual(
-              [own],
-              [
-                for (final name in got.given.keys)
-                  if ('RENAMED01' == got.given[name]) name
-              ],
-              '$own with $options: ${got.given}');
-          final cleaned = jsonEncode(got.client
-              .utility()
-              .clean(got.client.rootctx, {'probe': 'RENAMED01'}));
-          ok(!cleaned.contains('RENAMED01'),
-              '$own went out unregistered: $cleaned');
-          sent++;
+      for (final scheme in [declared, _schemeAt(where, renamed)]) {
+        for (final way in _ways(scheme, 'RENAMED01')) {
+          for (final options in without) {
+            final (:client, :wire, said: _) =
+                await _answer401({...way, ...options}, scheme);
+            deepEqual(['RENAMED01'], _carries(wire, scheme),
+                '$way with $options: $wire');
+            ok(_registered(client, 'RENAMED01'), '$way went out unregistered');
+            sent++;
+          }
+          final (client: _, :wire, said: _) = await _answer401({
+            ...way,
+            'auth': auth,
+            ...credential('KEYED01', 'KEYED02')
+          }, scheme);
+          ok(!'${wire.url} ${wire.headers}'.contains('RENAMED01'),
+              '$way went out beside the credential: $wire');
+          equal(_carries(wire, _schemeAt(where, renamed)).length, 1,
+              '$way: $wire');
+          replaced++;
         }
-        final (client: _, :given) = await _headersOf({
-          'headers': headers,
-          'auth': auth,
-          ...credential('KEYED01', 'KEYED02')
-        });
-        ok(!given.containsValue('RENAMED01'),
-            '$own went out beside the credential: $given');
-        equal(valuesOf(given, renamed).length, 1, '$own: $given');
-        replaced++;
       }
-      print("renamed: the caller's header went out $sent time(s) and gave way "
+      print("renamed: the caller's $where went out $sent time(s) and gave way "
           '$replaced time(s)');
     });
 
@@ -1770,66 +1795,87 @@ void tests() {
       }
       for (final name in names) {
         for (final own in spellings('$name')) {
-          final (client: _, :given) = await _headersOf(_off({
+          final (client: _, :wire) = await _directly(_off({
             'headers': {own: 'CLIENT01'}
           }));
-          deepEqual(['CLIENT01'], valuesOf(given, own), '$own: $given');
+          deepEqual(['CLIENT01'], valuesOf(wire.headers, own), '$own: $wire');
         }
       }
     });
 
-    // A direct call's headers replace the client's of the same name, and the
-    // credential it would send there, so one goes out.
-    test("a direct call's header replaces the client's whatever its case",
+    // What a call passes under a name, itself or as its operation's header or
+    // cookie argument, goes out in place of the client's and of the credential,
+    // and the call is not changed. A query argument gives way to a credential,
+    // and is then no secret.
+    test("what a call passes replaces the client's, whatever a header's case",
         (t) async {
-      final declared = _declaredHeader(_FIRSTSCHEMES.firstOrNull);
-      final cases = <(String, Map<String, dynamic>)>[
-        ('x-probe-a', _off()),
-        if ('' != declared) (declared, _off()),
-        if ('' != declared && 1 == _FIRSTSCHEMES.length)
-          (declared, credential('KEYED01', 'KEYED02')),
+      final declared = _placers(_FIRSTSCHEMES).firstOrNull;
+      final keys = credential('KEYED01', 'KEYED02');
+      final cases = <(dynamic, Map<String, dynamic>)>[
+        (_schemeAt('header', 'x-probe-a'), _off()),
+        if (null != declared) (declared, _off()),
+        if (null != declared && 1 == _FIRSTSCHEMES.length) (declared, keys),
       ];
-      for (final (name, options) in cases) {
-        final [lower, upper] = spellings(name);
-        for (final (client, call) in [(lower, upper), (upper, lower)]) {
-          final (client: _, :given) = await _headersOf(
-              _quietly({
-                ...options,
-                'headers': {client: 'CLIENT01'}
-              }),
-              {
-                'headers': {call: 'CALL01'}
-              });
-          deepEqual(['CALL01'], valuesOf(given, name), '$call: $given');
+      var sent = 0;
+      var replaced = 0;
+      for (final (scheme, options) in cases) {
+        final name = _nameOf(scheme);
+        final calls = 'query' == _whereOf(scheme)
+            ? <Map<String, dynamic>>[
+                {
+                  'query': {name: 'CALL01'}
+                },
+                {'path': '/probe?$name=CALL01'},
+              ]
+            : _ways(scheme, 'CALL01').reversed.toList();
+        final clients = _ways(scheme, 'CLIENT01');
+        for (var i = 0; i < calls.length; i++) {
+          final given =
+              _quietly({...options, ...clients[i % clients.length]});
+          final passed = jsonEncode(calls[i]);
+          final (:client, :wire) = await _directly(given, calls[i]);
+          deepEqual(['CALL01'], _carries(wire, scheme), '$passed: $wire');
+          equal(jsonEncode(calls[i]), passed, 'the call was changed');
+          ok(!identical(declared, scheme) || _registered(client, 'CALL01'),
+              '$passed went out unregistered');
+          sent++;
+          final argued = await _answer401(given, scheme, {name: 'CALL01'});
+          final values = _carries(argued.wire, scheme);
+          if (identical(keys, options) && 'query' == _whereOf(scheme)) {
+            ok(1 == values.length && values[0].contains('KEYED01'), '$values');
+            ok(!_registered(argued.client, 'CALL01'),
+                'what gave way was registered');
+            replaced++;
+          } else {
+            deepEqual(['CALL01'], values, '${argued.wire}');
+            sent++;
+          }
         }
       }
+      print('call: what a call passed went out $sent time(s) and gave way '
+          '$replaced time(s)');
     });
 
-    // In a set of several, the caller's header stands in for the scheme it
+    // In a set of several, what the caller sets stands in for the scheme it
     // names and goes out beside the credentials of the others. Under the first
     // set's name it gives way to another set, and goes out where that one sends
     // nothing.
-    test("a caller's header beside a set", (t) async {
+    test('what a caller sets beside a set', (t) async {
       bool raw(dynamic set) =>
           (set['credential'] as List).isEmpty &&
           _schemesOf(set).every((x) => PLACING.contains(vs.getprop(x, 'kind')));
       final several =
           _SETS.where((s) => 1 < _schemesOf(s).length && raw(s)).toList();
-      final first = [
-        for (final scheme in _FIRSTSCHEMES)
-          if ('' != _declaredHeader(scheme)) _declaredHeader(scheme)
-      ];
-      final taken = first.map((name) => name.toLowerCase()).toList();
+      final first = _placers(_FIRSTSCHEMES);
       final others = _SETS
           .skip(1)
           .where((s) =>
               raw(s) &&
               first.isNotEmpty &&
-              !_schemesOf(s).any((x) =>
-                  taken.contains(_declaredHeader(x).toLowerCase())))
+              !_schemesOf(s).any((x) => first.any((y) => _alike(x, y))))
           .toList();
       if (several.isEmpty && others.isEmpty) {
-        t.skip('no set of this SDK leaves a header for the caller to set');
+        t.skip('no set of this SDK leaves a name for the caller to set');
         return;
       }
       final why = _resolved();
@@ -1837,33 +1883,33 @@ void tests() {
         t.skip(why);
         return;
       }
-      final given = <String, dynamic>{};
-      Future<String> send(
-              dynamic set, String own, Map<String, dynamic> keys) =>
+      Future<({ProjectNameSDK client, _Wire wire, String said})> send(
+              dynamic set,
+              dynamic scheme,
+              Map<String, dynamic> way,
+              Map<String, dynamic> keys) =>
           _answer401({
             ...keys,
             'auth': {'scheme': set['name']},
-            'headers': {own: 'CALLER01'}
-          }, given);
+            ...way
+          }, scheme);
 
       var beside = 0;
       for (final set in several) {
-        for (final scheme
-            in _schemesOf(set).where((x) => '' != _declaredHeader(x))) {
+        for (final scheme in _schemesOf(set)) {
           final rest =
               _schemesOf(set).where((x) => !identical(scheme, x)).toList();
           final keys = <String, dynamic>{
             for (final other in rest) ...credential('SETKEY01', null, other)
           };
-          for (final own in spellings(_declaredHeader(scheme))) {
-            final said = await send(set, own, keys);
-            deepEqual(['CALLER01'], valuesOf(given, own),
-                '${set['name']}: $given');
-            for (final other in rest.where((x) => '' != _declaredHeader(x))) {
-              equal(1, valuesOf(given, _declaredHeader(other)).length,
-                  '${set['name']}: $given');
+          for (final way in _ways(scheme, 'CALLER01')) {
+            final (client: _, :wire, :said) = await send(set, scheme, way, keys);
+            deepEqual(['CALLER01'], _carries(wire, scheme),
+                '${set['name']}: $wire');
+            for (final other in rest) {
+              equal(1, _carries(wire, other).length, '${set['name']}: $wire');
             }
-            equal('request: 401: Unauthorized', said, '${set['name']}: $own');
+            equal('request: 401: Unauthorized', said, '${set['name']}: $way');
             beside++;
           }
         }
@@ -1871,27 +1917,29 @@ void tests() {
       var dropped = 0;
       var kept = 0;
       for (final set in others) {
-        for (final own in first.expand(spellings)) {
-          await send(set, own, _keysOf(set));
-          deepEqual(<String>[], valuesOf(given, own),
-              '${set['name']}: $given');
-          dropped++;
-          await send(set, own, {});
-          deepEqual(
-              ['CALLER01'], valuesOf(given, own), '${set['name']}: $given');
-          kept++;
+        for (final scheme in first) {
+          for (final way in _ways(scheme, 'CALLER01')) {
+            final keyed = await send(set, scheme, way, _keysOf(set));
+            deepEqual(<String>[], _carries(keyed.wire, scheme),
+                '${set['name']}: ${keyed.wire}');
+            dropped++;
+            final alone = await send(set, scheme, way, {});
+            deepEqual(['CALLER01'], _carries(alone.wire, scheme),
+                '${set['name']}: ${alone.wire}');
+            kept++;
+          }
         }
       }
-      print("sets: the caller's header went out beside $beside credential(s), "
-          'gave way to $dropped other set(s), and went out for $kept that sent '
-          'none');
+      print("sets: the caller's credential went out beside $beside "
+          'credential(s), gave way to $dropped other set(s), and went out for '
+          '$kept that sent none');
     });
 
     // A set whose scheme needs a feature that is off, the signer or the
     // secrets feature that buys a token the caller does not hold, constructs
     // where the project does not require its credential, and an unauthorized
-    // answer names it. The caller's own header under the scheme's name goes out
-    // in its place.
+    // answer names it. What the caller sets under the scheme's name goes out in
+    // its place.
     test('a 401 names the feature a set needs that is off', (t) async {
       final needing = _SETS
           .where((s) =>
@@ -1925,35 +1973,30 @@ void tests() {
           refused++;
           continue;
         }
-        final said = await _answer401(options);
+        final (client: _, wire: _, :said) = await _answer401(options);
         for (final scheme in _schemesOf(set)
             .where((x) => null != vs.getprop(x, 'feature'))) {
           ok(said.contains('the ${scheme['feature']} feature is not active'),
               said);
         }
         named++;
-        final scheme = _schemesOf(set)[0];
-        final header = signs
-            ? (vs.getpath(scheme, 'hmac.header') ?? '').toString()
-            : _declaredHeader(scheme);
-        for (final own in 1 == _schemesOf(set).length && '' != header
-            ? spellings(header)
-            : const <String>[]) {
-          final given = <String, dynamic>{};
-          equal(
-              'request: 401: Unauthorized',
-              await _answer401({
-                ...options,
-                'headers': {own: 'CALLER01'}
-              }, given),
-              own);
-          deepEqual(['CALLER01'], valuesOf(given, own), '$given');
+        final signed = vs.getpath(_schemesOf(set)[0], 'hmac.header');
+        final scheme =
+            signs ? _schemeAt('header', '$signed') : _schemesOf(set)[0];
+        if (1 < _schemesOf(set).length || (signs && null == signed)) {
+          continue;
+        }
+        for (final way in _ways(scheme, 'CALLER01')) {
+          final stand = await _answer401({...options, ...way}, scheme);
+          equal('request: 401: Unauthorized', stand.said, '$way');
+          deepEqual(
+              ['CALLER01'], _carries(stand.wire, scheme), '${stand.wire}');
           stood++;
         }
       }
       print('features: $named set(s) constructed with a feature off and a '
-          "401 named it, $refused refused, the caller's header sent for one on "
-          '$stood request(s)');
+          "401 named it, $refused refused, the caller's credential sent for "
+          'one on $stood request(s)');
     });
   });
 }

@@ -143,11 +143,12 @@ record.
     }
 
     // Model-driven example fields: derive the create/update body from the op
-    // shape so the docs reference REAL writable fields.
+    // shape so the docs reference REAL writable fields. The client gives its
+    // own credential, which an operation can declare as an argument.
     const examplePairs = (opname: string): string[] => {
       const items = opRequestShape(exampleEntity, opname).items
-        .filter((it: any) => (it.name !== idF && it.name !== 'id') ||
-          ('create' === opname && !it.optional))
+        .filter((it: any) => true !== it.credential &&
+          ((it.name !== idF && it.name !== 'id') || ('create' === opname && !it.optional)))
       const required = items.filter((it: any) => !it.optional)
       const optional = items.filter((it: any) => it.optional)
       const chosen = 'create' === opname
