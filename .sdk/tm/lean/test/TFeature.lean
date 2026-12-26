@@ -1065,6 +1065,8 @@ def requestProbeCases : SIO Unit := do
       s!"transport: no part of the URL, path or query, is an argument ({(said.take 200).toString})"
     check (hasSub config ("url = \"" ++ probeUrl ++ "\"")) "transport: the URL reaches curl in its config"
     check (lines.contains "globoff") "transport: curl's config turns its URL globbing off"
+    check ((args.splitOn "\n").headD "" == "-q")
+      "transport: -q is curl's first argument, the one place it keeps a .curlrc out"
     let sentValues := lines.filterMap fun l =>
       if l.startsWith "header = \"" then
         some (": ".intercalate ((((l.drop 10).dropEnd 1).toString.splitOn ": ").drop 1))
@@ -1162,6 +1164,32 @@ def sendThrough (s : Std.Async.TCP.Socket.Server) (url body : String) :
   let (head, got) ← served.block
   pure (r.status, r.body, head, got)
 
+/-- The child's half: one POST through the transport, from a home whose
+    `.curlrc` names a header. -/
+def curlrcProbe (url : String) : IO Unit := do
+  try
+    let r ← SdkRuntime.curlFetch "POST" url #[] (some "x") 10.0 ""
+    IO.println s!"curlrc-probe: {r.status}"
+  catch e => IO.println s!"curlrc-probe: failed {e}"
+
+/-- Sends one POST to `s` from a child of this executable whose home holds a
+    `.curlrc` naming a header, and returns what the child printed and the head
+    the listener received, which is empty where the child did not get its
+    answer. -/
+def sendFromCurlrcHome (s : Std.Async.TCP.Socket.Server) (url : String) : IO (String × String) := do
+  IO.FS.withTempDir fun dir => do
+    IO.FS.writeFile (dir / ".curlrc") "header = \"x-curlrc: read\"\n"
+    let served ← (serveOne s).toIO
+    let home := some dir.toString
+    let out ← IO.Process.output {
+      cmd := (← IO.appPath).toString, args := #["curlrc-probe", url]
+      env := #[("HOME", home), ("CURL_HOME", home), ("XDG_CONFIG_HOME", home)] }
+    let said := out.stdout.trimAscii.toString ++ out.stderr.trimAscii.toString
+    if said != "curlrc-probe: 201" then
+      return (said, "")
+    let (head, _) ← served.block
+    pure (said, head)
+
 def realCurlCases : SIO Unit := do
   let hasCurl ← try pure ((← IO.Process.output { cmd := "curl", args := #["--version"] }).exitCode == 0)
     catch _ => pure false
@@ -1189,6 +1217,9 @@ def realCurlCases : SIO Unit := do
       "/g[1-2]/{x,y}?w=a") "x"
     check (globbed.startsWith "POST /g[1-2]/{x,y}?w=a HTTP/1.1\r\n")
       s!"transport: curl sends a bracket and a brace in the URL as written, in one request ({(globbed.take 60).toString})"
+    let (said, rcHead) ← sendFromCurlrcHome s url
+    check (said == "curlrc-probe: 201" && rcHead.startsWith "POST " && !hasSub rcHead.toLower "x-curlrc")
+      s!"transport: curl reads no .curlrc, so a header one names is not sent ({said})"
   catch e => fail s!"transport: curl sends a request from its config ({e})"
 
 -- ---------------------------------------------------------------------------
@@ -1961,6 +1992,9 @@ def main (args : List String) : IO UInt32 := do
     return 0
   if let ["json-probe", size] := args then
     jsonProbe (size.toNat?.getD 0)
+    return 0
+  if let ["curlrc-probe", url] := args then
+    curlrcProbe url
     return 0
   if let ["request-probe", "control"] := args then
     controlProbe
