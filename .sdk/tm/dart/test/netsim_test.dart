@@ -5,8 +5,16 @@
 // every generated SDK regardless of its API shape. Port of ts test/netsim.test.ts.
 
 import 'harness.dart';
+import 'utility.dart' show atPath;
 
 import '../lib/ProjectNameSDK.dart';
+
+// A project may start retry for every client, whose next attempt would succeed.
+dynamic _once() => atPath({
+      'feature': {
+        'retry': {'active': false}
+      }
+    });
 
 void tests() {
   describe('netsim', () {
@@ -23,7 +31,7 @@ void tests() {
         'net': {
           'fail': {'times': 1, 'status': 503}
         }
-      });
+      }, _once());
       final res = await sdk.direct({'path': '/ping'});
       equal(false, res['ok']);
       equal(503, res['status'], 'simulated failure status is surfaced');

@@ -1,6 +1,7 @@
 
 import { cmp, each, Content, bodyNote, codecTier, canonToType, File, entityIdField, opRequestShape, opTypeShape, safeVarName, exampleVarName, optionDocs, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefOptions } from '@voxgig/sdkgen'
+import * as Sdkgen from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +9,7 @@ import {
 } from '@voxgig/apidef'
 
 import { selectablePoints } from './mockExample_dart'
-import { dartLit, dartOpArg, dartString, unreadOptions } from './utility_dart'
+import { dartEntries, dartLit, dartOpArg, dartString, quickOptions, unreadOptions } from './utility_dart'
 
 import { dartPackageName } from './Package_dart'
 
@@ -198,6 +199,8 @@ Close the connections the client keeps open between requests. Idle ones close at
 
 `)
 
+    ;(Sdkgen as any).ReadmeRefEvents?.({ target, data: '`data()`', direct: '`direct()`' })
+
 
     // Entity reference sections
     publishedEntities.map((ent: any) => {
@@ -384,14 +387,16 @@ Return the entity options.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${(Sdkgen as any).activationNote?.(off) ?? 'Features are activated via the `feature` option:'}
 
 \`\`\`dart
-final client = ${model.const.Name}SDK({
-  'feature': {
-${off.map((f: any) => `    '${f.name}': {'active': true},\n`).join('')}  },
+final client = ${model.const.Name}SDK({${dartEntries(options, '  ', 1)}
 });
 \`\`\`
 

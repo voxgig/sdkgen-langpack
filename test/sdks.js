@@ -100,6 +100,7 @@ main: kit: option: {
   'clean.min': { path: 'redact.min', was: ['clean.min'] }
   'clean.values': { path: 'redact.values', was: ['clean.values'] }
   extend: { active: false, reason: 'not in this SDK' }
+  'feature.retry.active': { path: 'repeat', was: ['feature.retry.active'] }
   'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries'] }
   'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
 }

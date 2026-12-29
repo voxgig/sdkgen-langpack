@@ -185,13 +185,14 @@ function dartTestCall(model: any, ent: any, op: string, indent: string):
 }
 
 // Option pairs as the entries of a Dart map literal, one a line at `pad`: a
-// nested map inline, or with `block` a line per entry.
-function dartEntries(pairs: any[], pad: string, block = false): string {
+// nested map inline, or a line per entry as deep as `block` nests, true for all.
+function dartEntries(pairs: any[], pad: string, block: boolean | number = false): string {
+  const deep = true === block ? Infinity : Number(block)
   const inline = (items: any[]): string => items.map(([key, val]: any) =>
     dartString(key) + ': ' + ('string' === typeof val ? val : '{' + inline(val) + '}')).join(', ')
   return pairs.map(([key, val]: any) => '\n' + pad + dartString(key) + ': ' +
-    ('string' === typeof val ? val : block
-      ? '{' + dartEntries(val, pad + '  ', true) + '\n' + pad + '}'
+    ('string' === typeof val ? val : 0 < deep
+      ? '{' + dartEntries(val, pad + '  ', deep - 1) + '\n' + pad + '}'
       : '{' + inline(val) + '}') + ',').join('')
 }
 
@@ -219,35 +220,43 @@ function dartInline(val: any): string {
 
 
 // `given`, and an example of each other option the project requires.
-function clientPairs(model: any, target: any, given: [string, any][]): any[] {
+function clientPairs(model: any, target: any, given: [string, any][], on: string[] = []): any[] {
   const nested = (val: any): any =>
     null != val && 'object' === typeof val && !Array.isArray(val) && 0 < Object.keys(val).length ?
       Object.entries(val).map(([k, v]) => [k, nested(v)]) : dartInline(val)
-  const required: [string, any][] = (Sdkgen as any).requiredOptions?.(model, target) ?? []
+  const required: [string, any][] = (Sdkgen as any).requiredOptions?.(model, target, on) ?? []
   return optionPairs(model, [...given, ...required
     .filter(([id]) => !given.some(([have]) => id === have))
     .map(([id, val]): [string, any] => [id, nested(val)])])
 }
 
 
-// The client a quick start constructs: what the API needs from its caller.
-function dartClient(model: any, target: any, pad: string): { imports: string, ctor: string } {
-  const kit = model.main[KIT]
-  const auth = fact(kit, 'auth')
-  const env = fact(kit, 'env')
-  const svars = fact(kit, 'server').filter((v: any) => v.required)
+// A document's client: the credential where shown, each server variable with no
+// default, its `own` options, and those the project or a feature in `on` requires.
+function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, any][] = [], on: string[] = []): any[] {
+  const env = fact(model.main[KIT], 'env')
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = clientPairs(model, target, [
-    ...(auth.apikey && null != credId ?
+  return clientPairs(model, target, [
+    ...(showKey && null != credId ?
       [[credId, `Platform.environment['${env.apikey}']`]] : []),
-    ...(auth.secret && null != secretId ?
+    ...(showSecret && null != secretId ?
       [[secretId, `Platform.environment['${env.secret}']`]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, dartString('<' + v.name + '>')])]]),
-  ] as [string, any][])
+    ...own,
+  ] as [string, any][], on)
+}
+
+
+// The client a quick start constructs: what the API needs from its caller.
+function dartClient(model: any, target: any, pad: string): { imports: string, ctor: string } {
+  const auth = fact(model.main[KIT], 'auth')
+  const pairs = quickOptions(model, target, auth.apikey, auth.secret)
   const Name = model.const.Name
   return {
-    imports: auth.apikey && null != credId ? `import 'dart:io';\n` : '',
+    imports: auth.apikey && null != credentialIds(model)[0] ? `import 'dart:io';\n` : '',
     ctor: 0 === pairs.length ? `${Name}SDK()` :
       `${Name}SDK({${dartEntries(pairs, pad + '  ')}\n${pad}})`,
   }
@@ -268,8 +277,7 @@ function unreadOptions(model: any): string[] {
 }
 
 
-// The custom fetch function the README shows, which the README examples test
-// runs through resultBody.
+// The README's custom fetch function, which its examples test runs as well.
 const DART_FETCH_EXAMPLE = `Future<dynamic> mockFetch(dynamic url, dynamic init) async {
   return {
     'status': 200,
@@ -296,5 +304,6 @@ export {
   dartValue,
   hasParamAncestors,
   projectPath,
+  quickOptions,
   unreadOptions,
 }

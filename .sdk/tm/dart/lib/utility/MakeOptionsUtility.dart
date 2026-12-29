@@ -147,7 +147,7 @@ dynamic makeOptions(dynamic ctx) {
   }
 
   final fdefaults =
-      _featureDefaults(vs.getprop(config, 'feature'), vs.getprop(opts, 'feature'));
+      _featureDefaults(vs.getprop(config, 'feature'), opts, cfgopts);
   if (!identical(fdefaults, vs.getprop(opts, 'feature'))) {
     opts['feature'] = fdefaults;
   }
@@ -666,8 +666,19 @@ void _unplace(dynamic map, String path) {
   }
 }
 
+// Whether a feature starts: its switch may sit outside the feature map.
+bool _starts(String name, Map dflt, List<dynamic> layers) {
+  final path = featurePath(name, 'active');
+  return true ==
+      (layers
+              .map((layer) => vs.getpath(layer, path))
+              .firstWhere((val) => null != val, orElse: () => null) ??
+          dflt['active']);
+}
+
 // The model's options for a feature sit beneath the caller's.
-dynamic _featureDefaults(dynamic cfgfeature, dynamic feature) {
+dynamic _featureDefaults(dynamic cfgfeature, dynamic opts, dynamic cfgopts) {
+  final feature = vs.getprop(opts, 'feature');
   if (null != feature && feature is! Map) {
     return feature;
   }
@@ -680,7 +691,7 @@ dynamic _featureDefaults(dynamic cfgfeature, dynamic feature) {
       final dflt = vs.getprop(cfgfeature[name], 'options');
       final given = out[name.toString()];
       if (dflt is! Map ||
-          (null == given && true != dflt['active']) ||
+          (null == given && !_starts('$name', dflt, [opts, cfgopts])) ||
           (null != given && given is! Map)) {
         continue;
       }
