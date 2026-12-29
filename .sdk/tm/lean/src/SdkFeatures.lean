@@ -37,21 +37,22 @@ def numOf (v : Value) (d : Float) : Float :=
   | .num n => n
   | _ => d
 
-/-- Append a value to a struct list held at `key` on `parent`. -/
-def appendTo (parent : Value) (key : String) (v : Value) : SIO Unit := do
-  match (← gp parent key) with
-  | .list i => do
-    let items ← listItems i
-    sp parent key (← newList (items.push v))
-  | _ => sp parent key (← newList #[v])
-
-/-- Append, keeping the newest `max`. -/
+/-- Append to the list held at `key` on `parent`, keeping the newest `max`. The
+    list is changed in place: one put there anew for each record would leave
+    the one before it on the heap. -/
 def appendCapped (parent : Value) (key : String) (v : Value) (max : Nat) : SIO Unit := do
-  let items ← (match (← gp parent key) with
-    | .list i => listItems i
-    | _ => pure #[])
-  let all := items.push v
-  sp parent key (← newList (if all.size > max then all.extract (all.size - max) all.size else all))
+  if !(islist (← gp parent key)) then sp parent key (← emptyList)
+  let .list i := (← gp parent key) | return
+  let all := (← listItems i).push v
+  setListItems i (all.extract (all.size - max) all.size)
+
+/-- The names of the headers that features write anew for each call. -/
+def percall (ctx : Value) : SIO (Array String) := do
+  pure ((← listItemsOf (← gp (← gp ctx "out") "percall")).map vs)
+
+def addPercall (ctx : Value) (names : Array String) : SIO Unit := do
+  let out ← SdkUtility.gpMap ctx "out"
+  sp out "percall" (← newList (((← percall ctx) ++ names).map Value.str))
 
 -- ---------------------------------------------------------------------------
 -- base / log
@@ -114,13 +115,17 @@ def retryAfterOf (res : Value) : SIO (Option Float) := do
   | .num n => pure (retryAfterMs (numToString n))
   | _ => pure none
 
+/-- The SDK's own refusals: another attempt would be refused the same way. -/
+def REFUSED : Array String := #["fetch_getonly_block", "fetch_invalid", "fetch_mode_block",
+  "fetch_no_transport", "fetch_test_block", "request_aborted"]
+
 def retryFeature : SIO Feature := do
   let optsR ← IO.mkRef (← emptyMap)
   -- A transport error and a missing response are retryable, and so is any
   -- status in `statuses`.
   let retryable (out : Value × Option Value) (statuses : Array Float) : SIO Bool := do
     match out.2, out.1 with
-    | some _, _ => pure true
+    | some e, _ => pure !(REFUSED.contains (← gpS e "code"))
     | none, .noval => pure true
     | none, res => pure (statuses.contains (numOf (← gp res "status") (-1.0)))
   pure { name := "retry"
@@ -148,8 +153,13 @@ def retryFeature : SIO Feature := do
                      let mut delay := minDelay
                      for _ in [0:attempt] do delay := delay * factor
                      pure (if delay > maxDelay then maxDelay else delay)
-                 let b ← trackCtx c "retry" (newMap #[("attempts", .num 0.0)])
+                 let b ← trackCtx c "retry"
+                   (do let rs ← emptyList; newMap #[("attempts", .num 0.0), ("retries", rs)])
                  bumpNum b "attempts" 1.0
+                 let record ← newMap #[("attempt", .num (attempt + 1).toFloat), ("wait", .num wait)]
+                 if let .num status := (← gp out.1 "status") then sp record "status" (.num status)
+                 if let some e := out.2 then sp record "error" (.str (← gpS e "message"))
+                 appendCapped b "retries" (← SdkUtility.clean c record) (← optInt o "max" 1000).toNat
                  sleepMs wait
                  out ← inner c u f
                  attempt := attempt + 1
@@ -229,14 +239,16 @@ def ratelimitFeature : SIO Feature := do
 -- cache
 -- ---------------------------------------------------------------------------
 
-/-- One stored response: what it answers, until when, and the path a write
-    drops it under. The response is frozen: the node the operation made is
-    released when it returns. -/
+/-- One stored response: what it answers, until when, the path a write drops it
+    under, and its body's length as text. The response is frozen: the node the
+    operation made is released when it returns. -/
 structure CacheEntry where
   key : String
   expiry : Float
   scope : String
+  size : Nat
   snapshot : SdkUtility.Frozen
+  deriving Inhabited
 
 def rotl (x b : UInt64) : UInt64 := (x <<< b) ||| (x >>> (64 - b))
 
@@ -293,13 +305,13 @@ def hex64 (x : UInt64) : String :=
   String.ofList (List.replicate (16 - s.length) '0') ++ s
 
 /-- The request headers, names lower-cased and pairs sorted, under the
-    client's key. -/
-def headerDigest (key : ByteArray) (headers : Value) : SIO String := do
+    client's key, without those that a feature writes `anew` for each call. -/
+def headerDigest (key : ByteArray) (headers : Value) (anew : Array String := #[]) : SIO String := do
   let mut pairs : Array (String × String) := #[]
   if SdkUtility.isMapV headers then
     for k in (← keysof headers) do
       let v ← gp headers k
-      if !(isNullish v) then pairs := pairs.push (lower k, ← jsString v)
+      if !(isNullish v) && !anew.contains k then pairs := pairs.push (lower k, ← jsString v)
   let sorted := pairs.qsort (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))
   let text := String.join (sorted.toList.map (fun p => p.1 ++ ":" ++ p.2 ++ "\n"))
   pure (hex64 (siphash24 key text.toUTF8))
@@ -360,11 +372,24 @@ def cacheInvalidate (url : String) (store : Array CacheEntry) : Array CacheEntry
   let collection := urlParent path
   store.filter (fun e => !(scopeUnder e.scope path || e.scope == collection))
 
-/-- Room for one more entry, the oldest going first. -/
-def cacheEvict (max : Nat) (store : Array CacheEntry) : Array CacheEntry :=
-  if max == 0 then #[]
-  else if store.size >= max then store.extract (store.size - max + 1) store.size
-  else store
+/-- An entry in place of the one under its key, once the oldest have made room
+    for it in number and in size. -/
+def cachePut (most : Nat) (bytes : Int) (entry : CacheEntry) (store : Array CacheEntry) :
+    Array CacheEntry := Id.run do
+  let kept := store.filter (·.key != entry.key)
+  let mut total := kept.foldl (fun n e => n + e.size) entry.size
+  let mut gone := 0
+  while gone < kept.size && (most + gone ≤ kept.size || bytes < (total : Int)) do
+    total := total - kept[gone]!.size
+    gone := gone + 1
+  return (kept.extract gone kept.size).push entry
+
+/-- Whether an answer may be kept: one that was read, of JSON or of no type. -/
+def cacheable (out : Value × Option Value) : SIO Bool := do
+  let status := numOf (← gp out.1 "status") 0.0
+  let ctype ← SdkUtility.headerText (← gp out.1 "headers") "content-type"
+  pure (out.2.isNone && status >= 200.0 && status < 300.0 &&
+    !(truthy (← gp out.1 "unreadable")) && (ctype == "" || SdkUtility.isJsonMedia ctype))
 
 def cacheFeature : SIO Feature := do
   let optsR ← IO.mkRef (← emptyMap)
@@ -394,25 +419,32 @@ def cacheFeature : SIO Feature := do
                    try inner c u f
                    finally storeR.modify (cacheInvalidate u)
                else do
-                 let key := meth ++ " " ++ u ++ " " ++ (← headerDigest (← secretR.get) (← gp f "headers"))
+                 let digest ← headerDigest (← secretR.get) (← gp f "headers") (← percall c)
+                 let key := meth ++ " " ++ u ++ " " ++ digest
                  let now ← nowMs
                  match (← storeR.get).find? (fun e => e.key == key && e.expiry > now) with
                  | some e => do
                    track c "hit"
                    pure (← SdkUtility.thaw e.snapshot, none)
                  | none => do
+                   storeR.modify (·.filter (·.key != key))
                    let out ← inner c u f
-                   let st := numOf (← gp out.1 "status") 0.0
-                   if out.2.isNone && st >= 200.0 && st < 300.0 then do
-                     let ttl ← cacheLifetime (← gp out.1 "headers") (← optNum o "ttl" 5000.0)
-                     if ttl <= 0.0 then track c "bypass"
+                   let most := (← optInt o "max" 256).toNat
+                   let bytes ← optInt (← gp o "size") "max" 33554432
+                   let ttl ← cacheLifetime (← gp out.1 "headers") (← optNum o "ttl" 5000.0)
+                   let held ← gp out.1 "body"
+                   let size : Option Nat ← if ttl <= 0.0 || most == 0 || !(← cacheable out) then pure none
+                     else if isNullish held then pure (some 0)
+                     else do pure (some (← jsonEncode held).length)
+                   match size with
+                   | some size => do
+                     if bytes < (size : Int) then track c "bypass"
                      else do
-                       let mx := (← optInt o "max" 256).toNat
-                       let snap ← SdkUtility.freeze out.1
-                       storeR.modify fun s => (cacheEvict mx (s.filter (·.key != key))).push
-                         { key := key, expiry := now + ttl, scope := urlScope u, snapshot := snap }
+                       let snapshot ← SdkUtility.freeze out.1
+                       storeR.modify (cachePut most bytes
+                         { key, expiry := now + ttl, scope := urlScope u, size, snapshot })
                        track c "miss"
-                   else track c "bypass"
+                   | none => track c "bypass"
                    pure out }
 
 -- ---------------------------------------------------------------------------
@@ -556,9 +588,12 @@ def telemetryFeature : SIO Feature := do
                let hdrs ← SdkUtility.gpMap specV "headers"
                let tid ← gpS s "traceId"
                let sid ← gpS s "spanId"
-               sp hdrs (← optStr h "trace" "X-Trace-Id") (.str tid)
-               sp hdrs (← optStr h "span" "X-Span-Id") (.str sid)
-               sp hdrs (← optStr h "parent" "traceparent") (.str ("00-" ++ tid ++ "-" ++ sid ++ "-01"))
+               let named := #[← optStr h "trace" "X-Trace-Id", ← optStr h "span" "X-Span-Id",
+                 ← optStr h "parent" "traceparent"]
+               sp hdrs named[0]! (.str tid)
+               sp hdrs named[1]! (.str sid)
+               sp hdrs named[2]! (.str ("00-" ++ tid ++ "-" ++ sid ++ "-01"))
+               addPercall ctx named
            else if stage == "PreDone" || stage == "PreUnexpected" then do
              -- Closed once per operation: the span leaves into the bucket as
              -- a cleaned copy when it is complete, not while it is open.
@@ -571,7 +606,7 @@ def telemetryFeature : SIO Feature := do
                sp s "end" (.num endMs)
                sp s "durationMs" (.num (endMs - numOf (← gp s "start") 0.0))
                sp s "ok" (.bool (stage == "PreDone" && truthy (← gp (← gp ctx "result") "ok")))
-               appendTo t "spans" (← SdkUtility.clean ctx s)
+               appendCapped t "spans" (← SdkUtility.clean ctx s) (← optInt (← optsR.get) "max" 1000).toNat
                bumpNum t "active" (-1.0)
              | _ => pure () }
 
@@ -675,7 +710,9 @@ def clienttrackFeature : SIO Feature := do
              let reqH ← optStr hopt "request" "X-Request-Id"
              let sesH ← optStr hopt "session" "X-Session-Id"
              let cliH ← optStr hopt "client" "X-Client"
-             if isNov (← headerCI hdrs reqH) then sp hdrs reqH (.str rid)
+             if isNov (← headerCI hdrs reqH) then
+               sp hdrs reqH (.str rid)
+               addPercall ctx #[reqH]
              if isNov (← headerCI hdrs sesH) then sp hdrs sesH (.str session)
              if isNov (← headerCI hdrs cliH) then sp hdrs cliH (.str (nm ++ "/" ++ ver))
              let b ← trackCtx ctx "clienttrack"
@@ -1300,7 +1337,9 @@ def costFeature : SIO Feature := do
                -- The transport answers (response, error): a rejecting attempt
                -- still costs, or a run of failures under retry would be free.
                let (res, rerr) ← inner c u f
-               let (amount, source) ← priceOf c res
+               -- A price is read from an answer of the API's own origin alone.
+               let foreign := linkForeign (← gpS res "url") u
+               let (amount, source) ← priceOf c (if foreign then .noval else res)
                let p ← pendingOf c
                bumpNum p "attempts" 1.0
                bumpNum p "amount" amount
@@ -1470,25 +1509,26 @@ def netsimFeature : SIO Feature := do
                let b ← trackCtx c "netsim"
                  (do let ap ← emptyList; newMap #[("calls", .num 0.0), ("applied", ap)])
                bumpNum b "calls" 1.0
+               let record : SIO Unit := do appendCapped b "applied" applied (← optInt o "max" 1000).toNat
                let times (k : String) : SIO Nat := do pure (← optInt o k 0).toNat
                if truthy (← gp o "offline") then do
                  sleepMs (← latency o)
                  sp applied "offline" (.bool true)
-                 appendTo b "applied" applied
+                 record
                  let e ← SdkUtility.mkErr "netsim_offline"
                    ("Simulated network offline (URL was: \"" ++ u ++ "\")")
                  return (.noval, some e)
                if call <= (← times "errorTimes") then do
                  sleepMs (← latency o)
                  sp applied "error" (.bool true)
-                 appendTo b "applied" applied
+                 record
                  let e ← SdkUtility.mkErr "netsim_conn"
                    ("Simulated connection error (call " ++ toString call ++ ")")
                  return (.noval, some e)
                if call <= (← times "rateLimitTimes") then do
                  sleepMs (← latency o)
                  sp applied "rateLimited" (.bool true)
-                 appendTo b "applied" applied
+                 record
                  let after := numToString (← optNum o "retryAfter" 0.0)
                  let resp ← newMap #[("status", .num 429.0), ("statusText", .str "Too Many Requests"),
                                      ("body", ← emptyMap),
@@ -1506,13 +1546,13 @@ def netsimFeature : SIO Feature := do
                if byCount || byEvery || byRate then do
                  sleepMs (← latency o)
                  sp applied "failStatus" (.num failStatus)
-                 appendTo b "applied" applied
+                 record
                  let resp ← newMap #[("status", .num failStatus),
                                      ("statusText", .str "Simulated Failure"), ("body", ← emptyMap)]
                  return (resp, none)
                let wait ← latency o
                sp applied "latency" (.num wait)
-               appendTo b "applied" applied
+               record
                sleepMs wait
                inner c u f }
 

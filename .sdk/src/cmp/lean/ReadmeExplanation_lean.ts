@@ -55,9 +55,10 @@ stays on the heap. A long-running program therefore runs each call, or each
 unit of work, in a scope of its own that returns a scalar or nothing.
 
 Some features keep records on \`track\` for every operation. Each record
-replaces or joins the ones before it, and a replaced record's node is not
-released, so with one of these on the heap grows by about this much per
-operation (measured by \`test/TMemory.lean\` on its own small model):
+replaces or joins the ones before it, and the node of one replaced, or
+dropped past the cap, is not released, so with one of these on the heap
+grows by about this much per operation (measured by \`test/TMemory.lean\` on
+its own small model):
 
 | Feature | What it keeps | Slots per operation |
 | --- | --- | --- |
@@ -65,10 +66,11 @@ operation (measured by \`test/TMemory.lean\` on its own small model):
 | \`rbac\` | the last permission decision | 1 |
 | \`paging\` | the last paging record, also on the result and \`ctrl.paging\` | 1 per \`list\` |
 | \`cost\` | the last priced call | 1 |
-| \`debug\` | recent entries, capped in number | 3 |
-| \`audit\` | recent entries, capped in number | 2 |
-| \`telemetry\` | every span | 2 |
-| \`netsim\` | every condition it applied | 2 |
+| \`debug\` | recent entries, capped in number | 2 |
+| \`audit\` | recent entries, capped in number | 1 |
+| \`telemetry\` | recent spans, capped in number | 1 |
+| \`netsim\` | the conditions of recent calls, capped in number | 1 |
+| \`retry\` | recent retries, capped in number | 1 per retry |
 
 The other features keep only counters and strings, and grow nothing.
 

@@ -560,7 +560,7 @@ const MODELS = {
 function leanMemory(rec) {
   const features = rec.features || FEATURES
   const counted = (name) => features.includes(name) ? '[1-9][\\d.]*' : '0[.0]*'
-  const recording = ['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim']
+  const recording = ['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim', 'retry']
     .filter((name) => features.includes(name))
   return [
     new RegExp('^memory: A: features .*, \\d+ operations \\([1-9]\\d* failed, ' +

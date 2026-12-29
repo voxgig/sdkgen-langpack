@@ -73,7 +73,7 @@ const MEMORY_LINES = [
   "memory: B: 108 operations, each in a scope of the caller's: nodes 7388, funcs 2101, modify 0, " +
     'injections 151 -> nodes 7388, funcs 2101, modify 0, injections 151',
   'memory: C: with no feature, 108 operations grow the heap by 420, all held by results, errors and arguments (420)',
-  ...['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim'].map((name) =>
+  ...['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim', 'retry'].map((name) =>
     'memory: C ' + name + ': N=108, +108 slots (exactly 108), funcs +0, injections +0'),
 ]
 

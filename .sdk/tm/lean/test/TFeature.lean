@@ -826,6 +826,214 @@ def pagingCases : SIO Unit := do
       && SdkFeature.resolveLink "/p/./q/../r" "http://api.test/a" == "/p/r")
     "paging: a link resolves against the request's URL as RFC 3986 says"
 
+/-- A client over a base transport with one feature, set up as the constructor
+    would from options under the keys its source reads. -/
+def alone (name : String) (opts : Array (String × Value)) (base : SdkFeature.Fetcher) :
+    SIO (SdkFeature.Feature × Value) := do
+  let client ← TestUtility.mkClientWith (← emptyMap) (← pipeFeatured) base
+  let feature ← SdkFeatures.makeFeature name
+  feature.init (← newMap #[("client", client)]) (← onOpts opts)
+  pure (feature, client)
+
+/-- A GET through a client's transport, for a call of its own. -/
+def fetchAt (client : Value) (path : String) : SIO (Value × Option Value) := do
+  let ctx ← SdkRuntime.opContext client "w" "load" .noval .noval .noval
+  (← SdkFeature.getFetcher client) ctx ("http://api.test" ++ path)
+    (← newMap #[("method", .str "GET"), ("headers", ← emptyMap)])
+
+/-- The count of a feature's records and the records it keeps, once it has made
+    `records` of them under this `max`. -/
+def recorded (name : String) (records : Nat) (max : Array (String × Value)) :
+    SIO (Float × Array Value) := do
+  let n ← IO.mkRef 0
+  let extra : Array (String × Value) := match name with
+    | "netsim" => #[("errorTimes", .num 1.0), ("failTimes", .num 2.0)]
+    | "retry" => #[("retries", .num records.toFloat), ("minDelay", .num 0.0), ("maxDelay", .num 0.0)]
+    | _ => #[]
+  let (feature, client) ← alone name (extra ++ max) fun _ _ _ => do
+    let k ← n.modifyGet fun k => (k + 1, k + 1)
+    answer (if k ≤ records then 503.0 else 200.0) "S" (← emptyMap) #[]
+  let calls := if name == "retry" then 1 else records
+  for i in [0:calls] do
+    let _ ← scope (do
+      if name == "netsim" || name == "retry" then
+        let _ ← fetchAt client "/w"
+      else
+        let ctx ← SdkRuntime.opContext client s!"w{i + 1}" "load" .noval .noval .noval
+        SdkUtility.sp ctx "spec" (← newMap #[("url", .str "http://api.test/w"), ("headers", ← emptyMap)])
+        for stage in #["PrePoint", "PreRequest", "PreDone"] do feature.hook stage ctx
+      pure (.num 0.0))
+  let b ← bucketOf client name
+  let (count, list) := match name with
+    | "netsim" => ("calls", "applied")
+    | "retry" => ("attempts", "retries")
+    | "telemetry" => ("active", "spans")
+    | "audit" => ("", "records")
+    | _ => ("", "entries")
+  pure (← numAt b count, ← listItemsOf (← gp b list))
+
+/-- The records a feature keeps: the newest `max`, and none under a `max` of
+    zero or below. The count beside them has them all. -/
+def boundCases : SIO Unit := do
+  let bounds : Array (Nat × Nat × Array (String × Value)) := #[(3, 2, #[("max", .num 2.0)]),
+    (3, 0, #[("max", .num 0.0)]), (3, 0, #[("max", .num (-1.0))]), (1001, 1000, #[])]
+  for (made, kept, max) in bounds do
+    let oldest := made - kept + 1
+    let (calls, applied) ← recorded "netsim" made max
+    check (calls == made.toFloat && applied.size == kept)
+      s!"netsim: {made} calls under max {← jsonify (← newMap max)} keep {kept} ({calls}, {applied.size})"
+    let (attempts, retries) ← recorded "retry" made max
+    let first ← numAt (retries.getD 0 .noval) "attempt"
+    check (attempts == made.toFloat && retries.size == kept && (kept == 0 || first == oldest.toFloat))
+      s!"retry: {made} retries keep the last {kept} ({attempts}, {retries.size}, from {first})"
+    let (active, spans) ← recorded "telemetry" made max
+    let name ← gpS (spans.getD 0 .noval) "name"
+    check (active == 0.0 && spans.size == kept && (kept == 0 || name == s!"w{oldest}.load"))
+      s!"telemetry: {made} spans keep the last {kept} ({active}, {spans.size}, from {name})"
+  for name in #["debug", "audit"] do
+    let mut sizes : Array Nat := #[]
+    for max in #[2.0, 0.0, -1.0] do
+      sizes := sizes.push (← recorded name 3 #[("max", .num max)]).2.size
+    check (sizes == #[2, 0, 0]) s!"{name}: a max of zero or below keeps nothing ({sizes})"
+
+/-- retry: what the SDK itself refuses is not asked for again, and a record
+    says what each retry followed. -/
+def refusalCases : SIO Unit := do
+  let asked (code : String) : SIO (Nat × Float) := do
+    let n ← IO.mkRef 0
+    let (_, client) ← alone "retry" #[("retries", .num 2.0), ("minDelay", .num 1.0)] fun _ _ _ => do
+      n.modify (· + 1)
+      pure (.noval, some (← SdkUtility.mkErr code "refused"))
+    let _ ← fetchAt client "/w"
+    pure (← n.get, ← numAt (← bucketOf client "retry") "attempts")
+  for code in SdkFeatures.REFUSED do
+    let (calls, attempts) ← asked code
+    check (calls == 1 && attempts == 0.0) s!"retry: {code} is not retried ({calls}, {attempts})"
+  for code in #["timeout", "netsim_conn", "fetch_system", ""] do
+    let (calls, attempts) ← asked code
+    check (calls == 3 && attempts == 2.0) s!"retry: and '{code}' is ({calls}, {attempts})"
+  let n ← IO.mkRef 0
+  let (_, client) ← alone "retry" #[("retries", .num 2.0), ("minDelay", .num 1.0)] fun _ _ _ => do
+    match (← n.modifyGet fun k => (k, k + 1)) with
+    | 0 => answer 503.0 "S" (← emptyMap) #[]
+    | 1 => pure (.noval, some (← SdkUtility.mkErr "boom" "refused"))
+    | _ => okReply
+  let _ ← fetchAt client "/w"
+  let mut said : Array (Float × Float × Float × String) := #[]
+  for r in (← listItemsOf (← gp (← bucketOf client "retry") "retries")) do
+    said := said.push (← numAt r "attempt", ← numAt r "wait", ← numAt r "status", ← gpS r "error")
+  check (said == #[(1.0, 1.0, 503.0, ""), (2.0, 2.0, 0.0, "refused")])
+    s!"retry: a record names the attempt, the wait and what it followed ({said})"
+
+/-- A text whose JSON is this long. -/
+def textOf (size : Nat) : Value := .str (String.ofList (List.replicate (size - 2) 'x'))
+
+/-- cache: the entries it holds, in number and in size, and each answer's own
+    body. -/
+def cacheStoreCases : SIO Unit := do
+  for max in #[0.0, -1.0] do
+    let (_, client) ← alone "cache" #[("max", .num max)] fun _ _ _ => okReply
+    for _ in [0:2] do let _ ← fetchAt client "/w"
+    let said ← jsonify (← bucketOf client "cache") (← newMap #[("indent", .num 0.0)])
+    check (said == "{\"hit\":0,\"miss\":0,\"bypass\":2}") s!"cache: a max of {max} stores nothing ({said})"
+
+  let n ← IO.mkRef 0
+  let sizes : Array (String × Nat) := #[("/large", 90), ("/over", 101)]
+  let (_, sized) ← alone "cache" #[("size", ← newMap #[("max", .num 100.0)])] fun _ u _ => do
+    n.modify (· + 1)
+    let size := ((sizes.find? fun e => u.endsWith e.1).map (·.2)).getD 40
+    answer 200.0 "OK" (textOf size) #[]
+  let mut calls : Array Nat := #[]
+  for path in ["/a", "/b", "/c", "/b", "/c", "/over", "/b", "/large", "/large", "/b"] do
+    let _ ← fetchAt sized path
+    calls := calls.push (← n.get)
+  let bypass ← numAt (← bucketOf sized "cache") "bypass"
+  check (calls == #[1, 2, 3, 3, 3, 4, 4, 5, 5, 6] && bypass == 1.0)
+    s!"cache: the oldest entries make room by size, and a longer body is not stored ({calls}, {bypass})"
+
+  let (_, own) ← alone "cache" #[] fun _ _ _ => do
+    answer 200.0 "OK" (← newMap #[("id", .str "i1")]) #[]
+  let mut ids : Array String := #[]
+  for _ in [0:3] do
+    let body ← gp (← fetchAt own "/w").1 "body"
+    ids := ids.push (← gpS body "id")
+    SdkUtility.sp body "id" (.str "changed")
+  check (ids == #["i1", "i1", "i1"]) s!"cache: each answer has a body of its own ({ids})"
+
+  let asked ← IO.mkRef 0
+  let bypassed (opts : Array (String × Value)) (reply : SIO (Value × Option Value)) : SIO (Nat × Float) := do
+    asked.set 0
+    let (_, client) ← alone "cache" opts fun _ _ _ => do asked.modify (· + 1); reply
+    let _ ← fetchAt client "/w"
+    IO.sleep 5
+    let _ ← fetchAt client "/w"
+    pure (← asked.get, ← numAt (← bucketOf client "cache") "bypass")
+  let unread : SIO (Value × Option Value) := do
+    pure (← newMap #[("status", .num 200.0), ("body", .str "<p>"), ("unreadable", .bool true)], none)
+  let typed ← bypassed #[] (do answer 200.0 "OK" (.str "a") #[("Content-Type", .str "text/csv")])
+  let broken ← bypassed #[] unread
+  let aged ← bypassed #[("ttl", .num 1.0)] okReply
+  let json ← bypassed #[] (do answer 200.0 "OK" (.str "a") #[("Content-Type", .str "application/json; charset=utf-8")])
+  check (typed == (2, 2.0) && broken == (2, 2.0) && aged == (2, 0.0) && json == (1, 0.0))
+    s!"cache: another type and an unread body pass by, and an entry ends with its ttl ({typed} {broken} {aged} {json})"
+
+/-- cache: beside a feature that writes a header anew for each call, a second
+    load is a hit, and a header of the caller's own still tells calls apart. -/
+def percallCases : SIO Unit := do
+  let named (kvs : Array (String × Value)) : SIO (Array (String × Value)) := do
+    pure #[("headers", ← newMap kvs)]
+  let cases : Array (String × Array (String × Value) × String) := #[("clienttrack", #[], "X-Mine"),
+    ("clienttrack", ← named #[("request", .str "X-Call")], "X-Request-Id"),
+    ("telemetry", #[], "X-Mine"),
+    ("telemetry", ← named #[("trace", .str "X-A"), ("span", .str "X-B"), ("parent", .str "X-C")],
+      "traceparent")]
+  for (name, opts, own) in cases do
+    if (← TestUtility.without #["cache", name] s!"cache: a load beside {name}") then continue
+    let w ← mkWire
+    let client ← TestUtility.mkClientWith (← liveOpts #[("cache", ← onOpts #[]), (name, ← onOpts opts)])
+      (← pipeFeatured) (recording w (do
+        answer 200.0 "OK" (← newMap #[("widget", ← newMap #[("id", .str "i1")])]) #[]))
+    let value ← IO.mkRef ""
+    addProbe client fun stage ctx => do
+      let v ← value.get
+      if stage == "PreRequest" && v != "" then
+        SdkUtility.sp (← SdkUtility.gpMap (← gp ctx "spec") "headers") own (.str v)
+    let mut calls : Array Nat := #[]
+    for v in #["", "", "a", "b", "b"] do
+      value.set v
+      let _ ← SdkRuntime.opLoad client "widget" (← newMap #[("id", .str "i1")]) (← emptyMap)
+      calls := calls.push (← w.calls.get)
+    check (calls == #[1, 1, 2, 3, 3]) s!"cache: a load beside {name} and {own} ({calls})"
+  if (← TestUtility.without #["cache", "idempotency"] "cache: two writes with keys of their own") then return
+  let w ← mkWire
+  let client ← TestUtility.mkClientWith (← liveOpts #[("idempotency", ← onOpts #[]),
+      ("cache", ← onOpts #[("methods", ← newList #[.str "GET", .str "POST"])])]) (← pipeFeatured)
+    (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
+  for _ in [0:2] do
+    let _ ← SdkRuntime.opCreate client "widget" (← newMap #[("title", .str "T")]) (← emptyMap)
+  check ((← w.calls.get) == 2) s!"cache: two writes with keys of their own are two calls ({← w.calls.get})"
+
+/-- cost: a price is read from an answer of the API's own origin alone. -/
+def priceOriginCases : SIO Unit := do
+  let priced (url : Option String) : SIO (String × Float) := do
+    let (feature, client) ← alone "cost" #[("header", .str "x-cost"), ("perUnit", .num 1.0),
+        ("unit", .num 2.0)] fun _ _ _ => do
+      let (res, err) ← answer 200.0 "OK" (← emptyMap) #[("x-cost", .str "5")]
+      if let some u := url then SdkUtility.sp res "url" (.str u)
+      pure (res, err)
+    let ctx ← SdkRuntime.opContext client "w" "load" .noval .noval .noval
+    feature.hook "PrePoint" ctx
+    let _ ← (← SdkFeature.getFetcher client) ctx "http://api.test/w" (← emptyMap)
+    feature.hook "PreDone" ctx
+    let last ← gp (← bucketOf client "cost") "last"
+    pure (← gpS last "source", ← numAt last "amount")
+  for url in #[none, some "", some "/w", some "http://api.test/moved"] do
+    let got ← priced url
+    check (got == ("header", 5.0)) s!"cost: a price of the API's own is read ({url}: {got})"
+  for url in #[some "http://other.test/w", some "https://api.test/w"] do
+    let got ← priced url
+    check (got == ("unit", 2.0)) s!"cost: and one of another origin is not ({url}: {got})"
+
 /-- What the config says of a list's paging, the answer the list gets, the
     requests it sends and the record it leaves. A row with `answers` gets them
     in turn, and its record is that of the last one. -/
@@ -1797,7 +2005,12 @@ def routeCases : SIO Unit := do
   mockEnvelopeCases
   optionCases
   retryCases
+  refusalCases
+  boundCases
   cacheCases
+  cacheStoreCases
+  percallCases
+  priceOriginCases
   rbacCases
   actionKeyCases
   telemetryCases
