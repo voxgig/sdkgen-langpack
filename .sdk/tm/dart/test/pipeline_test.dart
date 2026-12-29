@@ -2010,6 +2010,32 @@ void tests() {
       equal('[1,2]', sent(numbers));
     });
 
+    test('a map that goes out for bytes is described in a copy, by the text sent',
+        (t) {
+      final body = <String, dynamic>{
+        'page': 'the text',
+        'count': BigInt.parse('18446744073709551615'),
+      };
+      const text = '{"page":"the text","count":18446744073709551615}';
+      final ctx = base({
+        'spec': {
+          'method': 'POST',
+          'headers': {},
+          'base': 'http://h',
+          'path': 'a',
+          'body': body,
+        },
+      });
+      ctx.reqdata = <String, dynamic>{r'$body': body};
+      ctx.point = <String, dynamic>{
+        'body': {'kind': 'raw', 'media': 'image/png', 'binary': true},
+      };
+      final fetchdef = stdutil.makeFetchDef(ctx);
+      equal(text, fetchdef['body']);
+      deepEqual({r'binary$': 'bytes', 'size': text.length, 'type': 'image/png'},
+          stdutil.clean(ctx, fetchdef)['body']);
+    });
+
     // The headers a request goes out with: the call's own, or else the client's.
     dynamic sent(String method, {dynamic body, Map<String, dynamic>? call}) =>
         stdutil.makeFetchDef(base({
