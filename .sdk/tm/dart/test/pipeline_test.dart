@@ -1616,6 +1616,22 @@ void tests() {
       }
     });
 
+    test('only a failure at its JSON leaves the text', (t) async {
+      for (final (raised, code) in <(Object, String)>[
+        (FormatException('no json'), ''),
+        (HttpException('reset'), 'response_body_read'),
+        (ProjectNameError('own', 'its own'), 'own'),
+      ]) {
+        final res = {...reply(text), 'json': () => throw raised};
+        final raw = await _live('http://h', {
+          'system': {'fetch': (dynamic _url, dynamic _init) => res},
+          ..._bare(),
+        }).direct({'path': 'thing'});
+        deepEqual([code, code],
+            [errcode((await ran('load', res)).result.err), errcode(raw['err'])]);
+      }
+    });
+
     test('its type counts in any case, and with parameters', (t) async {
       for (final kind in [
         'text/event-stream; charset=utf-8',

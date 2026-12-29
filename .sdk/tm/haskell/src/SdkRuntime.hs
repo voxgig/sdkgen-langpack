@@ -1917,7 +1917,10 @@ readEvents :: Context -> T.Text -> Value -> IO Value
 readEvents ctx whole responseV = do
   refuseLong ctx whole =<< getp responseV "headers"
   jsn <- getp responseV "json"
-  record <- either (const VNoval) id <$> attempted (if isCallable jsn then callJson jsn else pure VNoval)
+  out <- attempted (if isCallable jsn then callJson jsn else pure VNoval)
+  record <- case out of
+    Left raised | not (isJsonError raised) -> throwIO raised
+    _ -> pure (either (const VNoval) id out)
   if isNullish record then jo [("$body", VStr whole)] else pure record
 
 -- Whether the record is an event stream's text, which no response transform
@@ -1970,17 +1973,21 @@ attempted act = do
     Left e | Just (SomeAsyncException _) <- fromException e -> throwIO e
     _ -> pure out
 
--- What reading a body raised, as a call reports it. The exception of a JSON
--- library is of a type, or of a module, named for JSON.
+-- What reading a body raised, as a call reports it.
 bodyError :: Context -> Int -> Value -> Value -> Value -> Value -> SomeException -> IO Value
 bodyError ctx status headers text sent failed raised = do
-  let from = raisedType raised
-      named = lowerS (tyConModule from ++ "." ++ tyConName from)
   broken <- isErr failed
-  if any (`isInfixOf` named) ["json", "aeson"]
+  if isJsonError raised
     then unreadableBody ctx status headers text sent failed
     else if broken then pure failed else readError status headers raised
-  where raisedType (SomeException e) = typeRepTyCon (typeOf e)
+
+-- Whether a transport's json failed at its text. The exception of a JSON
+-- library is of a type, or of a module, named for JSON.
+isJsonError :: SomeException -> Bool
+isJsonError (SomeException e) = any (`isInfixOf` named) ["json", "aeson"]
+  where
+    from = typeRepTyCon (typeOf e)
+    named = lowerS (tyConModule from ++ "." ++ tyConName from)
 
 -- A body that stopped before its end, named by the failure's type alone: its
 -- message can carry a value. An error the SDK coded itself stands.

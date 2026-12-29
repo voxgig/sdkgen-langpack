@@ -2374,7 +2374,8 @@ rawRequest client fetchargs = do
                   stream <- isEventStream status headers
                   let served = status >= 200 && status < 300
                       record = either (const VNoval) id out
-                      events = stream && (case body of VStr _ -> True; _ -> False)
+                      events = stream && either isJsonError (const True) out
+                        && (case body of VStr _ -> True; _ -> False)
                       -- Bytes are not text: decoding them would invent characters.
                       text = case (binary, empty, body) of
                         (True, _, _) -> []

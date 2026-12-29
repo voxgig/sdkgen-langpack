@@ -1652,6 +1652,19 @@ eventStreams c = do
       want <- held text
       gives (op ++ " " ++ show marks) want =<< ran op =<< reply marks streamed 200 [text]
 
+  runAction c "event_stream.only_a_failure_at_its_json_leaves_the_text" $ do
+    let raising what = do
+          headers <- jo [("content-type", Str streamed)]
+          jo [("status", VNum 200), ("statusText", Str "OK"), ("headers", headers), ("body", Str text), ("json", vfunc0 what)]
+        own = throwIO . SdkException =<< mkErr "own" "its own"
+    forM_ [ (jsonRead (T.pack "no json"), ""), (ioError (userError "reset"), "response_body_read"), (own, "own") ] $
+      \(what, want) -> do
+        result <- ran "load" =<< raising what
+        cl <- answering [] (\_ _ -> raising what)
+        res <- F.direct cl =<< jo [("path", Str "b")]
+        codes <- mapM (\v -> errCode =<< getp v "err") [result, res]
+        ensure (codes == [want, want]) (want ++ ": " ++ show codes)
+
   runAction c "event_stream.its_type_counts_in_any_case_and_with_parameters" $
     forM_ ["text/event-stream; charset=utf-8", "TEXT/Event-Stream", "text/event-stream;x=y"] $ \kind -> do
       want <- held text
