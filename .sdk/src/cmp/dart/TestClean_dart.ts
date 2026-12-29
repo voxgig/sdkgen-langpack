@@ -517,7 +517,7 @@ class _BinaryTarget {
 }
 
 // The first operation with a point that sends a raw body the model marks
-// binary, with every path parameter of that point filled in.
+// binary, with all that a call on that point needs filled in.
 _BinaryTarget? binaryOp() {
   for (final c in CANDIDATES) {
     final at = c.name.indexOf('.');
@@ -538,6 +538,10 @@ _BinaryTarget? binaryOp() {
         }
       }
       final select = point['select'];
+      final exist = select is Map ? select['exist'] : null;
+      for (final name in exist is List ? exist : const []) {
+        match['$name'] = 'p1';
+      }
       final action = select is Map ? select[r'\$action'] : null;
       if (null != action) {
         match[r'\$action'] = action;

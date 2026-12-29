@@ -472,7 +472,8 @@ const TAKEN = ['config', 'direct', 'exception', 'function', 'future', 'graphql',
 
 
 // An update whose second route sends a raw body the model marks binary, so
-// a clean sweep has an operation to send bytes through.
+// a clean sweep has an operation to send bytes through. A call reaches it only
+// by giving the header it requires, as it stands beside a plain route.
 const BINARY = `
 main: kit: entity: scan: {
   alias: field: {}
@@ -508,11 +509,12 @@ main: kit: entity: scan: {
           t: { req: "\`reqdata\`", res: "\`body\`" }
         }
         {
-          g: { params: [
-            { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }
-          ] }
+          g: {
+            params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ]
+            header: [ { k: "header", n: "if_match", or: "If-Match", r: true, t: "\`$STRING\`" } ]
+          }
           m: "PUT", o: "/scan/{id}/image", s: [{ lit: "scan" }, { var: "id" }, { lit: "image" }]
-          q: { "$action": "image", exist: ["id"] }
+          q: { "$action": "image", exist: ["id", "if_match"] }
           rb: { kind: 'raw', media: 'image/png', binary: true }
           t: { req: "\`reqdata\`", res: "\`body\`" }
         }

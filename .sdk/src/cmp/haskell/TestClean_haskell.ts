@@ -120,7 +120,7 @@ import Control.Monad (filterM, forM, forM_, when)
 import Data.Char (isAlphaNum, isSpace, toLower)
 import Data.Either (isLeft)
 import Data.IORef
-import Data.List (intercalate, isInfixOf, isSuffixOf)
+import Data.List (intercalate, isInfixOf, isSuffixOf, nub)
 import Data.Maybe (isJust)
 import Numeric (showHex)
 
@@ -400,7 +400,7 @@ usableOp = go [(c, m) | c <- drop 1 candidates, m <- [[], [(p, Str "p1") | p <- 
         Left _ -> go rest
 
 -- The first operation with a point that sends a raw body the model marks
--- binary, with every path parameter of that point filled in and the action
+-- binary, with all that a call on that point needs filled in and the action
 -- that selects it; with it, the media type the point declares.
 binaryOp :: IO (Maybe (Target, Maybe String))
 binaryOp = do
@@ -427,9 +427,12 @@ binaryOp = do
             paramsV <- flip getp "params" =<< getp point "args"
             params <- case paramsV of VList _ -> listItems paramsV; _ -> pure []
             names <- mapM (\\p -> getStrD p "name" "") params
+            existV <- flip getp "exist" =<< getp point "select"
+            exist <- case existV of VList _ -> listItems existV; _ -> pure []
             action <- flip getp "$action" =<< getp point "select"
             media <- flip getp "media" =<< getp point "body"
-            let m = [(n, Str "p1") | n <- names, not (null n)] ++ [("$action", action) | Str _ <- [action]]
+            let needs = nub (filter (not . null) names ++ [n | Str n <- exist])
+                m = [(n, Str "p1") | n <- needs] ++ [("$action", action) | Str _ <- [action]]
             pure (Just ((cand, m), case media of Str t -> Just t; _ -> Nothing))
   go (drop 1 candidates)
 

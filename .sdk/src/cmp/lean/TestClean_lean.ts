@@ -322,7 +322,8 @@ def usableOp : SIO (Option Target) := do
 
 /-- The first operation with a point that sends a raw body the model marks
     binary, with every path parameter of that point filled in; with it, the
-    data that selects the point and the media type the point declares. -/
+    data that selects the point, which holds each other field it requires, and
+    the media type the point declares. -/
 def binaryOp : SIO (Option (Target × Array (String × Value) × String)) := do
   let config ← SdkJson.jsonRead SdkConfig.configJson
   for c in binaryCandidates do
@@ -337,9 +338,12 @@ def binaryOp : SIO (Option (Target × Array (String × Value) × String)) := do
         for p in (← listItemsOf (← SdkRuntime.gp (← SdkRuntime.gp point "args") "params")) do
           let n ← SdkRuntime.gpS p "name"
           if n != "" then m := m.push (n, .str "p1")
-        let d := match (← SdkRuntime.gp (← SdkRuntime.gp point "select") "$action") with
-          | .str a => #[("$action", Value.str a)]
-          | _ => #[]
+        let select ← SdkRuntime.gp point "select"
+        let mut d : Array (String × Value) := #[]
+        if let .str a := (← SdkRuntime.gp select "$action") then d := d.push ("$action", .str a)
+        for e in (← listItemsOf (← SdkRuntime.gp select "exist")) do
+          let n := SdkUtility.vs e
+          if !(m.any (·.1 == n)) then d := d.push (n, .str "p1")
         return some ((c, m), d, ← SdkRuntime.gpS body "media")
   pure none
 
