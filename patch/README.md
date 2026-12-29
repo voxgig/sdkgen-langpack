@@ -13,20 +13,17 @@ holds only what is still pending.
 ### `sdks-pair-basic.patch`
 
 Adds the `pair` and `basic` models to the matrix of the `sdks` workflow,
-`.github/workflows/sdks.yml`, so each target's job runs all five models
-`test/sdks.js` generates, in place of three.
+`.github/workflows/sdks.yml`, so each target runs all sixteen models
+that `test/sdks.js` generates, in place of fourteen.
 
-Both models put the API under HTTP Basic: `basic` sends the apikey and
-the secret as one encoded pair, and `pair` also requires both. The
-workflow left them out while their generated suites failed, on tests
-that expected a raw token in the header. Those tests now expect what
-HTTP Basic sends. In the change that carries this patch, `pair` and
-`basic` pass for dart, haskell and lean where it was made, and the
-other three models pass in its CI.
+Both models put the API under HTTP Basic alone: `basic` sends the
+username and the password as one encoded pair, and `pair` also requires
+both. No other model does: `signing` and `signing-required` have HTTP
+Basic beside a signer.
 
-The matrix grows from nine jobs to fifteen. No test in this repository
-reads the matrix, so nothing fails while the patch waits; the two models
-are run by hand until it lands:
+The matrix grows from 42 jobs to 48. No test in this repository reads
+the matrix, so nothing fails while the patch waits; the two models are
+run by hand until it lands:
 
 ```sh
 npm run sdks -- generate /tmp/sdks-pair pair
