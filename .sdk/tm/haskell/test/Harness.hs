@@ -171,10 +171,11 @@ data OpArgs = OpArgs
   , oaBody    :: Value
   , oaCtrl    :: Value
   , oaAction  :: Maybe String
+  , oaPoint   :: Value
   }
 
 defaultOpArgs :: OpArgs
-defaultOpArgs = OpArgs "load" "widget" Nothing Nothing Nothing [] VNoval VNoval Nothing
+defaultOpArgs = OpArgs "load" "widget" Nothing Nothing Nothing [] VNoval VNoval Nothing VNoval
 
 defaultMethodH :: String -> String
 defaultMethodH op = case op of "create" -> "POST"; "update" -> "PATCH"; "patch" -> "PATCH"; "remove" -> "DELETE"; _ -> "GET"
@@ -230,6 +231,7 @@ runOpH h oa = do
   ctx <- makeContextImpl (defaultCtxSpec { csClient = Just (hClient h), csUtility = Just (hUtility h), csCtrl = Just ctrlM }) (Just (hRootctx h))
   op <- newOperation =<< jo [("name", Str opname), ("entity", Str entity)]
   writeIORef (cOp ctx) op
+  writeIORef (cPoint ctx) (oaPoint oa)
   forM_ (oaAction oa) (\a -> writeIORef (cReqmatch ctx) =<< jo [("$action", Str a)])
   let fh n = featureHookUtil ctx n
       finishErr err = do

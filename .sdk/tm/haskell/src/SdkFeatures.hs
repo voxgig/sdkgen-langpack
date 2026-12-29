@@ -15,12 +15,12 @@ import Control.Concurrent (threadDelay)
 import Control.Exception
   ( SomeAsyncException, SomeException, displayException, fromException, throwIO
   , toException, try )
-import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, when)
+import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, when, (<=<))
 import Data.Bits ((.&.), (.|.), rotateL, shiftL, xor)
 import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, toLower)
 import Data.IORef
-import Data.List (dropWhileEnd, isPrefixOf, nub, sortBy)
-import Data.Maybe (isJust, isNothing)
+import Data.List (dropWhileEnd, find, isPrefixOf, nub, sort, sortBy)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Numeric (showHex)
@@ -29,9 +29,9 @@ import System.IO (IOMode (ReadMode), hGetChar, hPutStrLn, stderr, withBinaryFile
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), emptyList, emptyMap, mkList
-  , getprop, setprop, delprop, getelem, keysof, listItems
-  , clone, merge, transform, select, size, isempty, ismap, isNoval, isNullish
-  , vint, walk )
+  , getprop, setprop, delprop, getelem, keysof, listItems, mapEntries
+  , clone, merge, transform, select, size, isempty, ismap, isnode, isNoval, isNullish
+  , stringify, vint, walk )
 import SdkTypes
 import SdkHelpers
 import SdkOption hiding (secretsActive)
@@ -865,146 +865,397 @@ pagingFeature :: IO Feature
 pagingFeature = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
-  let isList ctx = do opts <- readIORef options; ops <- optStrList opts "ops" ["list"]; op <- readIORef (cOp ctx); pure (opName op `elem` ops)
-      numOf v = case v of VNoval -> VNoval; VNull -> VNoval; _ -> case reads (strip (vstring v)) :: [(Double, String)] of { [(x, "")] -> VNum x; _ -> VNoval }
-      hookFn name ctx = do
-        a <- readIORef active; il <- isList ctx
-        when (a && il) $ case name of
+  let hookFn name ctx = do
+        a <- readIORef active
+        opts <- readIORef options
+        ops <- optStrList opts "ops" ["list"]
+        op <- readIORef (cOp ctx)
+        when (a && opName op `elem` ops) $ case name of
           "PreRequest" -> do
-            specV <- readIORef (cSpec ctx)
-            case specV of
-              VMap _ -> do
-                qv <- getp specV "query"
-                q <- case qv of VMap _ -> pure qv; _ -> do m <- emptyMap; setp specV "query" m; pure m
-                opts <- readIORef options
-                pageParam <- optStr opts "pageParam" "page"; limitParam <- optStr opts "limitParam" "limit"; cursorParam <- optStr opts "cursorParam" "cursor"
-                ctrl <- readIORef (cCtrl ctx); pgv <- getp ctrl "paging"; let paging = case pgv of { VMap _ -> pgv; _ -> VNoval }
-                -- GraphQL paginates through operation VARIABLES, not the
-                -- query string. This hook runs after makeSpec, so spec.body
-                -- already holds the { query, variables } envelope, and before
-                -- makeFetchDef serialises it.
-                point <- readIORef (cPoint ctx)
-                kind <- getStrD point "kind" ""
-                let field k = case paging of VMap _ -> getp paging k; _ -> pure VNoval
-                cur <- field "cursor"; nxt <- field "next"
-                base <- getStrD specV "base" ""
-                if kind == "graphql" then graphqlPreRequest opts specV point paging else do
-                  case nxt of
-                    _ | not (isNullish cur) -> setp q cursorParam cur
-                    Str link | not (linkForeign link base) -> followLink specV link
-                    _ -> do
-                      pv <- getp q pageParam
-                      when (isNullish pv) $ do
-                        -- A record written back by PreResult holds the page
-                        -- just fetched as `page` and the one to fetch as
-                        -- `nextPage`, so nextPage wins.
-                        np <- field "nextPage"; pg <- field "page"; sp <- getp opts "startPage"
-                        setp q pageParam (head ([v | v <- [np, pg, sp], not (isNullish v)] ++ [VNum 1]))
-                  lim <- getp opts "limit"
-                  q2 <- getp specV "query"
-                  unless (isNullish lim) $ do lv <- getp q2 limitParam; when (isNullish lv) (setp q2 limitParam lim)
-              _ -> pure ()
+            spec <- readIORef (cSpec ctx)
+            when (ismap spec) (pagingAsk opts ctx spec)
           "PreResult" -> do
-            rv <- readIORef (cResult ctx)
-            case rv of
-              VMap _ -> do
-                hv <- getp rv "headers"; let headers = case hv of { VMap _ -> hv; _ -> VNoval }
-                headersM <- case headers of VMap _ -> pure headers; _ -> emptyMap
-                body <- getp rv "body"
-                xpage <- numOf <$> headerCI headersM "x-page"
-                xtot <- numOf <$> headerCI headersM "x-total-count"
-                xnext <- numOf <$> headerCI headersM "x-next-page"
-                paging <- jo [("page", xpage), ("totalCount", xtot), ("nextPage", xnext), ("next", VNoval), ("cursor", VNoval), ("foreign", VNoval), ("hasMore", VBool False)]
-                lnk <- headerCI headersM "link"
-                case lnk of VNoval -> pure (); VNull -> pure (); _ -> case linkNext (vstring lnk) of Just nx -> setp paging "next" (Str nx); Nothing -> pure ()
-                -- Relay connections carry the cursor in pageInfo, at the
-                -- path the model recorded for this op. `explicitMore` is set
-                -- when the server states hasMore outright, rather than
-                -- leaving it to be inferred from the presence of a cursor.
-                point <- readIORef (cPoint ctx)
-                gqlpage <- getpathS point "graphql.page"
-                relayMore <- case (gqlpage, body) of
-                  (VMap _, VMap _) -> do
-                    -- `connpath` locates the connection object inside the
-                    -- response envelope (data.<field>); the cursor/more paths
-                    -- are relative to it.
-                    connpath <- getStrD gqlpage "connpath" ""
-                    conn <- if null connpath then pure body else do
-                      sub <- getpathS body connpath
-                      pure (if isNullish sub then body else sub)
-                    cursorpath <- getStrD gqlpage "cursor" ""
-                    when (not (null cursorpath)) $ do
-                      c <- getpathS conn cursorpath
-                      when (not (isNullish c)) (setp paging "cursor" c)
-                    morepath <- getStrD gqlpage "more" ""
-                    if null morepath then pure False else do
-                      mv <- getpathS conn morepath
-                      case mv of
-                        VBool mb -> do setp paging "hasMore" (VBool mb); pure True
-                        _ -> pure False
-                  _ -> pure False
-                opts <- readIORef options
-                mode <- optStr opts "next" "auto"
-                bodyMore <- case body of
-                  VMap _ -> do
-                    let set k v = unless (isNullish v) (setp paging k v)
-                    bn <- getp body "next"
-                    unless (isNullish bn) $
-                      if isLink mode bn
-                        then do cn <- getp paging "next"; when (isNullish cn) (setp paging "next" bn)
-                        else setp paging "cursor" bn
-                    set "cursor" =<< getp body "next_cursor"
-                    set "cursor" =<< getp body "cursor"
-                    set "cursor" =<< getp body "nextCursor"
-                    np0 <- getp paging "nextPage"
-                    when (isNullish np0) $ do
-                      bnp <- getp body "nextPage"; bnp2 <- getp body "next_page"
-                      let np = if isNullish bnp then bnp2 else bnp
-                      case np of VNum _ -> setp paging "nextPage" np; Str _ -> setp paging "nextPage" np; _ -> pure ()
-                    hmu <- getp body "has_more"
-                    m1 <- case hmu of { VBool bb -> do { setp paging "hasMore" (VBool bb); pure True }; _ -> pure False }
-                    bhm <- getp body "hasMore"
-                    m2 <- case bhm of { VBool bb -> do { setp paging "hasMore" (VBool bb); pure True }; _ -> pure False }
-                    pure (m1 || m2)
-                  _ -> pure False
-                -- A link to another origin is recorded, never followed, and
-                -- ends the walk.
-                specV <- readIORef (cSpec ctx)
-                base <- case specV of VMap _ -> getStrD specV "base" ""; _ -> optionString ctx "base"
-                url <- case specV of VMap _ -> getStrD specV "url" ""; _ -> pure ""
-                nx0 <- getp paging "next"
-                case nx0 of
-                  Str link -> do
-                    let resolved = resolveLink link url
-                    if linkForeign resolved base
-                      then do setp paging "foreign" (Str resolved); setp paging "next" VNoval
-                      else setp paging "next" (Str resolved)
-                  _ -> pure ()
-                -- Cursor presence only INFERS another page. When the server
-                -- stated the answer outright — relay's `hasNextPage: false`,
-                -- or a body `hasMore` — that wins: a final page normally
-                -- carries both an end cursor and hasNextPage false, and
-                -- inferring from the cursor there would send the caller back
-                -- for a page that does not exist, forever.
-                let explicitMore = relayMore || bodyMore
-                hmV <- getp paging "hasMore"; nx <- getp paging "next"; cu2 <- getp paging "cursor"; np <- getp paging "nextPage"
-                let hm = isTrueV hmV || not (isNullish nx) || not (isNullish cu2) || not (isNullish np)
-                when (not explicitMore) (setp paging "hasMore" (VBool hm))
-                fgn <- getp paging "foreign"
-                when (not (isNullish fgn) && isNullish cu2 && isNullish np) (setp paging "hasMore" (VBool False))
-                setp rv "paging" paging
-                -- The caller's own paging map is refilled in place, so the
-                -- control passed in carries the record once the call returns.
-                ctrl <- readIORef (cCtrl ctx)
-                held <- getp ctrl "paging"
-                case held of
-                  VMap _ -> do pc <- clone paging; overwriteMap held pc
-                  _ -> setp ctrl "paging" paging
-                cl <- cc ctx; lastM <- jo [("last", paging)]; trackSet cl "paging" lastM
-              _ -> pure ()
+            result <- readIORef (cResult ctx)
+            when (ismap result) (pagingRead opts ctx result False)
+          -- Only now are the records of a page unwrapped. One without any ends
+          -- a scroll.
+          "PreDone" -> do
+            result <- readIORef (cResult ctx)
+            paging <- getp result "paging"
+            records <- getp result "resdata"
+            count <- case records of VList _ -> length <$> listItems records; _ -> pure 1
+            when (ismap paging && count == 0) (pagingRead opts ctx result True)
           _ -> pure ()
       initFn _ opts = do om <- toOptsMap opts; writeIORef options om; a <- optActive opts; writeIORef active a
   pure Feature { fName = "paging", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = hookFn }
+
+-- What the next page can be asked for with, best first.
+pagingParts :: [String]
+pagingParts = ["cursor", "next", "nextPage"]
+
+-- The places of a next page in a body. A body with one of them, even an empty
+-- one, says there whether a page follows, and its counts are not read.
+pagingPlaces :: [String]
+pagingPlaces = [ "next", "cursor", "nextCursor", "next_cursor", "nextPage", "next_page"
+               , "hasMore", "has_more" ]
+
+pagingPages :: [String]
+pagingPages = [ "totalPages", "total_pages", "pageCount", "page_count", "lastPage", "last_page"
+              , "numPages", "num_pages", "pages" ]
+
+pagingSizes :: [String]
+pagingSizes = [ "pageSize", "page_size", "perPage", "per_page", "itemsPerPage", "items_per_page"
+              , "limit" ]
+
+pagingAsk :: Value -> Context -> Value -> IO ()
+pagingAsk opts ctx spec = do
+  point <- readIORef (cPoint ctx)
+  ctrl <- readIORef (cCtrl ctx)
+  paging <- toMap <$> getp ctrl "paging"
+  -- GraphQL paginates through operation VARIABLES, not the query string. This
+  -- hook runs after makeSpec, so spec.body already holds the { query,
+  -- variables } envelope, and before makeFetchDef serialises it.
+  graphql <- pagingGraphql point
+  if graphql then graphqlPreRequest opts spec point paging else do
+    base <- getStrD spec "base" ""
+    pageParam <- pagingName opts "pageParam" "page"
+    limitParam <- pagingName opts "limitParam" "limit"
+    cursorParam <- pagingName opts "cursorParam" "cursor"
+    order <- pagingOrder opts point
+    asked <- flip filterM order $ \part -> do
+      v <- getp paging part
+      pure (case v of
+        Str link | part == "next" -> not (linkForeign link base)
+        _ -> part /= "next" && not (isNullish v))
+    case take 1 asked of
+      ["cursor"] -> do
+        place <- pagingPlace spec point cursorParam
+        getp paging "cursor" >>= setp place cursorParam
+      ["next"] -> getp paging "next" >>= followLink spec . vstring
+      _ -> do
+        -- A record written back by PreResult holds the page just fetched as
+        -- `page` and the one to fetch as `nextPage`, so nextPage wins.
+        held <- mapM (getp paging) ["nextPage", "page"]
+        byCursor <- pagingByCursor point cursorParam pageParam
+        start <- getp opts "startPage"
+        pagingFill spec point pageParam
+          (firstGiven (held ++ (if byCursor then [] else [start, VNum 1])))
+    getp opts "limit" >>= pagingFill spec point limitParam
+
+pagingRead :: Value -> Context -> Value -> Bool -> IO ()
+pagingRead opts ctx result noRecords = do
+  point <- readIORef (cPoint ctx)
+  spec <- readIORef (cSpec ctx)
+  body <- getp result "body"
+  bodyKeys <- case body of VMap _ -> map fst <$> mapEntries body; _ -> pure []
+  sent <- getp result "headers" >>= mapEntries
+  headers <- jo [(lower k, v) | (k, v) <- sent]
+  status <- getp result "status"
+  resdata <- getp result "resdata"
+  answer <- jo [("status", status), ("headers", headers), ("body", body), ("resdata", resdata)]
+
+  -- A part of a page the model finds in the answer is read at its path alone.
+  form <- pagingForm point
+  let formed = fmap (not . isNullish) . getp form
+      found part = getp form part >>= pagingAt answer
+  ownCursor <- formed "cursor"
+  ownNext <- formed "next"
+  ownMore <- formed "more"
+
+  page <- pagingNum <$> getp headers "x-page"
+  stated <- pagingNum <$> getp headers "x-total-count"
+  total <- if isNoval stated then pagingNum . pagingMark <$> found "total" else pure stated
+  numbered <- pagingNext . pagingNum <$> getp headers "x-next-page"
+  linked <- maybe VNoval (pagingMark . Str) . linkNext . vstring <$> getp headers "link"
+
+  -- Relay connections carry the cursor in pageInfo, at the path the model
+  -- recorded for this op.
+  gqlpage <- getpathS point "graphql.page"
+  (endCursor, hasNextPage) <- if not (ismap gqlpage && ismap body) then pure (VNoval, VNoval) else do
+    -- `connpath` locates the connection object inside the response envelope
+    -- (data.<field>); the cursor and more paths are relative to it.
+    sub <- getp gqlpage "connpath" >>= pagingAt body
+    let conn = if isNullish sub then body else sub
+    (,) <$> (pagingMark <$> (getp gqlpage "cursor" >>= pagingAt conn))
+        <*> (getp gqlpage "more" >>= pagingAt conn)
+
+  -- A `next` is a link, the number of a page, a cursor, or whether one follows.
+  mode <- optStr opts "next" "auto"
+  held <- if ownNext then found "next" else getp body "next"
+  next <- pagingCursor opts point held
+  href <- pagingLink mode held
+  byNumber <- pagingByNumber opts point
+  let counted = byNumber && isJust (pagingWhole next)
+      link1 | isNullish href = linked
+            | ownNext = href
+            | otherwise = firstGiven [linked, href]
+      number1 = if isNullish href && counted then firstGiven [numbered, pagingNum next] else numbered
+      cursor1 = if isNullish href && not counted then firstGiven [next, endCursor] else endCursor
+
+  -- Beside a next cursor, even an empty one, `cursor` names the page at hand.
+  let beside = filter (`elem` bodyKeys) ["nextCursor", "next_cursor"]
+  cursors <- forM (if null beside then ["cursor"] else ["nextCursor", "next_cursor"]) $ \k ->
+    getp body k >>= pagingCursor opts point
+  cursor2 <- if ownCursor then found "cursor" >>= pagingCursor opts point
+             else pure (firstGiven (cursors ++ [cursor1]))
+
+  onward <- mapM (getp body) ["nextPage", "next_page"]
+  hrefs <- mapM (pagingLink mode) onward
+  let number = firstGiven (map pagingNext onward)
+      along = if isJust (pagingWhole number) then VNoval else firstGiven hrefs
+      number2 = if isNullish along then firstGiven [number1, number] else number1
+      link2 = if ownNext then link1 else firstGiven [link1, along]
+
+  -- Whether another page follows, where the answer states it.
+  flags <- if ownMore then (: []) <$> found "more"
+           else (held :) <$> mapM (getp body) ["has_more", "hasMore"]
+  let explicitMore = listToMaybe (reverse [b | VBool b <- hasNextPage : flags])
+
+  -- A link to another origin is recorded, never followed.
+  base <- if ismap spec then getStrD spec "base" "" else optionString ctx "base"
+  url <- getStrD spec "url" ""
+  let resolved = case link2 of Str link -> Str (resolveLink link url); _ -> link2
+      foreignTo = linkForeign (vstring resolved) base
+
+  -- An unchanged cursor is no next one where no record came with it, or where
+  -- the link that was followed held it.
+  followed <- isTrueV <$> getp spec "followed"
+  repeated <- pagingSame opts ctx "cursor" cursor2
+  let cursor3 = if (noRecords || followed) && repeated then VNoval else cursor2
+
+  paging <- jo
+    [ ("page", page), ("totalCount", total), ("nextPage", number2)
+    , ("next", if foreignTo then VNoval else resolved), ("cursor", cursor3)
+    , ("foreign", if foreignTo then resolved else VNoval), ("hasMore", VBool False) ]
+
+  -- What the server states wins over what a cursor implies: a last page normally
+  -- carries both an end cursor and `hasNextPage: false`.
+  let offered = any (not . isNullish) [resolved, cursor3, number2]
+  counts <- if offered || noRecords then pure False else pagingCounts opts ctx answer total
+  when (fromMaybe (offered || counts) explicitMore) $ do
+    unless offered $ pagingPageAfter opts ctx >>= setp paging "nextPage" . maybe VNoval VNum
+    pagingAdvance opts ctx paging
+
+  setp result "paging" paging
+  -- The caller's own paging map is refilled in place, so the control passed in
+  -- carries the record once the call returns.
+  ctrl <- readIORef (cCtrl ctx)
+  own <- getp ctrl "paging"
+  if ismap own then clone paging >>= overwriteMap own else setp ctrl "paging" paging
+  cl <- cc ctx
+  jo [("last", paging)] >>= trackSet cl "paging"
+
+-- An empty name reads as the default.
+pagingName :: Value -> String -> String -> IO String
+pagingName opts key dflt = (\name -> if null name then dflt else name) <$> optStr opts key dflt
+
+pagingGraphql :: Value -> IO Bool
+pagingGraphql point = (== "graphql") <$> getStrD point "kind" ""
+
+-- Where the model says a list on this point puts the parts of a page.
+pagingForm :: Value -> IO Value
+pagingForm point = getpathS point "transform.page"
+
+-- What a node holds at a path the model writes, between backticks or bare.
+pagingAt :: Value -> Value -> IO Value
+pagingAt node path = case filter (/= '`') (vstring path) of
+  "" -> pure VNoval
+  p -> getpathS node p
+
+firstGiven :: [Value] -> Value
+firstGiven = fromMaybe VNoval . find (not . isNullish)
+
+-- A link, a page number or a count is text or a number. A last page often holds
+-- blank text where the others hold a cursor.
+pagingMark :: Value -> Value
+pagingMark v = case v of
+  VNum _ -> v
+  Str s | not (all isSpace s) -> v
+  _ -> VNoval
+
+-- What stands for a next page. A scan that is over holds 0 there.
+pagingNext :: Value -> Value
+pagingNext v = if vstring v == "0" then VNoval else pagingMark v
+
+pagingNum :: Value -> Value
+pagingNum v = case reads (dropWhileEnd isSpace (vstring v)) :: [(Double, String)] of
+  [(n, "")] | not (isNaN n || isInfinite n) -> VNum n
+  _ -> VNoval
+
+-- A whole number, or text of digits alone.
+pagingWhole :: Value -> Maybe Double
+pagingWhole v = case pagingNum v of
+  VNum n | all isDigit (vstring v) -> Just n
+  _ -> Nothing
+
+pagingInBody :: Value -> String -> IO Bool
+pagingInBody point name = elem name <$> pointFields point
+
+pagingDeclares :: Value -> String -> IO Bool
+pagingDeclares point name = do
+  inBody <- pagingInBody point name
+  lists <- mapM (getpathS point) ["args.query", "graphql.vars"]
+  args <- concat <$> mapM (\l -> case l of VList _ -> listItems l; _ -> pure []) lists
+  names <- forM args $ \arg -> mapM (getp arg) ["name", "orig"]
+  pure (inBody || name `elem` [n | Str n <- concat names])
+
+-- The name a cursor or a page number travels under.
+pagingParam :: Value -> Value -> String -> IO String
+pagingParam opts point part
+  | part == "nextPage" = pagingName opts "pageParam" "page"
+  | otherwise = do
+      graphql <- pagingGraphql point
+      if graphql then pagingName opts "afterVar" "after" else pagingName opts "cursorParam" "cursor"
+
+-- The link a value holds. HAL writes one as an object.
+pagingLink :: String -> Value -> IO Value
+pagingLink mode v = case v of
+  VMap _ -> do
+    texts <- mapM (getp v) ["href", "url", "uri"]
+    pure (firstGiven [pagingMark t | t@(Str _) <- texts])
+  _ -> pure (let next = pagingNext v in if isLink mode next then next else VNoval)
+
+-- Text or a number, and a map or a list too where the body carries it.
+pagingCursor :: Value -> Value -> Value -> IO Value
+pagingCursor opts point v
+  | isnode v = do
+      none <- isempty v
+      carried <- pagingInBody point =<< pagingParam opts point "cursor"
+      pure (if carried && not none then v else VNoval)
+  | otherwise = pure (pagingNext v)
+
+-- Whether a number in `next` is that of a page: the route takes one, and no
+-- cursor.
+pagingByNumber :: Value -> Value -> IO Bool
+pagingByNumber opts point = do
+  mode <- optStr opts "next" "auto"
+  paged <- pagingDeclares point =<< pagingParam opts point "nextPage"
+  cursored <- pagingDeclares point =<< pagingParam opts point "cursor"
+  pure (mode /= "cursor" && paged && not cursored)
+
+-- The parts a route can be asked with, best first. A link holds its own
+-- request, and a server may ignore a name that its route does not declare.
+pagingOrder :: Value -> Value -> IO [String]
+pagingOrder opts point = do
+  let known part = if part == "next" then pure True
+                   else pagingDeclares point =<< pagingParam opts point part
+  graphql <- pagingGraphql point
+  declared <- filterM known (if graphql then ["cursor"] else pagingParts)
+  pure (declared ++ [part | not graphql, part <- pagingParts, part `notElem` declared])
+
+-- Whether following a link would send the request just answered once more. One
+-- that names no origin is on the base's own.
+pagingRepeats :: Value -> Value -> String -> IO Bool
+pagingRepeats opts spec link = do
+  url <- getStrD spec "url" ""
+  limit <- getp opts "limit"
+  limitParam <- pagingName opts "limitParam" "limit"
+  auth <- authNames spec
+  let asked text =
+        let (path, pairs) = splitLink text
+            origin = urlOrigin text
+            sized = [(limitParam, vstring limit) | not (isNullish limit), limitParam `notElem` map fst pairs]
+        in ( if null origin then urlOrigin url else origin, dropWhile (== '/') path
+           , sort (filter ((`notElem` auth) . fst) (sized ++ pairs)) )
+  pure (not (null url) && asked url == asked link)
+
+pagingAsked :: Value -> Context -> String -> IO Value
+pagingAsked opts ctx part = do
+  point <- readIORef (cPoint ctx)
+  spec <- readIORef (cSpec ctx)
+  name <- pagingParam opts point part
+  body <- getp spec "body"
+  graphql <- pagingGraphql point
+  inBody <- pagingInBody point name
+  place <- if graphql then getp body "variables"
+           else if inBody && isnode body then pure body
+           else getp spec "query"
+  getp place name
+
+-- Whether a part holds what the request just answered was asked for with.
+pagingSame :: Value -> Context -> String -> Value -> IO Bool
+pagingSame opts ctx part v
+  | isNullish v = pure False
+  | part == "next" = do spec <- readIORef (cSpec ctx); pagingRepeats opts spec (vstring v)
+  | otherwise = do
+      was <- pagingAsked opts ctx part
+      if isNullish was then pure False else (==) <$> stringify was <*> stringify v
+
+-- The walk goes on with the first part that asks for something new, else with
+-- the cursor of a scroll. A part that comes before it leaves the record.
+pagingAdvance :: Value -> Context -> Value -> IO ()
+pagingAdvance opts ctx paging = do
+  point <- readIORef (cPoint ctx)
+  order <- pagingOrder opts point
+  held <- filterM (fmap (not . isNullish) . getp paging) order
+  fresh <- filterM (\part -> getp paging part >>= fmap not . pagingSame opts ctx part) held
+  scroll <- filterM (pagingDeclares point <=< pagingParam opts point) (filter (== "cursor") held)
+  let chosen = take 1 (fresh ++ scroll)
+  setp paging "hasMore" (VBool (not (null chosen)))
+  if null chosen then setp paging "unreachable" (VBool True)
+    else forM_ (takeWhile (`notElem` chosen) order) $ \part -> setp paging part VNoval
+
+-- The page after the one asked for, on a route that takes a page number.
+pagingPageAfter :: Value -> Context -> IO (Maybe Double)
+pagingPageAfter opts ctx = do
+  point <- readIORef (cPoint ctx)
+  graphql <- pagingGraphql point
+  declared <- pagingDeclares point =<< pagingParam opts point "nextPage"
+  asked <- pagingNum <$> pagingAsked opts ctx "nextPage"
+  pure (case asked of VNum n | declared && not graphql -> Just (n + 1); _ -> Nothing)
+
+-- Whether the counts in an answer leave a page after this one: the number of
+-- pages, else a page's size and the total.
+pagingCounts :: Value -> Context -> Value -> Value -> IO Bool
+pagingCounts opts ctx answer total = do
+  form <- pagingForm =<< readIORef (cPoint ctx)
+  headers <- getp answer "headers"
+  body <- getp answer "body"
+  keys <- case body of VMap _ -> map fst <$> mapEntries body; _ -> pure []
+  named <- mapM (getp form) ["cursor", "next", "more"]
+  sent <- mapM (getp headers) ["link", "x-next-page"]
+  after <- pagingPageAfter opts ctx
+  start <- optNum opts "startPage" 1
+  let stated = any (not . isNullish) (named ++ sent) || any (`elem` keys) pagingPlaces
+      count part names = do
+        path <- getp form part
+        vals <- if isNullish path then mapM (getp body) names else (: []) <$> pagingAt answer path
+        pure (listToMaybe (mapMaybe pagingWhole vals))
+  pages <- count "pages" pagingPages
+  size <- count "size" pagingSizes
+  pure (case (fmap (subtract start) after, pages, size, total) of
+    _ | stated -> False
+    (Just asked, Just n, _, _) -> asked < n
+    (Just asked, _, Just n, VNum t) -> 0 < n && asked * n < t
+    _ -> False)
+
+-- A route that takes or answers a cursor and declares no page number starts
+-- without one, since its server may refuse a parameter it does not declare.
+pagingByCursor :: Value -> String -> String -> IO Bool
+pagingByCursor point cursorParam pageParam = do
+  paged <- pagingDeclares point pageParam
+  cursored <- pagingDeclares point cursorParam
+  answered <- pagingForm point >>= flip getp "cursor"
+  pure (not paged && (cursored || not (isNullish answered)))
+
+-- Where a name travels: in the body where the route's body declares it, else in
+-- the query.
+pagingPlace :: Value -> Value -> String -> IO Value
+pagingPlace spec point name = do
+  inBody <- pagingInBody point name
+  body <- getp spec "body"
+  if inBody && isNullish body then madeAt "body"
+    else if inBody && ismap body then pure body
+    else do
+      query <- getp spec "query"
+      if ismap query then pure query else madeAt "query"
+  where madeAt key = do m <- emptyMap; setp spec key m; pure m
+
+pagingFill :: Value -> Value -> String -> Value -> IO ()
+pagingFill spec point name v = do
+  place <- pagingPlace spec point name
+  was <- getp place name
+  when (isNullish was && not (isNullish v)) (setp place name v)
 
 -- The target of a Link header's rel="next" entry.
 linkNext :: String -> Maybe String
@@ -1098,24 +1349,34 @@ removeDots = go ""
           in go (out ++ lead ++ seg) rest
     dropLast out = reverse (drop 1 (dropWhile (/= '/') (reverse out)))
 
+-- A URL's path as it is written, and the pairs of its query decoded.
+splitLink :: String -> (String, [(String, String)])
+splitLink url = (path, map decoded (filter (not . null) (splitOnChar '&' (fromMaybe "" query))))
+  where
+    (path, query) = splitQuery (takeWhile (/= '#') (drop (length (originOf url)) url))
+    decoded pair = let (k, v) = break (== '=') pair in (unescape k, unescape (drop 1 v))
+    unescape t = fromMaybe t (percentDecode (map (\c -> if '+' == c then ' ' else c) t))
+
+-- The query parameters that carry the credential.
+authNames :: Value -> IO [String]
+authNames spec = do
+  names <- getp spec "authquery"
+  case names of VList _ -> (\its -> [x | Str x <- its]) <$> listItems names; _ -> pure []
+
 -- The request goes to the link's path and query, on the SDK's own origin,
 -- keeping the credential's query parameters.
 followLink :: Value -> String -> IO ()
 followLink spec link = do
-  let (lpath, lquery) = splitQuery (takeWhile (/= '#') (drop (length (originOf link)) link))
-      unescape t = let t' = map (\c -> if '+' == c then ' ' else c) t in maybe t id (percentDecode t')
+  let (path, pairs) = splitLink link
   base <- getStrD spec "base" ""
   query <- emptyMap
-  forM_ (filter (not . null) (splitOnChar '&' (maybe "" id lquery))) $ \pair -> do
-    let (k, v) = break (== '=') pair
-    setp query (unescape k) (Str (unescape (drop 1 v)))
-  oldq <- getp spec "query"
-  aq <- getp spec "authquery"
-  authq <- case aq of { VList _ -> do { its <- listItems aq; pure [x | Str x <- its] }; _ -> pure [] }
-  forM_ authq $ \k -> getp oldq k >>= setp query k
+  forM_ pairs $ \(k, v) -> setp query k (Str v)
+  was <- getp spec "query"
+  auth <- authNames spec
+  forM_ auth $ \k -> getp was k >>= setp query k
   setp spec "base" (Str (originOf base))
   setp spec "prefix" (Str "")
-  setp spec "path" (Str lpath)
+  setp spec "path" (Str path)
   setp spec "suffix" (Str "")
   setp spec "followed" (VBool True)
   setp spec "query" query
@@ -1132,8 +1393,8 @@ graphqlPreRequest opts specV point paging = do
         VMap _ -> pure vv
         _ -> do m <- emptyMap; setp body "variables" m; pure m
 
-      afterVar <- optStr opts "afterVar" "after"
-      firstVar <- optStr opts "firstVar" "first"
+      afterVar <- pagingName opts "afterVar" "after"
+      firstVar <- pagingName opts "firstVar" "first"
 
       -- Only bind variables the operation actually declares, or the server
       -- rejects the document.

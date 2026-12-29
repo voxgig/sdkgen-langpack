@@ -22,7 +22,7 @@ import System.IO (IOMode (ReadMode), hGetContents, hSetEncoding, utf8, withFile)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
 
-import VoxgigStruct (Value (..), pattern Str, clone, delprop, emptyMap, getpropRaw, isNoval, isNullish, keysof, listItems, mkList)
+import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, delprop, emptyMap, getpropRaw, isNoval, isNullish, keysof, listItems, mkList, stringify)
 import SdkHelpers (CV (..), OptionEarlier (..), OptionEntry (..), buildCV, errCode, errMsg, getp, getpathS, isTrueV, jo, setp, splitOnChar, vstring)
 import SdkTypes (Client (..), Context (..), CtxSpec (..), Feature (..), SdkException (..), defaultCtxSpec)
 import SdkConfig (makeConfig)
@@ -861,6 +861,17 @@ runAction c name act = do
   case r of
     Right () -> recordPass c
     Left e -> do t <- failureText e; recordFail c (name ++ " (exception: " ++ t ++ ")")
+
+ensure :: Bool -> String -> IO ()
+ensure ok msg = unless ok (ioError (userError msg))
+
+-- Fails with both values where they are not equal as JSON.
+sameAs :: String -> Value -> Value -> IO ()
+sameAs what want got = do
+  same <- deepEqual want got
+  wanted <- stringify want
+  held <- stringify got
+  ensure same (what ++ ": expected " ++ wanted ++ ", got " ++ held)
 
 summary :: Counters -> IO ()
 summary c = do

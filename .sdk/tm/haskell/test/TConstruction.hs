@@ -42,9 +42,6 @@ strNames v = case v of
   VList _ -> do xs <- listItems v; pure [s | Str s <- xs]
   _ -> pure []
 
-ensure :: Bool -> String -> IO ()
-ensure ok msg = unless ok (ioError (userError msg))
-
 -- Options holding a value at each of these paths.
 holding :: [String] -> Value -> IO Value
 holding paths value = do
