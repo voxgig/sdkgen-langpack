@@ -2564,7 +2564,7 @@ makeEntity client name entopts = do
   let entCtx = do m <- readIORef entctxR; case m of Just c -> pure c; Nothing -> error "entity context not initialised"
       setDataFrom rv = do
         resdata <- getp rv "resdata"
-        when (not (isNoval resdata) && not (isNullV resdata)) $ do { c <- clone resdata; m <- case toMap c of { VMap _ -> pure c; _ -> emptyMap }; writeIORef dataR m }
+        when (not (isNoval resdata) && not (isNullV resdata)) $ writeIORef dataR =<< case toMap resdata of { VMap _ -> pure resdata; _ -> emptyMap }
       setMatchFrom rv = do resmatch <- getp rv "resmatch"; case resmatch of VMap _ -> writeIORef matchR resmatch; _ -> pure ()
       mkOp opname inputKind reqval ctrl postDone = do
         ec <- entCtx
@@ -2595,8 +2595,8 @@ makeEntity client name entopts = do
         { eName = name, eClient = client, eUtility = utility, eEntopts = entopts'
         , eData = dataR, eMatch = matchR, eEntctx = entctxR
         , eMake = do o <- clone entopts'; makeEntity client name o
-        , eDataSet = \d -> writeIORef dataR d
-        , eDataGet = readIORef dataR
+        , eDataSet = \d -> writeIORef dataR =<< clone d
+        , eDataGet = clone =<< readIORef dataR
         -- Ops resolve to the ENTITY (see SdkTypes). mkOp still runs the whole
         -- pipeline and throws SdkException on failure; with throwing disabled
         -- it returns the error payload, which an IO Entity cannot carry, so
@@ -2612,7 +2612,7 @@ makeEntity client name entopts = do
                 items <- listItems out
                 mapM (\entry -> do
                         e <- eMake ent
-                        case entry of VMap _ -> eDataSet e entry; _ -> pure ()
+                        case entry of VMap _ -> writeIORef (eData e) entry; _ -> pure ()
                         pure e) items
               _ -> pure []
         , eCreate = \rd ctrl -> mkOp "create" "data" rd ctrl postCreate >> pure ent

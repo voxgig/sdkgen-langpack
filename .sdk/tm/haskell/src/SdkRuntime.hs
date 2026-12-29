@@ -669,7 +669,15 @@ cleanExplain ctx = do
   ctrl <- readIORef (cCtrl ctx)
   explain <- getp ctrl "explain"
   case explain of
-    VMap _ -> do cleaned <- cleanUtil ctx explain; overwriteMap explain cleaned
+    VMap _ -> do
+      cleaned <- cleanUtil ctx explain
+      overwriteMap explain cleaned
+      active <- crActive <$> (cleanRule =<< cleanConfigOf ctx)
+      result <- getp explain "result"
+      case result of
+        -- With clean off it shares the data the entity holds.
+        VMap _ | not active -> setp explain "result" =<< clone result
+        _ -> pure ()
     _ -> pure ()
 
 -- The serialised context leaves the pipeline (a logger, an error dump), so
@@ -1727,6 +1735,14 @@ placeCredential specV at name val = do
 
 -- ----- transforms / result helpers -----
 
+-- The path of a transform that is one plain path: it reads a value and shapes
+-- none, so its reader takes the value as it stands.
+formPath :: Value -> Maybe String
+formPath form = case form of
+  Str ('`' : rest) | not (null rest), last rest == '`', plain (init rest) -> Just (init rest)
+  _ -> Nothing
+  where plain path = not (any (`elem` "`$") path) && not (any null (splitOnChar '.' path))
+
 transformRequestUtil :: Context -> IO Value
 transformRequestUtil ctx = do
   specV <- readIORef (cSpec ctx)
@@ -1740,7 +1756,10 @@ transformRequestUtil ctx = do
       reqform <- getp tr "req"
       case reqform of
         VNoval -> pure reqdata
-        _ -> do input <- jo [("reqdata", reqdata)]; transform INone input reqform
+        _ -> do
+          input <- jo [("reqdata", reqdata)]
+          -- A copy, since a step or a hook may write into the body.
+          maybe (transform INone input reqform) (\path -> clone =<< getpathS input path) (formPath reqform)
     _ -> pure reqdata
   omitKeys out ["$action"]
 
@@ -1809,7 +1828,7 @@ transformResponseUtil ctx = do
                 input <- jo [ ("ok", ok), ("status", status), ("statusText", st)
                             , ("headers", hdr), ("body", body), ("err", errOut)
                             , ("resdata", resdata), ("resmatch", resmatch) ]
-                rd <- transform INone input resform
+                rd <- maybe (transform INone input resform) (getpathS input) (formPath resform)
                 setp resultV "resdata" rd
                 pure rd
           _ -> pure VNoval
@@ -2674,7 +2693,7 @@ makeResultUtil ctx = do
                   items0 <- listItems resdata
                   entries <- mapM (\entry -> do
                     ent <- eMake entity
-                    case entry of VMap _ -> eDataSet ent entry; _ -> pure ()
+                    case entry of VMap _ -> writeIORef (eData ent) entry; _ -> pure ()
                     pure entry) items0
                   el2 <- mkList entries
                   setp resultV "resdata" el2

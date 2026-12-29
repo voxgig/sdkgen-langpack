@@ -1489,6 +1489,25 @@ tests c = do
     pure (rc == "fetch_getonly_block" && rm == "[GET-ONLY GUARD] blocked POST /planet/p1"
           && not ("GUARDKEY01" `isInfixOf` rm) && pc == "fetch_no_transport")
 
+  runAction c "transform_response.one_path_reads_the_answers_own_value_and_a_map_is_shaped" $ do
+    cl <- client
+    body <- jsonRead (T.pack "{\"items\":{\"id\":\"item0\",\"b\":[1,{\"x\":null}]}}")
+    record <- getp body "items"
+    shape <- jo [("name", Str "`body.items.id`")]
+    shaped <- jo [("name", Str "item0")]
+    let made form = do
+          ctx <- mkCtx cl "load"
+          tr <- jo [("res", form)]
+          writeIORef (cPoint ctx) =<< jo [("transform", tr)]
+          writeIORef (cResult ctx) =<< newResult =<< jo [("ok", VBool True), ("body", body)]
+          transformResponseUtil ctx
+    forM_ [ (Str "`body.items`", record), (Str "`body.items.b.0`", VNum 1), (Str "`body.items.b.1.x`", VNoval)
+          , (Str "`body.nope`", VNoval), (shape, shaped) ] $ \(form, want) -> do
+      name <- jsonEncode True Nothing form
+      sameAs name want =<< made form
+    got <- made (Str "`body.items`")
+    ensure (case (got, record) of (VMap x, VMap y) -> x == y; _ -> False) "the record is a copy"
+
   runTest c "test_feature.update_finds_its_record_as_load_does" $ do
     cfg0 <- clone =<< makeConfig
     let point = do

@@ -11,6 +11,7 @@ import Control.Monad (forM, forM_, when)
 import Data.IORef
 import Data.List (isInfixOf, isSuffixOf, sort, stripPrefix)
 import Data.Maybe (isNothing)
+import qualified Data.Text as T
 import Foreign.C (CInt (..), CString, withCString)
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
@@ -21,6 +22,7 @@ import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, isNullish, jsonif
 import SdkTypes
 import SdkHelpers
 import SdkConfig (makeConfig, makeFeature)
+import SdkJson (jsonRead)
 import qualified SdkFeatures as F
 import Testutil
 
@@ -155,6 +157,51 @@ updatePoint named req = do
   pure [ ("method", Str "PUT"), ("orig", Str "/planet/{planetId}/moon/{moonId}"), ("parts", parts)
        , ("params", params), ("args", args), ("transform", tr) ]
 
+-- An operation whose transforms are one plain path each: the entity, each body
+-- it sent, how often its answer was read, and the context of its last call.
+-- `write` is run on the body of a request that is about to go out.
+moonOf :: String -> [(String, Value)] -> (Value -> IO ()) -> IO (Entity, IORef [String], IORef Int, IORef (Maybe Context))
+moonOf action options write = do
+  sent <- newIORef []
+  asked <- newIORef 0
+  seen <- newIORef Nothing
+  active <- newIORef True
+  opts <- newIORef VNoval
+  parts <- ja [Str "moon"]
+  tr <- jo [("req", Str "`reqdata`"), ("res", Str "`body.items`")]
+  let probe = Feature { fName = "probe", fVersion = "0.0.1", fActive = active, fOptions = opts
+                      , fInit = \_ _ -> pure ()
+                      , fHook = \stage ctx -> do
+                          writeIORef seen (Just ctx)
+                          when (stage == "PreRequest") $ write =<< flip getp "body" =<< readIORef (cSpec ctx) }
+      method = if action `elem` ["load", "remove"] then "GET" else "POST"
+  ent <- entityOf action
+    [("method", Str method), ("orig", Str "/moon"), ("parts", parts), ("transform", tr)] options $ \sdk -> do
+      writeIORef (uFetcher (clUtility sdk)) $ \_ _ fetchdef -> do
+        body <- getStrD fetchdef "body" ""
+        modifyIORef' sent (++ [body])
+        headers <- emptyMap
+        res <- jo [ ("status", VNum 200), ("statusText", Str "OK"), ("headers", headers), ("body", Str moonText)
+                  , ("json", vfunc0 (modifyIORef' asked (+ 1) >> fromText moonText)) ]
+        pure (res, Nothing)
+      modifyIORef' (clFeatures sdk) (++ [probe])
+  pure (ent, sent, asked, seen)
+
+moonText :: String
+moonText = "{\"items\":{\"id\":\"item0\",\"list\":[{\"n\":1.5}],\"none\":null}}"
+
+fromText :: String -> IO Value
+fromText = jsonRead . T.pack
+
+-- A record as the answer holds it, and a change to one at both its levels.
+moonRecord :: IO Value
+moonRecord = flip getp "items" =<< fromText moonText
+
+changed :: Value -> IO ()
+changed v = do
+  setp v "id" (Str "changed")
+  mapM_ (\item -> setp item "n" (Str "changed")) =<< listItems =<< getp v "list"
+
 foreign import ccall unsafe "remove" removeFile :: CString -> IO CInt
 
 -- What an action writes to stderr, a line each.
@@ -173,7 +220,7 @@ tests :: Counters -> IO ()
 tests c = do
   pathArguments c >> dotSegments c >> contentTypes c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
-  failedStream c >> proxies c >> seededRecords c
+  failedStream c >> proxies c >> seededRecords c >> onePath c
 
 pathArguments :: Counters -> IO ()
 pathArguments c = do
@@ -660,3 +707,58 @@ seededRecords c = do
     sdk <- orbiting
     listed <- mapM ident =<< call sdk eList [("$action", Str "recent"), ("planet_id", Str "b")]
     pure (listed == ["m1", "m2", "m3"])
+
+onePath :: Counters -> IO ()
+onePath c = do
+  let ops = [("load", eLoad), ("create", eCreate), ("update", eUpdate), ("patch", ePatch), ("remove", eRemove)]
+      nothing = const (pure ())
+      sameNode a b = case (a, b) of (VMap x, VMap y) -> x == y; _ -> False
+
+  forM_ ops $ \(action, run) ->
+    runAction c ("call.one_path_a_" ++ action ++ "_reads_its_answer_once_and_holds_the_record_itself") $ do
+      (ent, _, asked, seen) <- moonOf action [] nothing
+      given <- moonRecord
+      _ <- run ent given =<< emptyMap
+      count <- readIORef asked
+      ensure (count == 1) ("the answer was read " ++ show count ++ " times")
+      result <- maybe (pure VNoval) (readIORef . cResult) =<< readIORef seen
+      told <- flip getp "items" =<< getp result "body"
+      held <- readIORef (eData ent)
+      ensure (sameNode told held) "the entity holds a copy"
+
+  forM_ [op | op@(action, _) <- ops, action `notElem` ["load", "remove"]] $ \(action, run) ->
+    runAction c ("call.one_path_a_" ++ action ++ "_sends_a_body_of_its_own") $ do
+      (ent, sent, _, _) <- moonOf action [] changed
+      given <- moonRecord
+      _ <- run ent given =<< emptyMap
+      bodies <- mapM fromText =<< readIORef sent
+      want <- moonRecord
+      sameAs "the data of the caller" want given
+      changed want
+      ensure (length bodies == 1) (show (length bodies) ++ " requests")
+      mapM_ (sameAs "the body" want) bodies
+
+  runAction c "call.one_path_an_entity_gives_and_takes_copies_of_its_data" $ do
+    (ent, _, _, _) <- moonOf "load" [] nothing
+    given <- moonRecord
+    want <- moonRecord
+    eDataSet ent given
+    changed given
+    sameAs "the data, once what it was given is changed" want =<< eDataGet ent
+    changed =<< eDataGet ent
+    sameAs "the data, once what it gave is changed" want =<< eDataGet ent
+
+  forM_ [True, False] $ \on ->
+    runAction c ("call.one_path_the_explain_record_holds_data_of_its_own_with_clean_" ++ (if on then "on" else "off")) $ do
+      clean <- jo [("active", VBool on)]
+      (ent, _, _, _) <- moonOf "load" [("clean", clean)] nothing
+      match <- emptyMap
+      explain <- emptyMap
+      _ <- eLoad ent match =<< jo [("explain", explain)]
+      result <- getp explain "result"
+      want <- moonRecord
+      forM_ [flip getp "items" =<< getp result "body", getp result "resdata"] $ \part -> do
+        shown <- part
+        sameAs "the explain record" want shown
+        changed shown
+      sameAs "the data of the entity" want =<< eDataGet ent
