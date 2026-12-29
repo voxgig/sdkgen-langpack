@@ -688,10 +688,51 @@ def clienttrackFeature : SIO Feature := do
 -- paging / streaming
 -- ---------------------------------------------------------------------------
 
-def pagingNum (v : Value) : Value :=
+/-- What the next page can be asked for with, best first. -/
+def PAGING_PARTS : Array String := #["cursor", "next", "nextPage"]
+
+/-- The places of a next page in a body. A body with one of them, even an
+    empty one, says there whether a page follows, and its counts are not read. -/
+def PAGING_PLACES : Array String :=
+  #["next", "cursor", "nextCursor", "next_cursor", "nextPage", "next_page", "hasMore", "has_more"]
+
+def PAGING_PAGES : Array String :=
+  #["totalPages", "total_pages", "pageCount", "page_count", "lastPage", "last_page",
+    "numPages", "num_pages", "pages"]
+
+def PAGING_SIZES : Array String :=
+  #["pageSize", "page_size", "perPage", "per_page", "itemsPerPage", "items_per_page", "limit"]
+
+/-- A link, a page number or a count is text or a number. A last page often
+    holds blank text where the others hold a cursor. -/
+def pagingMark (v : Value) : Value :=
   match v with
-  | .noval | .null => .noval
-  | _ => let n := jsNumber v; if n.isNaN then .noval else .num n
+  | .num n => .num n
+  | .str s => if s.all Char.isWhitespace then .noval else .str s
+  | _ => .noval
+
+/-- What stands for a next page. A scan that is over holds 0 there. -/
+def pagingNext (v : Value) : Value :=
+  match pagingMark v with
+  | .num n => if n == 0.0 then .noval else .num n
+  | .str s => if s == "0" then .noval else .str s
+  | _ => .noval
+
+def pagingNum (v : Value) : Value :=
+  match pagingMark v with
+  | .noval => .noval
+  | mark => let n := jsNumber mark; if n.isNaN then .noval else .num n
+
+/-- A whole number, or text of digits alone. -/
+def pagingWhole (v : Value) : Option Float :=
+  let text := match pagingMark v with
+    | .num n => numToString n
+    | .str s => s
+    | _ => ""
+  if text != "" && text.all Char.isDigit then some (jsNumberOfString text) else none
+
+def firstGiven (vals : Array Value) : Value :=
+  (vals.find? (fun v => !(isNullish v))).getD .noval
 
 /-- The target of a Link header's `rel="next"` entry. -/
 partial def linkNext (cs : List Char) : Option String :=
@@ -719,34 +760,216 @@ def pagingIsLink (mode : String) (v : Value) : Bool :=
 def unescapeQuery (t : String) : String :=
   (SdkUtility.percentDecode (t.map (fun c => if c == '+' then ' ' else c))).getD t
 
+/-- A URL's path as it is written, and the pairs of its query decoded. -/
+def splitLink (url : String) : String × Array (String × String) :=
+  let (path, query) := splitQuery (beforeHash (String.ofList (url.toList.drop (originOf url).length)))
+  let pairs := ((query.getD "").splitOn "&").filter (· != "")
+  (path, (pairs.map fun pair => match pair.splitOn "=" with
+    | k :: rest => (unescapeQuery k, unescapeQuery ("=".intercalate rest))
+    | [] => ("", "")).toArray)
+
 /-- The request goes to the link's path and query, on the SDK's own origin,
     keeping the credential's query parameters. -/
 def pagingFollow (spec : Value) (next : String) : SIO Unit := do
-  let (lpath, lquery) := splitQuery (beforeHash (String.ofList (next.toList.drop (originOf next).length)))
+  let (path, pairs) := splitLink next
   let query ← emptyMap
-  for pair in (lquery.getD "").splitOn "&" do
-    if pair != "" then
-      match pair.splitOn "=" with
-      | k :: rest => sp query (unescapeQuery k) (.str (unescapeQuery ("=".intercalate rest)))
-      | [] => pure ()
+  for (k, v) in pairs do sp query k (.str v)
   let oldq ← gp spec "query"
   for k in (← listItemsOf (← gp spec "authquery")) do
     sp query (vs k) (← gp oldq (vs k))
   sp spec "base" (.str (originOf (← gpS spec "base")))
   sp spec "prefix" (.str "")
-  sp spec "path" (.str lpath)
+  sp spec "path" (.str path)
   sp spec "suffix" (.str "")
   sp spec "followed" (.bool true)
   sp spec "query" query
 
+/-- An empty name reads as the default. -/
+def pagingName (o : Value) (key dflt : String) : SIO String := do
+  let name ← optStr o key dflt
+  pure (if name == "" then dflt else name)
+
+def pagingIsGraphql (point : Value) : SIO Bool := do pure ((← gpS point "kind") == "graphql")
+
+/-- Where the model says a list on this point puts the parts of a page. -/
+def pagingForm (point : Value) : SIO Value := getpath point (.str "transform.page")
+
+/-- What a node holds at a path the model writes, between backticks or bare. -/
+def pagingAt (node path : Value) : SIO Value := do
+  let bare := (vs path).replace "`" ""
+  if bare == "" then pure .noval else getpath node (.str bare)
+
+def pagingInBody (point : Value) (name : String) : SIO Bool := do
+  pure ((← listItemsOf (← gp point "fields")).contains (.str name))
+
+def pagingDeclares (point : Value) (name : String) : SIO Bool := do
+  let query ← listItemsOf (← getpath point (.str "args.query"))
+  let vars ← listItemsOf (← getpath point (.str "graphql.vars"))
+  let named ← (query ++ vars).anyM fun arg => do
+    pure ((← gpS arg "name") == name || (← gpS arg "orig") == name)
+  pure (named || (← pagingInBody point name))
+
+/-- The name a cursor or a page number travels under. -/
+def pagingParam (o point : Value) (part : String) : SIO String := do
+  if part == "nextPage" then pagingName o "pageParam" "page"
+  else if (← pagingIsGraphql point) then pagingName o "afterVar" "after"
+  else pagingName o "cursorParam" "cursor"
+
+/-- The link a value holds. HAL writes one as an object. -/
+def pagingLink (mode : String) (v : Value) : SIO Value := do
+  if SdkUtility.isMapV v then
+    let mut texts : Array Value := #[]
+    for key in #["href", "url", "uri"] do
+      if let .str s := (← gp v key) then texts := texts.push (pagingMark (.str s))
+    pure (firstGiven texts)
+  else
+    let next := pagingNext v
+    pure (if pagingIsLink mode next then next else .noval)
+
+/-- Text or a number, and a map or a list too where the body carries it. -/
+def pagingCursor (o point v : Value) : SIO Value := do
+  if !(isnode v) then return pagingNext v
+  let carried ← pagingInBody point (← pagingParam o point "cursor")
+  let blank ← isempty v
+  pure (if carried && !blank then v else .noval)
+
+/-- Whether a number in `next` is that of a page: the route takes one, and no
+    cursor. -/
+def pagingByNumber (o point : Value) : SIO Bool := do
+  let mode ← pagingName o "next" "auto"
+  let paged ← pagingDeclares point (← pagingParam o point "nextPage")
+  let cursored ← pagingDeclares point (← pagingParam o point "cursor")
+  pure (mode != "cursor" && paged && !cursored)
+
+/-- The parts a route can be asked with, best first. A link holds its own
+    request, and a server may ignore a name that its route does not declare. -/
+def pagingOrder (o point : Value) : SIO (Array String) := do
+  let declared ← PAGING_PARTS.filterM fun part => do
+    if part == "next" then pure true
+    else pagingDeclares point (← pagingParam o point part)
+  if (← pagingIsGraphql point) then return declared.filter (· == "cursor")
+  pure (declared ++ PAGING_PARTS.filter (fun part => !(declared.contains part)))
+
+/-- Whether following a link would send the request just answered once more.
+    One that names no origin is on the base's own. -/
+def pagingRepeats (o spec : Value) (link : String) : SIO Bool := do
+  let url ← gpS spec "url"
+  if url == "" then return false
+  let limit ← gp o "limit"
+  let limitParam ← pagingName o "limitParam" "limit"
+  let size ← jsString limit
+  let auth := (← listItemsOf (← gp spec "authquery")).map vs
+  let asked (text : String) : String × String × Array (String × String) :=
+    let (path, pairs) := splitLink text
+    let origin := urlOrigin text
+    let sized := if isNullish limit || pairs.any (fun p => p.1 == limitParam) then pairs
+      else pairs.push (limitParam, size)
+    let own := sized.filter fun p => !(auth.contains p.1)
+    (if origin == "" then urlOrigin url else origin,
+      String.ofList (path.toList.dropWhile (· == '/')),
+      own.qsort fun a b => strLtB a.1 b.1 || (a.1 == b.1 && strLtB a.2 b.2))
+  pure (asked url == asked link)
+
+/-- What the request just answered was asked for with. -/
+def pagingAsked (o ctx : Value) (part : String) : SIO Value := do
+  let spec ← gp ctx "spec"
+  let point ← gp ctx "point"
+  let name ← pagingParam o point part
+  let body ← gp spec "body"
+  if (← pagingIsGraphql point) then return (← gp (← gp body "variables") name)
+  if isnode body && (← pagingInBody point name) then return (← gp body name)
+  gp (← gp spec "query") name
+
+/-- Whether a part holds what the request just answered was asked for with. -/
+def pagingSame (o ctx : Value) (part : String) (v : Value) : SIO Bool := do
+  if isNullish v then return false
+  if part == "next" then return (← pagingRepeats o (← gp ctx "spec") (vs v))
+  let was ← pagingAsked o ctx part
+  if isNullish was then return false
+  pure ((← stringify was) == (← stringify v))
+
+/-- The walk goes on with the first part that asks for something new, else
+    with the cursor of a scroll. A part that comes before it leaves the
+    record. -/
+def pagingAdvance (o ctx paging : Value) : SIO Unit := do
+  let point ← gp ctx "point"
+  let order ← pagingOrder o point
+  let held ← order.filterM fun part => do pure (!(isNullish (← gp paging part)))
+  let fresh ← held.filterM fun part => do
+    let same ← pagingSame o ctx part (← gp paging part)
+    pure (!same)
+  let scroll ← (held.filter (· == "cursor")).filterM fun part => do
+    pagingDeclares point (← pagingParam o point part)
+  match (fresh ++ scroll)[0]? with
+  | some part =>
+    sp paging "hasMore" (.bool true)
+    for passed in order.takeWhile (· != part) do SdkUtility.dp paging passed
+  | none =>
+    sp paging "hasMore" (.bool false)
+    sp paging "unreachable" (.bool true)
+
+/-- The page after the one asked for, on a route that takes a page number. -/
+def pagingPageAfter (o ctx : Value) : SIO (Option Float) := do
+  let point ← gp ctx "point"
+  if (← pagingIsGraphql point) then return none
+  if !(← pagingDeclares point (← pagingParam o point "nextPage")) then return none
+  match pagingNum (← pagingAsked o ctx "nextPage") with
+  | .num n => pure (some (n + 1.0))
+  | _ => pure none
+
+/-- Whether the counts in an answer leave a page after this one: the number of
+    pages, else a page's size and the total. -/
+def pagingCounts (o ctx answer total : Value) : SIO Bool := do
+  let some after ← pagingPageAfter o ctx | return false
+  let form ← pagingForm (← gp ctx "point")
+  let headers ← gp answer "headers"
+  let body ← gp answer "body"
+  for part in #["cursor", "next", "more"] do
+    if !(isNullish (← gp form part)) then return false
+  for name in #["link", "x-next-page"] do
+    if !(isNullish (← gp headers name)) then return false
+  if (← mapEntriesOf body).any (fun e => PAGING_PLACES.contains e.1) then return false
+  let count (part : String) (names : Array String) : SIO (Option Float) := do
+    let path ← gp form part
+    let vals ← if isNullish path then names.mapM (gp body) else do
+      pure #[← pagingAt answer path]
+    pure ((vals.filterMap pagingWhole)[0]?)
+  let asked := after - (← optNum o "startPage" 1.0)
+  let pages ← count "pages" PAGING_PAGES
+  let size ← count "size" PAGING_SIZES
+  match pages, size, total with
+  | some n, _, _ => pure (decide (asked < n))
+  | none, some n, .num t => pure (decide (0.0 < n) && decide (asked * n < t))
+  | _, _, _ => pure false
+
+/-- A route that takes or answers a cursor and declares no page number starts
+    without one, since its server may refuse a parameter it does not declare. -/
+def pagingByCursor (point : Value) (cursorParam pageParam : String) : SIO Bool := do
+  let paged ← pagingDeclares point pageParam
+  let cursored ← pagingDeclares point cursorParam
+  let answered ← gp (← pagingForm point) "cursor"
+  pure (!paged && (cursored || !(isNullish answered)))
+
+/-- Where a name travels: in the body where the route's body declares it, else
+    in the query. -/
+def pagingPlace (spec point : Value) (name : String) : SIO Value := do
+  if (← pagingInBody point name) then
+    let body ← gp spec "body"
+    if isNullish body || SdkUtility.isMapV body then return (← SdkUtility.gpMap spec "body")
+  SdkUtility.gpMap spec "query"
+
+def pagingFill (spec point : Value) (name : String) (v : Value) : SIO Unit := do
+  let place ← pagingPlace spec point name
+  if !(isNullish v) && isNullish (← gp place name) then sp place name v
+
 /-- Relay pagination: the cursor is the `after` variable and the page size
     the `first` variable, each bound only where the operation declares it. -/
-def pagingGraphql (o spec point paging : Value) : SIO Unit := do
+def pagingVars (o spec point paging : Value) : SIO Unit := do
   let body ← gp spec "body"
   if !(SdkUtility.isMapV body) then return
   let vars ← SdkUtility.gpMap body "variables"
-  let afterVar ← optStr o "afterVar" "after"
-  let firstVar ← optStr o "firstVar" "first"
+  let afterVar ← pagingName o "afterVar" "after"
+  let firstVar ← pagingName o "firstVar" "first"
   let declared ← (← listItemsOf (← gp (← gp point "graphql") "vars")).mapM (fun v => gpS v "name")
   let cur ← gp paging "cursor"
   if !(isNullish cur) && declared.contains afterVar then sp vars afterVar cur
@@ -754,134 +977,171 @@ def pagingGraphql (o spec point paging : Value) : SIO Unit := do
   if !(isNullish lim) && isNullish (← gp vars firstVar) && declared.contains firstVar then
     sp vars firstVar lim
 
-/-- What the response says of the next page: headers, a relay page info at
-    the path the model records, and the body's own fields. -/
-def pagingRecord (o ctx result : Value) : SIO Value := do
-  let headers ← gp result "headers"
-  let body ← gp result "body"
-  let paging ← newMap #[("page", pagingNum (← headerCI headers "x-page")),
-                        ("totalCount", pagingNum (← headerCI headers "x-total-count")),
-                        ("nextPage", pagingNum (← headerCI headers "x-next-page")),
-                        ("hasMore", .bool false)]
-  if let .str l := (← headerCI headers "link") then
-    if let some nx := linkNext l.toList then sp paging "next" (.str nx)
-  -- Set when the response states hasMore outright, rather than leaving it to
-  -- be inferred from the presence of a cursor.
-  let mut explicitMore := false
-  let page ← gp (← gp (← gp ctx "point") "graphql") "page"
-  if SdkUtility.isMapV page && SdkUtility.isMapV body then
-    let connpath ← gpS page "connpath"
-    let conn ← if connpath == "" then pure body else do
-      let sub ← getpath body (.str connpath)
-      pure (if isNullish sub then body else sub)
-    let cpath ← gpS page "cursor"
-    if cpath != "" then
-      let cursor ← getpath conn (.str cpath)
-      if !(isNullish cursor) then sp paging "cursor" cursor
-    let mpath ← gpS page "more"
-    if mpath != "" then
-      if let .bool m := (← getpath conn (.str mpath)) then
-        sp paging "hasMore" (.bool m)
-        explicitMore := true
-  if SdkUtility.isMapV body then
-    let bn ← gp body "next"
-    if !(isNullish bn) then
-      if pagingIsLink (← optStr o "next" "auto") bn then
-        if isNullish (← gp paging "next") then sp paging "next" bn
-      else sp paging "cursor" bn
-    for k in #["next_cursor", "cursor", "nextCursor"] do
-      let v ← gp body k
-      if !(isNullish v) then sp paging "cursor" v
-    if isNullish (← gp paging "nextPage") then
-      let bnp ← gp body "nextPage"
-      let np ← if isNullish bnp then gp body "next_page" else pure bnp
-      match np with
-      | .num _ | .str _ => sp paging "nextPage" np
-      | _ => pure ()
-    for k in #["has_more", "hasMore"] do
-      if let .bool m := (← gp body k) then
-        sp paging "hasMore" (.bool m)
-        explicitMore := true
-  -- A link to another origin is recorded, never followed, and ends the walk.
+/-- Asks for the page that the call's control names. It runs after makeSpec,
+    whose prepareQuery would replace the query map. -/
+def pagingAsk (o ctx spec : Value) : SIO Unit := do
+  let point ← gp ctx "point"
+  let paging ← gp (← gp ctx "ctrl") "paging"
+  if (← pagingIsGraphql point) then
+    pagingVars o spec point paging
+    return
+  let base ← gpS spec "base"
+  let pageParam ← pagingName o "pageParam" "page"
+  let limitParam ← pagingName o "limitParam" "limit"
+  let cursorParam ← pagingName o "cursorParam" "cursor"
+  let asked ← (← pagingOrder o point).findM? fun part => do
+    let v ← gp paging part
+    pure (match v with
+      | .str link => part != "next" || !(linkForeign link base)
+      | _ => part != "next" && !(isNullish v))
+  if asked == some "cursor" then
+    sp (← pagingPlace spec point cursorParam) cursorParam (← gp paging "cursor")
+  else if asked == some "next" then
+    pagingFollow spec (← gpS paging "next")
+  else
+    -- A record written back by PreResult holds the page just fetched as `page`
+    -- and the one to fetch as `nextPage`.
+    let start ← if (← pagingByCursor point cursorParam pageParam) then pure Value.noval else do
+      pure (firstGiven #[← gp o "startPage", .num 1.0])
+    pagingFill spec point pageParam
+      (firstGiven #[← gp paging "nextPage", ← gp paging "page", start])
+  pagingFill spec point limitParam (← gp o "limit")
+
+def pagingBucket : SIO Value := newMap #[("pages", .num 0.0), ("items", .num 0.0)]
+
+/-- What the answer says of the next page: its headers, a relay page info at
+    the path the model records, and the body's own fields. A part the model
+    finds in the answer is read at its path alone. -/
+def pagingRead (o ctx result : Value) (noRecords : Bool) : SIO Unit := do
+  let point ← gp ctx "point"
   let spec ← gp ctx "spec"
-  let base ← if SdkUtility.isMapV spec then gpS spec "base" else pure (SdkUtility.vs (← SdkOption.option ctx "base"))
-  if let .str nx := (← gp paging "next") then
-    let resolved := resolveLink nx (← gpS spec "url")
-    if linkForeign resolved base then
-      sp paging "foreign" (.str resolved)
-      SdkUtility.dp paging "next"
-    else sp paging "next" (.str resolved)
-  -- Cursor presence only INFERS another page; a server that states the
-  -- answer outright is believed, or a final page carrying an end cursor
-  -- would send the caller back forever.
-  if !explicitMore then
-    let more := truthy (← gp paging "hasMore") || !(isNullish (← gp paging "next")) ||
-      !(isNullish (← gp paging "cursor")) || !(isNullish (← gp paging "nextPage"))
-    sp paging "hasMore" (.bool more)
-  if !(isNullish (← gp paging "foreign")) && isNullish (← gp paging "cursor") &&
-      isNullish (← gp paging "nextPage") then
-    sp paging "hasMore" (.bool false)
-  pure paging
+  let body ← gp result "body"
+  let sent ← mapEntriesOf (← gp result "headers")
+  let headers ← newMap (sent.map fun e => (e.1.toLower, e.2))
+  let answer ← newMap #[("status", ← gp result "status"), ("headers", headers),
+    ("body", body), ("resdata", ← gp result "resdata")]
+  let form ← pagingForm point
+  let found (part : String) : SIO Value := do pagingAt answer (← gp form part)
+  let ownCursor := !(isNullish (← gp form "cursor"))
+  let ownNext := !(isNullish (← gp form "next"))
+  let ownMore := !(isNullish (← gp form "more"))
+
+  let stated := pagingNum (← gp headers "x-total-count")
+  let total ← if isNullish stated then do pure (pagingNum (← found "total")) else pure stated
+  let numbered := pagingNext (pagingNum (← gp headers "x-next-page"))
+  let linkHeader ← gpS headers "link"
+  let linked : Value := match linkNext linkHeader.toList with
+    | some l => pagingMark (.str l)
+    | none => .noval
+
+  -- The other paths start at the connection, which `connpath` finds.
+  let gqlpage ← getpath point (.str "graphql.page")
+  let mut endCursor : Value := .noval
+  let mut hasNext : Value := .noval
+  if SdkUtility.isMapV gqlpage && SdkUtility.isMapV body then
+    let sub ← pagingAt body (← gp gqlpage "connpath")
+    let conn := if isNullish sub then body else sub
+    endCursor := pagingMark (← pagingAt conn (← gp gqlpage "cursor"))
+    hasNext ← pagingAt conn (← gp gqlpage "more")
+
+  -- A `next` is a link, the number of a page, a cursor, or whether one follows.
+  let mode ← pagingName o "next" "auto"
+  let held ← if ownNext then found "next" else gp body "next"
+  let next ← pagingCursor o point held
+  let href ← pagingLink mode held
+  let byNumber ← pagingByNumber o point
+  let mut link := linked
+  let mut number := numbered
+  let mut cursor := endCursor
+  if !(isNullish href) then
+    link := if ownNext then href else firstGiven #[linked, href]
+  else if byNumber && (pagingWhole next).isSome then
+    number := firstGiven #[numbered, pagingNum next]
+  else
+    cursor := firstGiven #[next, endCursor]
+
+  -- Beside a next cursor, even an empty one, `cursor` names the page at hand.
+  if ownCursor then
+    cursor ← pagingCursor o point (← found "cursor")
+  else
+    let beside := (← mapEntriesOf body).any fun e => e.1 == "nextCursor" || e.1 == "next_cursor"
+    let names := if beside then #["nextCursor", "next_cursor"] else #["cursor"]
+    let cursors ← names.mapM fun name => do pagingCursor o point (← gp body name)
+    cursor := firstGiven (cursors.push cursor)
+
+  let onward := #[← gp body "nextPage", ← gp body "next_page"]
+  let numberOn := firstGiven (onward.map pagingNext)
+  let hrefs ← onward.mapM (pagingLink mode)
+  let hrefOn : Value := if (pagingWhole numberOn).isSome then .noval else firstGiven hrefs
+  if isNullish hrefOn then number := firstGiven #[number, numberOn]
+  else if !ownNext then link := firstGiven #[link, hrefOn]
+
+  -- Whether another page follows, where the answer states it.
+  let flags ← if ownMore then do pure #[← found "more"]
+    else do pure #[held, ← gp body "has_more", ← gp body "hasMore"]
+  let mut explicitMore : Option Bool := none
+  for flag in #[hasNext] ++ flags do
+    if let .bool more := flag then explicitMore := some more
+
+  -- A link to another origin is recorded, never followed.
+  let base ← if SdkUtility.isMapV spec then gpS spec "base"
+    else do pure (vs (← SdkOption.option ctx "base"))
+  let url ← gpS spec "url"
+  let resolved : Value := match link with
+    | .str l => .str (resolveLink l url)
+    | v => v
+  let foreign := linkForeign (vs resolved) base
+
+  -- An unchanged cursor is no next one where no record came with it, or where
+  -- the link that was followed held it.
+  let repeated ← pagingSame o ctx "cursor" cursor
+  if repeated && (noRecords || truthy (← gp spec "followed")) then cursor := .noval
+
+  let parts : Array (String × Value) := #[("page", pagingNum (← gp headers "x-page")),
+    ("totalCount", total), ("nextPage", number), ("cursor", cursor),
+    (if foreign then "foreign" else "next", resolved), ("hasMore", .bool false)]
+  let paging ← newMap (parts.filter fun e => !(isNullish e.2))
+
+  -- What the server states wins over what a cursor implies: a last page
+  -- normally carries both an end cursor and `hasNextPage: false`.
+  let offered := !(isNullish (firstGiven #[resolved, cursor, number]))
+  let counted ← if offered || noRecords then pure false else pagingCounts o ctx answer total
+  if explicitMore.getD (offered || counted) then
+    if !offered then
+      if let some after := (← pagingPageAfter o ctx) then sp paging "nextPage" (.num after)
+    pagingAdvance o ctx paging
+
+  sp result "paging" paging
+  -- The caller's control carries the record once the call returns.
+  let ctrl ← gp ctx "ctrl"
+  if SdkUtility.isMapV ctrl then sp ctrl "paging" paging
+  sp (← trackCtx ctx "paging" pagingBucket) "last" paging
 
 def pagingFeature : SIO Feature := do
   let optsR ← IO.mkRef (← emptyMap)
-  let mkBucket : SIO Value := newMap #[("pages", .num 0.0), ("items", .num 0.0)]
-  let isList (o ctx : Value) : SIO Bool := do
-    pure ((← optStrList o "ops" #["list"]).contains (← SdkUtility.opnameOf ctx))
   pure { name := "paging"
        , init := fun _ opts => do optsR.set (← toOptsMap opts)
        , hook := fun stage ctx => do
            let o ← optsR.get
-           if !(← isList o ctx) then return
-           -- After makeSpec, whose prepareQuery would replace the query map.
+           if !((← optStrList o "ops" #["list"]).contains (← SdkUtility.opnameOf ctx)) then return
            if stage == "PreRequest" then do
              let spec ← gp ctx "spec"
              if !(SdkUtility.isMapV spec) then return
-             let q ← SdkUtility.gpMap spec "query"
-             let paging ← gp (← gp ctx "ctrl") "paging"
-             let point ← gp ctx "point"
-             if (← gpS point "kind") == "graphql" then
-               pagingGraphql o spec point paging
-             else
-               let cur ← gp paging "cursor"
-               let base ← gpS spec "base"
-               let follow := match (← gp paging "next") with
-                 | .str s => if linkForeign s base then none else some s
-                 | _ => none
-               if !(isNullish cur) then sp q (← optStr o "cursorParam" "cursor") cur
-               else if let some link := follow then pagingFollow spec link
-               else
-                 let pageParam ← optStr o "pageParam" "page"
-                 if isNullish (← gp q pageParam) then
-                   -- A record written back by PreResult holds the page just
-                   -- fetched as `page` and the one to fetch as `nextPage`.
-                   let np ← gp paging "nextPage"
-                   let pg ← gp paging "page"
-                   let start : Value := match (← gp o "startPage") with
-                     | .num n => if n == 0.0 then .num 1.0 else .num n
-                     | .noval | .null => .num 1.0
-                     | v => v
-                   sp q pageParam (if !(isNullish np) then np else if !(isNullish pg) then pg else start)
-               let lim ← gp o "limit"
-               let limitParam ← optStr o "limitParam" "limit"
-               let q2 ← SdkUtility.gpMap spec "query"
-               if !(isNullish lim) && isNullish (← gp q2 limitParam) then sp q2 limitParam lim
-             let b ← trackCtx ctx "paging" mkBucket
-             bumpNum b "pages" 1.0
+             pagingAsk o ctx spec
+             bumpNum (← trackCtx ctx "paging" pagingBucket) "pages" 1.0
            else if stage == "PreResult" then do
              let result ← gp ctx "result"
-             if !(SdkUtility.isMapV result) then return
-             let paging ← pagingRecord o ctx result
-             sp result "paging" paging
-             -- The caller's control carries the record once the call returns.
-             let ctrl ← gp ctx "ctrl"
-             if SdkUtility.isMapV ctrl then sp ctrl "paging" paging
-             sp (← trackCtx ctx "paging" mkBucket) "last" paging
+             if SdkUtility.isMapV result then pagingRead o ctx result false
            else if stage == "PreDone" then do
-             let n ← (match (← gp (← gp ctx "result") "resdata") with
-               | .list i => do pure (← listItems i).size
-               | _ => pure 0)
-             bumpNum (← trackCtx ctx "paging" mkBucket) "items" n.toFloat }
+             let result ← gp ctx "result"
+             let records ← gp result "resdata"
+             let items := (← listItemsOf records).size
+             bumpNum (← trackCtx ctx "paging" pagingBucket) "items" items.toFloat
+             -- Only now are the records of a page final. One without any ends a
+             -- scroll.
+             let bare ← isempty records
+             if bare && SdkUtility.isMapV (← gp result "paging") then
+               pagingRead o ctx result true }
 
 -- ---------------------------------------------------------------------------
 -- cost
