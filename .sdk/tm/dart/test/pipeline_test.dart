@@ -1827,6 +1827,26 @@ void tests() {
         equal('url_param_missing', errcode(asked(path)), path);
       }
     });
+
+    test('a list or a map in a path goes out in the simple style, and an empty one fills nothing',
+        (t) {
+      for (final (id, route) in <(dynamic, String)>[
+        (['a', 'b c'], 'a,b%20c'),
+        ([1, null, true], '1,true'),
+        ({'r': 1, 'g': true, 'n': null}, 'g,true,r,1'),
+        ('a,b', 'a%2Cb'),
+        (5.0, '5'),
+      ]) {
+        equal('http://h/x/' + route, asked('/x/{id}', {}, {'params': {'id': id}}),
+            '$id');
+      }
+      for (final id in [[], {}, [null]]) {
+        equal('url_param_missing',
+            errcode(asked('/x/{id}', {}, {'params': {'id': id}})), '$id');
+      }
+      equal('url_param_invalid',
+          errcode(asked('/x/{id}', {}, {'params': {'id': ['..']}})));
+    });
   });
 
   describe('pipeline:makeRequest', () {
@@ -3305,6 +3325,27 @@ void tests() {
               {'Idempotency-Key': 'default', 'user-agent': 'sdk'})));
     });
 
+    test('a header goes out as text, whatever the call gives', (t) {
+      dynamic sent(Map<String, dynamic> call) {
+        final ctx = hctx(headerPoint, {'x_trace': ['a', 1]}, {}, {'x-d': 'client'});
+        ctx.ctrl = {'headers': call};
+        return stdutil.prepareHeaders(ctx);
+      }
+
+      for (final (given, text) in <(dynamic, String)>[
+        (5, '5'),
+        (2.5, '2.5'),
+        (false, 'false'),
+        (['a', 1], 'a,1'),
+        ({'a': 1, 'b': null}, 'a,1'),
+      ]) {
+        deepEqual({'x-d': 'client', 'X-A': text, 'x-trace': 'a,1'},
+            sent({'X-A': given}), '$given');
+      }
+      deepEqual({'Cookie': 'a=1; b=2', 'x-trace': 'a,1'},
+          sent({'Cookie': ['a=1', 'b=2'], 'X-D': null}));
+    });
+
     final cookiePoint = <String, dynamic>{
       'args': {
         'header': [
@@ -3648,6 +3689,29 @@ void tests() {
           deepEqual(
               {if (method.startsWith('P')) 'content-length': '0'}, seen[method], method);
         }
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
+    test('a header that is no text goes out as one', (t) async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final seen = <String, String?>{};
+      server.listen((req) {
+        for (final name in ['x-n', 'x-list', 'cookie', 'x-none']) {
+          seen[name] = req.headers.value(name);
+        }
+        req.response.close();
+      });
+      try {
+        await httpFetch('http://127.0.0.1:${server.port}/', <String, dynamic>{
+          'method': 'GET',
+          'headers': <String, dynamic>{
+            'x-n': 5, 'x-list': ['a', 1], 'cookie': ['a=1', 'b=2'], 'x-none': null
+          },
+        });
+        deepEqual({'x-n': '5', 'x-list': 'a,1', 'cookie': 'a=1; b=2', 'x-none': null},
+            seen);
       } finally {
         await server.close(force: true);
       }

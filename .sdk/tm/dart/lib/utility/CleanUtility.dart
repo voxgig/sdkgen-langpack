@@ -10,6 +10,7 @@ import 'ErrUtility.dart' show iserr;
 import 'MediaUtility.dart';
 import 'OptionUtility.dart' show optionPath;
 import 'ParamUtility.dart';
+import 'PlainUtility.dart' show wireText;
 import 'voxgig_struct.dart' as vs;
 
 // Everything that leaves the pipeline passes through clean; inside it data
@@ -452,7 +453,7 @@ void cleanAddSensitive(dynamic ctx, dynamic val,
   }
   if (val is num) {
     if (under) {
-      cleanAdd(ctx, _numText(val));
+      cleanAdd(ctx, wireText(val));
     }
     return;
   }
@@ -474,9 +475,3 @@ void cleanAddSensitive(dynamic ctx, dynamic val,
     }
   }
 }
-
-// The decimal text JSON and ts give a number: 12345678.0 is "12345678".
-String _numText(num n) =>
-    (n is double && n.isFinite && n == n.truncateToDouble())
-        ? n.toInt().toString()
-        : n.toString();

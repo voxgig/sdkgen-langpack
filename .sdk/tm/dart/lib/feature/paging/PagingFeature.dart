@@ -2,6 +2,7 @@
 
 import '../../utility/OptionUtility.dart' show OPTION, option;
 import '../../utility/ParamUtility.dart' show argList, pointProp;
+import '../../utility/PlainUtility.dart' show wireText;
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
@@ -422,7 +423,7 @@ class PagingFeature extends BaseFeature {
       return _repeats(ctx, val.toString());
     }
     final asked = _asked(ctx, part);
-    return null != asked && vs.stringify(asked) == vs.stringify(val);
+    return null != asked && wireText(asked) == wireText(val);
   }
 
   dynamic _asked(dynamic ctx, String part) {

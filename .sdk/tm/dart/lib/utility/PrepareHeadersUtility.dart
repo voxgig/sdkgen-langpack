@@ -5,17 +5,18 @@ import 'MakeUrlUtility.dart' show partUrl;
 import 'MediaUtility.dart';
 import 'OptionUtility.dart' show OPTION, declaredSet, featureOption, option;
 import 'ParamUtility.dart';
+import 'PlainUtility.dart';
 
 dynamic prepareHeaders(dynamic ctx) {
   // A call's own headers replace the client's of the same name, whatever its case.
   final own = vs.clone(option(ctx, OPTION['headers']) ?? <String, dynamic>{});
-  final call = vs.getprop(ctx.ctrl, 'headers');
-  if (call is Map && own is Map) {
+  final call = headerMap(vs.getprop(ctx.ctrl, 'headers'));
+  if (null != call && own is Map) {
     cleanAddSensitive(ctx, {'headers': call});
     for (final name in call.keys) {
-      dropHeaders(own, [name.toString().toLowerCase()]);
+      dropHeaders(own, [name.toLowerCase()]);
       if (null != call[name]) {
-        own[name.toString()] = call[name];
+        own[name] = call[name];
       }
     }
   }
@@ -27,7 +28,7 @@ dynamic prepareHeaders(dynamic ctx) {
     if (null != arg['val']) {
       final wire = (arg['wire'] as String).toLowerCase();
       dropHeaders(out, [wire]);
-      out[wire] = vs.stringify(arg['val']);
+      out[wire] = headerText(wire, arg['val']);
     }
   }
 
@@ -61,7 +62,7 @@ dynamic prepareHeaders(dynamic ctx) {
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
 String cookiePair(String wire, dynamic val) {
-  String esc(dynamic v) => vs.escurl(vs.stringify(v)).toString();
+  String esc(dynamic v) => vs.escurl(wireText(v)).toString();
   final List<String> pairs = vs.islist(val)
       ? (val as List).map((item) => wire + '=' + esc(item)).toList()
       : vs.ismap(val)
@@ -184,7 +185,9 @@ List<String> ownNames(dynamic ctx) {
   return [
     for (final arg in given('header')) placed('header', arg['wire'] as String),
     ..._cookieNames(cookieKeep(cookies.join(';'), const [])),
-    ..._namesIn(vs.getprop(ctx.ctrl, 'headers'), vs.getprop(direct, 'query'),
+    ..._namesIn(
+        headerMap(vs.getprop(ctx.ctrl, 'headers')),
+        vs.getprop(direct, 'query'),
         vs.getprop(direct, 'path') ?? pointProp(ctx.point, 'orig')),
   ];
 }
@@ -276,7 +279,7 @@ void _registerNamed(
     dynamic ctx, List<String> names, String name, List<dynamic> values) {
   for (final value in names.contains(name) ? values : const []) {
     if (null != value) {
-      ctx.utility.cleanAdd(ctx, vs.stringify(value));
+      ctx.utility.cleanAdd(ctx, wireText(value));
     }
   }
 }

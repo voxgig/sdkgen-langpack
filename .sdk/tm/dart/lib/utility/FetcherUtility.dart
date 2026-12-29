@@ -8,6 +8,7 @@ import 'voxgig_struct.dart' as vs;
 import 'CleanUtility.dart' show cleanSecret;
 import 'MediaUtility.dart' show headerValue, isEventStream;
 import 'OptionUtility.dart' show OPTION, featureOption, option;
+import 'PlainUtility.dart' show headerText;
 import 'ResultBodyUtility.dart' show eventBytes;
 
 // Several CDNs refuse a library's own agent, so a request without one
@@ -656,7 +657,7 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
       headers.forEach((k, v) {
         if (null != v) {
           if ('user-agent' == k.toString().toLowerCase()) hasAgent = true;
-          req.headers.set(k.toString(), v.toString());
+          req.headers.set(k.toString(), headerText(k.toString(), v));
         }
       });
     }
