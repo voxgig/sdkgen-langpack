@@ -10,7 +10,7 @@ const ROOT = Path.join(__dirname, '..', '..')
 
 const REVS = {
   '0.19.1': '3e8bce81ae5b386e8516b353bf216f5ef8595e71',
-  marked: '9ed4f1311d7dbdf88d1ba27ae36efa39732bf405',
+  walked: '60d06499d5e6a69a398e32fc06edeff9b3cf27cb',
 }
 
 // The last one whose walk left a loop in a value.
@@ -20,7 +20,6 @@ const UNMARKED = '2ab546946de14368bfa77b4fa1c62a35035164b9'
 const JOBS = {
   open: 'jit',
   required: 'aot',
-  public: 'before',
   query: 'jit',
 }
 
