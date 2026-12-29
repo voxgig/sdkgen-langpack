@@ -939,7 +939,11 @@ def pagingTable : String := r#"[
     "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
   {"name": "a page number where a next is a link", "options": {"next": "url"},
     "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}}
+]"#
+
+/-- The rest of that table. -/
+def pagingTableRest : String := r#"[
   {"name": "a next that is a page number", "query": ["page"],
     "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
     "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
@@ -1115,11 +1119,12 @@ def pagingRow (row : Value) : SIO (Array String) := do
 def pagingTableCases : SIO Unit := do
   if (← TestUtility.without #["paging"] "paging: the walks of the table") then return
   let mut walked := 0
-  for row in (← listItemsOf (← SdkJson.jsonRead pagingTable)) do
-    let said ← try scope (do pure (.str ("; ".intercalate (← pagingRow row).toList)))
-      catch e => pure (.str (toString e))
-    check (said == .str "") s!"paging: {← gpS row "name"} ({SdkUtility.vs said})"
-    walked := walked + 1
+  for table in #[pagingTable, pagingTableRest] do
+    for row in (← listItemsOf (← SdkJson.jsonRead table)) do
+      let said ← try scope (do pure (.str ("; ".intercalate (← pagingRow row).toList)))
+        catch e => pure (.str (toString e))
+      check (said == .str "") s!"paging: {← gpS row "name"} ({SdkUtility.vs said})"
+      walked := walked + 1
   IO.println s!"paging: {walked} case(s) walked"
 
 /-- pipeline: PreDone on every exit, after PreUnexpected when the call leaves
