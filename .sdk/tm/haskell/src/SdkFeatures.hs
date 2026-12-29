@@ -2117,6 +2117,10 @@ testFeature = do
                 let texts = [vstring v | v <- held, not (isNullish v), not (isnode v)]
                 pure (null texts || text `elem` texts)
           filterM (\ent -> and <$> mapM (agrees ent) needs) found
+      -- The record the mock keeps: `$body` is for the wire alone.
+      recordOf fctx = do
+        rd <- readIORef (cReqdata fctx)
+        case rd of VMap _ -> withoutKeys ["$body"] rd; _ -> emptyMap
       makeMock entity = \fctx _url _fd -> do
         op <- readIORef (cOp fctx)
         entmapV <- getp entity (opEntity op); entmap <- case entmapV of VMap _ -> pure entmapV; _ -> emptyMap
@@ -2133,8 +2137,7 @@ testFeature = do
             respondM fctx 200 c Nothing
           opn | opn `elem` ["update", "patch"] -> do
             -- Found as a load finds its record, never another one.
-            rd <- readIORef (cReqdata fctx)
-            record <- case rd of VMap _ -> withoutKeys ["$body"] rd; _ -> emptyMap
+            record <- recordOf fctx
             found <- matching fctx op entmap record
             case found of
               [] -> missed fctx
@@ -2147,24 +2150,20 @@ testFeature = do
             forM_ (take 1 found) $ \ent -> getp ent "id" >>= delprop entmap
             respondM fctx 200 VNoval Nothing
           "create" -> do
-            rd <- readIORef (cReqdata fctx)
-            _ <- buildArgs fctx op rd
+            ent <- clone =<< recordOf fctx
+            _ <- buildArgs fctx op ent
             u <- cu fctx; pfn <- readIORef (uParam u); eidV <- pfn fctx (Str "id")
             eid <- if isNullish eidV then Str <$> randId16 else pure eidV
-            ent <- clone rd
-            case ent of
-              VMap _ -> do
-                setp ent "id" eid
-                -- A record created during the run is found by the same keys
-                -- the seeded ones are.
-                cfg <- readIORef (cConfig fctx)
-                own <- ownIdFields cfg (opEntity op)
-                forM_ own $ \field -> do
-                  held <- getp ent field
-                  when (isNullish held) (setp ent field eid)
-                setp entmap (vstring eid) ent
-                delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
-              _ -> respondM fctx 200 ent Nothing
+            setp ent "id" eid
+            -- A record created during the run is found by the same keys the
+            -- seeded ones are.
+            cfg <- readIORef (cConfig fctx)
+            own <- ownIdFields cfg (opEntity op)
+            forM_ own $ \field -> do
+              held <- getp ent field
+              when (isNullish held) (setp ent field eid)
+            setp entmap (vstring eid) ent
+            delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
           _ -> respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Unknown operation")]
       makeNetsim net inner = do
         netcalls <- newIORef (0 :: Int)

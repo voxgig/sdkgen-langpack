@@ -9,7 +9,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, finally, try)
 import Control.Monad (forM, forM_, when)
 import Data.IORef
-import Data.List (isInfixOf, isSuffixOf, stripPrefix)
+import Data.List (isInfixOf, isSuffixOf, sort, stripPrefix)
 import Data.Maybe (isNothing)
 import Foreign.C (CInt (..), CString, withCString)
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
@@ -237,6 +237,17 @@ dotSegments c = do
     mapM_ (load ent) idents
     reqs <- readIORef sent
     pure (map fst reqs == map ("GET http://api.test/moon/" ++) idents)
+
+  runTest c "call.a_boolean_goes_out_as_true_or_false_and_a_fraction_in_digits" $ do
+    (ent, sent) <- (\p -> calls "load" p []) =<< moon
+    forM_ [True, False] $ \on -> do
+      flags <- ja [VBool True, VBool False]
+      match <- jo [("id", VBool on), ("archived", VBool on), ("flags", flags), ("ratio", VNum 0.05)]
+      eLoad ent match =<< emptyMap
+    reqs <- readIORef sent
+    pure (map fst reqs ==
+      [ "GET http://api.test/moon/" ++ on ++ "?archived=" ++ on ++ "&flags=true&flags=false&ratio=0.05"
+      | on <- ["true", "false"] ])
 
 contentTypes :: Counters -> IO ()
 contentTypes c = runTest c "call.a_delete_without_a_body_states_no_content_type_but_the_one_its_call_passes" $ do
@@ -604,6 +615,14 @@ seededRecords c = do
     sdk <- seeded ["id"] [("a", [("size", VNum 2)]), ("b", [("size", Str "2")]), ("c", [("size", VNum 3)])]
     found <- forM [VNum 2, Str "2", VNum 4] $ \size -> mapM ident =<< call sdk eList [("size", size)]
     pure (found == [["a", "b"], ["a", "b"], []])
+
+  runTest c "call.test_mode_keeps_no_raw_body_in_a_record" $ do
+    sdk <- seeded ["id"] [("m1", [("title", Str "one")])]
+    written <- forM [(eCreate, "m2"), (eUpdate, "m1")] $ \(op, moon) -> do
+      record <- eDataGet =<< call sdk op
+        [("id", Str moon), ("title", Str "two"), ("$body", Str "a text")]
+      sort <$> keysof record
+    pure (written == replicate 2 ["id", "title"])
 
   runTest c "call.test_mode_keeps_what_a_seed_says_of_its_route" $ do
     sdk <- seeded ["moon_id"]

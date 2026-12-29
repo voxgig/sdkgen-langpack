@@ -293,6 +293,22 @@ void tests() {
         equal('GET http://api.test/moon/$id', req['line']);
       }
     });
+
+    test('a boolean goes out as true or false, and a fraction in digits', (t) async {
+      final calls = _Calls('load', load);
+      for (final on in [true, false]) {
+        final req = await calls.call({
+          'reqmatch': {
+            'id': on,
+            'archived': on,
+            'flags': [true, false],
+            'ratio': 0.05
+          }
+        });
+        equal('GET http://api.test/moon/$on?archived=$on&flags=true&flags=false&ratio=0.05',
+            req['line']);
+      }
+    });
   });
 
   describe('call:content-type', () {

@@ -2621,6 +2621,19 @@ void tests() {
       deepEqual(['s2'], (seed['star'] as Map).keys.toList());
     });
 
+    test('a written record keeps no raw body', (t) async {
+      final call = mock({
+        'star': {
+          's1': {'title': 'one'}
+        }
+      });
+      final given = {r'$body': 'a text', 'title': 'two'};
+      for (final op in ['create', 'update']) {
+        final res = await call(op, reqdata: {...given, 'id': 's1'});
+        deepEqual({'id': 's1', 'star_id': 's1', 'title': 'two'}, res['data'], op);
+      }
+    });
+
     test('a created record carries the id its route names', (t) async {
       final res = await run('create', {'star': <String, dynamic>{}},
           reqdata: {'title': 'n'});

@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import '../../utility/MediaUtility.dart' show RAW_BODY;
 import '../../utility/ParamUtility.dart' show argList, paramValue, pointProp;
 import '../../utility/voxgig_struct.dart' as vs;
 
@@ -135,6 +136,14 @@ List<dynamic> _idForms(dynamic val) {
   return val is num ? [val, text] : [val];
 }
 
+// The record the mock keeps: what the call sends less its raw body, which only
+// the wire carries.
+Map<String, dynamic> _recordOf(dynamic reqdata) => <String, dynamic>{
+      if (reqdata is Map)
+        for (final entry in reqdata.entries)
+          if (RAW_BODY != entry.key) '${entry.key}': entry.value
+    };
+
 class TestFeature extends BaseFeature {
   dynamic _client;
   int _netcalls = 0;
@@ -230,22 +239,16 @@ class TestFeature extends BaseFeature {
         }
         return respond(fctx, 200, vs.clone(found));
       } else if ('update' == op.name || 'patch' == op.name) {
-        final found = self.matching(fctx, op, entmap, fctx.reqdata);
+        final record = _recordOf(fctx.reqdata);
+        final found = self.matching(fctx, op, entmap, record);
         final ent = vs.getelem(found, 0);
         if (null == ent) {
           return respond(fctx, 404, null, {'statusText': S_NOT_FOUND});
         } else {
           // Dart's single null stands in for the donor's undefined: merge
           // must not overwrite stored values with absent ones.
-          final upddata = <String, dynamic>{};
-          if (fctx.reqdata is Map) {
-            (fctx.reqdata as Map).forEach((k, v) {
-              if (null != v) {
-                upddata[k.toString()] = v;
-              }
-            });
-          }
-          vs.merge([ent, upddata]);
+          record.removeWhere((key, val) => null == val);
+          vs.merge([ent, record]);
           vs.delprop(ent, r'$KEY');
           final out = vs.clone(ent);
           return respond(fctx, 200, out);
@@ -260,7 +263,8 @@ class TestFeature extends BaseFeature {
         }
         return respond(fctx, 200);
       } else if ('create' == op.name) {
-        self.buildArgs(fctx, op, fctx.reqdata);
+        final record = _recordOf(fctx.reqdata);
+        self.buildArgs(fctx, op, record);
         dynamic id = param(fctx, 'id');
         if (null == id) {
           final rng = Random();
@@ -268,7 +272,7 @@ class TestFeature extends BaseFeature {
           id = (h() + h() + h() + h()).padRight(16, '0');
         }
 
-        final ent = vs.clone(fctx.reqdata);
+        final ent = vs.clone(record);
         vs.setprop(ent, 'id', id);
 
         // A record created during the run is found by the same keys as seed

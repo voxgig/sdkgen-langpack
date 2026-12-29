@@ -9,6 +9,7 @@ import Control.Exception (evaluate)
 import Data.Char (toLower, toUpper)
 import Data.IORef
 import Data.List (isPrefixOf)
+import Numeric (showFFloat)
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), dummyInj, emptyList, emptyMap, mkList, mkMap
@@ -76,7 +77,7 @@ vstring v = case v of
 numToStr :: Double -> String
 numToStr n = if fromIntegral (truncate n :: Integer) == n
              then show (truncate n :: Integer)
-             else show n
+             else showFFloat Nothing n ""
 
 lower :: String -> String
 lower = map toLower
