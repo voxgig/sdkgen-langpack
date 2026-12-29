@@ -5,13 +5,14 @@
 {-# LANGUAGE PatternSynonyms #-}
 module SdkHelpers where
 
+import Control.Exception (evaluate)
 import Data.Char (toLower, toUpper)
 import Data.IORef
 import Data.List (isPrefixOf)
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), dummyInj, emptyList, emptyMap, mkList, mkMap
-  , getprop, getpropAlt, setprop, delprop, getpath, getelem, keysof, listItems
+  , getprop, getpropAlt, getpropRaw, setprop, delprop, getpath, getelem, keysof, listItems
   , clone, isnode, ismap, islist, isfunc, iskey, isNoval, isNullish, vint
   , vIsTrue, vStrEq, jsonEncode )
 
@@ -88,8 +89,9 @@ upper = map toUpper
 callVfn :: Value -> Value -> IO Value
 callVfn fn arg = case fn of VFunc f -> f dummyInj arg "" VNoval; _ -> pure VNoval
 
+-- Evaluated, so a parse that fails when its value is looked at fails here.
 callJson :: Value -> IO Value
-callJson j = callVfn j VNoval
+callJson j = evaluate =<< callVfn j VNoval
 
 jsonThunk :: Value -> Value
 jsonThunk d = VFunc (\_ _ _ _ -> pure d)
@@ -186,6 +188,24 @@ headerCI headers name = do
       go (k : rest) = if lower k == ln then getp headers k else go rest
   go ks
 
+-- A 204, a 304 and a stated length of 0 have no body.
+noBody :: Int -> Value -> IO Bool
+noBody status headers = do
+  stated <- headerCI headers "content-length"
+  pure (status `elem` [204, 304] || "0" == vstring stated)
+
+-- Whether an answer has a body to read. A null one is no content; one left out
+-- is read by the answer's json, unless its status or its length says none.
+hasBody :: Value -> IO Bool
+hasBody res = do
+  body <- getpropRaw res "body"
+  case body of
+    VNull -> pure False
+    VNoval -> do
+      status <- toInt <$> getp res "status"
+      not <$> (noBody status =<< getp res "headers")
+    _ -> pure True
+
 -- ----- JSON compact encode (for request bodies) -----
 
 jsonifyCompact :: Value -> IO String
@@ -239,7 +259,8 @@ newResponse m = do
   headers <- getp m "headers"
   jv <- getp m "json"
   let jsn = case jv of VFunc _ -> jv; _ -> VNoval
-  body <- getp m "body"
+  -- As given: a null body says something else than a missing one.
+  body <- getpropRaw m "body"
   -- Set by a transport that could not read a non-blank body as JSON.
   unr <- getp m "unreadable"
   let unreadable = case unr of VBool True -> True; _ -> False

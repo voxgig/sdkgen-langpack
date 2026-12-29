@@ -1,5 +1,6 @@
 
 import { cmp, each, Content, bodyNote, canonKey, codecTier, File, entityIdField, opRequestShape, opTypeShape, featureDocs, fact, entityOps, ReadmeRefFeatures, requiredItems } from '@voxgig/sdkgen'
+import * as Sdkgen from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -188,6 +189,8 @@ escape hatch never raises — branch on \`getp result "ok"\`.
 Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises on error.
 
 `)
+
+    ;(Sdkgen as any).ReadmeRefEvents?.({ target, data: '`eDataGet`', direct: '`direct`' })
 
 
     // Entity reference sections

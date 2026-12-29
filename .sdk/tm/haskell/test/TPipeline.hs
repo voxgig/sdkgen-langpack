@@ -5,11 +5,12 @@
 {-# LANGUAGE PatternSynonyms #-}
 module TPipeline (tests) where
 
-import Control.Exception (SomeException, try)
-import Control.Monad (filterM, forM, forM_, when)
+import Control.Exception (Exception, SomeException, throwIO, try)
+import Control.Monad (filterM, forM, forM_, replicateM, unless, when)
 import Data.IORef
+import qualified Data.Text as T
 import System.Environment (setEnv, unsetEnv)
-import Data.List (isInfixOf, isPrefixOf, isSuffixOf, nub, sort)
+import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, nub, sort)
 import Data.Maybe (catMaybes, isJust, isNothing, listToMaybe)
 
 import VoxgigStruct (Value (..), pattern Str, InjArg (INone), clone, emptyMap, emptyList, mkList, size, ismap, isNoval, vint, listItems, transform, jsonEncode, keysof)
@@ -19,6 +20,7 @@ import SdkRuntime
 import qualified SdkFeatures as F
 import qualified SdkClient as C
 import SdkConfig (makeConfig, makeFeature)
+import SdkJson (jsonRead)
 import SdkOption (derivedFeatureorder, featureOption, featurePath, option, optionEntries, optionEntry, optionPath, placeAt, splitPath, walkKeys)
 import SdkSchema (optSpec)
 import Testutil
@@ -51,6 +53,35 @@ namedFeature :: String -> Value -> IO Feature
 namedFeature nm opts = do
   active <- newIORef True; fopts <- newIORef opts
   pure Feature { fName = nm, fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = \_ _ -> pure (), fHook = \_ _ -> pure () }
+
+-- A value as JSON; nothing where there is none.
+shown :: Value -> IO String
+shown v = case v of VNoval -> pure ""; _ -> jsonifyCompact v
+
+-- A live client over a transport of the test's own, given the URL and the fetch
+-- definition, with the features a project may start for every client off.
+answering :: [(String, Value)] -> (String -> Value -> IO Value) -> IO Client
+answering more answer = do
+  names <- filterM generates ["retry", "cache", "timeout"]
+  quiet <- forM names $ \name -> (,) name <$> jo [("active", VBool False)]
+  feature <- jo quiet
+  off <- authOff
+  sys <- jo . (: []) . (,) "fetch" $ VFunc (\_ args _ _ -> do
+    given <- listItems args
+    case given of [url, fetchdef] -> answer (vstring url) fetchdef; _ -> pure VNoval)
+  newSdkAt =<< jo ([("base", Str "http://h"), ("auth", off), ("system", sys), ("feature", feature)] ++ more)
+
+-- The result of an operation's request over the client's own transport, its
+-- answer read, where the model gives JSON.
+answerOf :: Client -> IO Value
+answerOf cl = do
+  ctx <- mkCtx cl "load"
+  json <- jo [("kind", Str "json")]
+  writeIORef (cPoint ctx) =<< jo [("response", json)]
+  writeIORef (cSpec ctx) =<< fullSpec
+  _ <- makeRequestUtil ctx
+  _ <- makeResponseUtil ctx
+  readIORef (cResult ctx)
 
 errCodeIs :: Value -> String -> IO Bool
 errCodeIs e code = do c <- errCode e; pure (c == code)
@@ -814,17 +845,19 @@ tests c = do
 
   let typeSent method body call = do cl <- client; ctx <- mkCtx cl "load"; fetchedHeaders ctx method body call
 
-  runTest c "make_fetch_def.a_delete_without_a_body_states_no_content_type" $
-    null <$> typeSent "DELETE" VNoval Nothing
+      writes = ["POST", "PUT", "PATCH", "DELETE"]
 
-  runTest c "make_fetch_def.a_delete_without_a_body_keeps_the_content_type_its_call_passes" $
-    ([("Content-Type", "text/plain")] ==) <$> typeSent "DELETE" VNoval (Just ownType)
+  runTest c "make_fetch_def.a_write_or_a_delete_without_a_body_states_no_content_type" $
+    all null <$> mapM (\method -> typeSent method VNoval Nothing) writes
 
-  runTest c "make_fetch_def.a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one" $ do
+  runTest c "make_fetch_def.a_write_or_a_delete_without_a_body_keeps_the_content_type_its_call_passes" $
+    all ([("Content-Type", "text/plain")] ==) <$> mapM (\method -> typeSent method VNoval (Just ownType)) writes
+
+  runTest c "make_fetch_def.a_body_keeps_that_of_the_client_as_a_get_or_a_head_does_without_one" $ do
     body <- jo [("x", VNum 1)]
-    given <- typeSent "DELETE" body Nothing
-    bare <- typeSent "GET" VNoval Nothing
-    pure (given == clientType && bare == clientType)
+    given <- mapM (\method -> typeSent method body Nothing) writes
+    bare <- mapM (\method -> typeSent method VNoval Nothing) ["GET", "HEAD"]
+    pure (all (clientType ==) (given ++ bare))
 
   -- A direct call's path has no point to name its parameters: a placeholder
   -- takes the params option under the API's name or a model name for it.
@@ -1344,14 +1377,17 @@ tests c = do
     rv <- readIORef (cResult ctx); h <- getp rv "headers"; n <- size h
     pure (n == 0)
 
-  runTest c "result_body.skips_absent_body" $ do
+  runTest c "result_body.reads_an_answer_that_names_no_body_and_skips_a_null_one" $ do
     cl <- client; ctx <- mkCtx cl "load"
-    d <- jo [("a", VNum 1)]
-    r <- newResponse =<< jo [("status", VNum 200), ("json", jsonThunk d)]; writeIORef (cResponse ctx) r
-    res <- newResult =<< emptyMap; writeIORef (cResult ctx) res
-    resultBodyUtil ctx
-    rv <- readIORef (cResult ctx); b <- getp rv "body"
-    pure (isNoval b)
+    bodies <- forM [[], [("body", VNull)]] $ \named -> do
+      d <- jo [("a", VNum 1)]
+      r <- newResponse =<< jo (("status", VNum 200) : ("json", jsonThunk d) : named); writeIORef (cResponse ctx) r
+      res <- newResult =<< emptyMap; writeIORef (cResult ctx) res
+      resultBodyUtil ctx
+      shown =<< flip getp "body" =<< readIORef (cResult ctx)
+    pure (bodies == ["{\"a\":1}", ""])
+
+  answers c >> eventStreams c >> directMethods c
 
   ---------------------------------------------------------------- the December round
   runTest c "make_options.model_defaults_and_strict_keys" $ do
@@ -1473,3 +1509,222 @@ tests c = do
     let idOf mv = case mv of Just d -> getStrD d "id" ""; Nothing -> pure ""
     rid <- idOf right; hid <- idOf heldR; nid <- idOf nested
     pure (isNothing wrong && rid == "m1" && hid == "m4" && nid == "m3")
+
+-- What a JSON library of a program's own may raise.
+data NoJSON = NoJSON deriving Show
+
+instance Exception NoJSON
+
+-- A transport may answer with its `json` alone, and its `json` may fail.
+answers :: Counters -> IO ()
+answers c = do
+  short <- jo [("Content-Length", VNum 0)]
+  let item = jo [("id", Str "mock01")]
+      cut = ioError (userError "terminated")
+      bad = jsonRead (T.pack "no json")
+      record = (True, "{\"id\":\"mock01\"}", "")
+      none = (True, "", "")
+      failed code = (False, "", code)
+      down = ("status", VNum 500)
+      told part v = (,,) <$> (isTrueV <$> getp v "ok") <*> (shown =<< getp v part) <*> (errCode =<< getp v "err")
+
+      -- What two operations and two raw requests make of an answer, and how
+      -- often its json was called.
+      made more json = do
+        calls <- newIORef (0 :: Int)
+        cl <- answering [] $ \_ _ -> do
+          headers <- emptyMap
+          let plain = [("status", VNum 200), ("statusText", Str "OK"), ("headers", headers)]
+          jo ([(k, v) | (k, v) <- plain, k `notElem` map fst more]
+            ++ ("json", vfunc0 (modifyIORef' calls (+ 1) >> json)) : more)
+        ops <- replicateM 2 (told "body" =<< answerOf cl)
+        raw <- replicateM 2 (told "data" =<< F.direct cl =<< jo [("path", Str "b")])
+        (,) (ops ++ raw) <$> readIORef calls
+
+      -- Each answer, its json, what a request makes of it, and the calls of its
+      -- json.
+      cases =
+        [ ("one_that_names_no_body_is_read_by_its_json", [], item, record, 4)
+        , ("its_own_text_is_read_past_a_byte_order_mark", [("body", Str "\xFEFF{\"id\":\"mock01\"}")]
+          , jsonRead (T.pack "\xFEFF{\"id\":\"mock01\"}"), record, 4)
+        , ("a_null_body_is_no_content", [("body", VNull)], item, none, 0)
+        , ("a_204_that_names_no_body_has_no_content", [("status", VNum 204)], item, none, 0)
+        , ("nor_has_an_answer_of_no_length", [("headers", short)], item, none, 0)
+        , ("a_json_that_finds_no_json_is_an_error", [], bad, failed "response_json_invalid", 4)
+        , ("so_is_one_of_another_library", [], throwIO NoJSON, failed "response_json_invalid", 4)
+        , ("a_json_that_fails_to_read_its_body", [], cut, failed "response_body_read", 4)
+        , ("an_http_failure_stays_the_error", [down], bad, failed "request_status", 4)
+        , ("an_http_failure_whose_body_is_cut_off", [down], cut, failed "request_status", 4)
+        , ("an_http_failure_that_names_a_body", [down, ("body", Str "x")], bad, failed "request_status", 4) ]
+
+  forM_ cases $ \(name, more, json, want, calls) -> runAction c ("answer." ++ name) $ do
+    seen <- made more json
+    ensure ((replicate 4 want, calls) == seen) (show seen)
+
+  -- The error an operation and a raw request give where a json raises this.
+  let errsOf raising = do
+        cl <- answering [] $ \_ _ -> do
+          headers <- jo [("content-type", Str "application/json")]
+          jo [("status", VNum 200), ("headers", headers), ("json", vfunc0 raising)]
+        op <- flip getp "err" =<< answerOf cl
+        raw <- flip getp "err" =<< F.direct cl =<< jo [("path", Str "b")]
+        pure [op, raw]
+
+  runAction c "answer.a_body_that_could_not_be_read_names_the_kind_of_failure_alone" $ do
+    msgs <- mapM errMsg =<< errsOf cut
+    let want = "response: body could not be read (IOException) (HTTP 200, content-type application/json)"
+    ensure (msgs == [want, want]) (show msgs)
+
+  runAction c "answer.an_error_the_sdk_coded_itself_stands" $ do
+    codes <- mapM errCode =<< errsOf (throwIO . SdkException =<< mkErr "own" "its own")
+    ensure (codes == ["own", "own"]) (show codes)
+
+-- A server that answers with an event stream where the model gives JSON.
+eventStreams :: Counters -> IO ()
+eventStreams c = do
+  let streamed = "text/event-stream"
+      text = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+      held body = jo [("$body", Str body)]
+
+      -- As a transport that reads JSON itself marks the text, or as one raises
+      -- on it.
+      reply marks kind status body = do
+        headers <- jo [("content-type", Str kind)]
+        let parse = jsonRead (T.pack (concat body))
+        parsed <- try parse :: IO (Either SomeException Value)
+        let unread = either (const True) (const False) parsed && not (null (concat body))
+        jo [ ("status", vint status), ("statusText", Str (if status < 400 then "OK" else "ERR"))
+           , ("headers", headers), ("body", maybe VNoval Str (listToMaybe body))
+           , ("json", if marks then jsonThunk (either (const VNoval) id parsed) else vfunc0 parse)
+           , ("unreadable", VBool (marks && unread)) ]
+
+      ranWith options opname res = do
+        cl <- client
+        ctx <- mkCtx cl opname
+        unless (null options) (ownOptions ctx =<< jo options)
+        u <- copyUtility (clUtility cl)
+        writeIORef (uFetcher u) (\_ _ _ -> pure (res, Nothing))
+        writeIORef (cUtility ctx) (Just u)
+        json <- jo [("kind", Str "json"), ("media", Str "application/json")]
+        unwrap <- jo [("res", Str "`body.item`")]
+        writeIORef (cPoint ctx) =<< jo [("response", json), ("transform", unwrap)]
+        sp <- fullSpec
+        setp sp "method" (Str "POST")
+        writeIORef (cSpec ctx) sp
+        _ <- makeRequestUtil ctx
+        _ <- makeResponseUtil ctx
+        _ <- makeResultUtil ctx
+        pure ctx
+      ran opname res = readIORef . cResult =<< ranWith [] opname res
+      gives what want result = do
+        code <- errCode =<< getp result "err"
+        ok <- getp result "ok"
+        ensure (code == "" && isTrueV ok) (what ++ ": " ++ code)
+        sameAs what want =<< getp result "resdata"
+      both = [False, True]
+
+  runAction c "event_stream.its_text_is_the_record_which_no_response_transform_reads" $
+    forM_ [(op, marks) | op <- ["load", "create", "update", "patch", "remove"], marks <- both] $ \(op, marks) -> do
+      want <- held text
+      gives (op ++ " " ++ show marks) want =<< ran op =<< reply marks streamed 200 [text]
+
+  runAction c "event_stream.its_type_counts_in_any_case_and_with_parameters" $
+    forM_ ["text/event-stream; charset=utf-8", "TEXT/Event-Stream", "text/event-stream;x=y"] $ \kind -> do
+      want <- held text
+      gives kind want =<< ran "create" =<< reply False kind 200 [text]
+
+  runAction c "event_stream.an_empty_one_is_an_empty_text_and_a_204_has_none" $ do
+    forM_ both $ \marks -> do
+      want <- held ""
+      gives (show marks) want =<< ran "load" =<< reply marks streamed 200 [""]
+    gives "204" VNoval =<< ran "load" =<< reply False streamed 204 []
+
+  runAction c "event_stream.a_body_that_is_one_json_value_is_its_record_not_a_text" $
+    forM_ both $ \marks -> do
+      want <- jo [("id", Str "e1")]
+      gives (show marks) want =<< ran "load" =<< reply marks streamed 200 ["{\"item\": {\"id\": \"e1\"}}"]
+
+  runAction c "event_stream.a_list_another_type_and_a_failed_status_keep_their_errors" $
+    forM_ both $ \marks -> do
+      forM_ [("list", streamed), ("load", "text/html"), ("load", "text/plain")] $ \(op, kind) -> do
+        code <- errCode =<< flip getp "err" =<< ran op =<< reply marks kind 200 [text]
+        ensure (code == "response_content_type") (unwords [op, kind, show marks, code])
+      refused <- flip getp "err" =<< ran "load" =<< reply marks streamed 401 [text]
+      code <- errCode refused
+      msg <- errMsg refused
+      ensure (code == "request_status" && "body: event: ping" `isInfixOf` msg) (code ++ " " ++ msg)
+
+  runAction c "event_stream.it_is_held_to_limit_buffer" $ do
+    limit <- jo [("buffer", VNum 64)]
+    let bounded body stated = do
+          res <- reply False streamed 200 [body]
+          headers <- getp res "headers"
+          forM_ (stated :: Maybe Double) (setp headers "content-length" . VNum)
+          readIORef . cResult =<< ranWith [("limit", limit)] "load" res
+    want <- held (replicate 64 'x')
+    gives "64 bytes" want =<< bounded (replicate 64 'x') Nothing
+    -- The second is three bytes each as UTF-8.
+    forM_ [ (replicate 65 'x', Nothing, "is longer than"), (replicate 22 '\x20AC', Nothing, "is longer than")
+          , ("data: one\n\n", Just 1000, "of 1000 bytes exceeds") ] $ \(body, stated, how) -> do
+      err <- flip getp "err" =<< bounded body stated
+      code <- errCode err
+      msg <- errMsg err
+      ensure (code == "response_too_large"
+        && ("response: body " ++ how ++ " " ++ optionPath "limit.buffer" ++ " (64 bytes)") == msg) (code ++ " " ++ msg)
+
+  runAction c "event_stream.a_cleaned_copy_masks_a_secret_in_it" $ do
+    let secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+    ctx <- ranWith [] "load" =<< reply False streamed 200 ["data: " ++ secret ++ "\n\n"]
+    cleanAddUtil ctx (Str secret)
+    raw <- readIORef (cResult ctx)
+    let textOf v = vstring <$> (flip getp "$body" =<< getp v "body")
+    before <- textOf raw
+    after <- textOf =<< cleanUtil ctx raw
+    ensure (secret `isInfixOf` before && not (secret `isInfixOf` after) && "data: " `isPrefixOf` after) after
+
+  runAction c "event_stream.direct_answers_its_text_as_the_data" $
+    forM_ both $ \marks -> do
+      let direct kind status body = do
+            res <- reply marks kind status [body]
+            cl <- answering [] (\_ _ -> pure res)
+            sent <- jo [("stream", VBool True)]
+            F.direct cl =<< jo [("method", Str "POST"), ("path", Str "thing"), ("body", sent)]
+          code res = errCode =<< getp res "err"
+      forM_ [text, ""] $ \whole -> do
+        res <- direct (streamed ++ "; charset=utf-8") 200 whole
+        got <- (,,) <$> (isTrueV <$> getp res "ok") <*> getp res "data" <*> getp res "text"
+        failed <- code res
+        ensure (case got of (True, Str d, Str t) -> d == whole && t == whole && null failed; _ -> False)
+          (show marks ++ " " ++ failed)
+      record <- jo [("id", Str "e1")]
+      sameAs (show marks) record =<< flip getp "data" =<< direct streamed 200 "{\"id\": \"e1\"}"
+      codes <- mapM (\(kind, status) -> code =<< direct kind status text) [("text/html", 200), (streamed, 401)]
+      ensure (codes == ["response_content_type", "request_status"]) (show codes)
+
+-- A transport hears the method a call asks for, and says itself that a HEAD's
+-- answer has no body.
+directMethods :: Counters -> IO ()
+directMethods c = runAction c "direct.a_request_goes_out_under_the_method_it_names" $ do
+  let methods = ["HEAD", "OPTIONS", "PURGE"]
+  heard <- newIORef []
+  allowed <- jo . (: []) . (,) "method" =<< strList methods
+  cl <- answering [("allow", allowed)] $ \_ fetchdef -> do
+    method <- getp fetchdef "method"
+    modifyIORef' heard (++ [vstring method])
+    headers <- jo [("content-length", VNum 11)]
+    item <- jo [("id", Str "e1")]
+    jo ([("status", VNum 200), ("statusText", Str "OK"), ("headers", headers), ("json", jsonThunk item)]
+      ++ [("body", VNull) | "HEAD" == vstring method])
+  got <- forM [f method | method <- methods, f <- [id, lower]] $ \given -> do
+    res <- F.direct cl =<< jo [("path", Str "a"), ("method", Str given)]
+    ok <- getp res "ok"
+    (,) (isTrueV ok) <$> (shown =<< getp res "data")
+  sent <- readIORef heard
+  let answered method = (True, if "HEAD" == method then "" else "{\"id\":\"e1\"}")
+      twice = concatMap (replicate 2)
+  ensure (sent == twice methods && got == map answered (twice methods)) (show (sent, got))
+  refused <- flip getp "err" =<< F.direct cl =<< jo [("path", Str "a"), ("method", Str "TRACE")]
+  code <- errCode refused
+  msg <- errMsg refused
+  ensure (code == "spec_method_allow" && "\"HEAD,OPTIONS,PURGE\"" `isInfixOf` msg) (code ++ " " ++ msg)
+  putStrLn ("methods: " ++ intercalate ", " (nub sent) ++ " went out as given, and TRACE was refused")

@@ -566,18 +566,17 @@ tests c = do
             pure (not (isTrueV tOk) && ismap tErr)
         check c "clean.direct_thrown_fetch_fails" thrownFails
 
-        -- A body that does not parse fails nothing: data stays unset and ok
-        -- follows the status, as the ts direct() does.
+        -- A json that raises is a failure of the call, which names its kind alone.
         unparsedSdk <- makeSdk unparsed sinks (Just []) []
         rawUnparsed <- try (F.direct unparsedSdk =<< jo [("path", Str "raw")]) :: IO (Either SomeException Value)
-        unparsedOk <- case rawUnparsed of
+        unparsedFails <- case rawUnparsed of
           Left e -> False <$ pushException sinks "direct-unparsed" e
           Right res -> do
             pushValue sinks "direct-unparsed" res
-            let absent v = case v of VNoval -> True; VNull -> True; _ -> False
-            uOk <- getp res "ok"; uData <- getp res "data"; uErr <- getp res "err"
-            pure (isTrueV uOk && absent uData && absent uErr)
-        check c "clean.direct_unparsed_body_is_ok" unparsedOk
+            uOk <- getp res "ok"
+            uCode <- errCode =<< getp res "err"
+            pure (not (isTrueV uOk) && uCode == "response_body_read")
+        check c "clean.direct_unparsed_body_fails" unparsedFails
 
         fs <- forms
         swept <- readIORef sinks

@@ -272,7 +272,7 @@ function hsTestCall(ent: any, op: string, indent: string): { client: string, arg
 // instances of a caller's and no utility a caller replaces.
 function hsOptionDocs(model: any, target: any): any[] {
   const kit = model.main[KIT]
-  const unread = ['extend', 'limit.buffer', 'system.nonce', 'system.now', 'tls', 'utility',
+  const unread = ['extend', 'system.nonce', 'system.now', 'tls', 'utility',
     ...(0 === fact(kit, 'server').length ? ['server'] : [])]
   const required: string[] = kit.fact.required ?? []
   const omit = Object.values(fact(kit, 'optdoc')).map((row: any): string => row.id ?? row.name)

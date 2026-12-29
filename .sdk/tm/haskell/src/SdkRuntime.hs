@@ -12,16 +12,17 @@
 module SdkRuntime where
 
 import Control.Exception
-  ( SomeAsyncException (..), SomeException, displayException, fromException, throwIO, try )
+  ( SomeAsyncException (..), SomeException (..), displayException, fromException, throwIO, try )
 import Control.Monad (filterM, foldM, forM, forM_, unless, when, (<=<))
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import Data.Char (chr, isAlphaNum, isAsciiLower, isAsciiUpper, isDigit, isHexDigit, isSpace, digitToInt, ord, toLower, toUpper)
 import Data.IORef
 import Data.List (dropWhileEnd, elemIndex, intercalate, isInfixOf, isPrefixOf, isSuffixOf, nub, sort, sortBy)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Ord (Down (..), comparing)
 import qualified Data.Text as T
+import Data.Typeable (tyConModule, tyConName, typeOf, typeRepTyCon)
 import System.Environment (lookupEnv)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Printf (printf)
@@ -962,16 +963,20 @@ setCookies headers cookies = do
   dropHeaders headers ["cookie"]
   unless (null cookies) (setp headers "cookie" (Str (intercalate "; " cookies)))
 
+-- A media type without its parameters, in small letters.
+mediaOf :: String -> String
+mediaOf = lowerS . trimWs . takeWhile (/= ';')
+
 isJsonMedia :: String -> Bool
 isJsonMedia t =
-  let media = lowerS (trimWs (takeWhile (/= ';') t))
+  let media = mediaOf t
   in media == "application/json" || media == "text/json" || "+json" `isSuffixOf` media
 
 -- Text is no declared type, text/*, or a structured text format; any other
 -- type is bytes.
 isTextMedia :: String -> Bool
 isTextMedia t =
-  let media = lowerS (trimWs (takeWhile (/= ';') t))
+  let media = mediaOf t
   in null media || "text/" `isPrefixOf` media
        || any (`isInfixOf` media)
             ["json", "xml", "html", "javascript", "ecmascript", "yaml", "urlencoded", "graphql"]
@@ -981,6 +986,12 @@ isBinaryResponse :: Value -> String -> IO Bool
 isBinaryResponse point ctype = do
   binary <- getpathS point "response.binary"
   pure (isTrueV binary || not (isTextMedia ctype))
+
+-- A server's event stream: text, and no record. A 204 or a 304 has no body.
+isEventStream :: Int -> Value -> IO Bool
+isEventStream status headers = do
+  ctype <- headerText headers "content-type"
+  pure (status < 400 && status `notElem` [204, 304] && "text/event-stream" == mediaOf ctype)
 
 -- The declared JSON type alone, else every declared type in model order; nothing without a body.
 acceptOf :: Value -> IO (Maybe String)
@@ -1712,7 +1723,12 @@ transformResponseUtil ctx = do
   case resultV of
     VMap _ -> do
       ok <- getp resultV "ok"
+      events <- isEventRecord ctx resultV
       if not (isTrueV ok) then pure VNoval
+      else if events then do
+        body <- getp resultV "body"
+        setp resultV "resdata" body
+        pure body
       else do
         point <- readIORef (cPoint ctx)
         tr <- toMap <$> getp point "transform"
@@ -1802,23 +1818,124 @@ resultBodyUtil ctx = do
   resultV <- readIORef (cResult ctx)
   case (responseV, resultV) of
     (VMap _, VMap _) -> do
+      status <- toInt <$> getp resultV "status"
+      headers <- getp resultV "headers"
+      failed <- getp resultV "err"
+      broken <- isErr failed
+      text <- getp responseV "body"
       jsn <- getp responseV "json"
-      body <- getp responseV "body"
-      when (isCallable jsn && not (isNoval body)) $ do
-        d <- callJson jsn
-        setp resultV "body" d
-      unr <- getp responseV "unreadable"
-      case unr of
-        VBool True -> do
-          specV <- readIORef (cSpec ctx)
-          sent <- case specV of VMap _ -> getp specV "headers"; _ -> pure VNoval
-          st <- getp resultV "status"
-          hs <- getp resultV "headers"
-          prev <- getp resultV "err"
-          e <- unreadableBody ctx (toInt st) hs body sent prev
-          setp resultV "err" e
-        _ -> pure ()
+      held <- hasBody responseV
+      events <- case text of
+        VStr _ | held && not broken -> isEventAnswer ctx status headers
+        _ -> pure False
+      out <- attempted $ case text of
+        VStr whole | events -> Just <$> readEvents ctx whole responseV
+        _ | held && isCallable jsn -> Just <$> callJson jsn
+          | otherwise -> pure Nothing
+      unread <- isTrueV <$> getp responseV "unreadable"
+      specV <- readIORef (cSpec ctx)
+      sent <- case specV of VMap _ -> getp specV "headers"; _ -> pure VNoval
+      case out of
+        Left raised -> setp resultV "err" =<< bodyError ctx status headers text sent failed raised
+        Right body -> do
+          forM_ body (setp resultV "body")
+          when (unread && not events) $
+            setp resultV "err" =<< unreadableBody ctx status headers text sent failed
     _ -> pure ()
+
+-- An event stream where the model gives JSON. A list keeps its error: a
+-- stream is no list of records.
+isEventAnswer :: Context -> Int -> Value -> IO Bool
+isEventAnswer ctx status headers = do
+  op <- readIORef (cOp ctx)
+  point <- readIORef (cPoint ctx)
+  kind <- getpathS point "response.kind"
+  if "list" == opName op || "raw" == vstring kind then pure False else isEventStream status headers
+
+-- An event stream's text as the record. JSON sent under this type is read as
+-- JSON.
+readEvents :: Context -> T.Text -> Value -> IO Value
+readEvents ctx whole responseV = do
+  refuseLong ctx whole =<< getp responseV "headers"
+  jsn <- getp responseV "json"
+  record <- either (const VNoval) id <$> attempted (if isCallable jsn then callJson jsn else pure VNoval)
+  if isNullish record then jo [("$body", VStr whole)] else pure record
+
+-- Whether the record is an event stream's text, which no response transform
+-- reads.
+isEventRecord :: Context -> Value -> IO Bool
+isEventRecord ctx resultV = do
+  body <- getp resultV "body"
+  text <- getp body "$body"
+  case text of
+    VStr _ -> do
+      responseV <- readIORef (cResponse ctx)
+      status <- toInt <$> getp resultV "status"
+      isEventAnswer ctx status =<< getp responseV "headers"
+    _ -> pure False
+
+-- The most bytes of an event stream that a call takes.
+maxBuffer :: Context -> IO Integer
+maxBuffer ctx = do
+  let entry = optionEntry "limit.buffer"
+      whole v = case v of
+        VNum n | 0 <= n && n <= 9007199254740991 && n == fromInteger (truncate n) -> Just (truncate n)
+        _ -> Nothing
+  given <- option ctx entry
+  case whole given of
+    Just n -> pure n
+    Nothing -> fromMaybe 16777216 . whole <$> (flip walkKeys (oeKeys entry) =<< optSpec)
+
+-- Refuses a text past the bound: by its stated length, else by its bytes.
+refuseLong :: Context -> T.Text -> Value -> IO ()
+refuseLong ctx text headers = do
+  most <- maxBuffer ctx
+  stated <- trimWs <$> headerText headers "content-length"
+  let past = [n | not (null stated), all isDigit stated, let n = read stated :: Integer, most < n]
+      width c | c < '\x80' = 1
+              | c < '\x800' = 2
+              | c < '\x10000' = 3
+              | otherwise = 4
+      long = most < T.foldl' (\n c -> n + width c) 0 text
+  when (long || not (null past)) $ do
+    e <- mkErr "response_too_large" ("response: body "
+      ++ (case past of n : _ -> "of " ++ show n ++ " bytes exceeds"; [] -> "is longer than")
+      ++ " " ++ optionPath "limit.buffer" ++ " (" ++ show most ++ " bytes)")
+    throwIO (SdkException e)
+
+-- An action's outcome. An exception sent from another thread is thrown on.
+attempted :: IO a -> IO (Either SomeException a)
+attempted act = do
+  out <- try act
+  case out of
+    Left e | Just (SomeAsyncException _) <- fromException e -> throwIO e
+    _ -> pure out
+
+-- What reading a body raised, as a call reports it. The exception of a JSON
+-- library is of a type, or of a module, named for JSON.
+bodyError :: Context -> Int -> Value -> Value -> Value -> Value -> SomeException -> IO Value
+bodyError ctx status headers text sent failed raised = do
+  let from = raisedType raised
+      named = lowerS (tyConModule from ++ "." ++ tyConName from)
+  broken <- isErr failed
+  if any (`isInfixOf` named) ["json", "aeson"]
+    then unreadableBody ctx status headers text sent failed
+    else if broken then pure failed else readError status headers raised
+  where raisedType (SomeException e) = typeRepTyCon (typeOf e)
+
+-- A body that stopped before its end, named by the failure's type alone: its
+-- message can carry a value. An error the SDK coded itself stands.
+readError :: Int -> Value -> SomeException -> IO Value
+readError status headers raised@(SomeException e) = do
+  own <- case fromException raised of
+    Just (SdkException v) -> do known <- isErr v; pure [v | known]
+    Nothing -> pure []
+  ctype <- headerText headers "content-type"
+  case own of
+    v : _ -> pure v
+    [] -> mkErr "response_body_read" ("response: body could not be read ("
+      ++ tyConName (typeRepTyCon (typeOf e)) ++ ") (HTTP " ++ show status ++ ", content-type "
+      ++ (if null ctype then "none" else ctype) ++ ")")
 
 previewLength :: Int
 previewLength = 160
@@ -2360,15 +2477,13 @@ makeFetchDefUtil ctx = do
           pure (fetchdef, Nothing)
     _ -> do e <- mkErr "fetchdef_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)
 
--- A server may refuse a content type without a body. A GET, where none does,
--- keeps the client's, and a call that passes a type itself keeps its own.
+-- A server may refuse a content type without a body. None does for a GET or a
+-- HEAD, which keep the client's, and a call that passes a type itself keeps it.
 dropUnusedType :: Context -> Value -> IO ()
 dropUnusedType ctx specV = do
   body <- getp specV "body"
   method <- getStrD specV "method" ""
-  declared <- (`getp` "body") =<< readIORef (cPoint ctx)
-  kind <- getStrD declared "kind" ""
-  when (isNullish body && ("DELETE" == method || "none" == kind)) $ do
+  when (isNullish body && method `notElem` ["GET", "HEAD"]) $ do
     own <- ownNames ctx
     headers <- getp specV "headers"
     unless (placed "header" "content-type" `elem` own) (dropHeaders headers ["content-type"])

@@ -2240,30 +2240,36 @@ rawRequest client fetchargs = do
                 VMap _ -> do
                   st <- getp fetched "status"; let status = toInt st
                   headersV <- getp fetched "headers"; headers <- case headersV of VMap _ -> pure headersV; _ -> emptyMap
-                  clv <- getp headers "content-length"; let cl = case clv of { Str s -> s; VNum n -> show (truncate n :: Int); _ -> "" }
-                  let noBody = status == 204 || status == 304 || cl == "0"
-                  -- A body that does not parse leaves data unset; the call still reports its status.
-                  jsonData <- if noBody then pure VNoval else do jf <- getp fetched "json"; case jf of VFunc _ -> orNoval (callJson jf); _ -> pure VNoval
-                  unr <- getp fetched "unreadable"
+                  empty <- noBody status headers
+                  held <- hasBody fetched
+                  jf <- getp fetched "json"
+                  out <- attempted (if held && not empty && isCallable jf then callJson jf else pure VNoval)
+                  unread <- isTrueV <$> getp fetched "unreadable"
                   body <- getp fetched "body"
                   binary <- isBinaryResponse VNoval =<< headerText headers "content-type"
-                  -- Bytes are not text: decoding them would invent characters.
-                  let text = case (binary, noBody, body) of
+                  stream <- isEventStream status headers
+                  let served = status >= 200 && status < 300
+                      record = either (const VNoval) id out
+                      events = stream && (case body of VStr _ -> True; _ -> False)
+                      -- Bytes are not text: decoding them would invent characters.
+                      text = case (binary, empty, body) of
                         (True, _, _) -> []
                         (_, True, _) -> [("text", Str "")]
-                        (_, _, Str s) -> [("text", Str s)]
+                        (_, _, VStr _) -> [("text", body)]
                         _ -> []
-                      fields = [("status", vint status), ("headers", headers), ("data", jsonData)] ++ text
-                  case (noBody, unr) of
-                    (False, VBool True) -> do
+                      fields = [ ("status", vint status), ("headers", headers)
+                               , ("data", if events && isNullish record then body else record) ] ++ text
+                  if empty || events || (either (const False) (const True) out && not unread)
+                    then jo (("ok", VBool served) : fields)
+                    else do
                       stt <- getStrD fetched "statusText" ""
-                      failed <- if status >= 200 && status < 300 then pure VNoval
+                      failed <- if served then pure VNoval
                         else mkErr "request_status" ("request: " ++ show status ++ ": " ++ stt)
                       sent <- getp fetchdef "headers"
-                      e <- unreadableBody ctx status headers body sent failed
+                      e <- either (bodyError ctx status headers body sent failed)
+                        (const (unreadableBody ctx status headers body sent failed)) out
                       ev <- cleanUtil ctx =<< errToValue e
                       jo ([("ok", VBool False)] ++ fields ++ [("err", ev)])
-                    _ -> jo (("ok", VBool (status >= 200 && status < 300)) : fields)
                 _ -> do e <- mkErr "direct_invalid" "invalid response type"; ev <- errToValue e; jo [("ok", VBool False), ("err", ev)]
       case attempt of
         Right out -> pure out
@@ -2274,12 +2280,7 @@ rawRequest client fetchargs = do
             Nothing -> throwIO cleaned
 
 orNoval :: IO Value -> IO Value
-orNoval act = do
-  r <- try act
-  case r of
-    Right v -> pure v
-    Left e | isAsyncException e -> throwIO e
-           | otherwise -> pure VNoval
+orNoval act = either (const VNoval) id <$> attempted act
 
 isAsyncException :: SomeException -> Bool
 isAsyncException e = isJust (fromException e :: Maybe SomeAsyncException)

@@ -121,7 +121,12 @@ ${testModeExample}
 
 ### Use a custom fetch function
 
-Replace the HTTP transport with your own \`VFunc\` under \`${fetchPath}\`:
+Replace the HTTP transport with your own \`VFunc\` under \`${fetchPath}\`.
+Its argument is a list of the URL and the fetch definition. It returns the
+response as a map: its \`status\`, \`statusText\` and \`headers\`, its text as
+\`body\`, and a \`json\` function that returns the parsed body. A \`body\` of
+\`VNull\` says that there is nothing to read; without the key, the answer is
+read by its \`json\`:
 
 \`\`\`haskell
 {-# LANGUAGE PatternSynonyms #-}

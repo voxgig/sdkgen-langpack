@@ -53,6 +53,9 @@ tests c = do
   runTest c "json.unclosed_object_is_refused" $ refused "{\"a\": 1"
   runTest c "json.text_after_the_value_is_refused" $ refused "{} x"
 
+  runTest c "json.one_byte_order_mark_before_the_value_is_no_part_of_it" $
+    (&&) <$> ((== Just "a") <$> readsAs "\xFEFF\"a\"") <*> refused "\xFEFF\xFEFF\"a\""
+
   runTest c "json.nested_document_reads_whole_in_order" $ do
     v <- jsonRead "{ \"b\": [1, -2.5e1, true, false, null], \"a\": {\"c\": \"d\"}, \"\x2603\": \"\" }"
     ks <- case v of VMap m -> map fst <$> readMap m; _ -> pure []
