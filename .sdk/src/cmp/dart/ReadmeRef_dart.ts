@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, bodyNote, codecTier, canonToType, File, entityIdField, opRequestShape, opTypeShape, safeVarName, exampleVarName, optionDocs, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefOptions } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefValues } from '@voxgig/sdkgen'
 import * as Sdkgen from '@voxgig/sdkgen'
 
 import {
@@ -200,6 +200,25 @@ Close the connections the client keeps open between requests. Idle ones close at
 `)
 
     ;(Sdkgen as any).ReadmeRefEvents?.({ target, data: '`data()`', direct: '`direct()`' })
+
+
+    ReadmeRefValues({
+      target,
+      forms: [
+        ['a `DateTime`', 'its ISO 8601 text, with a `Z` in UTC and no offset in local time'],
+        ['a `Duration`', 'its ISO 8601 text, such as `PT1H5M`'],
+        ['an enum', 'its name'],
+        ['a `Uri`, a `Symbol` or a `StringBuffer`', 'its text'],
+        ['a `BigInt`', 'a number'],
+        ['a `Set`, another `Iterable` or a record of up to five positional fields', 'a list'],
+        ['a map whose keys are not text', 'an object, with each key as text'],
+        ['an object with a `toJson` method', 'what the method returns'],
+        ['an entity of this SDK', 'its data'],
+      ],
+      formless: 'a function or an object of a class without a `toJson` method',
+      direct: '`direct()`',
+      names: 'a map or a list of pairs',
+    })
 
 
     // Entity reference sections
