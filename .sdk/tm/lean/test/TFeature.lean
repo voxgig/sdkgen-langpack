@@ -1188,8 +1188,8 @@ def mockOwnRouteCases : SIO Unit := do
   let byNumber ← loaded (.num 1.0)
   check (byText == "x" && byNumber == "x")
     s!"test mode: a load finds the record its own route names ({byText}, {byNumber})"
-  let other ← loaded (.str "2")
-  check (other == "") s!"test mode: a load of another record finds nothing ({other})"
+  let other ← thrown (do pure (.str (← loaded (.str "2"))))
+  check (hasSub other "404") s!"test mode: a load of another record answers 404 ({other})"
   let change (user : Value) : SIO String := do
     let d ← newMap #[("user_id", user), ("text", .str "y")]
     thrown (SdkRuntime.opPatch c "profile" (← emptyMap) d (← emptyMap))

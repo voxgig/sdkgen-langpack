@@ -169,7 +169,8 @@ ${fill(e, 'load', 'm2', 'created', '    ')}    let back ← ${ns}.load tclient m
 ` : `    check (SdkUtility.isMapV (← stored tclient "${e.name}" cid)) s!"${e.name}.create offline (id={cid})"
 `}    let mr ← newMap #[("id", Value.str cid)]
 ${fill(e, 'remove', 'mr', 'created', '    ')}    let _ ← ${ns}.remove tclient mr (← emptyMap)
-${canLoad ? `    let gone ← ${ns}.load tclient m2 (← emptyMap)
+${canLoad ? `    let ctrl ← emptyMap
+    let gone ← try ${ns}.load tclient m2 ctrl catch _ => pure .noval
     match gone with
     | Value.map _ => fail s!"${e.name}.remove offline: still present"
     | _ => pass s!"${e.name}.remove offline (id={cid})"
