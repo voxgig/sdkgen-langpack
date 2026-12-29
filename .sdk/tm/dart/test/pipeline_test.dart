@@ -2241,13 +2241,16 @@ void tests() {
       deepEqual(['eight', 'eight', null], [await title(8), await title('8'), await title(9)]);
       await call('update', reqdata: {'id': 7, 'title': 'sept'});
       equal('sept', await title(7));
-      await call('create', reqdata: {'id': 5, 'title': 'five'});
-      equal('five', await title(5));
+      final made = await call('create', reqdata: {'id': 5, 'title': 'five'});
+      equal(5, made['data']['id']);
+      deepEqual(['five', 'five'], [await title(5), await title('5')]);
+      await call('remove', reqmatch: {'id': '5'});
+      equal(null, await title(5));
       await call('remove', reqmatch: {'id': 7});
       equal(null, await title(7));
     });
 
-    test('a number matches itself and its text, and text only text', (t) async {
+    test('a number and its text match each other', (t) async {
       final call = mock({
         'star': <String, Map<String, dynamic>>{
           'a': {'size': 2},
@@ -2260,8 +2263,21 @@ void tests() {
               record['id']
           ];
       deepEqual(['a', 'b'], await ids(2));
-      deepEqual(['b'], await ids('2'));
+      deepEqual(['a', 'b'], await ids('2'));
       deepEqual([], await ids(4));
+    });
+
+    test('a seed keeps what it says of its route\'s parameter', (t) async {
+      final call = mock({
+        'star': {
+          's1': {'title': 'one'},
+          's2': {'star_id': 'own', 'title': 'two'},
+        }
+      }, routed('load', ['star_id']));
+      Future<dynamic> title(String id) async =>
+          (await call('load', reqmatch: {'star_id': id}))['data']?['title'];
+      deepEqual(['one', 'two', null],
+          [await title('s1'), await title('own'), await title('s2')]);
     });
 
     test('a parameter beside {id} keeps the value its seed gives', (t) async {

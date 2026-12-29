@@ -5,7 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'harness.dart';
-import 'utility.dart' show live;
+import 'utility.dart' show atPath, live;
 
 import '../lib/ProjectNameSDK.dart';
 import '../lib/Spec.dart';
@@ -77,6 +77,83 @@ class _Calls {
       [Map<String, dynamic>? ctrl]) async {
     await entity.stream(action, args, {'ctrl': ctrl}).toList();
     return sent.last;
+  }
+}
+
+// A volume in test mode. Each operation has a route that takes no shelf and one
+// that takes it from the call or the entity, and the last volume names none.
+class _Volume extends ProjectNameEntityBase {
+  _Volume(dynamic client) : super(client, null) {
+    name = 'zzvolume';
+  }
+
+  static _Volume seeded() {
+    final client = ProjectNameSDK.test({
+      'entity': {
+        'zzvolume': {
+          'v1': {'shelf_id': 'a'},
+          'v2': {'shelf_id': 'b'},
+          'v3': <String, dynamic>{},
+        }
+      }
+    }, atPath(<String, dynamic>{}));
+
+    Map<String, dynamic> route(List<String> parts, [String? action]) {
+      final names = [
+        for (final part in parts)
+          if (part.startsWith('{')) part.substring(1, part.length - 1)
+      ];
+      return {
+        'method': 'GET',
+        'orig': '/' + parts.join('/'),
+        'parts': parts,
+        'args': {
+          'params': [
+            for (final name in names) {'name': name, 'orig': name, 'reqd': true}
+          ]
+        },
+        'select': {'exist': names, if (null != action) r'$action': action},
+        'transform': {'req': r'`reqdata`', 'res': r'`body`'},
+      };
+    }
+
+    final shelf = route(['shelf', '{shelf_id}', 'volume']);
+    client.rootctx.config = <String, dynamic>{
+      ...client.rootctx.config as Map,
+      'entity': {
+        'zzvolume': {
+          'op': {
+            'list': {
+              'points': [
+                route(['volume']),
+                shelf,
+                route(['shelf', '{shelf_id}', 'recent'], 'recent'),
+              ]
+            },
+            for (final op in ['load', 'update', 'remove'])
+              op: {
+                'points': [
+                  route(['volume', '{id}']),
+                  shelf
+                ]
+              }
+          }
+        }
+      },
+    };
+    return _Volume(client);
+  }
+
+  _Volume make() => _Volume(client);
+
+  // The ids of the records one call answers.
+  Future<List<dynamic>> ids(String action, Map<String, dynamic> args) async {
+    final found = await stream(
+        action, {'update' == action ? 'reqdata' : 'reqmatch': args}).toList();
+    return [
+      for (final item in found)
+        (item is ProjectNameEntityBase ? item.data() : item)['id']
+    ];
   }
 }
 
@@ -310,6 +387,29 @@ void tests() {
             }),
             'GET http://api.test' + link);
       }
+    });
+  });
+
+  describe('call:test-mode', () {
+    test('a call is compared with the route it takes', (t) async {
+      final volume = _Volume.seeded();
+      deepEqual(['v2', 'v3'], await volume.ids('list', {'shelf_id': 'b'}));
+      deepEqual(['v3'], await volume.ids('load', {'shelf_id': 'c'}));
+      deepEqual(['v2'], await volume.ids('update', {'shelf_id': 'b', 'title': 'new'}));
+      await volume.ids('remove', {'shelf_id': 'b'});
+      deepEqual(['v1', 'v3'], await volume.ids('list', {}));
+    });
+
+    test('a parameter the entity holds counts as one the call gives', (t) async {
+      final volume = _Volume.seeded();
+      volume.match({'shelf_id': 'b'});
+      deepEqual(['v2'], await volume.ids('load', {}));
+    });
+
+    test('an action\'s route rules no record out', (t) async {
+      final volume = _Volume.seeded();
+      deepEqual(['v1', 'v2', 'v3'],
+          await volume.ids('list', {r'$action': 'recent', 'shelf_id': 'b'}));
     });
   });
 
