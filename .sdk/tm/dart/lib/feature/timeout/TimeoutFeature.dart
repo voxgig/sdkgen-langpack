@@ -4,12 +4,13 @@ import 'dart:async';
 
 import '../../utility/ErrUtility.dart';
 import '../../utility/FetcherUtility.dart' show FetchSignal;
+import '../../utility/MediaUtility.dart' show hasBody;
 
 import '../base/BaseFeature.dart';
 
-// Per-request timeout. Wraps the active transport and races each attempt
-// against a deadline; if the deadline wins, the request resolves to a
-// timeout error, and the `signal` it puts on the fetch definition, which a
+// Per-request timeout. Wraps the active transport and races each attempt, its
+// body included, against a deadline; if the deadline wins, the request resolves
+// to a timeout error, and the `signal` it puts on the fetch definition, which a
 // caller's own `signal` also aborts, ends the live request. The timer
 // (`setTimer`/`clearTimer`) is injectable so tests can drive the deadline.
 class TimeoutFeature extends BaseFeature {
@@ -75,7 +76,7 @@ class TimeoutFeature extends BaseFeature {
       timer = Timer(Duration(milliseconds: ms), fire);
     }
 
-    Future.sync(() => inner(ctx, url, sent)).then((res) {
+    Future.sync(() => inner(ctx, url, sent)).then(readAhead).then((res) {
       if (!completer.isCompleted) {
         completer.complete(res);
       }
@@ -111,5 +112,20 @@ class TimeoutFeature extends BaseFeature {
       track['timeout'] = <String, dynamic>{'count': 0, 'ms': ms};
     }
     track['timeout']['count']++;
+  }
+}
+
+// An answer whose body is read now. The value or the failure of that read is
+// kept for every later one.
+Future<dynamic> readAhead(dynamic res) async {
+  final read = res is Map && hasBody(res) ? res['json'] : null;
+  if (read is! Function) {
+    return res;
+  }
+  try {
+    final value = await Future.value(read());
+    return <String, dynamic>{...(res as Map), 'json': () => value};
+  } catch (err) {
+    return <String, dynamic>{...(res as Map), 'json': () => throw err};
   }
 }

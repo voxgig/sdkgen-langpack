@@ -647,6 +647,60 @@ void tests() {
           equal(true, (await h.op({'op': 'load'}))['ok']);
         });
 
+        // The answer comes at once and its body never, or in time.
+        test('a body that is late is held to the deadline', (t) async {
+          final slow = recordingServer((n, f) {
+            final res = makeResponse(200, {'id': 'w1'});
+            return 1 < n
+                ? res
+                : {...res, 'json': () => Completer<dynamic>().future};
+          });
+          final h = makeClient(features: [
+            {'name': 'timeout', 'options': {'ms': 30}}
+          ], server: slow.server);
+          equal('timeout', errcode((await h.op({'op': 'load'}))['error']));
+          equal(1, h.client.track['timeout']['count']);
+          final res = await h.op({'op': 'load'});
+          deepEqual([true, {'id': 'w1'}], [res['ok'], res['data']]);
+
+          if (!hasFeature('retry')) {
+            return;
+          }
+          slow.calls.clear();
+          final again = makeClient(features: [
+            {'name': 'timeout', 'options': {'ms': 30}},
+            {'name': 'retry', 'options': {'retries': 1, 'minDelay': 0}},
+          ], server: slow.server);
+          deepEqual({'id': 'w1'}, (await again.op({'op': 'load'}))['data']);
+          equal(2, slow.calls.length);
+        });
+
+        test('a body that breaks off keeps its failure, and is read once',
+            (t) async {
+          var reads = 0;
+          final h = makeClient(features: [
+            {'name': 'timeout', 'options': {'ms': 5000}}
+          ], server: (_ctx, _url, _fetchdef) => {
+                ...makeResponse(200),
+                'json': () {
+                  reads++;
+                  throw StateError('cut');
+                },
+              });
+          final res = await h.utility.fetcher(
+              h.rootctx, 'http://api.test/w', <String, dynamic>{});
+          for (var i = 0; i < 2; i++) {
+            dynamic failed;
+            try {
+              await res['json']();
+            } catch (err) {
+              failed = err;
+            }
+            ok(failed is StateError, '$failed');
+          }
+          equal(1, reads);
+        });
+
         test('ms<=0 disables the timeout', (t) async {
           final h = makeClient(features: [
             {'name': 'timeout', 'options': {'ms': 0}}
