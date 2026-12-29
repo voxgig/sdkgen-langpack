@@ -19,7 +19,7 @@ import Control.Monad (filterM, foldM, forM, forM_, unless, when, zipWithM, (<=<)
 import Data.Bits ((.&.), (.|.), rotateL, shiftL, xor)
 import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, toLower)
 import Data.IORef
-import Data.List (dropWhileEnd, find, isPrefixOf, nub, partition, sort, sortBy)
+import Data.List (dropWhileEnd, find, isPrefixOf, nub, partition, sort)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import qualified Data.Text as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -32,7 +32,7 @@ import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), emptyList, emptyMap, mkList
   , getprop, setprop, delprop, keysof, listItems, mapEntries
   , clone, merge, transform, select, size, isempty, ismap, isnode, isNoval, isNullish
-  , stringify, vint, walk )
+  , vint, walk )
 import SdkTypes
 import SdkHelpers
 import SdkJson (jsonRead)
@@ -435,7 +435,8 @@ cacheFeatureOver store = do
         anew <- percall ctx
         pairs <- mapEntries headers
         key <- readIORef secret
-        let kept = sortBy compare [(lower k, vstring v) | (k, v) <- pairs, k `notElem` anew, not (isNullish v)]
+        kept <- sort <$> mapM (\(k, v) -> (,) (lower k) <$> headerValue k v)
+          [(k, v) | (k, v) <- pairs, k `notElem` anew, not (isNullish v)]
         pure (hex64 (siphash24 key (utf8Bytes (concatMap (\(k, v) -> k ++ ":" ++ v ++ "\n") kept))))
       -- A write drops its own path, what lies under it and its parent listing.
       invalidate url = do
@@ -1299,7 +1300,7 @@ pagingSame opts ctx part v
   | part == "next" = do spec <- readIORef (cSpec ctx); pagingRepeats opts spec (vstring v)
   | otherwise = do
       was <- pagingAsked opts ctx part
-      if isNullish was then pure False else (==) <$> stringify was <*> stringify v
+      if isNullish was then pure False else (==) <$> wireText was <*> wireText v
 
 -- The walk goes on with the first part that asks for something new, else with
 -- the cursor of a scroll. A part that comes before it leaves the record.

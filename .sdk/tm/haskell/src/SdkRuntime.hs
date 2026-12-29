@@ -588,7 +588,7 @@ cleanAddSensitiveFrom under0 cfg v0 = do
         | depth >= cleanMaxDepth = pure ()
         | otherwise = case v of
             Str _ -> when under (cleanAddCfg cfg v)
-            VNum _ -> when under (do t <- stringify v; cleanAddCfg cfg (Str t))
+            VNum _ -> when under (cleanAddCfg cfg . Str =<< wireText v)
             VList ref | SeenL ref `notElem` seen -> do
               its <- readIORef ref
               mapM_ (go under (depth + 1) (SeenL ref : seen)) its
@@ -820,14 +820,10 @@ prepareMethodUtil ctx = do
 
 prepareHeadersUtil :: Context -> IO Value
 prepareHeadersUtil ctx = do
-  h <- option ctx (optionEntry "headers")
-  own <- case h of
-    VNoval -> emptyMap
-    _ -> do c <- clone h; case c of VMap _ -> pure c; _ -> emptyMap
+  own <- headerTexts =<< option ctx (optionEntry "headers")
 
   -- A call's own headers replace the client's of the same name, whatever its case.
-  ctrl <- readIORef (cCtrl ctx)
-  call <- case ctrl of VMap _ -> getp ctrl "headers"; _ -> pure VNoval
+  call <- callHeaders ctx
   case call of
     VMap _ -> do
       cleanAddSensitiveUtil ctx =<< jo [("headers", call)]
@@ -846,8 +842,7 @@ prepareHeadersUtil ctx = do
   forM_ hargs $ \(_, wire, val) -> when (not (isNullish val)) $ do
     let key = lowerS wire
     dropHeaders out [key]
-    s <- stringify val
-    setp out key (Str s)
+    setp out key . Str =<< headerValue key val
 
   -- A cookie argument travels in the cookie header, form serialized and
   -- percent-encoded, replacing a same-named cookie the caller's headers send.
@@ -866,6 +861,37 @@ prepareHeadersUtil ctx = do
   when (1 < length spelled) (setCookies out =<< sentCookies out [])
 
   pure out
+
+-- The headers a call passes itself, as the text that goes out.
+callHeaders :: Context -> IO Value
+callHeaders ctx = do
+  ctrl <- readIORef (cCtrl ctx)
+  call <- case ctrl of VMap _ -> getp ctrl "headers"; _ -> pure VNoval
+  case call of VMap _ -> headerTexts call; _ -> pure VNoval
+
+-- A null stays, since it drops the client's header of its name.
+headerTexts :: Value -> IO Value
+headerTexts headers = do
+  names <- case headers of VMap _ -> keysof headers; _ -> pure []
+  jo =<< mapM (\name -> do
+    val <- getpropRaw headers name
+    (,) name <$> (if isNullish val then pure val else Str <$> headerValue name val)) names
+
+headerValue :: String -> Value -> IO String
+headerValue name val =
+  intercalate (if "cookie" == lowerS name then "; " else ",") <$> simpleItems val
+
+-- The simple style of a path or a header: a list's items, or a map's names and
+-- values in turn.
+simpleItems :: Value -> IO [String]
+simpleItems val = case val of
+  VMap _ -> fmap concat . mapM (\(k, v) -> (\text -> [k, text]) <$> wireText v) =<< heldPairs val
+  VList _ -> mapM wireText . filter (not . isNullish) =<< listItems val
+  _ -> if isNullish val then pure [] else (: []) <$> wireText val
+
+-- The text that goes out. Struct's own gives a large number an exponent.
+wireText :: Value -> IO String
+wireText val = case val of VNum _ -> pure (vstring val); _ -> stringify val
 
 -- Removes the headers of these lower-case names, however each is spelled.
 dropHeaders :: Value -> [String] -> IO ()
@@ -939,7 +965,7 @@ ownNames ctx = do
       under key m = case m of VMap _ -> getp m key; _ -> pure VNoval
   hargs <- given "header"
   cookies <- mapM (\(_, wire, val) -> cookiePair wire val) =<< given "cookie"
-  call <- under "headers" =<< readIORef (cCtrl ctx)
+  call <- callHeaders ctx
   direct <- under "direct" =<< readIORef (cOut ctx)
   query <- under "query" direct
   asked <- under "path" direct
@@ -966,7 +992,7 @@ lowerS = map toLower
 -- its own keys, and every value is percent-encoded.
 cookiePair :: String -> Value -> IO String
 cookiePair wire val = do
-  let esc v = stringify v >>= escurlS
+  let esc v = wireText v >>= escurlS
   pairs <- case val of
     VList _ -> do
       xs <- listItems val
@@ -1613,7 +1639,7 @@ dropCaller ctx headers own lacking = do
 
 registerNamed :: Context -> [(String, String)] -> (String, String) -> [Value] -> IO ()
 registerNamed ctx names name vals = when (name `elem` names) $
-  forM_ (filter (not . isNullish) vals) $ \v -> cleanAddUtil ctx . Str =<< stringify v
+  forM_ (filter (not . isNullish) vals) $ \v -> cleanAddUtil ctx . Str =<< wireText v
 
 -- A value the caller sends under a scheme's name is a credential: a redirect
 -- to another origin and a cleaned copy drop only what the registry knows. A
@@ -2354,15 +2380,14 @@ makeUrlUtil ctx = do
         resmatch <- emptyMap
         params <- getp specV "params"
         pks <- keysof params
-        -- A whole . or .. is a dot segment, which moves the request to another route.
-        dots <- filter ((`elem` [".", ".."]) . snd) <$> mapM (\k -> (,) k . vstring <$> getp params k) pks
-        (url1, tail1) <- foldMS (url0, tail0) pks $ \(u, t) k -> do
-          v <- getp params k
-          if isNoval v then pure (u, t)
-          else do
-            enc <- escurlS (vstring v); setp resmatch k v
-            let fill s = strReplaceAll s ("{" ++ k ++ "}") enc
-            pure (fill u, fill t)
+        sent <- filter (not . null . snd) <$> mapM (\k ->
+          (,) k <$> (mapM escurlS =<< simpleItems =<< getp params k)) pks
+        forM_ sent $ \(k, _) -> setp resmatch k =<< getp params k
+        let texts = [(k, intercalate "," parts) | (k, parts) <- sent]
+            fill text = foldl (\acc (k, enc) -> strReplaceAll acc ("{" ++ k ++ "}") enc) text texts
+            (url1, tail1) = (fill url0, fill tail0)
+            -- A whole . or .. is a dot segment, which moves the request to another route.
+            dots = filter ((`elem` [".", ".."]) . snd) texts
         -- A placeholder left in the route would send the request to the wrong route.
         -- The base's own placeholders are server variables, resolved with the options.
         let base' = dropWhileEnd (== '/') base
@@ -2419,7 +2444,7 @@ queryDelimiter _ = ","
 -- default is form and exploded. An empty list or map sends nothing.
 queryPairs :: Value -> String -> Value -> IO [String]
 queryPairs point key val = do
-  let esc v = escurlS (vstring v)
+  let esc v = if isNullish v then pure "" else escurlS =<< wireText v
       pair n v = do en <- escurlS n; ev <- esc v; pure (en ++ "=" ++ ev)
   entries <- case val of
     VList _ -> Just . map (\v -> (Nothing, v)) <$> listItems val
@@ -2477,9 +2502,6 @@ placeholders ('{' : rest) = case break (`elem` "{}/") rest of
   _ -> placeholders rest
 placeholders (_ : rest) = placeholders rest
 placeholders [] = []
-
-foldMS :: b -> [a] -> (b -> a -> IO b) -> IO b
-foldMS z xs f = go z xs where go acc [] = pure acc; go acc (y : ys) = do acc' <- f acc y; go acc' ys
 
 foldMS2 :: (b, c) -> [a] -> ((b, c) -> a -> IO (b, c)) -> IO (b, c)
 foldMS2 z xs f = go z xs where go acc [] = pure acc; go acc (y : ys) = do acc' <- f acc y; go acc' ys

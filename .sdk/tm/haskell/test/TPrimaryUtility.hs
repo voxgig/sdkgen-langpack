@@ -10,7 +10,7 @@
 module TPrimaryUtility (tests) where
 
 import Control.Exception (SomeException, try)
-import Control.Monad (forM, when)
+import Control.Monad (forM, forM_, when)
 import Data.IORef
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import Data.Maybe (isNothing)
@@ -579,6 +579,22 @@ tests c alltests = do
     kept <- getp plain "X-Trace"; extra <- getp plain "x-extra"
     pure (vstring t == "call" && isNoval old && vstring e == "e" && vstring ua == "sdk"
       && vstring kept == "client" && isNoval extra)
+
+  runAction c "primary.prepare_headers_a_header_goes_out_as_text_whatever_the_call_gives" $ do
+    hdefs <- ja =<< mapM argDef [("tags", "X-Tags")]
+    args <- jo [("header", hdefs)]
+    listed <- ja [Str "a", VNum 1]; named <- jo [("a", VNum 1), ("b", VNull)]
+    cookies <- ja [Str "a=1", Str "b=2"]
+    let sent call = do
+          ctx <- argCtx "load" [("X-D", VNum 7)] [("args", args)] [("tags", listed)] []
+          hs <- jo call; ctrl <- jo [("headers", hs)]
+          writeIORef (cCtrl ctx) ctrl
+          prepareHeadersUtil ctx
+    forM_ [ (VNum 5, "5"), (VNum 2.5, "2.5"), (VBool False, "false"), (listed, "a,1"), (named, "a,1") ] $ \(given, text) -> do
+      want <- jo [("X-A", Str text), ("X-D", Str "7"), ("x-tags", Str "a,1")]
+      sameAs text want =<< sent [("X-A", given)]
+    want <- jo [("Cookie", Str "a=1; b=2"), ("x-tags", Str "a,1")]
+    sameAs "a null drops the client's header" want =<< sent [("Cookie", cookies), ("x-d", VNull)]
 
   runTest c "primary.prepare_headers_cookie_pairs" $ do
     args <- cookieArgs

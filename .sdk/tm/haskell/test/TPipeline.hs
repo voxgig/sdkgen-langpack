@@ -1265,6 +1265,23 @@ tests c = do
     codes <- mapM (\path -> asked "http://h" "" path []) ["/x?user={name}", "/x#{name}"]
     pure (codes == ["url_param_missing", "url_param_missing"])
 
+  runAction c "make_url.a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing" $ do
+    words' <- ja [Str "a", Str "b c"]; mixed <- ja [VNum 1, VNull, VBool True]
+    named <- jo [("r", VNum 1), ("g", VBool True), ("n", VNull)]
+    none <- emptyList; bare <- emptyMap; nulls <- ja [VNull]; up <- ja [Str ".."]
+    let filled at = do
+          cl <- client; ctx <- mkCtx cl "load"
+          params <- jo [("id", at)]
+          writeIORef (cSpec ctx) =<< newSpec =<< jo [("base", Str "http://h"), ("path", Str "/x/{id}"), ("params", params)]
+          writeIORef (cResult ctx) =<< newResult =<< emptyMap
+          (url, merr) <- makeUrlUtil ctx
+          maybe (pure (vstring url)) errCode merr
+    forM_ [ (words', "http://h/x/a,b%20c"), (mixed, "http://h/x/1,true"), (named, "http://h/x/g,true,r,1")
+          , (Str "a,b", "http://h/x/a%2Cb"), (none, "url_param_missing"), (bare, "url_param_missing")
+          , (nulls, "url_param_missing"), (up, "url_param_invalid") ] $ \(at, want) -> do
+      got <- filled at
+      ensure (got == want) ("expected " ++ want ++ ", got " ++ got)
+
   runTest c "make_request.guard_no_spec" $ do
     cl <- client; ctx <- mkCtx cl "load"
     writeIORef (cSpec ctx) VNoval
