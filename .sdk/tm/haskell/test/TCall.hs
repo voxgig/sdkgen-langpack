@@ -698,8 +698,8 @@ seededRecords c = do
       && created == ["five", "five"] && removed == ["missed", "missed"])
 
   runTest c "call.test_mode_finds_a_record_by_a_large_number" $ do
-    sdk <- seeded ["id"] [ ("a", [("id", VNum 1e16), ("title", Str "number")])
-                         , ("30000000000000000", [("title", Str "text")]) ]
+    sdk <- seeded ["id"] [("30000000000000000", [("title", Str "text")])]
+    _ <- call sdk eCreate [("id", VNum 1e16), ("title", Str "number")]
     found <- mapM (\v -> title sdk [("id", v)]) [VNum 1e16, VNum 3e16, VNum 2e16]
     pure (found == ["number", "text", "missed"])
 

@@ -725,7 +725,7 @@ void tests() {
             'path': [
               {'name': 'id'}
             ],
-            'query': [
+            'query': <dynamic>[
               {'name': 'after', 'orig': 'after'}
             ],
             'header': [
@@ -762,13 +762,15 @@ void tests() {
     test('two that a double takes for one are two ids in test mode', (t) async {
       final ids = [9007199254740992, 9007199254740993];
       final volume = _Volume.seeded({
-        for (final id in ids) '$id': {'id': id}
+        for (final id in ids) '$id': <String, dynamic>{}
       });
-      deepEqual(ids, await volume.ids('list', {}));
+      Future<String> found(String op, Map<String, dynamic> args) async =>
+          (await volume.ids(op, args)).join(' ');
       for (final id in ids) {
-        deepEqual([id], await volume.ids('load', {'id': id}));
-        deepEqual([id], await volume.ids('update', {'id': id, 'title': 'new'}));
+        equal(await found('load', {'id': id}), '$id');
+        equal(await found('update', {'id': id, 'title': 'new'}), '$id');
       }
+      equal(await found('list', {}), ids.join(' '));
     });
   });
 
