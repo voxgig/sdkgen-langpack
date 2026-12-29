@@ -218,6 +218,30 @@ def eventBoundCases : SIO Unit := do
   check (raw == s!"data: {key}\n\n" && masked.startsWith "data: " && (masked.splitOn key).length == 1)
     s!"a cleaned copy masks a secret in one ({masked})"
 
+def onePathCases : SIO Unit := do
+  let record := "{\"id\":\"item0\",\"list\":[{\"n\":1.5}],\"none\":null}"
+  let change (v : Value) : SIO Unit := do
+    SdkUtility.sp v "id" (.str "changed")
+    for item in (← listItemsOf (← SdkUtility.gp v "list")) do SdkUtility.sp item "n" (.str "changed")
+  for action in ["load", "create", "update", "patch", "remove"] do
+    for on in [true, false] do
+      let answers ← IO.mkRef (0 : Nat)
+      let client ← clientOver (action := action) (options := #[("clean.active", .bool on)])
+        (point := "{\"method\": \"POST\", \"orig\": \"/moon\", \"parts\": [\"moon\"], \"args\": {}, " ++
+          "\"transform\": {\"req\": \"`reqdata`\", \"res\": \"`body.items`\"}}") fun _ _ _ => do
+            answers.modify (· + 1)
+            pure (← newMap #[("status", .num 200.0), ("statusText", .str "OK"), ("headers", ← emptyMap),
+              ("body", ← SdkJson.jsonRead ("{\"items\":" ++ record ++ "}"))], none)
+      let ctrl ← newMap #[("explain", ← emptyMap)]
+      let got ← SdkRuntime.runOp client "zzmoon" action (← emptyMap) (← emptyMap) ctrl
+      let shown ← SdkUtility.gp (← SdkUtility.gp ctrl "explain") "result"
+      let told := #[← SdkUtility.gp (← SdkUtility.gp shown "body") "items", ← SdkUtility.gp shown "resdata"]
+      let texts ← told.mapM fun v => jsonEncode v
+      for v in told do change v
+      let left ← jsonEncode got
+      check (texts == #[record, record] && left == record && (← answers.get) == 1)
+        s!"the explain record of a {action} holds data of its own, clean {on} ({texts}, {left})"
+
 def trailingSlashCases : SIO Unit := do
   let line (orig : String) (options : Array (String × Value)) (ctrl : Value) : SIO (Array String) := do
     let (client, sent) ← calls "list" ("{\"method\": \"GET\", \"orig\": \"" ++ orig ++
@@ -554,6 +578,7 @@ def main (args : List String) : IO UInt32 := do
   urlValueCases.run sctx
   eventStreamCases.run sctx
   eventBoundCases.run sctx
+  onePathCases.run sctx
   trailingSlashCases.run sctx
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx

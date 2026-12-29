@@ -1000,6 +1000,37 @@ def listedPathCases : SIO Unit := do
   check wrong.isEmpty
     s!"makeUrl: a list or a map goes out in the simple style, and an empty one fills nothing ({wrong})"
 
+/-- What a transform of a response reads of an answer, and the answer's body. -/
+def readAs (form : Value) : SIO (Value × Value) := do
+  let body ← SdkJson.jsonRead "{\"items\": {\"id\": \"item0\", \"list\": [{\"n\": 1.5}], \"none\": null}}"
+  let ctx ← newMap #[("point", ← newMap #[("transform", ← newMap #[("res", form)])]),
+                     ("result", ← newMap #[("ok", .bool true), ("body", body)])]
+  pure (← SdkUtility.transformResponse ctx, body)
+
+def onePathCases : SIO Unit := do
+  let (record, body) ← readAs (.str "`body.items`")
+  check (record == (← gp body "items"))
+    "transformResponse: one path reads the answer's own value"
+  let shape ← newMap #[("name", .str "`body.items.id`")]
+  let forms : Array (Value × String) := #[
+    (.str "`body.items.list.0.n`", "1.5"), (.str "`body.items.id`", "\"item0\""),
+    (.str "`body.nope`", ""), (.str "`body.items.none`", ""), (shape, "{\"name\":\"item0\"}")]
+  for (form, want) in forms do
+    let (got, _) ← readAs form
+    let text ← if isNullish got then pure "" else jsonEncode got
+    check (text == want) s!"transformResponse: {← jsonEncode form} reads {want} ({text})"
+
+  let given ← SdkJson.jsonRead "{\"name\": \"n\", \"list\": [{\"n\": 1.5}], \"none\": null}"
+  let before ← jsonEncode given
+  let ctx ← newMap #[("reqdata", given),
+    ("point", ← newMap #[("transform", ← newMap #[("req", .str "`reqdata`")])])]
+  let sent ← SdkUtility.transformRequest ctx
+  check ((← jsonEncode sent) == before) s!"transformRequest: one path sends the data ({← jsonEncode sent})"
+  SdkUtility.sp sent "name" (.str "hook")
+  for item in (← listItemsOf (← gp sent "list")) do SdkUtility.sp item "n" (.str "hook")
+  check ((← jsonEncode given) == before)
+    s!"transformRequest: a body written into leaves the data of the call ({← jsonEncode given})"
+
 def resolveOptionsCases : SIO Unit := do
   (do
     let config ← newMap #[("main", ← newMap #[("name", .str "Demo")]),
@@ -1035,6 +1066,7 @@ def main : IO UInt32 := do
     contentTypeCases
     makeUrlCases
     listedPathCases
+    onePathCases
     pathQueryCases
     prepareAuthCases
     resolveOptionsCases

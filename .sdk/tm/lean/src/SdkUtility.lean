@@ -1761,6 +1761,17 @@ def routedArgNames (ctx : Value) : SIO (Array String) := do
       unless (← fieldArg ctx name) do names := names.push name
   pure names
 
+/-- The path of a transform that is one plain path: it reads a value and shapes
+    none, so its reader takes the value as it stands. -/
+def formPath (form : Value) : Option String :=
+  match form with
+  | .str s =>
+    let path := ((s.drop 1).dropEnd 1).toString
+    if s.length > 2 && s.startsWith "`" && s.endsWith "`"
+        && !path.any (fun c => c == '`' || c == '$') && !(path.splitOn ".").contains ""
+      then some path else none
+  | _ => none
+
 def transformRequest (ctx : Value) : SIO Value := do
   let specV ← gp ctx "spec"
   match specV with
@@ -1774,7 +1785,10 @@ def transformRequest (ctx : Value) : SIO Value := do
       if isNov reqform then pure reqdata
       else do
         let input ← newMap #[("reqdata", reqdata)]
-        transform input reqform
+        match formPath reqform with
+        -- A copy, since a step or a hook may write into the body.
+        | some path => clone (← getpath input (.str path))
+        | none => transform input reqform
     | _ => pure reqdata
   omitKeys out #["$action"]
 
@@ -1865,7 +1879,9 @@ def transformResponse (ctx : Value) : SIO Value := do
           let input ← newMap #[("ok", ok), ("status", status), ("statusText", stt),
                                ("headers", hdr), ("body", body),
                                ("resdata", resdata), ("resmatch", resmatch)]
-          let out ← transform input resform
+          let out ← match formPath resform with
+            | some path => getpath input (.str path)
+            | none => transform input resform
           sp resultV "resdata" out
           pure out
       | _ => pure .noval
