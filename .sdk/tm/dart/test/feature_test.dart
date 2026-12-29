@@ -816,7 +816,7 @@ void tests() {
             makeTexted('\uFEFF{"id":"w1","list":[1,{"deep":true}],"part":1.5,"none":null}'),
             makeResponse(200, {
               'id': 'w1',
-              'list': [1, {'deep': true}],
+              'list': [1, <String, dynamic>{'deep': true}],
               'part': 1.5,
               'none': null
             }),

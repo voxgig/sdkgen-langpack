@@ -3183,6 +3183,7 @@ void tests() {
         'spec': {
           'base': 'http://h',
           'path': 'a',
+          'method': 'PUT',
           'headers': {...?call, if (null == call) 'content-type': 'application/json'}
         },
       });
