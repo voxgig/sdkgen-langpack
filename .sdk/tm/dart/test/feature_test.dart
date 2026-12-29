@@ -1737,19 +1737,40 @@ void tests() {
           await h.op({'op': 'load'});
           ok(null != _hdr(rec, 0, 'X-Client-Id'));
         });
+        test('each client draws ids of its own', (t) async {
+          final ids = <String>{};
+          for (var i = 0; i < 2; i++) {
+            final rec = recordingServer();
+            final h = makeClient(features: [
+              {'name': 'clienttrack'}
+            ], server: rec.server);
+            await h.op({'op': 'load'});
+            for (final header in ['X-Client-Id', 'X-Request-Id']) {
+              ids.add(_hdr(rec, 0, header).toString());
+            }
+          }
+          equal(4, ids.length);
+          ok(ids.every((id) => RegExp(r'^[sr]-[0-9a-f]{18}$').hasMatch(id)));
+        });
       });
     }
 
     if (hasFeature('idempotency')) {
       describe('idempotency-edge', () {
-        test('real key generation', (t) async {
-          final rec = recordingServer();
-          final h = makeClient(features: [
-            {'name': 'idempotency'}
-          ], server: rec.server);
-          await h.op({'op': 'create', 'path': '/w'});
-          ok(RegExp(r'^[0-9a-f]+$')
-              .hasMatch(_hdr(rec, 0, 'Idempotency-Key').toString()));
+        test('each client draws keys of its own', (t) async {
+          final keys = <String>{};
+          for (var i = 0; i < 2; i++) {
+            final rec = recordingServer();
+            final h = makeClient(features: [
+              {'name': 'idempotency'}
+            ], server: rec.server);
+            for (var n = 0; n < 2; n++) {
+              await h.op({'op': 'create', 'path': '/w'});
+              keys.add(_hdr(rec, n, 'Idempotency-Key').toString());
+            }
+          }
+          equal(4, keys.length);
+          ok(keys.every((key) => RegExp(r'^[0-9a-f]{24}$').hasMatch(key)));
         });
       });
     }

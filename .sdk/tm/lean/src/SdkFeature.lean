@@ -38,29 +38,23 @@ structure Feature where
 
 initialize featureReg : IO.Ref (Array Feature) ← IO.mkRef #[]
 initialize fetcherReg : IO.Ref (Array Fetcher) ← IO.mkRef #[]
-initialize seqRef : IO.Ref Nat ← IO.mkRef 0
-
-def nextSeq : SIO Nat := do seqRef.modifyGet fun n => (n + 1, n + 1)
 
 def nowMs : SIO Float := do pure (← IO.monoMsNow).toFloat
 
 def sleepMs (ms : Float) : SIO Unit := do
   if ms > 0.0 then IO.sleep (ms.toUInt32) else pure ()
 
-/-- Deterministic id (no RNG: reproducible suites). -/
-def genId : SIO String := do pure ("k" ++ toString (← nextSeq))
-
 /-- Two lowercase hex digits. -/
 def byteHex (b : UInt8) : String :=
   let s := String.ofList (Nat.toDigits 16 b.toNat)
   if s.length < 2 then "0" ++ s else s
 
-/-- W3C trace context: lowercase hex from the platform's random source,
-    `bytes` of it, never all zeros. -/
-partial def w3cId (bytes : Nat) : IO String := do
+/-- Lowercase hex of `bytes` from the platform's random source, never all
+    zeros: ids that count up are the same in every program. -/
+partial def randomHex (bytes : Nat) : IO String := do
   let bs ← IO.getRandomBytes bytes.toUSize
   let hex := String.join (bs.toList.map byteHex)
-  if hex.all (· == '0') then w3cId bytes else pure hex
+  if hex.all (· == '0') then randomHex bytes else pure hex
 
 -- ---------------------------------------------------------------------------
 -- option readers

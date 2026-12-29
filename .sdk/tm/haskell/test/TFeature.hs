@@ -21,7 +21,7 @@ import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, emptyMap, emptyL
 import SdkJson (jsonRead)
 import SdkTypes
 import SdkHelpers
-import SdkRuntime (cleanUtil)
+import SdkRuntime (cleanUtil, randomBytesFrom)
 import SdkFeatures (CacheHeld (..), cacheFeatureOver, direct, siphash24, hex64)
 import Harness
 import Testutil
@@ -71,6 +71,13 @@ resStatus r = do st <- getp (orResult r) "status"; pure (toInt st)
 
 resHeader :: OpResult -> String -> IO Value
 resHeader r name = do h <- getp (orResult r) "headers"; case h of { VMap _ -> headerCI h name; _ -> pure VNoval }
+
+hexDigits :: Int -> String -> Bool
+hexDigits n text = length text == n && all (`elem` "0123456789abcdef") text
+
+allOfTheirOwn :: Eq a => [a] -> Bool
+allOfTheirOwn [] = True
+allOfTheirOwn (x : rest) = x `notElem` rest && allOfTheirOwn rest
 
 startsWith :: String -> String -> Bool
 startsWith pfx s = take (length pfx) s == pfx
@@ -913,6 +920,19 @@ tests c = do
     issued <- bnum bucket "issued"; lastK <- getp bucket "last"
     pure (vstring k == "K1" && issued == 1 && vstring lastK == "K1")
 
+  runWith c ["idempotency"] "feature.idempotency_each_client_draws_keys_of_its_own" $ do
+    keys <- replicateM 2 $ do
+      h <- makeClientH [("idempotency", VNoval)] Nothing []
+      replicateM 2 $ do
+        res <- runOpH h (defaultOpArgs { oaOp = "create", oaMethod = Just "POST" })
+        vstring <$> specHeader res "Idempotency-Key"
+    pure (allOfTheirOwn (concat keys) && all (hexDigits 24) (concat keys))
+
+  runWith c ["idempotency"] "feature.idempotency_keys_differ_without_a_random_device" $ do
+    draws <- replicateM 50 (randomBytesFrom "/no/such/device" 12)
+    pure (allOfTheirOwn draws && all ((== 12) . length) draws
+          && all (all (\b -> 0 <= b && b < 256)) draws)
+
   runWith c ["idempotency"] "feature.idempotency_inactive_is_noop" $ do
     iopts <- jo [("active", VBool False)]
     h <- makeClientH [("idempotency", iopts)] Nothing []
@@ -1187,6 +1207,15 @@ tests c = do
     cid <- recHeader calls 0 "X-Client-Id"
     rid <- recHeader calls 0 "X-Request-Id"
     pure (vstring cid == "S1" && vstring rid == "request-1")
+
+  runWith c ["clienttrack"] "feature.clienttrack_each_client_draws_ids_of_its_own" $ do
+    ids <- replicateM 2 $ do
+      (srv, calls) <- recordingServer Nothing
+      h <- makeClientH [("clienttrack", VNoval)] (Just srv) []
+      _ <- runOpH h defaultOpArgs
+      mapM (fmap vstring . recHeader calls 0) ["X-Client-Id", "X-Request-Id"]
+    let shaped sid = take 2 sid `elem` ["s-", "r-"] && hexDigits 18 (drop 2 sid)
+    pure (allOfTheirOwn (concat ids) && all shaped (concat ids))
 
   runWith c ["clienttrack"] "feature.clienttrack_inactive_stamps_nothing" $ do
     (srv, calls) <- recordingServer Nothing

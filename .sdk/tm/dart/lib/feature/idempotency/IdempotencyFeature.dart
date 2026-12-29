@@ -1,6 +1,6 @@
 // ignore_for_file: non_constant_identifier_names
 
-import 'dart:math';
+import '../../utility/RandomUtility.dart';
 
 import '../base/BaseFeature.dart';
 
@@ -85,8 +85,6 @@ class IdempotencyFeature extends BaseFeature {
     if (keygen is Function) {
       return keygen().toString();
     }
-    final rng = Random();
-    final h = () => rng.nextInt(0x8000000).toRadixString(16);
-    return (h() + h() + h() + h()).padRight(24, '0').substring(0, 24);
+    return randomHex(24);
   }
 }

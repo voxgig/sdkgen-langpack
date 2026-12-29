@@ -1,6 +1,6 @@
 // ignore_for_file: non_constant_identifier_names
 
-import 'dart:math';
+import '../../utility/RandomUtility.dart';
 
 import '../base/BaseFeature.dart';
 
@@ -130,21 +130,5 @@ class TelemetryFeature extends BaseFeature {
       return now();
     }
     return DateTime.now().millisecondsSinceEpoch;
-  }
-}
-
-// W3C trace context: lowercase hex from the platform's secure source, never
-// all zeros.
-String randomHex(int digits) {
-  final random = Random.secure();
-  for (;;) {
-    final out = StringBuffer();
-    for (var i = 0; i < digits; i++) {
-      out.write(random.nextInt(16).toRadixString(16));
-    }
-    final id = out.toString();
-    if (id.contains(RegExp('[^0]'))) {
-      return id;
-    }
   }
 }

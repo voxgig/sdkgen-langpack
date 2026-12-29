@@ -1,6 +1,6 @@
 // ignore_for_file: non_constant_identifier_names
 
-import 'dart:math';
+import '../../utility/RandomUtility.dart';
 
 import '../base/BaseFeature.dart';
 
@@ -98,9 +98,6 @@ class ClienttrackFeature extends BaseFeature {
     if (idgen is Function) {
       return idgen(kind).toString();
     }
-    final rng = Random();
-    final h = () => rng.nextInt(0x8000000).toRadixString(16);
-    final id = kind.substring(0, 1) + '-' + h() + h() + h();
-    return id.length > 20 ? id.substring(0, 20) : id;
+    return kind.substring(0, 1) + '-' + randomHex(18);
   }
 }
