@@ -29,6 +29,9 @@ class _Walk {
   // Whether a value stays that struct cannot write.
   bool foreign = false;
 
+  // The types found to have no toJson, as each failed read of one is slow.
+  late final bare = <Type>{};
+
   dynamic leave(dynamic val) {
     foreign = true;
     return val;
@@ -83,7 +86,7 @@ dynamic _formOf(dynamic val, _Walk walk) {
   if (val is BigInt) {
     return val.isValidInt ? val.toInt() : walk.leave(val);
   }
-  final own = _toJson(val);
+  final own = _toJson(val, walk);
   if (null != own) {
     final json = own();
     return identical(json, val)
@@ -104,7 +107,7 @@ dynamic _plainMap(Map val, _Walk walk) {
     if (null == out && !identical(item, given)) {
       out = Map<String, dynamic>.from(val);
     }
-    out?[_nameOf(name)] = item;
+    out?[name is String ? name : '${_plainIn(name, walk)}'] = item;
   });
   return out ?? val;
 }
@@ -155,11 +158,15 @@ String _durationText(Duration val) {
 }
 
 // Dart tells whether an object has a method only when asked for it.
-dynamic Function()? _toJson(dynamic val) {
+dynamic Function()? _toJson(dynamic val, _Walk walk) {
+  if (walk.bare.contains(val.runtimeType)) {
+    return null;
+  }
   try {
     final own = val.toJson;
     return own is dynamic Function() ? own : null;
   } on NoSuchMethodError {
+    walk.bare.add(val.runtimeType);
     return null;
   }
 }
