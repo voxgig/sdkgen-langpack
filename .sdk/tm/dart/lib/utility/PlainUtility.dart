@@ -1,5 +1,19 @@
+import 'dart:typed_data' show TypedData;
+
 import 'MakeUrlUtility.dart' show simpleItems;
 import 'voxgig_struct.dart' as vs;
+
+// Maps and lists are copied. Bytes and an entity stay as they are.
+dynamic copied(dynamic val) {
+  if (val is Map) {
+    return <String, dynamic>{
+      for (final entry in val.entries) '${entry.key}': copied(entry.value),
+    };
+  }
+  return val is List && val is! TypedData
+      ? <dynamic>[for (final item in val) copied(item)]
+      : val;
+}
 
 // The names and values of a call's own headers, each value as the text that
 // goes out. A null stays, since it drops the client's header of its name.

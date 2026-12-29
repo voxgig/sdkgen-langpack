@@ -3294,6 +3294,66 @@ void tests() {
     });
   });
 
+  // A transform that is one plain path reads a value and shapes none.
+  describe('pipeline:a transform of one path', () {
+    const text = '{"items":{"id":"item0","b":[1,{"x":null}],"a":2.5}}';
+
+    dynamic read(dynamic body, dynamic form) {
+      final ctx = base({
+        'result': {'ok': true, 'status': 200, 'body': body},
+      });
+      ctx.point = Point({
+        'transform': {'res': form}
+      });
+      stdutil.transformResponse(ctx);
+      return ctx.result.resdata;
+    }
+
+    test('hands on the answer\'s own value', (t) {
+      final body = jsonDecode(text);
+      ok(identical(body, read(body, '`body`')), 'the whole answer is a copy');
+      ok(identical(body['items'], read(body, '`body.items`')), 'the record is a copy');
+      equal('item0', read(body, '`body.items.id`'));
+      equal(2.5, read(body, '`body.items.a`'));
+      equal(null, read(body, '`body.items.b.1.x`'));
+      equal(null, read(body, '`body.nope`'));
+      equal(null, read(null, '`body.items`'));
+      deepEqual({'id': 'item0'}, read(body, {'id': '`body.items.id`'}));
+      deepEqual(jsonDecode(text), body);
+    });
+
+    test('copies a value that no hook could write into', (t) {
+      final narrow = <String, Map<String, int>>{
+        'items': {'n': 1}
+      };
+      const fixed = <String, dynamic>{
+        'items': <String, dynamic>{'n': 1}
+      };
+      for (final body in <Map>[narrow, fixed]) {
+        read(body, '`body.items`')['n'] = 'written';
+        deepEqual({
+          'items': {'n': 1}
+        }, body);
+      }
+    });
+
+    test('gives a request a body of its own', (t) {
+      final given = jsonDecode('{"name":"n","list":[{"n":1.5}],"none":null}');
+      final ctx = stdutil.makeContext({
+        'point': {
+          'transform': {'req': '`reqdata`'}
+        },
+        'reqdata': given,
+      });
+      ctx.utility = stdutil;
+      final body = stdutil.transformRequest(ctx);
+      deepEqual(given, body);
+      body['name'] = 'written';
+      body['list'][0]['n'] = 'written';
+      deepEqual(jsonDecode('{"name":"n","list":[{"n":1.5}],"none":null}'), given);
+    });
+  });
+
   // A header, cookie or query argument travels where the definition declares
   // it. Port of the ts pathquery.test.ts cases.
   describe('pipeline:prepareHeaders + prepareQuery + transformRequest', () {

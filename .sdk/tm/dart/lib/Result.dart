@@ -1,3 +1,4 @@
+import 'utility/PlainUtility.dart' show copied;
 import 'utility/voxgig_struct.dart' as vs;
 
 class Result {
@@ -25,6 +26,12 @@ class Result {
     resdata = vs.getprop(resmap, 'resdata');
     resmatch = vs.getprop(resmap, 'resmatch');
   }
+
+  // A copy without the error, with data of its own.
+  Result detached() => Result(copied({...toJSON(), 'err': null}))
+    ..paging = paging
+    ..streaming = streaming
+    ..stream = stream;
 
   Map<String, dynamic> toJson() => toJSON();
 

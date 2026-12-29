@@ -1,3 +1,5 @@
+import '../Result.dart';
+
 import 'voxgig_struct.dart' as vs;
 
 import 'CleanUtility.dart';
@@ -35,6 +37,11 @@ void cleanExplain(dynamic ctx) {
       }
     });
   }
-  // With clean off, result is the live Result, which delprop leaves alone.
-  vs.delprop(record['result'], 'err');
+  // With clean off it is the live result, whose data the entity holds.
+  final result = record['result'];
+  if (result is Result) {
+    record['result'] = result.detached();
+  } else {
+    vs.delprop(result, 'err');
+  }
 }

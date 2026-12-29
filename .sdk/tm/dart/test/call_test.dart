@@ -178,6 +178,25 @@ class _Boom extends BaseFeature {
 }
 
 // Streams its own items, whatever the result.
+// Writes into the request it is about to send, and keeps the call's context.
+class _Writes extends BaseFeature {
+  dynamic ctx;
+
+  _Writes() {
+    name = 'writes';
+  }
+
+  @override
+  dynamic PreRequest(dynamic ctx) {
+    this.ctx = ctx;
+    if (null != ctx.spec.body) {
+      ctx.spec.body['name'] = 'hook';
+      ctx.spec.body['list'][0]['n'] = 'hook';
+    }
+    return null;
+  }
+}
+
 class _Streams extends BaseFeature {
   final List<dynamic> items;
 
@@ -613,6 +632,71 @@ void tests() {
           {...(await inner(ctx, url, fetchdef)) as Map, 'status': 500};
       utility.featureAdd(calls.client.rootctx, _Streams(['a', 'b']));
       deepEqual(await calls.entity.stream('list', {}).toList(), ['a', 'b']);
+    });
+  });
+
+  describe('call:one-path', () {
+    const text = '{"items":{"id":"item0","b":[1,{"x":null}],"a":2.5}}';
+
+    test('a call reads its answer once, and its record is the answer\'s own',
+        (t) async {
+      for (final op in ['load', 'create', 'update', 'patch', 'remove']) {
+        for (final active in [true, false]) {
+          var reads = 0;
+          final calls = _Calls(op, {
+            'method': 'load' == op || 'remove' == op ? 'GET' : 'POST',
+            'orig': '/moon',
+            'parts': ['moon'],
+            'transform': {'req': r'`reqdata`', 'res': r'`body.items`'},
+          }, {
+            'clean': {'active': active}
+          });
+          final utility = calls.client.utility();
+          final inner = utility.fetcher;
+          utility.fetcher = (dynamic ctx, dynamic url, dynamic fetchdef) async => {
+                ...(await inner(ctx, url, fetchdef)) as Map,
+                'body': text,
+                'json': () {
+                  reads++;
+                  return jsonDecode(text);
+                },
+              };
+          final hook = _Writes();
+          utility.featureAdd(calls.client.rootctx, hook);
+
+          final explain = <String, dynamic>{};
+          final data = jsonDecode('{"name":"n","list":[{"n":1.5}],"none":null}');
+          final out = await calls.entity.stream(op, {
+            'load' == op || 'remove' == op ? 'reqmatch' : 'reqdata': data
+          }, {
+            'ctrl': {'explain': explain}
+          }).toList();
+          final say = '$op, clean ${active ? 'on' : 'off'}';
+
+          equal(1, reads, '$say: the answer was read');
+          ok(identical(out.single, hook.ctx.result.resdata), '$say: the record is a copy');
+          ok(identical(out.single, hook.ctx.result.body['items']),
+              '$say: the record is not the answer\'s own');
+          deepEqual(jsonDecode(text)['items'], out.single, say);
+
+          deepEqual(jsonDecode('{"name":"n","list":[{"n":1.5}],"none":null}'), data,
+              '$say: the hook wrote into the data of the caller');
+          if ('load' != op && 'remove' != op) {
+            deepEqual({
+              'name': 'hook',
+              'list': [
+                {'n': 'hook'}
+              ],
+              'none': null
+            }, calls.sent.single['body'], say);
+          }
+
+          final told = explain['result'];
+          final kept = told is Map ? told['resdata'] : told.resdata;
+          out.single['b'][0] = 'written';
+          equal(1, kept['b'][0], '$say: the explain record holds the entity\'s data');
+        }
+      }
     });
   });
 
