@@ -1323,6 +1323,24 @@ tests c = do
     rv <- readIORef (cResult ctx)
     pure (isNothing merr && (case bs of Str s -> not (null s); _ -> False) && ismap rv)
 
+  runAction c "make_fetch_def.a_list_is_json_and_so_is_a_scalar_where_the_point_declares_it" $ do
+    cl <- client
+    listed <- ja [VNum 1, Str "a"]
+    let sent kind body = do
+          ctx <- mkCtx cl "load"
+          declared <- jo [("kind", Str kind)]
+          writeIORef (cPoint ctx) =<< jo [("body", declared)]
+          sp <- fullSpec
+          setp sp "method" (Str "POST")
+          setp sp "body" body
+          writeIORef (cSpec ctx) sp
+          (fd, merr) <- makeFetchDefUtil ctx
+          ensure (isNothing merr) kind
+          getp fd "body"
+    forM_ [ ("json", listed, "[1,\"a\"]"), ("raw", listed, "[1,\"a\"]"), ("json", Str "a b", "\"a b\"")
+          , ("json", VNum 2.5, "2.5"), ("json", VBool True, "true"), ("raw", Str "a b", "a b") ] $
+      \(kind, body, text) -> sameAs (kind ++ " " ++ text) (Str text) =<< sent kind body
+
   runTest c "done.returns_resdata_on_success" $ do
     cl <- client; ctx <- mkCtx cl "load"
     res <- newResult =<< jo [("ok", VBool True), ("resdata", VNum 42)]; writeIORef (cResult ctx) res

@@ -2551,10 +2551,16 @@ makeFetchDefUtil ctx = do
           headers <- getp specV "headers"
           fetchdef <- jo [("url", Str url), ("method", Str method), ("headers", headers)]
           body <- getp specV "body"
+          declared <- flip getp "body" =<< readIORef (cPoint ctx)
+          kind <- getStrD declared "kind" ""
+          let scalar = case body of { VStr _ -> True; VNum _ -> True; VBool _ -> True; _ -> False }
+          -- A map or a list is JSON, and so is a scalar on a point that declares
+          -- a JSON body. Anything else goes as given.
           case body of
             VNoval -> pure ()
-            VMap _ -> do bs <- jsonifyCompact body; setp fetchdef "body" (Str bs)
-            _ -> setp fetchdef "body" body
+            _ | isnode body || scalar && kind == "json" ->
+                  setp fetchdef "body" . Str =<< jsonifyCompact body
+              | otherwise -> setp fetchdef "body" body
           pure (fetchdef, Nothing)
     _ -> do e <- mkErr "fetchdef_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)
 
