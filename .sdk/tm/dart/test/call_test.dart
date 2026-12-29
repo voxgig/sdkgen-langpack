@@ -701,34 +701,59 @@ void tests() {
     });
   });
 
+  // Maps that each hold all of them, which a walk along every path never ends.
   describe('call:linked-data', () {
-    test('maps that hold each other are refused before anything is sent',
-        (t) async {
-      final linked = [
-        for (var i = 0; i < 12; i++) <String, dynamic>{'at': DateTime.utc(2026)}
+    Map<String, dynamic> linked(int count) {
+      final all = [
+        for (var i = 0; i < count; i++)
+          <String, dynamic>{'at': DateTime.utc(2026)}
       ];
-      for (final one in linked) {
-        one['near'] = [...linked];
+      for (final one in all) {
+        one['near'] = [...all];
       }
-      for (final op in ['create', 'update', 'patch']) {
-        final calls = _Calls(op, {
-          'method': 'POST',
-          'orig': '/moon',
-          'parts': ['moon'],
-        });
-        dynamic raised;
-        try {
-          await calls.call({'reqdata': linked[0]});
-        } catch (err) {
-          raised = err;
+      return all[0];
+    }
+
+    test('a call comes back at once, and refuses it as a body', (t) async {
+      final point = <String, dynamic>{
+        'method': 'POST',
+        'orig': '/moon',
+        'parts': ['moon'],
+      };
+      final watch = Stopwatch()..start();
+      var refused = 0;
+      var sent = 0;
+      for (final count in [6, 9, 12, 40]) {
+        for (final op in ['create', 'update', 'patch', 'direct']) {
+          final calls = _Calls(op, point);
+          dynamic raised;
+          if ('direct' == op) {
+            raised = (await calls.client.direct({
+              'path': '/moon',
+              'method': 'POST',
+              'body': linked(count)
+            }))['err'];
+          } else {
+            try {
+              await calls.call({'reqdata': linked(count)});
+            } catch (err) {
+              raised = err;
+            }
+          }
+          equal('request_body_encode', raised?.code, '$op of $count: $raised');
+          ok(
+              '${raised.message}'.contains(
+                  'the value of "near.0" has no JSON form (a circular reference)'),
+              '$op of $count: ${raised.message}');
+          deepEqual([], calls.sent, '$op of $count');
+          refused++;
         }
-        equal('request_body_encode', raised?.code, '$op: $raised');
-        ok(
-            '${raised.message}'.contains(
-                'the value of "near.0" has no JSON form (a circular reference)'),
-            '$op: $raised');
-        deepEqual([], calls.sent, op);
+        final calls = _Calls('load', {...point, 'method': 'GET'});
+        await calls.call({'reqmatch': linked(count)});
+        sent += calls.sent.length;
       }
+      ok(watch.elapsed < Duration(seconds: 5), '${watch.elapsed}');
+      print('linked: $refused call(s) refused, $sent sent');
     });
   });
 

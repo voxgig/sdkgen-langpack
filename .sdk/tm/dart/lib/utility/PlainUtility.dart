@@ -23,16 +23,20 @@ const _loop = _Loop();
 // and from then on where that form holds one, so that what a walk gives never
 // outgrows what it was given.
 class _Walk {
-  final forms = Map<Object, dynamic>.identity();
+  late final forms = Map<Object, dynamic>.identity()..[_loop] = _loop;
   int loops = 0;
+
+  // Whether a value stays that struct cannot write.
+  bool foreign = false;
+
+  dynamic leave(dynamic val) {
+    foreign = true;
+    return val;
+  }
 }
 
 dynamic _plainIn(dynamic val, _Walk walk) {
-  if (null == val ||
-      val is String ||
-      val is num ||
-      val is bool ||
-      val is TypedData) {
+  if (_settled(val)) {
     return val;
   }
   final forms = walk.forms;
@@ -40,6 +44,7 @@ dynamic _plainIn(dynamic val, _Walk walk) {
     final met = forms[val];
     if (identical(_loop, met)) {
       walk.loops++;
+      return walk.leave(met);
     }
     return met;
   }
@@ -56,9 +61,23 @@ dynamic _plainIn(dynamic val, _Walk walk) {
   return form;
 }
 
+// Whether JSON has a value as it is, a map or a list of its scalars included.
+// Most of a body is that, so a walk does not remember one.
+bool _settled(dynamic val) => val is Map
+    ? val.values.every(_isScalar) && _isNamed(val)
+    : _isScalar(val) ||
+        val is List<int> ||
+        (val is List && val.every(_isScalar));
+
+bool _isNamed(Map val) =>
+    val is Map<String, dynamic> || val.keys.every((name) => name is String);
+
+bool _isScalar(dynamic val) =>
+    null == val || val is String || val is bool || (val is num && val.isFinite);
+
 dynamic _formOf(dynamic val, _Walk walk) {
   if (val is BigInt) {
-    return val.isValidInt ? val.toInt() : val;
+    return val.isValidInt ? val.toInt() : walk.leave(val);
   }
   final text = _textOf(val);
   if (null != text) {
@@ -67,24 +86,26 @@ dynamic _formOf(dynamic val, _Walk walk) {
   final own = _toJson(val);
   if (null != own) {
     final json = own();
-    return identical(json, val) ? val : _plainIn(_unmarked(json), walk);
+    return identical(json, val)
+        ? walk.leave(val)
+        : _plainIn(_unmarked(json), walk);
   }
   if (val is Enum) {
     return val.name;
   }
   final items = val is Iterable ? <dynamic>[...val] : _fieldsOf(val);
-  return null == items ? val : _plainList(items, walk);
+  return null == items ? walk.leave(val) : _plainList(items, walk);
 }
 
 dynamic _plainMap(Map val, _Walk walk) {
-  var out = val.keys.every((name) => name is String) ? null : <String, dynamic>{};
-  for (final entry in val.entries) {
-    final item = _plainIn(entry.value, walk);
-    if (null == out && !identical(item, entry.value)) {
+  var out = _isNamed(val) ? null : <String, dynamic>{};
+  val.forEach((name, given) {
+    final item = _plainIn(given, walk);
+    if (null == out && !identical(item, given)) {
       out = Map<String, dynamic>.from(val);
     }
-    out?[_nameOf(entry.key)] = item;
-  }
+    out?[_nameOf(name)] = item;
+  });
   return out ?? val;
 }
 
@@ -229,14 +250,8 @@ String _withQuery(String path, String given) {
 
 // Whether a plain value is of a type JSON has. Dart writes a list of bytes as
 // one of numbers.
-bool hasForm(dynamic val) =>
-    null == val ||
-    val is String ||
-    val is bool ||
-    val is BigInt ||
-    (val is num && val.isFinite) ||
-    val is Map ||
-    val is List;
+bool _hasForm(dynamic val) =>
+    _isScalar(val) || val is BigInt || val is Map || val is List;
 
 String formless(dynamic val, [String at = '']) =>
     'request body: the value' +
@@ -245,14 +260,25 @@ String formless(dynamic val, [String at = '']) =>
     (val is num || val is _Loop ? '$val' : '${val.runtimeType}') +
     ')';
 
-// A plain body's JSON text, with every digit of a BigInt. A FormatException
-// names the first value JSON has no form for.
-String jsonBody(dynamic body) {
+// A body's JSON text. Where the point declares no JSON body, a text stays as it
+// is, and so does a value JSON has no form for, which is the transport's to
+// send. A FormatException names the first such value within a body.
+dynamic jsonBody(dynamic body, {bool declared = true}) {
+  final walk = _Walk();
+  final val = _plainIn(body, walk);
+  if (!declared && (val is String || !_hasForm(val))) {
+    return val;
+  }
+  return walk.foreign ? _written(val) : vs.jsonEncode(val);
+}
+
+// As struct writes it, with every digit of a BigInt.
+String _written(dynamic body) {
   final out = StringBuffer();
   final at = <String>[];
 
   void write(dynamic val) {
-    if (!hasForm(val)) {
+    if (!_hasForm(val)) {
       throw FormatException(formless(val, at.join('.')));
     }
     if (val is! Map && val is! List) {

@@ -186,17 +186,6 @@ void tests() {
       }
     });
 
-    test('of many maps that hold each other is read once', (t) {
-      final linked = [for (var i = 0; i < 12; i++) <String, dynamic>{}];
-      for (final one in linked) {
-        one['near'] = [...linked];
-      }
-      final watch = Stopwatch()..start();
-      final said = '${_body(linked[0])}';
-      ok(said.contains('"near.0" has no JSON form (a circular reference)'), said);
-      ok(watch.elapsed < Duration(seconds: 5), '${watch.elapsed}');
-    });
-
     test('that JSON has no form for as a whole is the transport\'s to send',
         (t) async {
       final body = File('none');

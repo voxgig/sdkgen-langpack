@@ -10,7 +10,7 @@ import 'ErrUtility.dart' show iserr;
 import 'MediaUtility.dart';
 import 'OptionUtility.dart' show optionPath;
 import 'ParamUtility.dart';
-import 'PlainUtility.dart' show jsonBody, plain, wireText;
+import 'PlainUtility.dart' show jsonBody, wireText;
 import 'voxgig_struct.dart' as vs;
 
 // Everything that leaves the pipeline passes through clean; inside it data
@@ -203,7 +203,7 @@ String? _sentForm(dynamic raw, dynamic point) {
     return null;
   }
   try {
-    return _sent[raw] ??= jsonBody(plain(raw));
+    return _sent[raw] ??= jsonBody(raw);
   } on FormatException {
     return null;
   }
