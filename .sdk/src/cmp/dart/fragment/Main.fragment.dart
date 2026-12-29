@@ -10,7 +10,8 @@ import 'Spec.dart';
 // unused_import. Keep only the imports actually referenced in this file.
 import 'utility/ErrUtility.dart';
 import 'utility/FetcherUtility.dart' show closeConnections;
-import 'utility/MediaUtility.dart' show headerValue, holdBody, isBinaryResponse;
+import 'utility/MediaUtility.dart'
+    show hasBody, headerValue, holdBody, isBinaryResponse, isEventStream, noBody;
 import 'utility/OptionUtility.dart'
     show
         DERIVED,
@@ -23,7 +24,7 @@ import 'utility/OptionUtility.dart'
         optionPath;
 import 'utility/ParamUtility.dart' show directParams;
 import 'utility/PrepareHeadersUtility.dart' show directCtrl;
-import 'utility/ResultBodyUtility.dart' show unreadableBody;
+import 'utility/ResultBodyUtility.dart' show bodyError, unreadableBody;
 // PREFIXED, and deliberately not re-exported. The runtime helper class is
 // named `Utility`, and so is the generated data class for an entity named
 // `utility` (ProjectNameTypes.dart) — exporting both from this library makes
@@ -264,45 +265,44 @@ class ProjectNameSDK {
       // No body responses (204 No Content, 304 Not Modified) and explicit
       // zero content-length must skip JSON parsing.
       final headers = fetched['headers'];
-      final contentLength =
-          headers is Map ? headers['content-length'] : null;
-      final noBody = 204 == status ||
-          304 == status ||
-          '0' == (null == contentLength ? null : contentLength.toString());
+      final empty = noBody(status, headers);
+      final text = empty ? '' : fetched['body'];
+      final events = text is String && isEventStream(status, headers);
+      final served = status is num && status >= 200 && status < 300;
 
       dynamic json;
       dynamic bodyErr;
-      if (!noBody) {
+      if (!empty) {
+        final failed = served
+            ? null
+            : ctx.error('request_status',
+                'request: $status: ${fetched['statusText'] ?? ''}');
         try {
           final jsonFn = fetched['json'];
           json = jsonFn is Function
-              ? await Future.value(jsonFn())
-              : fetched['json'];
-        } catch (_parseErr) {
-          // Body wasn't valid JSON — surface the raw response rather than
-          // throwing. data stays null; callers can inspect status/headers.
-          json = null;
-        }
-        if (true == fetched['unreadable']) {
-          final failed = status is num && status >= 200 && status < 300
-              ? null
-              : ctx.error('request_status',
-                  'request: $status: ${fetched['statusText'] ?? ''}');
-          bodyErr = unreadableBody(ctx, status, headers, fetched['body'],
-              fetchdef['headers'], failed);
+              ? (hasBody(fetched) ? await Future.value(jsonFn()) : null)
+              : jsonFn;
+          if (true == fetched['unreadable'] && !events) {
+            bodyErr = unreadableBody(
+                ctx, status, headers, text, fetchdef['headers'], failed);
+          }
+        } catch (err) {
+          if (!events || err is! FormatException) {
+            bodyErr = bodyError(ctx, status, headers, text,
+                fetchdef['headers'], failed, err);
+          }
         }
       }
 
       // Bytes are not text: decoding them would invent characters.
-      final text = noBody ? '' : fetched['body'];
       final verbatim = text is String &&
           !isBinaryResponse(null, headerValue(headers, 'content-type'));
 
       return {
-        'ok': null == bodyErr && status is num && status >= 200 && status < 300,
+        'ok': null == bodyErr && served,
         'status': status,
         'headers': fetched['headers'],
-        'data': json,
+        'data': events && null == json ? text : json,
         if (verbatim) 'text': text,
         if (null != bodyErr) 'err': utility.clean(ctx, bodyErr),
       };

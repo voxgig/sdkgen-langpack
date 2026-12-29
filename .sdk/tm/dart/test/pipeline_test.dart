@@ -17,7 +17,8 @@ import 'dart:io'
         Platform,
         Process,
         ServerSocket,
-        Socket;
+        Socket,
+        gzip;
 import 'dart:typed_data';
 
 import 'harness.dart';
@@ -558,6 +559,33 @@ Map<String, dynamic> _directShown(dynamic res) => {
 // A keyless live client, as every model allows one with auth off.
 ProjectNameSDK _live(String url, [Map<String, dynamic>? over]) =>
     ProjectNameSDK(live(<String, dynamic>{'base': url, 'auth': {'active': false}, ...?over}));
+
+// The features named, with those a project may start for every client off.
+Map<String, dynamic> _bare([Map<String, dynamic> on = const {}]) => {
+      'feature': {
+        for (final name in ['retry', 'cache', 'timeout'])
+          if (config.hasFeature(name)) name: {'active': false},
+        ...on,
+      }
+    };
+
+// The context of an operation's request over the client's own transport, once
+// its answer is read.
+Future<dynamic> _asked(ProjectNameSDK client, String url,
+    [String method = 'GET']) async {
+  final utility = client.utility();
+  final ctx = utility.makeContext(<String, dynamic>{
+    'opname': 'load',
+    'entity': _FakeEnt([]),
+  }, client.rootctx);
+  ctx.point = Point({
+    'response': {'kind': 'json'}
+  });
+  ctx.spec = Spec({'method': method, 'base': url, 'path': 'a'});
+  await utility.makeRequest(ctx);
+  await utility.makeResponse(ctx);
+  return ctx;
+}
 
 Map<String, dynamic> _cached() => {
       'feature': {
@@ -1417,6 +1445,281 @@ void tests() {
     });
   });
 
+  // A transport may answer with its `json` alone.
+  describe('pipeline:an answer and its body', () {
+    const item = {'id': 'mock01'};
+    const none = [true, null, ''];
+    dynamic bad() => throw FormatException('no json');
+    dynamic cut() => throw HttpException('terminated');
+
+    // What two operations and two raw requests make of an answer, and how often
+    // its json was called.
+    Future<List<dynamic>> read(Map<String, dynamic> more,
+        dynamic Function() json, bool cached) async {
+      var calls = 0;
+      final client = _live('http://h', {
+        'system': {
+          'fetch': (dynamic _url, dynamic _init) => <String, dynamic>{
+                'status': 200,
+                'statusText': 'OK',
+                'headers': <String, dynamic>{},
+                'json': () async {
+                  calls++;
+                  return json();
+                },
+                ...more,
+              }
+        },
+        ..._bare({if (cached) 'cache': {'active': true, 'ttl': 10000}}),
+      });
+      final seen = <dynamic>[];
+      for (var n = 0; n < 2; n++) {
+        final ctx = await _asked(client, 'http://h');
+        seen.add([ctx.result.ok, ctx.result.body, errcode(ctx.result.err)]);
+      }
+      for (var n = 0; n < 2; n++) {
+        final res = await client.direct({'path': 'b'});
+        equal(more['status'] ?? 200, res['status']);
+        seen.add([res['ok'], res['data'], errcode(res['err'])]);
+      }
+      return [seen, calls];
+    }
+
+    // Each answer, its json, what a request makes of it, and the calls of json
+    // without the cache and with it.
+    final cases = <(String, Map<String, dynamic>, dynamic Function(), List<dynamic>, int, int)>[
+      ('one that names no body is read by its json', {}, () => item,
+        [true, item, ''], 4, 2),
+      ('a null body is no content', {'body': null}, () => item, none, 0, 0),
+      ('a 204 that names no body has no content', {'status': 204}, () => item,
+        none, 0, 0),
+      ('nor has an answer of no length',
+        {'headers': <String, dynamic>{'Content-Length': 0}}, () => item, none, 0, 0),
+      ('a json that finds no JSON is an error', {}, bad,
+        [false, null, 'response_json_invalid'], 4, 4),
+      ('a json that fails to read its body', {}, cut,
+        [false, null, 'response_body_read'], 4, 4),
+      ('an HTTP failure stays the error', {'status': 500}, bad,
+        [false, null, 'request_status'], 4, 4),
+      ('an HTTP failure whose body is cut off', {'status': 500}, cut,
+        [false, null, 'request_status'], 4, 4),
+      ('an HTTP failure that names a body', {'status': 500, 'body': 'x'}, bad,
+        [false, null, 'request_status'], 4, 4),
+    ];
+    for (final (name, more, json, want, calls, cached) in cases) {
+      test(name, (t) async {
+        deepEqual([[want, want, want, want], calls], await read(more, json, false));
+      });
+      if (config.hasFeature('cache')) {
+        test('$name, with the cache', (t) async {
+          deepEqual(
+              [[want, want, want, want], cached], await read(more, json, true));
+        });
+      }
+    }
+
+    test('a body that could not be read names the kind of failure, and holds it',
+        (t) async {
+      final client = _live('http://h', {
+        'system': {
+          'fetch': (dynamic _url, dynamic _init) => <String, dynamic>{
+                'status': 200,
+                'headers': <String, dynamic>{'content-type': 'application/json'},
+                'json': cut,
+              }
+        },
+        ..._bare(),
+      });
+      final op = (await _asked(client, 'http://h')).result.err;
+      final raw = (await client.direct({'path': 'b'}))['err'];
+      for (final err in [op, raw]) {
+        ok(
+            err.message.contains('response: body could not be read (HttpException) '
+                '(HTTP 200, content-type application/json)'),
+            err.message);
+        ok(err.cause is HttpException, '${err.cause}');
+        ok(!jsonEncode(err).contains('terminated'), 'its record quotes the failure');
+      }
+    });
+
+    test('an error the SDK coded itself stands', (t) async {
+      final client = _live('http://h', {
+        'system': {
+          'fetch': (dynamic _url, dynamic _init) => <String, dynamic>{
+                'status': 200,
+                'json': () => throw ProjectNameError('own', 'its own'),
+              }
+        },
+        ..._bare(),
+      });
+      equal('own', errcode((await _asked(client, 'http://h')).result.err));
+      equal('own', errcode((await client.direct({'path': 'b'}))['err']));
+    });
+  });
+
+  // A server that answers with an event stream where the model gives JSON.
+  describe('pipeline:event stream', () {
+    const type = 'text/event-stream';
+    const text = 'event: ping\ndata: {"id": "e1"}\n\ndata: [DONE]\n\n';
+
+    // As a transport that reads JSON itself marks the text, or as a caller's
+    // own raises on it.
+    Map<String, dynamic> reply(String? body,
+        {String kind = type, int status = 200, bool marks = false}) {
+      dynamic parsed() => jsonDecode(body ?? '');
+      var unreadable = false;
+      if (marks && null != body) {
+        try {
+          parsed();
+        } on FormatException {
+          unreadable = '' != body;
+        }
+      }
+      return {
+        'status': status,
+        'statusText': status < 400 ? 'OK' : 'ERR',
+        'headers': <String, dynamic>{'content-type': kind},
+        'body': body,
+        'json': marks && (unreadable || '' == body) ? () => null : parsed,
+        if (marks) 'unreadable': unreadable,
+      };
+    }
+
+    Future<dynamic> ran(String opname, dynamic res,
+        [Map<String, dynamic>? over]) async {
+      final ctx = base({
+        'op': {'name': opname, 'entity': 'x'},
+        'utility': utilWith((c, u, f) async => res),
+        'entity': _FakeEnt([]),
+        'spec': {'method': 'POST', 'headers': {}, 'base': 'http://h', 'path': 'thing'},
+        ...?over,
+      });
+      ctx.point = Point({
+        'response': {'kind': 'json', 'media': 'application/json'},
+        'transform': {'res': '`body.item`'},
+      });
+      await stdutil.makeRequest(ctx);
+      await stdutil.makeResponse(ctx);
+      stdutil.makeResult(ctx);
+      return ctx;
+    }
+
+    test('its text is the record, which no response transform reads', (t) async {
+      for (final opname in ['load', 'create', 'update', 'patch', 'remove']) {
+        for (final marks in [false, true]) {
+          final result = (await ran(opname, reply(text, marks: marks))).result;
+          deepEqual([null, true, {r'$body': text}],
+              [result.err, result.ok, result.resdata], '$opname $marks');
+        }
+      }
+    });
+
+    test('its type counts in any case, and with parameters', (t) async {
+      for (final kind in [
+        'text/event-stream; charset=utf-8',
+        'TEXT/Event-Stream',
+        'text/event-stream;x=y'
+      ]) {
+        deepEqual({r'$body': text},
+            (await ran('create', reply(text, kind: kind))).result.resdata, kind);
+      }
+    });
+
+    test('an empty one is an empty text, and a 204 has none', (t) async {
+      for (final marks in [false, true]) {
+        deepEqual({r'$body': ''},
+            (await ran('load', reply('', marks: marks))).result.resdata, '$marks');
+      }
+      final none = (await ran('load', reply(null, status: 204))).result;
+      deepEqual([null, true, null], [none.err, none.ok, none.resdata]);
+    });
+
+    test('a body that is one JSON value is its record, not a text', (t) async {
+      for (final marks in [false, true]) {
+        deepEqual(
+            {'id': 'e1'},
+            (await ran('load', reply('{"item": {"id": "e1"}}', marks: marks)))
+                .result
+                .resdata);
+      }
+    });
+
+    test('a list, another type and a failed status keep their errors', (t) async {
+      for (final marks in [false, true]) {
+        for (final (opname, kind) in [
+          ('list', type),
+          ('load', 'text/html'),
+          ('load', 'text/plain')
+        ]) {
+          equal(
+              'response_content_type',
+              errcode((await ran(opname, reply(text, kind: kind, marks: marks)))
+                  .result
+                  .err),
+              '$opname $kind $marks');
+        }
+        final refused =
+            (await ran('load', reply(text, status: 401, marks: marks))).result.err;
+        equal('request_status', refused.code);
+        ok(refused.message.contains('body: event: ping'), refused.message);
+      }
+    });
+
+    test('it is held to limit.buffer', (t) async {
+      final options = {
+        'limit': {'buffer': 64}
+      };
+      final held = await ran('load', reply('x' * 64), {'options': options});
+      equal(64, held.result.resdata[r'$body'].length);
+      // Three bytes each as UTF-8.
+      for (final long in ['x' * 65, '\u20AC' * 22]) {
+        final err = (await ran('load', reply(long), {'options': options})).result.err;
+        equal('response_too_large', errcode(err));
+        ok(
+            err.message.contains(
+                'body is longer than ${pathOf('limit.buffer')} (64 bytes)'),
+            err.message);
+      }
+    });
+
+    test('a cleaned copy masks a secret in it', (t) async {
+      const secret = 'PIPELINE-STREAM-a1b2c3d4e5f6';
+      final ctx = await ran('load', reply('data: $secret\n\n'));
+      ctx.cleancfg = makeCleanConfig({'mask': '[redacted]'});
+      stdutil.cleanAdd(ctx, secret);
+      equal('data: [redacted]\n\n',
+          stdutil.clean(ctx, ctx.result)['body'][r'$body']);
+    });
+
+    test('direct answers its text as the data', (t) async {
+      Future<dynamic> direct(dynamic res) => _live('http://h', {
+            'system': {'fetch': (dynamic _url, dynamic _init) => res},
+            ..._bare(),
+          }).direct({
+            'method': 'POST',
+            'path': 'thing',
+            'body': {'stream': true}
+          });
+      for (final marks in [false, true]) {
+        for (final whole in [text, '']) {
+          final res = await direct(
+              reply(whole, kind: '$type; charset=utf-8', marks: marks));
+          deepEqual([null, true, whole, whole],
+              [res['err'], res['ok'], res['data'], res['text']], '$marks');
+        }
+        deepEqual({'id': 'e1'},
+            (await direct(reply('{"id": "e1"}', marks: marks)))['data']);
+        equal(
+            'response_content_type',
+            errcode((await direct(reply(text, kind: 'text/html', marks: marks)))[
+                'err']));
+        final refused = await direct(reply(text, status: 401, marks: marks));
+        deepEqual(
+            [false, 'request_status'], [refused['ok'], errcode(refused['err'])]);
+      }
+    });
+  });
+
   describe('pipeline:makeResult', () {
     test('guards missing spec / result', (t) {
       equal('result_no_spec',
@@ -1682,20 +1985,30 @@ void tests() {
           },
         }))['headers'];
 
-    test('a DELETE without a body states no content type', (t) {
-      deepEqual({}, sent('DELETE'));
+    const writes = ['POST', 'PUT', 'PATCH', 'DELETE'];
+
+    test('a write or a DELETE without a body states no content type', (t) {
+      for (final method in writes) {
+        deepEqual({}, sent(method), method);
+      }
     });
 
-    test('a DELETE without a body keeps the content type its call passes', (t) {
-      deepEqual({'Content-Type': 'text/plain'},
-          sent('DELETE', call: {'Content-Type': 'text/plain'}));
-    });
-
-    test('a DELETE with a body keeps that of the client, as a GET does without one',
+    test('a write or a DELETE without a body keeps the content type its call passes',
         (t) {
-      deepEqual({'content-type': 'application/json'},
-          sent('DELETE', body: {'x': 1}));
+      for (final method in writes) {
+        deepEqual({'Content-Type': 'text/plain'},
+            sent(method, call: {'Content-Type': 'text/plain'}), method);
+      }
+    });
+
+    test('a body keeps that of the client, as a GET or a HEAD does without one',
+        (t) {
+      for (final method in writes) {
+        deepEqual({'content-type': 'application/json'},
+            sent(method, body: {'x': 1}), method);
+      }
       deepEqual({'content-type': 'application/json'}, sent('GET'));
+      deepEqual({'content-type': 'application/json'}, sent('HEAD'));
     });
   });
 
@@ -4394,6 +4707,255 @@ void tests() {
     });
   });
 
+  // A connection that ends in the middle of an answer.
+  test('fetcher:an answer that breaks off is no answer', (t) async {
+    final lines = 'data: one\n\n' * 40;
+    final record = {'id': 'mock01', 'title': 'x' * 300};
+    final kinds = <(String, String, dynamic)>[
+      ('application/json', jsonEncode(record), record),
+      ('text/event-stream', lines, {r'$body': lines}),
+    ];
+
+    List<int> half(List<int> data) => data.sublist(0, data.length >> 1);
+    List<int> chunk(List<int> data) => [
+          ...latin1.encode(data.length.toRadixString(16) + '\r\n'),
+          ...data,
+          ...latin1.encode('\r\n')
+        ];
+    String length(List<int> data) => 'Content-Length: ${data.length}';
+    const chunked = 'Transfer-Encoding: chunked';
+    const zipped = 'Content-Encoding: gzip\r\n';
+
+    // Each way to end: the headers, what is sent of the body, and whether that is
+    // all of it. A platform whose gzip decoder stops at a member's end cannot read
+    // two.
+    List<(String, String, List<int>, bool)> forms(String text) {
+      final data = utf8.encode(text);
+      final gz = gzip.encode(data);
+      final two = [
+        ...gzip.encode(half(data)),
+        ...gzip.encode(data.sublist(data.length >> 1))
+      ];
+      List<int> less(List<int> all, int count) =>
+          all.sublist(0, all.length - count);
+      return [
+        ('at its end', length(data), data, true),
+        ('short of its length', length(data), half(data), false),
+        ('between two chunks', chunked, chunk(half(data)), false),
+        ('inside a chunk', chunked, half(chunk(data)), false),
+        ('at the end of its gzip data', zipped + length(gz), gz, true),
+        if (gzip.decode(two).length == data.length)
+          ('at the end of its second gzip member', zipped + length(two), two, true),
+        ('short of its gzip data\'s length', zipped + length(gz), half(gz), false),
+        for (final count in [1, 4, 8, 9, gz.length >> 1, gz.length - 12])
+          ('$count byte(s) short of its gzip data', zipped + length(less(gz, count)),
+            less(gz, count), false),
+        ('inside its gzip data, by the connection\'s end', zipped + 'X-Cut: 1',
+          half(gz), false),
+      ];
+    }
+
+    var whole = 0;
+    var broken = 0;
+    final misread = <String>[];
+    for (final (type, text, want) in kinds) {
+      for (final (form, headers, sent, complete) in forms(text)) {
+        final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((sock) {
+          sock.done.ignore();
+          var heard = false;
+          sock.listen((_data) async {
+            if (heard) {
+              return;
+            }
+            heard = true;
+            sock.add(latin1.encode('HTTP/1.1 200 OK\r\nContent-Type: $type\r\n'
+                '$headers\r\nConnection: close\r\n\r\n'));
+            sock.add(sent);
+            await sock.flush();
+            await sock.close();
+          }, onError: (_e) {});
+        });
+        final url = 'http://127.0.0.1:${server.port}';
+        final client = _live(url, _bare());
+        try {
+          final ctx = await _asked(client, url);
+          final raw = await client.direct({'path': 'a'});
+          final told = '$type that ends $form: ${ctx.result.err} ${raw['err']}';
+          if (complete) {
+            whole++;
+          } else {
+            broken++;
+          }
+          if (complete
+              ? !deq([true, want, true], [ctx.result.ok, ctx.result.body, raw['ok']])
+              : true == ctx.result.ok || true == raw['ok']) {
+            misread.add(told);
+          }
+        } finally {
+          client.close();
+          await server.close();
+        }
+      }
+    }
+    print('answers: $whole whole and $broken cut short, ${misread.length} misread');
+    deepEqual([], misread);
+  });
+
+  // A server hears the method a call asks for, and a HEAD's answer states a
+  // length but has no body.
+  test('fetcher:a direct request goes out under the method it names', (t) async {
+    const methods = ['HEAD', 'OPTIONS', 'PURGE'];
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((sock) {
+      sock.done.ignore();
+      sock.listen((data) async {
+        final heard = latin1.decode(data).split(' ').first;
+        final item = utf8.encode('{"id":"e1"}');
+        final head = 'HEAD' == heard;
+        sock.add(latin1.encode('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n'
+            '${head ? 'Content-Encoding: gzip\r\n' : ''}'
+            'Content-Length: ${item.length}\r\nX-Asked: $heard\r\n'
+            'Connection: close\r\n\r\n'));
+        if (!head) {
+          sock.add(item);
+        }
+        await sock.flush();
+        await sock.close();
+      }, onError: (_e) {});
+    });
+    final client = _live('http://127.0.0.1:${server.port}', {
+      'allow': {'method': methods},
+      ..._bare(),
+    });
+    try {
+      final heard = <String>[];
+      for (final method in methods) {
+        for (final given in [method, method.toLowerCase()]) {
+          final res = await client.direct({'path': 'a', 'method': given});
+          deepEqual(
+              [null, true, 200, method, 'HEAD' == method ? null : {'id': 'e1'}],
+              [
+                res['err'],
+                res['ok'],
+                res['status'],
+                res['headers']['x-asked'],
+                res['data']
+              ],
+              given);
+        }
+        heard.add(method);
+      }
+      final refused = await client.direct({'path': 'a', 'method': 'TRACE'});
+      deepEqual([false, 'spec_method_allow'],
+          [refused['ok'], errcode(refused['err'])]);
+      ok(refused['err'].message.contains('"HEAD,OPTIONS,PURGE"'),
+          refused['err'].message);
+      print('methods: ${heard.join(', ')} went out as given, and TRACE was refused');
+    } finally {
+      client.close();
+      await server.close();
+    }
+  });
+
+  // A server that would go on for as long as it is heard.
+  test('fetcher:an event stream is read to one byte past limit.buffer', (t) async {
+    const most = 64;
+    const last = 2000;
+    final line = utf8.encode('data: one\n\n');
+    var sent = 0;
+    final left = Completer<void>();
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((sock) {
+      var gone = false;
+      void leave() {
+        gone = true;
+        if (!left.isCompleted) {
+          left.complete();
+        }
+      }
+
+      sock.done.then((_v) => leave(), onError: (_e) => leave());
+      sock.listen((_data) async {
+        sock.add(latin1.encode('HTTP/1.1 200 OK\r\n'
+            'Content-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n'));
+        while (!gone && sent < last) {
+          sent++;
+          sock.add([
+            ...latin1.encode('${line.length.toRadixString(16)}\r\n'),
+            ...line,
+            ...latin1.encode('\r\n')
+          ]);
+          await Future.delayed(Duration(milliseconds: 2));
+        }
+        if (!gone) {
+          sock.add(latin1.encode('0\r\n\r\n'));
+          await sock.flush();
+          await sock.close();
+        }
+      }, onError: (_e) => leave(), onDone: leave);
+    });
+    final url = 'http://127.0.0.1:${server.port}';
+    final client = _live(url, {
+      'limit': {'buffer': most},
+      ..._bare(),
+    });
+    try {
+      final err = (await _asked(client, url)).result.err;
+      equal('response_too_large', errcode(err), '$err');
+      await left.future.timeout(Duration(seconds: 5));
+      ok(sent < last >> 2, 'the server sent on to chunk $sent');
+      print('event stream: let go past $most byte(s), at chunk $sent of $last');
+
+      // One that states a length past the bound is not waited for.
+      final silent = await _Silent.start('HTTP/1.1 200 OK\r\n'
+          'Content-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\ndata: one\n\n');
+      final stated = _live(silent.url, {
+        'limit': {'buffer': most},
+        ..._bare(),
+      });
+      try {
+        final refused = (await _asked(stated, silent.url)
+                .timeout(Duration(seconds: 5)))
+            .result
+            .err;
+        equal('response_too_large', errcode(refused), '$refused');
+        ok(refused.message.contains('of 1000 bytes exceeds'), refused.message);
+        ok(await silent.allClosed(Duration(seconds: 5)),
+            'the connection stayed open');
+      } finally {
+        stated.close(force: true);
+        await silent.stop();
+      }
+    } finally {
+      client.close(force: true);
+      await server.close();
+    }
+  });
+
+  test('fetcher:a raw request reads an event stream whole', (t) async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final text = '\uFEFF' + 'data: one\n\n' * 40;
+    server.listen((req) async {
+      req.response.headers.contentType = ContentType('text', 'event-stream');
+      req.response.add(utf8.encode(text));
+      await req.response.close();
+    });
+    final url = 'http://127.0.0.1:${server.port}';
+    final client = _live(url, {
+      'limit': {'buffer': 64},
+      ..._bare(),
+    });
+    try {
+      final res = await client.direct({'path': '/a'});
+      deepEqual([null, true, 440], [res['err'], res['ok'], res['data'].length]);
+      equal(res['data'], res['text']);
+    } finally {
+      client.close();
+      await server.close(force: true);
+    }
+  });
+
   describe('fetcher:the cache', () {
     test('a JSON, a text and an empty body read the same through the cache',
         (t) async {
@@ -4489,7 +5051,8 @@ void tests() {
 
       final direct = _directShown(await plain.direct({'path': '/note'}));
       final op = await _opShown(plain, url);
-      ok(op['err'].toString().contains('FormatException'), op['err'].toString());
+      ok(op['err'].toString().contains('expected JSON, got text/plain'),
+          op['err'].toString());
       for (final turn in ['first', 'again']) {
         deepEqual(direct, _directShown(await cached.direct({'path': '/note'})),
             'direct, $turn');

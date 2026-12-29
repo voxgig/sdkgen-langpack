@@ -7,6 +7,10 @@ class ProjectNameError extends Error {
   String message;
   dynamic ctx;
 
+  // What a transport raised where this error reports it. Its message can carry
+  // a value, so no record of the error holds it.
+  dynamic cause;
+
   // Populated by makeError with the (cleaned) result and spec.
   dynamic result;
   dynamic spec;

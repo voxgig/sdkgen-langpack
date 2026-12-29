@@ -254,12 +254,12 @@ function dartClient(model: any, target: any, pad: string): { imports: string, ct
 }
 
 
-// Options this runtime does not read, left out of its tables: TLS trust, the
-// buffer limit, signing seams, and a server option with no URL variables. One
-// the project requires stays, since a client is refused without it.
+// Options this runtime does not read, left out of its tables: TLS trust, signing
+// seams, and a server option with no URL variables. One the project requires
+// stays, since a client is refused without it.
 function unreadOptions(model: any): string[] {
   const kit = model.main[KIT]
-  const unread = ['limit.buffer', 'system.nonce', 'system.now', 'tls',
+  const unread = ['system.nonce', 'system.now', 'tls',
     ...(0 === fact(kit, 'server').length ? ['server'] : [])]
   const required: string[] = kit.fact.required ?? []
   return Object.values(fact(kit, 'optdoc')).map((row: any): string => row.id ?? row.name)
