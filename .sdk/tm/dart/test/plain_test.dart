@@ -126,7 +126,6 @@ void tests() {
         'large': BigInt.parse('18446744073709551615'),
         'none': null,
       };
-      given['self'] = given;
       ok(identical(given, plain(given)));
       final changed = plain({'bytes': bytes, 'at': _day});
       ok(identical(bytes, changed['bytes']));

@@ -701,6 +701,37 @@ void tests() {
     });
   });
 
+  describe('call:linked-data', () {
+    test('maps that hold each other are refused before anything is sent',
+        (t) async {
+      final linked = [
+        for (var i = 0; i < 12; i++) <String, dynamic>{'at': DateTime.utc(2026)}
+      ];
+      for (final one in linked) {
+        one['near'] = [...linked];
+      }
+      for (final op in ['create', 'update', 'patch']) {
+        final calls = _Calls(op, {
+          'method': 'POST',
+          'orig': '/moon',
+          'parts': ['moon'],
+        });
+        dynamic raised;
+        try {
+          await calls.call({'reqdata': linked[0]});
+        } catch (err) {
+          raised = err;
+        }
+        equal('request_body_encode', raised?.code, '$op: $raised');
+        ok(
+            '${raised.message}'.contains(
+                'the value of "near.0" has no JSON form (a circular reference)'),
+            '$op: $raised');
+        deepEqual([], calls.sent, op);
+      }
+    });
+  });
+
   // An int holds 64 bits, where a double tells whole numbers apart below 2^53.
   describe('call:large-number', () {
     const digits = [

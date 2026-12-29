@@ -318,7 +318,7 @@ they can ask you for an edit. Each entry names its targets:
 - **`dart`: a body with a value that has no JSON form is refused.** The call fails
   with the code `request_body_encode` before anything is sent, and the message
   names the place, as in `the value of "items.0.v" has no JSON form`. `retry`
-  doesn't repeat it.
+  doesn't repeat it. A map that holds itself is refused so too.
 - **`dart`: `direct` and `prepare` read every kind of map.** They dropped a
   `query`, `params` or `headers` that was no `Map`, and no error said so. Each can
   now be a map with keys of any type or a list of pairs, and the query a text as

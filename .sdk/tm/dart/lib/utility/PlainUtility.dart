@@ -7,11 +7,27 @@ import 'voxgig_struct.dart' as vs;
 // enum as its name, a set as a list, an object with a toJson as what that
 // gives. The same value where nothing in it changes, and one JSON has no form
 // for stays.
-dynamic plain(dynamic val) => _plainIn(val, Map<Object, dynamic>.identity());
+dynamic plain(dynamic val) => _plainIn(val, _Walk());
 
-// The forms hold each value the walk has reached: itself, until its form is
-// known, so that one that holds itself ends the walk.
-dynamic _plainIn(dynamic val, Map<Object, dynamic> forms) {
+// Stands where a value holds itself, so that no later walk runs on and on.
+class _Loop {
+  const _Loop();
+
+  @override
+  String toString() => 'a circular reference';
+}
+
+const _loop = _Loop();
+
+// The forms hold what one reading has reached: a loop until a form is known,
+// and from then on where that form holds one, so that what a walk gives never
+// outgrows what it was given.
+class _Walk {
+  final forms = Map<Object, dynamic>.identity();
+  int loops = 0;
+}
+
+dynamic _plainIn(dynamic val, _Walk walk) {
   if (null == val ||
       val is String ||
       val is num ||
@@ -19,18 +35,28 @@ dynamic _plainIn(dynamic val, Map<Object, dynamic> forms) {
       val is TypedData) {
     return val;
   }
+  final forms = walk.forms;
   if (forms.containsKey(val)) {
-    return forms[val];
+    final met = forms[val];
+    if (identical(_loop, met)) {
+      walk.loops++;
+    }
+    return met;
   }
-  forms[val] = val;
-  return forms[val] = val is Map
-      ? _plainMap(val, forms)
+  final before = walk.loops;
+  forms[val] = _loop;
+  final form = val is Map
+      ? _plainMap(val, walk)
       : val is List
-          ? _plainList(val, forms)
-          : _formOf(val, forms);
+          ? _plainList(val, walk)
+          : _formOf(val, walk);
+  if (before == walk.loops) {
+    forms[val] = form;
+  }
+  return form;
 }
 
-dynamic _formOf(dynamic val, Map<Object, dynamic> forms) {
+dynamic _formOf(dynamic val, _Walk walk) {
   if (val is BigInt) {
     return val.isValidInt ? val.toInt() : val;
   }
@@ -41,19 +67,19 @@ dynamic _formOf(dynamic val, Map<Object, dynamic> forms) {
   final own = _toJson(val);
   if (null != own) {
     final json = own();
-    return identical(json, val) ? val : _plainIn(_unmarked(json), forms);
+    return identical(json, val) ? val : _plainIn(_unmarked(json), walk);
   }
   if (val is Enum) {
     return val.name;
   }
   final items = val is Iterable ? <dynamic>[...val] : _fieldsOf(val);
-  return null == items ? val : _plainList(items, forms);
+  return null == items ? val : _plainList(items, walk);
 }
 
-dynamic _plainMap(Map val, Map<Object, dynamic> forms) {
+dynamic _plainMap(Map val, _Walk walk) {
   var out = val.keys.every((name) => name is String) ? null : <String, dynamic>{};
   for (final entry in val.entries) {
-    final item = _plainIn(entry.value, forms);
+    final item = _plainIn(entry.value, walk);
     if (null == out && !identical(item, entry.value)) {
       out = Map<String, dynamic>.from(val);
     }
@@ -62,10 +88,10 @@ dynamic _plainMap(Map val, Map<Object, dynamic> forms) {
   return out ?? val;
 }
 
-dynamic _plainList(List val, Map<Object, dynamic> forms) {
+dynamic _plainList(List val, _Walk walk) {
   List<dynamic>? out;
   for (var i = 0; i < val.length; i++) {
-    final item = _plainIn(val[i], forms);
+    final item = _plainIn(val[i], walk);
     if (!identical(item, val[i])) {
       (out ??= List<dynamic>.of(val))[i] = item;
     }
@@ -212,15 +238,11 @@ bool hasForm(dynamic val) =>
     val is Map ||
     val is List;
 
-String formless(dynamic val, [String at = '', bool loop = false]) =>
+String formless(dynamic val, [String at = '']) =>
     'request body: the value' +
     ('' == at ? '' : ' of "$at"') +
     ' has no JSON form (' +
-    (loop
-        ? 'a circular reference'
-        : val is num
-            ? '$val'
-            : '${val.runtimeType}') +
+    (val is num || val is _Loop ? '$val' : '${val.runtimeType}') +
     ')';
 
 // A plain body's JSON text, with every digit of a BigInt. A FormatException
@@ -228,18 +250,15 @@ String formless(dynamic val, [String at = '', bool loop = false]) =>
 String jsonBody(dynamic body) {
   final out = StringBuffer();
   final at = <String>[];
-  final above = <dynamic>[];
 
   void write(dynamic val) {
-    final loop = above.any((one) => identical(one, val));
-    if (loop || !hasForm(val)) {
-      throw FormatException(formless(val, at.join('.'), loop));
+    if (!hasForm(val)) {
+      throw FormatException(formless(val, at.join('.')));
     }
     if (val is! Map && val is! List) {
       out.write(val is BigInt ? '$val' : vs.jsonEncode(val));
       return;
     }
-    above.add(val);
     out.write(val is Map ? '{' : '[');
     var next = '';
     for (final entry in (val is Map ? val : (val as List).asMap()).entries) {
@@ -253,7 +272,6 @@ String jsonBody(dynamic body) {
       next = ',';
     }
     out.write(val is Map ? '}' : ']');
-    above.removeLast();
   }
 
   write(body);
