@@ -1425,7 +1425,7 @@ tests c = do
       "this SDK generates no feature with options of its own"
     (strict : _) -> runTest c "make_options.closed_feature_refuses_an_undeclared_key" $ do
       fm <- jo . (: []) . (,) strict =<< jo [("zzretires", VNum 5)]
-      r <- try (C.testSdk VNoval =<< atPath =<< jo [("feature", fm)]) :: IO (Either SomeException Client)
+      r <- try (C.newSdk =<< mocked =<< jo [("feature", fm)]) :: IO (Either SomeException Client)
       case r of
         Left e -> do t <- failureText e; pure ("options_invalid: " `isPrefixOf` t && "zzretires" `isInfixOf` t)
         Right _ -> pure False
