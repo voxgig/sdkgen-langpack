@@ -112,6 +112,18 @@ void tests() {
       print('plain: read ${cases.length} value(s)');
     });
 
+    test('is found however deep it sits', (t) {
+      dynamic given = _day;
+      dynamic want = _dayText;
+      for (var depth = 1; depth < 12; depth++) {
+        given = depth.isOdd ? <dynamic>[1, given] : <String, dynamic>{'in': given};
+        want = depth.isOdd ? <dynamic>[1, want] : <String, dynamic>{'in': want};
+        final read = plain(given);
+        deepEqual(want, read, 'at $depth');
+        ok(identical(read, plain(read)), 'at $depth');
+      }
+    });
+
     test('stays the same object where nothing in it changes', (t) {
       final bytes = Uint8List.fromList([1]);
       final given = <String, dynamic>{
@@ -176,6 +188,10 @@ void tests() {
         ({'items': [{'v': Object()}]}, 'the value of "items.0.v" has no JSON form (Object)'),
         ({'file': File('none')}, 'the value of "file" has no JSON form ('),
         ({'n': double.nan}, 'the value of "n" has no JSON form (NaN)'),
+        (
+          {'a': [{'b': [{'c': [double.infinity]}]}]},
+          'the value of "a.0.b.0.c.0" has no JSON form (Infinity)'
+        ),
         (loop, 'the value of "self" has no JSON form (a circular reference)'),
       ]) {
         final said = '${_body(given)}';

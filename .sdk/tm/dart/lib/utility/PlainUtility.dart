@@ -68,13 +68,16 @@ dynamic _plainIn(dynamic val, _Walk walk) {
   return form;
 }
 
-// Whether JSON has a value as it is, a map or a list of its scalars included.
-// Most of a body is that, so a walk does not remember one.
-bool _settled(dynamic val) => val is Map
-    ? val.values.every(_isScalar) && _isNamed(val)
-    : _isScalar(val) ||
-        val is List<int> ||
-        (val is List && val.every(_isScalar));
+// Whether JSON has a value as it is: a scalar, or a few levels of maps and
+// lists of them. Most of a body is that, so a walk does not remember one.
+bool _settled(dynamic val, [int levels = 4]) =>
+    _isScalar(val) ||
+    val is List<int> ||
+    (0 < levels &&
+        (val is Map
+            ? _isNamed(val) &&
+                val.values.every((item) => _settled(item, levels - 1))
+            : val is List && val.every((item) => _settled(item, levels - 1))));
 
 bool _isNamed(Map val) =>
     val is Map<String, dynamic> || val.keys.every((name) => name is String);
