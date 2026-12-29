@@ -491,6 +491,24 @@ logLevels c = do
       F.entityMatch ent . Just =<< jo [("id", Str "m1")]
     pure (hooks == ["PostConstruct", "PostConstructEntity", "SetMatch", "GetMatch"])
 
+  runWith c ["log"] "call.a_list_makes_the_entity_of_each_record_once" $ do
+    on <- jo [("active", VBool True)]
+    feature <- jo [("log", on)]
+    point <- moonPoint
+    items <- ja =<< mapM (\key -> jo [("id", Str key)]) ["m1", "m2"]
+    made <- newIORef (0 :: Int)
+    hooks <- written $ do
+      ent <- entityOf "list" point [("feature", feature)] $ \sdk ->
+        writeIORef (uFetcher (clUtility sdk)) $ \_ _ _ -> do
+          headers <- emptyMap
+          res <- jo [ ("status", VNum 200), ("statusText", Str "OK"), ("body", Str "[]")
+                    , ("headers", headers), ("json", jsonThunk items) ]
+          pure (res, Nothing)
+      writeIORef made . length =<< list ent
+    count <- readIORef made
+    -- One is the entity that the call is made on.
+    pure (count == 2 && length (filter (== "PostConstructEntity") hooks) == 3)
+
   runWith c ["log", "paging"] "call.log_masks_a_credential_in_its_line" $ do
     let key = "k0123456789abcdef"
     point <- moonPoint

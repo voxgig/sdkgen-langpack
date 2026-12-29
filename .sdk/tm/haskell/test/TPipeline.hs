@@ -1323,6 +1323,16 @@ tests c = do
     rv <- readIORef (cResult ctx)
     pure (isNothing merr && (case bs of Str s -> not (null s); _ -> False) && ismap rv)
 
+  runAction c "make_url.a_null_in_a_list_or_a_map_of_the_query_goes_out_empty_and_a_null_alone_is_not_sent" $ do
+    cl <- client; ctx <- mkCtx cl "load"
+    named <- jo [("a", VNum 1), ("b", VNull)]
+    listed <- ja [Str "a", VNull, Str "b"]
+    query <- jo [("m", named), ("q", listed), ("z", VNull)]
+    writeIORef (cSpec ctx) =<< newSpec =<< jo [("base", Str "http://h"), ("path", Str "/x"), ("query", query)]
+    writeIORef (cResult ctx) =<< newResult =<< emptyMap
+    (url, merr) <- makeUrlUtil ctx
+    ensure (isNothing merr && vstring url == "http://h/x?a=1&b=&q=a&q=&q=b") (vstring url)
+
   runAction c "make_fetch_def.a_list_is_json_and_so_is_a_scalar_where_the_point_declares_it" $ do
     cl <- client
     listed <- ja [VNum 1, Str "a"]

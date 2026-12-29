@@ -2266,7 +2266,10 @@ def queryDelimiter : String → String
 /-- A query value as its parameter's style and explode send it, where OpenAPI's
     default is form and exploded. An empty list or map sends nothing. -/
 def queryPairs (point : Value) (key : String) (val : Value) : SIO (Array String) := do
-  let esc (v : Value) : SIO String := do escurlS (← jsString v)
+  let esc (v : Value) : SIO String := do
+    match v with
+    | .null | .noval => pure ""
+    | _ => escurlS (← jsString v)
   let entries : Option (Array (Option String × Value)) ← match val with
     | .list i => do
       let items ← listItems i

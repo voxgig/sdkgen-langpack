@@ -1863,6 +1863,15 @@ void tests() {
       equal('url_param_invalid',
           errcode(asked('/x/{id}', {}, {'params': {'id': ['..']}})));
     });
+
+    test('a null in a list or a map of the query goes out empty, and a null alone is not sent',
+        (t) {
+      equal('http://h/x?a=1&b=&q=a&q=&q=b', asked('/x', {
+        'm': {'a': 1, 'b': null},
+        'q': ['a', null, 'b'],
+        'z': null,
+      }));
+    });
   });
 
   describe('pipeline:makeRequest', () {

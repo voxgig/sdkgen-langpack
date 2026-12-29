@@ -2689,21 +2689,13 @@ makeResultUtil ctx = do
           VMap _ -> do
             setp specV "step" (Str "result")
             _ <- transformResponseUtil ctx
+            -- A Value has no slot for an entity, so the operation makes one of
+            -- each record that a list holds.
             when (opName op == "list") $ do
               resdata <- getp resultV "resdata"
-              el <- emptyList
-              setp resultV "resdata" el
-              ment <- readIORef (cEntity ctx)
-              case (resdata, ment) of
-                (VList _, Just entity) -> do
-                  items0 <- listItems resdata
-                  entries <- mapM (\entry -> do
-                    ent <- eMake entity
-                    case entry of VMap _ -> writeIORef (eData ent) entry; _ -> pure ()
-                    pure entry) items0
-                  el2 <- mkList entries
-                  setp resultV "resdata" el2
-                _ -> pure ()
+              case resdata of
+                VList _ -> pure ()
+                _ -> setp resultV "resdata" =<< emptyList
             ctrl <- readIORef (cCtrl ctx)
             explain <- getp ctrl "explain"
             case explain of { VMap _ -> do { snap <- resultToValue resultV; setp explain "result" snap }; _ -> pure () }

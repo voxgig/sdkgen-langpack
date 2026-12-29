@@ -1000,6 +1000,13 @@ def listedPathCases : SIO Unit := do
   check wrong.isEmpty
     s!"makeUrl: a list or a map goes out in the simple style, and an empty one fills nothing ({wrong})"
 
+  let query ← newMap #[("m", ← newMap #[("a", .num 1.0), ("b", .null)]),
+    ("q", ← newList #[.str "a", .null, .str "b"]), ("z", .null)]
+  let spec ← newMap #[("base", .str "http://h"), ("path", .str "/x"), ("query", query)]
+  let (url, _) ← SdkUtility.makeUrl (← newMap #[("spec", spec), ("result", ← emptyMap)])
+  check (SdkUtility.vs url == "http://h/x?a=1&b=&q=a&q=&q=b")
+    s!"makeUrl: a null in a query's list or map goes out empty, and a null alone is not sent ({SdkUtility.vs url})"
+
 /-- What a transform of a response reads of an answer, and the answer's body. -/
 def readAs (form : Value) : SIO (Value × Value) := do
   let body ← SdkJson.jsonRead "{\"items\": {\"id\": \"item0\", \"list\": [{\"n\": 1.5}], \"none\": null}}"

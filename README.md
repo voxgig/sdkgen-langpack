@@ -332,6 +332,14 @@ they can ask you for an edit. Each entry names its targets:
   `haskell` gave your `system.fetch` the list itself, as it did a number or a
   boolean. An empty list fills nothing, so a call that gives one for a path
   parameter fails with the code `url_param_missing`.
+- **`dart` and `lean`: a null inside a list or a map of a query goes out as an
+  empty value.** The items `a`, null and `b` under the name `q` go out as
+  `q=a&q=&q=b`. `dart` sent the text `null` in its place, and `lean` sent `null` in
+  a list and `undefined` in a map. To send nothing for such an item, leave it out
+  of the list.
+- **`haskell`: a `list` makes the entity of each record once.** It made each twice
+  and dropped one, so a hook of yours at `PostConstructEntity` ran twice for each
+  record. It now runs once.
 - **`haskell` and `lean`: the cache tells such headers apart.** Two calls that
   differed only in a map in a header, or in `haskell` only in a list, shared one
   answer.
