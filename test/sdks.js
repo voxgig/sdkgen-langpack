@@ -14,7 +14,6 @@ const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { cmp, Project } = require('@voxgig/sdkgen')
 
 const { OFFLINE, offlineExamples, runExamples } = require('./examples')
-const { RUNS, takeBack, takeBackNames, limitTests } = require('./before.js')
 const {
   PKG, TARGETS, CHILD, SHAPES, OWNID, TAKEN, BINARY, NUMBERED, REQUIRED_OPTIONS, compile, consumerModel,
   docsRoot, only,
@@ -667,11 +666,7 @@ const SUITES = {
   // it, and takes far more where it checks every option left unset. Where the
   // model starts a feature, each client checks that feature's options too.
   haskell: { version: ['ghc', '--version'], steps: [['make', 'test']], alloc: 200, startedAlloc: 400 },
-  lean: {
-    version: ['lean', '--version'],
-    steps: [['sh', '-c', 'make -i test 2>&1 | tee suite.log; ! grep "Error [0-9]* (ignored)" suite.log']],
-    printed: leanMemory
-  },
+  lean: { version: ['lean', '--version'], steps: [['make', 'test']], printed: leanMemory },
 }
 
 // A tally names a count of passes and of failures, as each suite prints them:
@@ -695,9 +690,7 @@ const LEAN_PLATFORM = {
 
 
 async function generate(out, env = process.env, name = 'open') {
-  const old = RUNS[name] || { base: name, points: [] }
-  console.log('generates ' + old.base + ' in the place of ' + name)
-  const spec = MODELS[old.base]
+  const spec = MODELS[name]
   if (null == spec) {
     throw new Error('unknown model: ' + name + ' (the models are ' + Object.keys(MODELS).join(', ') + ')')
   }
@@ -722,7 +715,6 @@ async function generate(out, env = process.env, name = 'open') {
     for (const feature of features) {
       await consumer.add('feature', consumer.bundledRef('feature', feature))
     }
-    takeBackNames(consumer.sdk, old.points)
     compile(consumer)
 
     const model = (plugins) => consumerModel(consumer.sdk,
@@ -742,9 +734,6 @@ async function generate(out, env = process.env, name = 'open') {
         }
       }
     }
-
-    takeBack(files, old.points)
-    if (0 < old.points.length) limitTests(files)
 
     for (const [entity, op] of spec.shown || []) {
       const pages = await generateInto(consumer, { model: only(model(true), entity, op), root: docsRoot() })
