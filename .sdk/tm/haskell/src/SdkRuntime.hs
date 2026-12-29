@@ -99,8 +99,9 @@ randInt n
 nextCtxId :: IO String
 nextCtxId = do n <- randInt 90000000; pure ("C" ++ show (10000000 + n))
 
+-- By the bytes of the text's UTF-8: the library writes a character's code point.
 escurlS :: String -> IO String
-escurlS s = do r <- escurl (Str s); pure (case r of Str x -> x; _ -> s)
+escurlS s = do r <- escurl (Str (map toEnum (utf8Bytes s))); pure (case r of Str x -> x; _ -> s)
 
 escreS :: String -> IO String
 escreS s = do r <- escre (Str s); pure (case r of Str x -> x; _ -> s)

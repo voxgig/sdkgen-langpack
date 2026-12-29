@@ -306,6 +306,14 @@ void tests() {
       },
     };
 
+    test('a text outside ASCII goes out by the bytes of its UTF-8', (t) async {
+      final req = await _Calls('load', load).call({
+        'reqmatch': {'id': '\u00e9\u20ac\u{1f600}', 'near': '\u65e5\u672c'}
+      });
+      equal('GET http://api.test/moon/%C3%A9%E2%82%AC%F0%9F%98%80?near=%E6%97%A5%E6%9C%AC',
+          req['line']);
+    });
+
     test('a path parameter that is . or .. is refused before the transport', (t) async {
       final calls = _Calls('load', load);
       for (final id in ['.', '..']) {

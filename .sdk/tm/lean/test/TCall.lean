@@ -143,6 +143,11 @@ def urlValueCases : SIO Unit := do
   let lines := (← sent.get).map (·.1)
   check (lines == #[line "true", line "false"])
     s!"a boolean goes out as true or false, and a fraction in digits ({lines})"
+  let text ← newMap #[("id", .str "é€😀"), ("near", .str "日本")]
+  discard <| SdkRuntime.opLoad client "zzmoon" text (← emptyMap)
+  let last := (← sent.get).map (·.1) |>.back?
+  check (last == some "GET http://api.test/moon/%C3%A9%E2%82%AC%F0%9F%98%80?near=%E6%97%A5%E6%9C%AC")
+    s!"a text outside ASCII goes out by the bytes of its UTF-8 ({last})"
 
 /-- A number is a double, which tells whole ones apart up to 2^53. -/
 def largeNumberCases : SIO Unit := do

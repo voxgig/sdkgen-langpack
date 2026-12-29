@@ -347,6 +347,13 @@ dotSegments c = do
       [ "GET http://api.test/moon/" ++ on ++ "?archived=" ++ on ++ "&flags=true&flags=false&ratio=0.05"
       | on <- ["true", "false"] ])
 
+  runTest c "call.a_text_outside_ascii_goes_out_by_the_bytes_of_its_utf_8" $ do
+    (ent, sent) <- (\p -> calls "load" p []) =<< moon
+    match <- jo [("id", Str "\233\8364\128512"), ("near", Str "\26085\26412")]
+    _ <- eLoad ent match =<< emptyMap
+    reqs <- readIORef sent
+    pure (map fst reqs == ["GET http://api.test/moon/%C3%A9%E2%82%AC%F0%9F%98%80?near=%E6%97%A5%E6%9C%AC"])
+
 contentTypes :: Counters -> IO ()
 contentTypes c = runTest c "call.a_delete_without_a_body_states_no_content_type_but_the_one_its_call_passes" $ do
   sent <- newIORef []
