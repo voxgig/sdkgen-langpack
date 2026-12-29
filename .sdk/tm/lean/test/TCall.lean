@@ -120,6 +120,104 @@ def contentTypeCases : SIO Unit := do
   check (reqs == #[(line, true, #[]), (line, true, #["text/plain"])])
     s!"a DELETE without a body states no content type but the one its call passes ({reqs})"
 
+def urlValueCases : SIO Unit := do
+  let (client, sent) ← calls "load" ("{\"method\": \"GET\", \"orig\": \"/moon/{id}\", " ++
+    "\"parts\": [\"moon\", \"{id}\"], \"params\": [\"id\"], " ++
+    "\"args\": {\"params\": [{\"name\": \"id\", \"orig\": \"id\"}]}}")
+  for on in [true, false] do
+    let given ← newMap #[("id", .bool on), ("archived", .bool on),
+      ("flags", ← newList #[.bool true, .bool false]), ("ratio", .num 0.05)]
+    discard <| SdkRuntime.opLoad client "zzmoon" given (← emptyMap)
+  let line (on : String) :=
+    s!"GET http://api.test/moon/{on}?archived={on}&flags=true&flags=false&ratio=0.05"
+  let lines := (← sent.get).map (·.1)
+  check (lines == #[line "true", line "false"])
+    s!"a boolean goes out as true or false, and a fraction in digits ({lines})"
+
+/-- What a server streams where the model gives JSON. -/
+def streamed : String := "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+/-- An answer as a transport hands it on: its body's text, and the mark of a
+    text that is no JSON. -/
+structure Answer where
+  kind : String := "text/event-stream"
+  status : Float := 200.0
+  body : Value := .str streamed
+  marked : Bool := true
+  length : String := ""
+
+/-- A client whose one operation gives JSON, and whose record is the `item` of
+    it, over a transport with this answer. -/
+def streamClient (action : String) (a : Answer) (options : Array (String × Value)) : SIO Value :=
+  clientOver (action := action) (options := options) (point :=
+      "{\"method\": \"POST\", \"orig\": \"/moon\", \"parts\": [\"moon\"], \"args\": {}, " ++
+      "\"response\": {\"kind\": \"json\", \"media\": \"application/json\"}, " ++
+      "\"transform\": {\"req\": \"`reqdata`\", \"res\": \"`body.item`\"}}") fun _ _ _ => do
+    let headers ← newMap #[("content-type", .str a.kind)]
+    if a.length != "" then SdkUtility.sp headers "content-length" (.str a.length)
+    let text := if a.status < 400.0 then "OK" else "ERR"
+    pure (← newMap #[("status", .num a.status), ("statusText", .str text), ("headers", headers),
+      ("body", a.body), ("unreadable", .bool a.marked)], none)
+
+/-- What the operation makes of that answer: its record as JSON, and its
+    error's code and message. -/
+def madeOf (action : String) (a : Answer) (options : Array (String × Value) := #[]) :
+    SIO (String × String × String) := do
+  let ctrl ← newMap #[("throw", .bool false)]
+  let out ← SdkRuntime.runOp (← streamClient action a options) "zzmoon" action (← emptyMap) (← emptyMap) ctrl
+  let err ← SdkUtility.gp ctrl "err"
+  let record ← if isNullish out then pure "" else jsonEncode out
+  pure (record, ← SdkUtility.gpS err "code", ← SdkUtility.gpS err "message")
+
+def heldText (text : String) : SIO (String × String × String) := do
+  pure (← jsonEncode (← newMap #[("$body", .str text)]), "", "")
+
+def eventStreamCases : SIO Unit := do
+  for action in ["load", "create", "update", "patch", "remove"] do
+    for marked in [false, true] do
+      let got ← madeOf action { marked := marked }
+      check (got == (← heldText streamed))
+        s!"an event stream that answers a {action} is its record, which no transform reads ({got})"
+  for kind in ["text/event-stream; charset=utf-8", "TEXT/Event-Stream", "text/event-stream;x=y"] do
+    let got ← madeOf "create" { kind := kind }
+    check (got == (← heldText streamed)) s!"and so is one of the type {kind} ({got})"
+  let blank ← madeOf "load" { body := .str "", marked := false }
+  let bare ← madeOf "load" { body := .noval, status := 204.0, marked := false }
+  check (blank == (← heldText "") && bare == ("", "", ""))
+    s!"an empty one is an empty text, and a 204 has none ({blank}, {bare})"
+  let item := "{\"item\": {\"id\": \"e1\"}}"
+  for body in #[Value.str item, ← SdkJson.jsonRead item] do
+    let got ← madeOf "load" { body, marked := false }
+    check (got == ("{\"id\":\"e1\"}", "", "")) s!"a body that is one JSON value is its record, not a text ({got})"
+  for (action, kind) in [("list", "text/event-stream"), ("load", "text/html"), ("load", "text/plain")] do
+    let (_, code, _) ← madeOf action { kind := kind }
+    check (code == "response_content_type") s!"a {action} answered with {kind} keeps its error ({code})"
+  let (_, code, message) ← madeOf "load" { status := 401.0 }
+  check (code == "request_status" && (message.splitOn "body: event: ping").length == 2)
+    s!"and so does a failed status ({code} {message})"
+
+def eventBoundCases : SIO Unit := do
+  let bound : Array (String × Value) := #[("limit.buffer", .num 64.0)]
+  let full := "".pushn 'x' 64
+  let most ← madeOf "load" { body := .str full } bound
+  check (most == (← heldText full)) s!"an event stream of limit.buffer bytes is taken ({most})"
+  let past : List (String × String × String) := [(full ++ "x", "", "is longer than"),
+    ("".pushn '€' 22, "", "is longer than"), ("data: one\n\n", "1000", "of 1000 bytes exceeds")]
+  for (body, length, how) in past do
+    let (_, code, message) ← madeOf "load" { body := .str body, length } bound
+    let want := s!"response: body {how} {SdkOption.path "limit.buffer"} (64 bytes)"
+    check (code == "response_too_large" && message.endsWith want)
+      s!"and one past it is refused: {want} ({code} {message})"
+  let key := "k0123456789abcdef"
+  let client ← streamClient "load" { body := .str s!"data: {key}\n\n" } #[("clean.values", ← newList #[.str key])]
+  let ctrl ← newMap #[("explain", ← emptyMap)]
+  let record ← SdkRuntime.opLoad client "zzmoon" (← emptyMap) ctrl
+  let mut told := ctrl
+  for name in ["explain", "result", "body"] do told ← SdkUtility.gp told name
+  let (raw, masked) := (← SdkUtility.gpS record "$body", ← SdkUtility.gpS told "$body")
+  check (raw == s!"data: {key}\n\n" && masked.startsWith "data: " && (masked.splitOn key).length == 1)
+    s!"a cleaned copy masks a secret in one ({masked})"
+
 def trailingSlashCases : SIO Unit := do
   let line (orig : String) (options : Array (String × Value)) (ctrl : Value) : SIO (Array String) := do
     let (client, sent) ← calls "list" ("{\"method\": \"GET\", \"orig\": \"" ++ orig ++
@@ -313,52 +411,137 @@ def proxyCases : SIO Unit := do
     check (SdkFeatures.namesHost #["none.test", host] "http://api.test:80/moon" == named)
       s!"bypass {host} {if named then "names" else "does not name"} api.test"
 
-/-- A test client seeded with these records, as JSON, of one entity whose route
-    takes these parameters and whose list takes a size. -/
-def seeded (names : List String) (records : String) : SIO Value := do
+/-- One point, as JSON: its path, the parameters it requires of that and of its
+    query, and the action that selects it. -/
+def pointOf (parts query : List String) (action : String := "") : String :=
+  let quoted (xs : List String) := ",".intercalate (xs.map fun x => "\"" ++ x ++ "\"")
   let required (ns : List String) :=
     ",".intercalate (ns.map fun n => "{\"name\": \"" ++ n ++ "\", \"reqd\": true}")
-  let op (action : String) (path query : List String) :=
-    "\"" ++ action ++ "\": {\"name\": \"" ++ action ++ "\", \"points\": [{\"parts\": [" ++
-    ",".intercalate ("\"moon\"" :: path.map fun n => "\"{" ++ n ++ "}\"") ++
-    "], \"args\": {\"params\": [" ++ required path ++ "], \"query\": [" ++ required query ++
-    "]}, \"transform\": {\"req\": \"`reqdata`\", \"res\": \"`body`\"}}]}"
-  let ops := (["load", "create", "update", "remove"].map fun action => op action names []) ++
-    [op "list" [] ["size"]]
+  let path := (parts.filter (·.startsWith "{")).map fun p => ((p.drop 1).dropEnd 1).toString
+  "{\"parts\": [" ++ quoted parts ++ "], \"args\": {\"params\": [" ++ required path ++
+    "], \"query\": [" ++ required query ++ "]}, \"select\": {\"exist\": [" ++ quoted path ++ "]" ++
+    (if action == "" then "" else ", \"$action\": \"" ++ action ++ "\"") ++
+    "}, \"transform\": {\"req\": \"`reqdata`\", \"res\": \"`body`\"}}"
+
+/-- A test client seeded with these records, as JSON, of one entity whose
+    operations have these points. -/
+def mockOf (ops : List (String × List String)) (records : String) : SIO Value := do
+  let listed := ops.map fun (name, points) =>
+    "\"" ++ name ++ "\": {\"name\": \"" ++ name ++ "\", \"points\": [" ++ ",".intercalate points ++ "]}"
   TestUtility.mkTestClientV (← emptyMap)
     ("{\"main\": {\"name\": \"Call\"}, \"options\": {\"base\": \"http://api.test\"}, " ++
-      "\"entity\": {\"zzmoon\": {\"name\": \"zzmoon\", \"op\": {" ++ ",".intercalate ops ++ "}}}}")
+      "\"entity\": {\"zzmoon\": {\"name\": \"zzmoon\", \"op\": {" ++ ",".intercalate listed ++ "}}}}")
     (← SdkJson.jsonRead ("{\"existing\": {\"zzmoon\": " ++ records ++ "}}"))
+
+/-- The same, whose one route takes these parameters and whose list takes a
+    size. -/
+def seeded (names : List String) (records : String) : SIO Value :=
+  let own := pointOf ("moon" :: names.map fun n => "{" ++ n ++ "}") []
+  mockOf [("load", [own]), ("create", [own]), ("update", [own]), ("remove", [own]),
+    ("list", [pointOf ["moon"] ["size"]])] records
+
+/-- The same, with a route for each operation that takes no planet and one that
+    does. The last moon names none. -/
+def orbiting : SIO Value :=
+  let around := pointOf ["planet", "{planet_id}", "moon"] []
+  let own := [pointOf ["moon", "{id}"] [], around]
+  mockOf [("load", own), ("update", own), ("remove", own),
+    ("list", [pointOf ["moon"] [], around, pointOf ["planet", "{planet_id}", "recent"] [] "recent"])]
+    "{\"m1\": {\"planet_id\": \"a\"}, \"m2\": {\"planet_id\": \"b\"}, \"m3\": {}}"
+
+/-- The title a load answers with, or `missed`. -/
+def titleOf (client : Value) (name : String) (given : Value) : SIO String := do
+  let asked ← newMap #[(name, given)]
+  let ctrl ← emptyMap
+  let found ← try SdkRuntime.opLoad client "zzmoon" asked ctrl
+    catch e => do
+      if 1 < ((toString e).splitOn "404").length then return "missed"
+      throw e
+  SdkUtility.gpS found "title"
+
+/-- The ids a list answers with. -/
+def idsOf (client : Value) (asked : Array (String × Value)) : SIO (Array String) := do
+  let records ← SdkRuntime.opList client "zzmoon" (← newMap asked) (← emptyMap)
+  (← listItemsOf records).mapM fun record => SdkUtility.gpS record "id"
 
 def seededRecordCases : SIO Unit := do
   let moons ← seeded ["id"] "{\"7\": {\"title\": \"seven\"}, \"8\": {\"title\": \"eight\"}}"
-  let title (id : Value) : SIO String := do
-    SdkUtility.gpS (← SdkRuntime.opLoad moons "zzmoon" (← newMap #[("id", id)]) (← emptyMap)) "title"
+  let title (id : Value) : SIO String := titleOf moons "id" id
   let found := #[← title (.num 8.0), ← title (.str "8"), ← title (.num 9.0)]
-  check (found == #["eight", "eight", ""]) s!"test mode: a number finds the record its text names ({found})"
+  check (found == #["eight", "eight", "missed"])
+    s!"test mode: a number finds the record its text names ({found})"
   let _ ← SdkRuntime.opUpdate moons "zzmoon" (← emptyMap)
     (← newMap #[("id", .num 7.0), ("title", .str "sept")]) (← emptyMap)
   let updated ← title (.num 7.0)
-  let _ ← SdkRuntime.opCreate moons "zzmoon" (← newMap #[("id", .num 5.0), ("title", .str "five")]) (← emptyMap)
-  let created ← title (.num 5.0)
-  let _ ← SdkRuntime.opRemove moons "zzmoon" (← newMap #[("id", .num 7.0)]) (← emptyMap)
-  let changed := #[updated, created, ← title (.num 7.0)]
-  check (changed == #["sept", "five", ""]) s!"and so do an update, a create and a remove ({changed})"
+  let made ← SdkRuntime.opCreate moons "zzmoon"
+    (← newMap #[("id", .num 5.0), ("title", .str "five")]) (← emptyMap)
+  let kept := (← SdkUtility.gp made "id") == .num 5.0
+  let created := #[← title (.num 5.0), ← title (.str "5")]
+  let remove (id : Value) : SIO Unit := do
+    discard (SdkRuntime.opRemove moons "zzmoon" (← newMap #[("id", id)]) (← emptyMap))
+  remove (.num 7.0)
+  let seven ← title (.str "7")
+  remove (.str "5")
+  let changed := #[updated, seven, ← title (.num 5.0)]
+  check (changed == #["sept", "missed", "missed"] && created == #["five", "five"] && kept)
+    s!"and so do an update, a create and a remove ({changed} {created} {kept})"
 
   let sized ← seeded ["id"] "{\"a\": {\"size\": 2}, \"b\": {\"size\": \"2\"}, \"c\": {\"size\": 3}}"
-  let ids (size : Value) : SIO (Array String) := do
-    let records ← SdkRuntime.opList sized "zzmoon" (← newMap #[("size", size)]) (← emptyMap)
-    (← listItemsOf records).mapM fun record => SdkUtility.gpS record "id"
-  let listed := #[← ids (.num 2.0), ← ids (.str "2"), ← ids (.num 4.0)]
-  check (listed == #[#["a", "b"], #["b"], #[]]) s!"a number matches itself and its text, and text only text ({listed})"
+  let listed := #[← idsOf sized #[("size", .num 2.0)], ← idsOf sized #[("size", .str "2")],
+    ← idsOf sized #[("size", .num 4.0)]]
+  check (listed == #[#["a", "b"], #["a", "b"], #[]])
+    s!"a number and its text match each other ({listed})"
 
   let beside ← seeded ["planet_id", "id", "filename"]
     "{\"m1\": {\"planet_id\": \"p1\", \"filename\": \"one.txt\"}, \"m2\": {\"planet_id\": \"p2\"}}"
-  let filename (id planet : String) : SIO String := do
-    let given ← newMap #[("id", .str id), ("planet_id", .str planet), ("filename", .str id)]
+  let filename (id planet file : String) : SIO String := do
+    let given ← newMap #[("id", .str id), ("planet_id", .str planet), ("filename", .str file)]
     SdkUtility.gpS (← SdkRuntime.opLoad beside "zzmoon" given (← emptyMap)) "filename"
-  let kept := #[← filename "m1" "p1", ← filename "m2" "p2"]
-  check (kept == #["one.txt", "m2"]) s!"a parameter beside the id keeps the value its seed gives ({kept})"
+  let files := #[← filename "m1" "p1" "one.txt", ← filename "m2" "p2" "m2"]
+  check (files == #["one.txt", "m2"])
+    s!"a parameter beside the id keeps the value its seed gives ({files})"
+
+/-- What a seed says of its route's parameter stands, and a call is compared
+    with the endpoint it takes. -/
+def routedRecordCases : SIO Unit := do
+  let own ← seeded ["moon_id"]
+    "{\"m1\": {\"title\": \"one\"}, \"m2\": {\"moon_id\": \"own\", \"title\": \"two\"}}"
+  let found := #[← titleOf own "moon_id" (.str "m1"), ← titleOf own "moon_id" (.str "own"),
+    ← titleOf own "moon_id" (.str "m2")]
+  check (found == #["one", "two", "missed"])
+    s!"test mode: a seed keeps what it says of its route's parameter ({found})"
+
+  let sdk ← orbiting
+  let ctrl ← emptyMap
+  let planet (id : String) : SIO Value := newMap #[("planet_id", .str id)]
+  let listed ← idsOf sdk #[("planet_id", .str "b")]
+  let recent ← idsOf sdk #[("$action", .str "recent"), ("planet_id", .str "b")]
+  let named ← idsOf sdk #[("planet_id", .str "b"), ("limit", .num 10.0)]
+  let loaded ← SdkUtility.gpS (← SdkRuntime.opLoad sdk "zzmoon" (← planet "c") ctrl) "id"
+  let updated ← SdkUtility.gpS (← SdkRuntime.opUpdate sdk "zzmoon" (← emptyMap)
+    (← newMap #[("planet_id", .str "b"), ("title", .str "new")]) ctrl) "id"
+  let _ ← SdkRuntime.opRemove sdk "zzmoon" (← planet "b") ctrl
+  let left ← idsOf sdk #[]
+  check (listed == #["m2", "m3"] && named == listed)
+    s!"a list leaves out only a record of another parent ({listed} {named})"
+  check (recent == #["m1", "m2", "m3"]) s!"and none for the route of an action ({recent})"
+  check (loaded == "m3" && updated == "m2" && left == #["m1", "m3"])
+    s!"and so do a load, an update and a remove ({loaded} {updated} {left})"
+
+/-- `$body` is for the wire alone, and an answer is a copy. -/
+def keptRecordCases : SIO Unit := do
+  let sdk ← seeded ["id"] "{\"m1\": {\"title\": \"one\"}}"
+  let ctrl ← emptyMap
+  let record (id : String) : SIO Value :=
+    newMap #[("id", .str id), ("title", .str "two"), ("$body", .str "a text")]
+  let made ← SdkRuntime.opCreate sdk "zzmoon" (← record "m2") ctrl
+  let changed ← SdkRuntime.opUpdate sdk "zzmoon" (← emptyMap) (← record "m1") ctrl
+  let fields := #[← keysof made, ← keysof changed]
+  check (fields == #[#["id", "title"], #["id", "title"]])
+    s!"test mode: a written record keeps no raw body ({fields})"
+  SdkUtility.sp made "title" (.str "changed")
+  let held ← titleOf sdk "id" (.str "m2")
+  check (held == "two") s!"and a change to an answer does not reach it ({held})"
 
 def main (args : List String) : IO UInt32 := do
   let sctx ← mkCtx
@@ -368,6 +551,9 @@ def main (args : List String) : IO UInt32 := do
   pathArgumentCases.run sctx
   dotSegmentCases.run sctx
   contentTypeCases.run sctx
+  urlValueCases.run sctx
+  eventStreamCases.run sctx
+  eventBoundCases.run sctx
   trailingSlashCases.run sctx
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx
@@ -375,6 +561,8 @@ def main (args : List String) : IO UInt32 := do
   quietErrorCases.run sctx
   (TestUtility.whenGenerated #["proxy"] "the proxy" proxyCases).run sctx
   seededRecordCases.run sctx
+  routedRecordCases.run sctx
+  keptRecordCases.run sctx
   let p ← npass.get
   let f ← nfail.get
   IO.println s!"\ncall: PASS {p}  FAIL {f}"

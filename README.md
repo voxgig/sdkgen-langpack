@@ -104,6 +104,21 @@ the hmac feature is not active`. The pack carries no hmac feature, so a
 signing set's message always ends that way. Each target's generated README
 describes the ending for `secrets` where the target carries that feature.
 
+## An answer that breaks off
+
+A connection can drop before the whole of an answer has come. In `dart`, and in
+`lean`, where `curl` is the transport, such a call fails as one that got no
+answer: where fewer bytes came than the answer's `Content-Length` states, or
+where its last chunk did not come. `dart` fails too where gzip data stops before
+its end. In `haskell` the transport is your `system.fetch`, so it, or the `json`
+that it gives, has to raise where an answer breaks off.
+
+An answer that states no length and comes in no chunks ends with its connection,
+and nothing tells the whole of it from a part. JSON that ends early is no JSON,
+and fails with the code `response_json_invalid`. A text, such as an event stream
+that answers a call for JSON, ends early without an error. `dart` still finds
+the end of gzip data there, unless the data has several gzip members.
+
 ## Each target states its own language
 
 sdkgen reads what it needs to know of a language from the target, so each
@@ -258,6 +273,142 @@ vendor`, not a hand copy. `make vendor-audit` lists what upstream ships, in
 a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
+
+## Moving a project from 0.18 to 0.19
+
+0.19.0 gives the three targets what sdkgen's own targets do from 5.7.0 and
+5.8.0. It needs no newer generator: `@voxgig/sdkgen` 5.4.0 and `@voxgig/apidef`
+9.0.0 or later still serve, and a change that comes with sdkgen 5.7.0 says so.
+Read the first four entries if a program gives the SDK a transport of its own, or
+a test of yours uses test mode: they can ask you for an edit. A caller, a
+project's own code and a test run can see the other changes too, each in the
+targets it names:
+
+- **`haskell` and `lean`: a transport finds its deadline in milliseconds.** The
+  `timeout` that the fetch definition carries was in seconds in these two targets,
+  and is in milliseconds now, as in `dart` and in sdkgen's own targets. The
+  `timeout` feature puts it there, and so does the `secrets` feature where it
+  buys a token. A program that gives a transport of its own, as `system.fetch` in
+  `haskell` or to `SdkRuntime.mkClientWith` in `lean`, and reads `timeout` there
+  now divides it by 1000 where it needs seconds. Left as it is, such a program
+  takes a deadline of 30 seconds for one of more than eight hours.
+- **`dart` and `haskell`: an answer that names no `body` is read by its `json`.**
+  Where a `system.fetch` left `body` out, an operation returned an empty record
+  and no error, while `direct` returned the data. Both give the data now. A
+  `system.fetch` that leaves `body` out to say there is nothing to read, and still
+  gives a `json`, passes a null `body` instead: `null` in `dart`, `VNull` in
+  `haskell`.
+- **`dart` and `haskell`: a `json` that fails gives one error.** An operation and
+  `direct` report it by the same code: `request_status` where the status is no
+  success, `response_json_invalid` or `response_content_type` where the body is
+  not JSON, and `response_body_read` where it could not be read. An error of the
+  SDK's own that `json` raises stays as it is. A program that catches what the
+  `json` of its own `system.fetch` raises reads the error's code instead.
+- **`dart`, `haskell` and `lean`: test mode compares a call with the endpoint it
+  takes.** An operation can have several, such as `GET /books` and
+  `GET /authors/{author_id}/books`, and the mock compared each call with one of
+  them. So a `list` or a `remove` by one author reached the books of another. A
+  record that holds another `author_id` is now left out, and one that holds none
+  is found as before. An id is compared as text, whichever of the call and the
+  record holds it as a number, and a seed that says what its route's own
+  parameter holds keeps it. A mock record no longer holds the `$body` of the call
+  that wrote it. In `lean`, a `load` that finds no record now fails with the
+  status 404, as it does against a server, where it returned no value. A test
+  that reads a record through a parent other than the one its seed names needs the
+  seed or the expectation corrected.
+- **`dart`, `haskell` and `lean`: an event stream reaches the caller as its
+  text.** A server can answer with a `text/event-stream` where the API declares
+  JSON, as a chat API does when a request sets its `stream` field. Such a call
+  failed with the code `response_content_type`. It now returns once the server has
+  ended the stream, and its record holds the text under `$body`. `direct`, which
+  `dart` and `haskell` have, gives the text as its `data`. A `list` still fails,
+  because a stream is no list of records. A text longer than the `limit.buffer`
+  option, which is 16 MiB unless the client sets it, fails the operation with the
+  code `response_too_large`, and so does JSON sent under this type. `dart` and
+  `lean` stop reading there and close the connection. `haskell`, where the
+  transport is yours, measures the text it is given.
+- **`dart`, `haskell` and `lean`: a page walk ends where the list ends.** The
+  `paging` feature reads the cursor, the next link, the total and the count of
+  pages where the API's definition puts them, and sends a cursor or a page number
+  in the place the endpoint declares for it. It goes on where an answer only
+  counts its pages, as in `meta: { page: 1, totalPages: 3 }`, and follows a next
+  page given as an object by its `href`, `url` or `uri`. It took the first page
+  for all of such a list. It asks for each page once, so a program that calls for
+  as long as `hasMore` is true no longer goes round without end. Where the server
+  says that another page exists and gives nothing new to ask for it with,
+  `hasMore` is false and the record holds `unreachable: true`. [sdkgen's upgrade
+  guide](https://github.com/voxgig/sdkgen/blob/main/docs/how-to/upgrade-the-generator.md)
+  lists each rule, under 5.7.0 and 5.8.0.
+- **`dart` and `haskell`: the `timeout` feature covers the body of an answer.** A
+  `system.fetch` can return before its `json` has the body, and the deadline ended
+  there. A call whose body comes later than `ms` now fails with the code
+  `timeout`. Set a larger `ms` where an API takes that long, as one that answers
+  with an event stream often does. `haskell` does not interrupt your function, so
+  such a call fails once the body is there.
+- **`dart`: gzip data that breaks off is an error.** Where a connection dropped
+  inside a compressed answer, the part that had come was read as all of it. The
+  call now fails, as it did for an answer shorter than its stated length. [An
+  answer that breaks off](#an-answer-that-breaks-off) says which breaks go
+  unreported.
+- **`haskell` and `lean`: JSON after a byte-order mark is read.** Some servers
+  begin a JSON body with one, and the call failed with the code
+  `response_json_invalid`. `dart` read it already.
+- **`dart`, `haskell` and `lean`: a write without a body states no
+  `Content-Type`.** 0.18.0 did this for a `DELETE`. A `POST`, a `PUT` or a `PATCH`
+  without a body now does the same, since some servers refuse an empty body that
+  is declared as JSON. A type that the call passes in its own `headers` still goes
+  out.
+- **`dart`, `haskell` and `lean`: a feature keeps its last 1000 records.** The
+  lists that `retry`, `telemetry` and `netsim` keep of what they did grew for as
+  long as the client lived. A program that reads more of them raises the feature's
+  new `max` option. `haskell` and `lean`, whose `retry` only counted, now list its
+  retries. In `dart`, `audit` and `debug` take a `max` below zero as zero, which
+  keeps no record, where it failed the client's first call.
+- **`dart`, `haskell` and `lean`: the cache holds at most 32 MiB of text.** Its
+  new `size.max` option sets another bound. The oldest entry goes first, and a
+  body longer than the bound by itself is not stored. In `dart` and `haskell` each
+  answer from the cache is a value of its own, so a program that changes one no
+  longer changes what the next call gets. `size.max`, and the `max` of the three
+  features above, come with sdkgen 5.7.0. With an earlier one the bounds hold, and
+  a client that sets either option is refused.
+- **`dart`, `haskell` and `lean`: the cache answers beside `clienttrack` and
+  `telemetry`.** Each writes a header whose value is new for each call, and the
+  key of the cache covered it, so no call was ever answered from the cache. An
+  answer from the cache sends no request, so its request id is in no log of the
+  server.
+- **`dart`, `haskell` and `lean`: `retry` gives up at once on what the SDK itself
+  refuses**, such as a write that the GET-only guard blocks. It tried again until
+  its attempts ran out. A connection that fails is tried again as before.
+- **`dart`, `haskell` and `lean`: `cost` reads a price only from the API's own
+  answer.** Where a redirect took the request to another origin, that origin could
+  set the price of the call. In `haskell` and `lean`, the `url` of your
+  transport's answer says where it came from.
+- **`dart`, `haskell` and `lean`: a feature has your model's settings wherever its
+  switch is.** A project can move the switch of a feature, such as
+  `feature.retry.active` to `repeat`. A client that set only the moved switch ran
+  the feature with the generator's defaults, and left out what your model sets.
+- **`dart` and `lean`: an entity can have the name of a type or a word of the
+  language.** An SDK with an entity such as `string`, `list` or `future` in
+  `dart`, or `type`, `prop` or `sort` in `lean`, did not compile. Its accessor in
+  `dart` now ends in an underscore, as in `client.String_()`, and so does its
+  namespace in `lean`, as in `Type_.load`. A `dart` data type of a name that the
+  SDK uses ends in `Type`. An SDK that compiled before keeps its names.
+- **`haskell`: a small fraction in a URL goes out in digits.** A value of `0.05`
+  in a path or a query went out as `5.0e-2`.
+- **`lean`: a `HEAD` waits for no body.** An operation sent as a `HEAD` failed at
+  its deadline where the answer stated a length.
+- **`lean`: a client can be made inside a `scope`.** Where the first client of a
+  context was, the next one failed with `a node handle was used after the scope
+  that made it ended`.
+- **The generated tests pass on more projects.** Four of them failed on an SDK
+  with nothing wrong in it: `dart`'s test of an entity that is updated and never
+  created, where its route names the id after the entity; `haskell`'s test that a
+  client refuses an option its SDK does not declare, where `test` is the
+  project's only feature; and in all three targets, the sweep that sends a file,
+  where the file's endpoint requires a header or a query argument, and a test
+  that makes a live client, where the address of the API's server names a
+  variable without a default. If your project changed its copy of such a test to
+  get past this, take the change out.
 
 ## Moving a project from 0.17 to 0.18
 
@@ -803,53 +954,60 @@ npm run sdks -- run haskell /tmp/sdk   # or dart, or lean
 
 `run` fails when a command fails, and when the suite prints no pass and fail
 counts or a count of no passes, since a suite that runs nothing exits cleanly.
-It fails too when the SDK's keyless construction and secrets tests do not
-print the lines its model names; when its construction test does not print
+It fails too when the SDK's keyless construction and secrets tests do not print
+the lines its model names; when its construction test does not print
 `construction: refused N value(s) given where a map is expected` with N above
 zero, or, where the SDK generates the secrets feature, its secrets test
 `secrets: auth off with an unnamed exchange: 2 client(s) built`; and when its
-clean sweep does not print
-`clean: content swept N surface(s), 0 leak(s)` and the same line for
-`response` with N above zero, for the same reason: a sweep with no operation
-to drive skips, and its suite passes. And it fails when a primary corpus
-section prints `primary.<section>: ran N of M case(s)` with N other than M, or
-with none to run, and when `makePoint` or `clean` prints no such line, since
-`lean` skips by name a section its corpus lacks. `run haskell` fails as well when
+clean sweep does not print `clean: content swept N surface(s), 0 leak(s)` and
+the same line for `response` with N above zero, for the same reason: a sweep
+with no operation to drive skips, and its suite passes. And it fails when a
+primary corpus section prints `primary.<section>: ran N of M case(s)` with N
+other than M, or with none to run, and when `makePoint` or `clean` prints no
+such line, since `lean` skips by name a section its corpus lacks. The same holds
+for a line of each test that counts what it covered, in the targets that have
+the test: the paging table, the settings of a feature that starts, an event
+stream past its bound, the methods of a direct request and the answers cut
+short, which `COVERED` in `test/sdks.js` lists. `run haskell` fails as well when
 its tests allocate more memory on average than the harness allows, because that
-figure rises first when a client takes longer to create. After the suite it
-builds and runs the test-mode examples of the READMEs, which under `required`
-show each operation but `remove`, and fails where one does not print the record
-its call reads or writes. It reports the toolchain it ran under.
+figure rises first when a client takes longer to create. A command that prints
+nothing for eight minutes is stopped, and the failure names the last line it
+printed. After the suite it builds and runs the test-mode examples of the
+READMEs, which under `required` show each operation but `remove`, and fails
+where one does not print the record its call reads or writes. It reports the
+toolchain it ran under.
 
 `generate` turns every secrets plugin group on, and every feature unless the
 model names fewer, so each suite compiles the vendored sekreto and plugin
 sources its groups ship. Its second argument names the model: `open`, the
 default, an API with a bearer `token` it does not require; `required`, an API
-key in an `api_key` header that the project requires, so a client built
-without it is refused, and an entity whose ids are numbers; `public`, an API
-declaring no credential at all, where the cases that need one skip; `pair`, an
-HTTP Basic API that requires both `username` and `password`; `basic`, the same
-API requiring neither, whose construction test reads a `401` with only
-`password` set; `query` and `cookie`, an API key the scheme places in the query
-or in a cookie, where each secrets suite re-places a bought token; `moved`,
-`open` with every option a caller sets moved to a path of the model's own; or
-`few`, `open` with only `debug`, `idempotency`, `metrics`, `paging`,
-`ratelimit`, `retry`, `secrets` and `timeout` on, and `secrets` started for
-every client. A client that switches on a feature its SDK does not generate is
-refused, so under `few` each test that would do so skips, naming the feature.
-Seven more are sdkgen's set models, each generating the `secrets`
-feature alone: `two-required`, a token, a pair of keys sent together and a key
-of its own, each a set, that the project requires; `two-served`, the same
-API without the requirement and with servers naming two of its sets;
+key in an `api_key` header that the project requires, so a client built without
+it is refused, and an entity whose ids are numbers; `public`, an API declaring
+no credential at all, where the cases that need one skip, and entities named as
+a type, a word of the language or a member of the client is; `pair`, an HTTP
+Basic API that requires both `username` and `password`; `basic`, the same API
+requiring neither, whose construction test reads a `401` with only `password`
+set; `query` and `cookie`, an API key the scheme places in the query or in a
+cookie, where each secrets suite re-places a bought token; `moved`, `open` with
+every option a caller sets moved to a path of the model's own, and a variable
+without a default in the address of its server; `few`, `open` with only `debug`,
+`idempotency`, `metrics`, `paging`, `ratelimit`, `retry`, `secrets` and
+`timeout` on, and `secrets` started for every client; or `bare`, `open` with no
+feature beside `test`. A client that switches on a feature its SDK does not
+generate is refused, so under `few` and `bare` each test that would do so skips,
+naming the feature. Seven more are sdkgen's set models, each generating the
+`secrets` feature alone: `two-required`, a token, a pair of keys sent together
+and a key of its own, each a set, that the project requires; `two-served`, the
+same API without the requirement and with servers naming two of its sets;
 `signing` and `signing-required`, a signer beside HTTP Basic, without and with
-the requirement; `client` and `refresh`, a key beside an OAuth scheme that
-buys its token with the client's credentials or with a refresh token; and
-`bound`, two keys bound to records whose names meet as environment names, two
-client schemes that each declare a scope, a key beside each kind of scheme
-that buys its token, and a scheme whose name is another's with a `+` after it.
-Under these, a secrets case whose set the model lacks skips by name, and any
-other secrets skip fails the run. The workflow runs all but `pair` and
-`basic`.
+the requirement; `client` and `refresh`, a key beside an OAuth scheme that buys
+its token with the client's credentials or with a refresh token; and `bound`,
+two keys bound to records whose names meet as environment names, two client
+schemes that each declare a scope, a key beside each kind of scheme that buys
+its token, and a scheme whose name is another's with a `+` after it. Under
+these, a secrets case whose set the model lacks skips by name, and any other
+secrets skip fails the run. The workflow runs all but `pair`, `basic` and
+`bare`.
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`

@@ -14,7 +14,7 @@
 import 'harness.dart';
 import 'omni.dart';
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show ProjectNameSDK;
 
 // A minimal in-memory spec: no fixture file, no OMNI block (lenient v0, like
 // the shared corpus).

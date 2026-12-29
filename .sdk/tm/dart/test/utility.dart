@@ -9,7 +9,7 @@ import 'dart:io';
 
 import 'harness.dart' show T;
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show BaseFeature, ProjectNameSDK, config;
 import '../lib/Schema.dart' show OPTSPEC;
 import '../lib/utility/OptionUtility.dart' show OPTION;
 import '../lib/utility/voxgig_struct.dart' as vs;
@@ -666,18 +666,34 @@ String _renamed(String path, List<List<String>> moves) {
   return null == move ? path : move[1] + path.substring(move[0].length);
 }
 
+// The variables without a default in the address of this SDK's own server,
+// which a live client that names no base has to give.
+final List<String> _OPENVARS = <String>[
+  for (final entry in (vs.getpath(config.options, pathOf('server.variable'))
+          as Map? ??
+      const {})
+      .entries)
+    if ([null, ''].contains(entry.value))
+      pathOf('server.variable') + '.${entry.key}'
+];
+
 // A live client's options at their paths. One still unset, since the options
 // switch off the map that holds it as `auth: null` does, puts the client in
 // test mode, which no requirement binds.
 dynamic live(dynamic opts) {
   final placed = atPath(opts ?? <String, dynamic>{});
-  return OPTION.values.any((entry) => entry.required)
-      ? _changed(placed, (out) {
+  return _OPENVARS.isEmpty && !OPTION.values.any((entry) => entry.required)
+      ? placed
+      : _changed(placed, (out) {
+          for (final path in _OPENVARS) {
+            if (_vacant(out, path)) {
+              _put(out, path.split('.'), 'v1');
+            }
+          }
           if (unsetOptions(out).isNotEmpty) {
             _put(out, OPTION['test.active']!.path!.split('.'), true);
           }
-        })
-      : placed;
+        });
 }
 
 // Deepest first, each value leaves the maps it emptied and merges into a map

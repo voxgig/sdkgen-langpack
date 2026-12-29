@@ -96,10 +96,9 @@ def reasonPhrase : Nat → String
 /-- A proxy's CONNECT reply. Tunnelling an https request through an HTTP
     proxy makes curl print the tunnel's own `200 Connection Established`
     block ahead of the origin server's response, so taking the first block
-    yields no headers and a body of raw HTTP text — and `-w %{http_code}`
-    hides it by patching the status back to the origin's. Only a block a
-    real status line FOLLOWS is skipped, so an origin response that happens
-    to carry this reason phrase is still read. -/
+    yields no headers and a body of raw HTTP text. Only a block a real status
+    line FOLLOWS is skipped, so an origin response that happens to carry this
+    reason phrase is still read. -/
 def connectReply (code : Nat) (reason : String) (rest : String.Slice) : Bool :=
   200 <= code && code < 300 && rest.startsWith "HTTP/" &&
   reason.trimAscii.toString.toLower.startsWith "connection established"
@@ -127,16 +126,6 @@ partial def parseCurlResponse (raw : String.Slice) : CurlResponse :=
   else { status := 0, statusText := "", headers := #[], body := raw.toString }
 
 def parseCurlOutput (raw : String) : CurlResponse := parseCurlResponse raw.toSlice
-
-/-- Curl's whole standard output: the `-i` response, then the status code
-    `-w` prints after the last newline. -/
-def parseCurlStdout (out : String) : CurlResponse :=
-  let s := out.toSlice
-  let (resp, code) := match s.revFind? '\n' with
-    | some p => (s.sliceTo p, ((s.sliceFrom p).drop 1).toNat?.getD 0)
-    | none => (s.sliceTo s.startPos, s.toNat?.getD 0)
-  let parsed := parseCurlResponse resp
-  { parsed with status := if code > 0 then code else parsed.status }
 
 /-- A value in curl's config syntax: quoted, with the characters curl reads
     as escapes inside quotes written as escapes. -/
@@ -181,7 +170,8 @@ def bodyFitsConfig (body : String) : Bool :=
     one. A curl that meets a line longer than it reads may apply the lines
     before it and drop the rest, so the body comes last, after the proxy and
     the headers the pipeline prepared. `globoff` sends a bracket or a brace
-    in the URL as written, where curl would expand it into several requests. -/
+    in the URL as written, where curl would expand it into several requests.
+    Asked for a HEAD by the name of the method alone, curl waits for a body. -/
 def curlConfig (method url : String) (secs : Float) (headers : Array (String × String))
     (body : CurlBody) (proxy : String) (noproxy : String := "") : String :=
   let bodyLines : Array String := match body with
@@ -196,8 +186,9 @@ def curlConfig (method url : String) (secs : Float) (headers : Array (String × 
     if !bodyLines.isEmpty && !(has "content-type") then headers.push ("Content-Type", "application/json")
     else if bodyLines.isEmpty && writes && !(has "content-length") then headers.push ("Content-Length", "0")
     else headers
-  let lines := #["globoff", "url = " ++ curlQuote url, "request = " ++ curlQuote method,
-      "max-time = " ++ curlQuote (numToString secs)]
+  let verb := if method.toUpper == "HEAD" && bodyLines.isEmpty then "head"
+    else "request = " ++ curlQuote method
+  let lines := #["globoff", "url = " ++ curlQuote url, verb, "max-time = " ++ curlQuote (numToString secs)]
     ++ (if proxy == "" then #[] else #["proxy = " ++ curlQuote proxy])
     ++ (if noproxy == "" then #[] else #["noproxy = " ++ curlQuote noproxy])
     ++ curlHeaderLines headers
@@ -207,26 +198,78 @@ def curlConfig (method url : String) (secs : Float) (headers : Array (String × 
 /-- curl's command line, the same for every request: how it prints the
     response, and where it reads the config. `-q` works only as the first
     argument, and keeps a `.curlrc` from adding a header, a credential or a
-    redirect to every request. `--suppress-connect-headers` keeps a proxy's
-    CONNECT reply out of the `-i` stream in the first place; parseCurlOutput
-    skips one anyway, for the curl builds that do not honour it. -/
+    redirect to every request. `-N` passes each part of a body on as it
+    comes. `--suppress-connect-headers` keeps a proxy's CONNECT reply out of
+    the `-i` stream in the first place; parseCurlOutput skips one anyway, for
+    the curl builds that do not honour it. -/
 def curlArgs : Array String :=
-  #["-q", "-s", "-S", "-i", "--suppress-connect-headers", "-w", "\n%{http_code}", "--config", "-"]
+  #["-q", "-s", "-S", "-i", "-N", "--suppress-connect-headers", "--config", "-"]
 
-/-- Run curl over one request's config, given on its standard input. -/
-def curlRun (config : String) : IO CurlResponse := do
-  let out ← IO.Process.output { cmd := "curl", args := curlArgs } (some config)
-  if out.exitCode != 0 then
-    throw (IO.userError s!"curl failed ({out.exitCode}): {out.stderr.trimAscii}")
-  pure (parseCurlStdout out.stdout)
+/-- What curl prints up to the end of the response's head, any interim block
+    before it included. -/
+partial def curlHead (out : IO.FS.Handle) (seen : String := "") : IO String := do
+  let line ← out.getLine
+  let seen := seen ++ line
+  if line == "" || (line == "\r\n" && (parseCurlOutput seen).status != 0) then pure seen
+  else curlHead out seen
+
+/-- At most `n` bytes of what curl prints next. -/
+partial def curlTake (out : IO.FS.Handle) (n : Nat) (got : ByteArray := .empty) : IO ByteArray := do
+  if got.size >= n then return got
+  let part ← out.read (min 65536 (n - got.size)).toUSize
+  if part.isEmpty then pure got else curlTake out n (got ++ part)
+
+/-- The text of bytes that may end inside a character, which reads as U+FFFD. -/
+def cutText (got : ByteArray) : Option String :=
+  match String.fromUTF8? got with
+  | some text => some text
+  | none => [1, 2, 3].findSome? fun n =>
+      (String.fromUTF8? (got.extract 0 (got.size - n))).map (·.push '\uFFFD')
+
+/-- Curl's response, and whether it was read to its end. An event stream is
+    read to one byte past `most`, and not at all where its stated length is
+    past it. -/
+def curlRead (out : IO.FS.Handle) (most : Option Nat) : IO (CurlResponse × Bool) := do
+  let head ← curlHead out
+  let told := parseCurlOutput head
+  let header (name : String) : String := ((told.headers.find? (·.1 == name)).map (·.2)).getD ""
+  if SdkUtility.isEventStream told.status.toFloat (header "content-type") then
+    if let some n := most then
+      let takes := if (header "content-length").toNat?.getD 0 > n then 0 else n + 1
+      let got ← curlTake out takes
+      let some text := cutText got | throw (IO.userError "an event stream that is not UTF-8 text")
+      return ({ told with body := text }, got.size < takes)
+  pure (parseCurlOutput (head ++ (← out.readToEnd)), true)
+
+/-- Run curl over one request's config, given on its standard input. A
+    response that is not read to its end stops it. -/
+def curlRun (config : String) (most : Option Nat := none) : IO CurlResponse := do
+  let curl ← do
+    let (stdin, curl) ← (← IO.Process.spawn
+      { cmd := "curl", args := curlArgs, stdin := .piped, stdout := .piped, stderr := .piped }).takeStdin
+    stdin.putStr config
+    stdin.flush
+    pure curl
+  let said ← IO.asTask curl.stderr.readToEnd Task.Priority.dedicated
+  let read ← EIO.toBaseIO (curlRead curl.stdout most)
+  let whole := match read with
+    | .ok (_, whole) => whole
+    | .error _ => false
+  unless whole do
+    try curl.kill catch _ => pure ()
+  let code ← curl.wait
+  let (response, _) ← IO.ofExcept read
+  if whole && code != 0 then
+    throw (IO.userError s!"curl failed ({code}): {(← IO.ofExcept said.get).trimAscii}")
+  pure response
 
 /-- A body the config cannot carry travels in a temporary file, removed
     however the request ends. -/
 def curlFetch (method url : String) (headers : Array (String × String))
-    (body : Option String) (timeoutSec : Float) (proxy : String) (noproxy : String := "") :
-    IO CurlResponse := do
+    (body : Option String) (timeoutSec : Float) (proxy : String) (noproxy : String := "")
+    (most : Option Nat := none) : IO CurlResponse := do
   let secs := if timeoutSec > 0.0 then timeoutSec else 20.0
-  let send (b : CurlBody) := curlRun (curlConfig method url secs headers b proxy noproxy)
+  let send (b : CurlBody) := curlRun (curlConfig method url secs headers b proxy noproxy) most
   match body with
   | none => send .none
   | some b =>
@@ -276,33 +319,37 @@ def bodyUnreadable (body : String) : Bool :=
     JSON; a scalar sent as anything else stays text. -/
 def readBody (headers : Value) (body : String) : SIO Value := do
   let ct := (asStr (← gp headers "content-type")).toLower
-  let t := body.trimAscii
-  if t.isEmpty then pure .noval
-  else if (ct.splitOn "json").length > 1 || t.startsWith "{" || t.startsWith "[" then
+  let first := SdkJson.firstChar body
+  if first.isNone then pure .noval
+  else if (ct.splitOn "json").length > 1 || first == some '{' || first == some '[' then
     SdkJson.jsonRead body
   else pure (.str body)
 
-/-- The base transport: curl for a live client. `timeout`, `proxy` and
-    `noproxy` are the fetchdef fields the timeout and proxy features set. A
-    failed curl is a transport error, not a thrown exception, so retry sees it. -/
+/-- The base transport: curl for a live client. `timeout`, in milliseconds,
+    `proxy` and `noproxy` are the fetchdef fields the timeout and proxy
+    features set. A failed curl is a transport error, not a thrown exception,
+    so retry sees it. -/
 def liveFetcher : SdkFeature.Fetcher := fun ctx url fetchdef => do
   let method := asStr (← gp fetchdef "method")
   if let some refusal := (← SdkUtility.getOnlyRefusal url method) then
     return (.noval, some refusal)
   let bodyStr ← SdkUtility.bodyText (← gp ctx "point") (← gp fetchdef "body")
   let headers ← sentHeaders fetchdef
-  let timeout := match (← gp fetchdef "timeout") with | .num n => n | _ => 0.0
+  let secs := match (← gp fetchdef "timeout") with | .num n => n / 1000.0 | _ => 0.0
   let proxy ← gpS fetchdef "proxy"
   let noproxy ← gpS fetchdef "noproxy"
+  let events ← SdkUtility.takesEvents ctx
+  let most ← if events then some <$> SdkUtility.maxBuffer ctx else pure none
   try
-    let r ← curlFetch (if method == "" then "GET" else method) url headers bodyStr timeout proxy
-      noproxy
+    let r ← curlFetch (if method == "" then "GET" else method) url headers bodyStr secs proxy
+      noproxy most
     let hmap ← emptyMap
     for (k, v) in r.headers do
       SdkUtility.sp hmap k (.str v)
     -- A body that is not JSON is marked, and kept as its text for the error.
     let unreadable := bodyUnreadable r.body
-    let bodyV ← if unreadable then pure (Value.str r.body) else readBody hmap r.body
+    let streamed := events && SdkUtility.isEventStream r.status.toFloat (← gpS hmap "content-type")
+    let bodyV ← if unreadable || streamed then pure (Value.str r.body) else readBody hmap r.body
     let resp ← newMap #[("status", .num r.status.toFloat), ("statusText", .str r.statusText),
                         ("body", bodyV), ("headers", hmap), ("unreadable", .bool unreadable)]
     pure (resp, none)
@@ -322,24 +369,14 @@ def liveFetcher : SdkFeature.Fetcher := fun ctx url fetchdef => do
 /-- A record's id is its map key, so a number reads as its text. -/
 def idText : Value → String
   | .num n => numToString n
+  | .bool b => toString b
   | v => asStr v
 
-/-- Whether a record holds a value, or a number's text. -/
-def holds (ent : Value) (key : String) (want : Value) : SIO Bool := do
-  let held ← gp ent key
-  pure (held == want || (match want with | .num _ => held == .str (idText want) | _ => false))
-
-/-- Every field of `matchV` must equal the entity's field. -/
-def entMatches (ent matchV : Value) : SIO Bool := do
-  match matchV with
-  | .map i => do
-    let mut ok := true
-    for k in (← keysof (.map i)) do
-      let want ← gp (.map i) k
-      if !(isNv want) then
-        if !(← holds ent k want) then ok := false
-    pure ok
-  | _ => pure true
+/-- Whether a record's value is the one a call gives, which either may hold as
+    a number or as its text. -/
+def sameId (held want : Value) : Bool :=
+  let text := idText want
+  held == want || (text != "" && idText held == text)
 
 /-- Deterministic id for created entities (no clock/RNG in Lean). -/
 def nextTestId (store : Value) : SIO String := do
@@ -348,130 +385,130 @@ def nextTestId (store : Value) : SIO String := do
   let _ ← setprop store (.str "__seq__") (.num i)
   pure ("t" ++ numToString i)
 
+/-- The names of the arguments of one kind that a point requires. -/
+def requiredNames (point : Value) (kind : String) : SIO (Array String) := do
+  let mut out : Array String := #[]
+  for a in (← SdkUtility.argDefs point kind) do
+    if (← gp a "reqd") == .bool true then out := out.push (← gpS a "name")
+  pure out
+
 /-- The parameter a record is found by in its entity's routes: the last part
     of the canonical (non-action) path, else that point's one required query
     parameter, else the last parameter of any path, else `id`. -/
 def routeIdField (config : Value) (entName : String) : SIO String := do
   let ops ← gp (← gp (← gp config "entity") entName) "op"
   let inner (s : String) : String := ((s.drop 1).dropEnd 1).toString
-  let term (parts : Array String) : Bool :=
-    match parts.back? with
-    | some l => l.startsWith "{"
-    | none => false
   let mut fallback := ""
   for opname in #["load", "remove", "update", "patch"] do
     let points ← listItemsOf (← gp (← gp ops opname) "points")
+    if points.isEmpty then continue
     let canonical ← points.filterM fun pt => do pure (isNv (← gp (← gp pt "select") "$action"))
-    let mut best : Value := .noval
-    let mut bparts : Array String := #[]
-    let mut first := true
-    for pt in (if canonical.isEmpty then points else canonical) do
-      let parts := (← listItemsOf (← gp pt "parts")).map asStr
-      if first || (if term parts != term bparts then term parts else decide (parts.size < bparts.size)) then
-        best := pt
-        bparts := parts
-      first := false
-    if term bparts then return inner bparts.back!
-    let query ← listItemsOf (← gp (← gp best "args") "query")
-    let reqd ← query.filterM fun q => do pure ((← gp q "reqd") == .bool true)
-    if reqd.size == 1 then return (← gpS reqd[0]! "name")
+    let best ← SdkUtility.ownPoint (if canonical.isEmpty then points else canonical)
+    let parts := (← listItemsOf (← gp best "parts")).map asStr
+    if let some last := parts.back? then
+      if last.startsWith "{" then return inner last
+    let reqd ← requiredNames best "query"
+    if reqd.size == 1 then return reqd[0]!
     if fallback == "" then
-      fallback := ((bparts.reverse.find? (·.startsWith "{")).map inner).getD ""
+      fallback := ((parts.reverse.find? (·.startsWith "{")).map inner).getD ""
   pure (if fallback == "" then "id" else fallback)
+
+/-- An entity's declared identity field, where it is another than `id`. -/
+def declaredIdField (config : Value) (entName : String) : SIO String := do
+  let field ← gpS (← gp (← gp (← gp config "entity") entName) "id") "field"
+  pure (if field == "id" then "" else field)
 
 /-- The keys besides `id` a record is found by: its entity's declared
     identity field, then its routes' own parameter. -/
 def ownIdFields (config : Value) (entName : String) : SIO (Array String) := do
-  let declared ← gpS (← gp (← gp (← gp config "entity") entName) "id") "field"
+  let declared ← declaredIdField config entName
   let route ← routeIdField config entName
-  let own := if declared != "" && declared != "id" then declared else route
+  let own := if declared == "" then route else declared
   pure ((if own == route then #[own] else #[own, route]).filter (· != "id"))
 
-/-- Whether a route takes this parameter beside `{id}`. The key then stands for
-    `id` alone, and the seed says what the parameter holds. -/
-def besideId (config : Value) (entName field : String) : SIO Bool := do
-  let entity ← gp (← gp config "entity") entName
-  if (← gpS (← gp entity "id") "field") == field then return false
-  for opname in #["load", "remove", "update", "patch"] do
-    for pt in (← listItemsOf (← gp (← gp (← gp entity "op") opname) "points")) do
-      let parts := (← listItemsOf (← gp pt "parts")).map asStr
-      if parts.contains "{id}" && parts.contains ("{" ++ field ++ "}") then return true
-  pure false
-
-/-- The key a record is found by: the `id` given, or where none is, what is
-    given under a field of its own that stands for the key. -/
-def recordKey (config : Value) (entName : String) (given : Value) : SIO String := do
-  let wid := idText (← gp given "id")
-  if wid != "" then return wid
-  for f in (← ownIdFields config entName) do
-    let named := idText (← gp given f)
-    if named != "" && !(← besideId config entName f) then return named
-  pure ""
-
-/-- The key of the record an update or patch changes, as its data names it,
-    else its match. -/
-def changedKey (config : Value) (entName : String) (dataV matchV : Value) : SIO String := do
-  let wid ← recordKey config entName dataV
-  if wid != "" then pure wid else recordKey config entName matchV
-
-def mockOp (client : Value) (entityName opName : String)
-    (matchV dataV : Value) : SIO Value := do
-  let config ← gp client "config"
-  let store ← gp client "store"
-  let entmap ← (match (← gp store entityName) with
-    | .map i => pure (Value.map i)
-    | _ => do let m ← emptyMap; let _ ← setprop store (.str entityName) m; pure m)
-  match opName with
-  | "list" => do
-    let mut out : Array Value := #[]
-    for k in (← keysof entmap) do
-      let e ← gp entmap k
-      if (← entMatches e matchV) then out := out.push e
-    newList out
-  | "load" => do
-    let wid ← recordKey config entityName matchV
-    pure ((← gp entmap wid))
-  | "remove" => do
-    let wid ← recordKey config entityName matchV
-    let _ ← delprop entmap (.str wid)
-    emptyMap
-  | "create" => do
-    let ent ← clone dataV
-    let given ← gp dataV "id"
-    let eid ← if idText given != "" then pure given else Value.str <$> nextTestId store
-    let _ ← setprop ent (.str "id") eid
-    for f in (← ownIdFields config entityName) do
-      if isNv (← gp ent f) then SdkUtility.sp ent f eid
-    let _ ← setprop entmap (.str (idText eid)) ent
-    pure ent
-  | "update" | "patch" => do
-    let cur ← gp entmap (← changedKey config entityName dataV matchV)
-    match cur with
-    | .map _ => do
-      for k in (← keysof dataV) do
-        let _ ← setprop cur (.str k) (← gp dataV k)
-      pure cur
-    | _ => pure .noval
-  | _ => emptyMap
-
-/-- The parameters an operation's route requires, by name. -/
-def requiredParams (ctx : Value) : SIO (Array String) := do
-  let mut out : Array String := #[]
-  for kind in #["params", "query"] do
-    for a in (← listItemsOf (← gp (← gp (← gp ctx "point") "args") kind)) do
-      if (← gp a "reqd") == .bool true then out := out.push (← gpS a "name")
+/-- The stored records a call means, each with its key: those that hold what it
+    gives as the id and for each parameter its entity's own route requires. The
+    route it took may require more, and a list may name any field: most records
+    of a seed hold no parent, so these rule out only one that holds another
+    value. -/
+def matching (ctx entmap : Value) (given : Array String) : SIO (Array (String × Value)) := do
+  let op ← gp ctx "op"
+  let opName ← gpS op "name"
+  let config ← gp (← gp ctx "client") "config"
+  let entity ← gp (← gp config "entity") (← gpS op "entity")
+  let located ← gp (← gp entity "id") "from"
+  let points ← listItemsOf (← gp (← gp (← gp entity "op") opName) "points")
+  let own ← if points.isEmpty then pure Value.noval else SdkUtility.ownPoint points
+  let point ← gp ctx "point"
+  let action ← gp (← gp point "select") "$action"
+  let asked := (← requiredNames own "params") ++ (← requiredNames own "query")
+  let routed := (← requiredNames point "params") ++ (← requiredNames point "query")
+  let named := if !(isNv action) then #[] else if opName == "list" then routed ++ given else routed
+  let valued (names : Array String) : SIO (Array (String × Value)) := do
+    let mut out : Array (String × Value) := #[]
+    for name in names do
+      let v ← SdkUtility.paramValue ctx point name
+      if !(isNv v) then out := out.push (name, v)
+    pure out
+  let must ← valued (given.filter fun k => k == "id" || asked.contains k)
+  let may ← valued (named.filter (· != "id"))
+  let heldAt (ent : Value) (name : String) : SIO (Array Value) := do
+    let path ← gpS located name
+    let nested ← if path == "" then pure Value.noval else getpath ent (.str path)
+    pure (#[← gp ent name, nested].filter fun v => !(isNv v) && !(isnode v))
+  let mut out : Array (String × Value) := #[]
+  for key in (← keysof entmap) do
+    let ent ← gp entmap key
+    let mut means := SdkUtility.isMapV ent
+    for (name, want) in must do
+      let held ← heldAt ent name
+      if !(held.any (sameId · want)) then means := false
+    for (name, want) in may do
+      let held ← heldAt ent name
+      if !(held.isEmpty || isnode want || held.any (sameId · want)) then means := false
+    if means then out := out.push (key, ent)
   pure out
 
-/-- A record an update or patch may change: the one its id names, under each
-    parameter its route requires as the request data gives it, so a call
-    under another parent finds nothing rather than another record. -/
-def routedRecord (ctx row : Value) : SIO Bool := do
-  if !(SdkUtility.isMapV row) then return false
-  let dataV ← gp ctx "reqdata"
-  for k in (← requiredParams ctx) do
-    let want ← gp dataV k
-    if k != "id" && !(isNv want) && !(← holds row k want) then return false
-  pure true
+/-- What the store answers a call with, or none where it holds no record the
+    call means. A record keeps no `$body`, which is for the wire alone. -/
+def mockOp (ctx : Value) : SIO (Option Value) := do
+  let client ← gp ctx "client"
+  let store ← gp client "store"
+  let entityName ← gpS (← gp ctx "op") "entity"
+  let entmap ← SdkUtility.gpMap store entityName
+  let sent ← clone (← SdkUtility.asMap (← gp ctx "reqdata"))
+  SdkUtility.dp sent "$body"
+  let asked ← keysof (← gp ctx "reqmatch")
+  let given := asked ++ (← keysof sent).filter (!asked.contains ·)
+  match (← gpS (← gp ctx "op") "name") with
+  | "list" => do
+    let found ← matching ctx entmap given
+    return some (← clone (← newList (found.map (·.2))))
+  | "load" => do
+    let found ← matching ctx entmap given
+    match found[0]? with
+    | some (_, ent) => return some (← clone ent)
+    | none => return none
+  | "remove" => do
+    let found ← matching ctx entmap given
+    if let some (key, _) := found[0]? then SdkUtility.dp entmap key
+    return some (← emptyMap)
+  | "create" => do
+    let wanted ← SdkUtility.paramValue ctx (← gp ctx "point") "id"
+    let eid ← if idText wanted != "" then pure wanted else Value.str <$> nextTestId store
+    SdkUtility.sp sent "id" eid
+    for f in (← ownIdFields (← gp client "config") entityName) do
+      if isNv (← gp sent f) then SdkUtility.sp sent f eid
+    SdkUtility.sp entmap (idText eid) sent
+    return some (← clone sent)
+  | "update" | "patch" => do
+    let found ← matching ctx entmap given
+    match found[0]? with
+    | some (_, ent) => do
+      for (k, v) in (← mapEntriesOf sent) do SdkUtility.sp ent k v
+      return some (← clone ent)
+    | none => return none
+  | _ => return none
 
 /-- The key a list's response transform
     ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record
@@ -507,27 +544,20 @@ def mockEnvelope (ctx : Value) (data : Value) : SIO Value := do
         else (inner.splitOn ".").foldrM (fun seg acc => newMap #[(seg, acc)]) data
       else pure data
 
-/-- The base transport in test mode: answer from the seeded store. An update
-    or patch that finds no record under its route answers 404. -/
+/-- The base transport in test mode: answer from the seeded store, and 404
+    where a load, an update or a patch finds no record. -/
 def testFetcher : SdkFeature.Fetcher := fun ctx _url _fetchdef => do
-  let client ← gp ctx "client"
-  let entityName ← gpS (← gp ctx "op") "entity"
-  let opName ← gpS (← gp ctx "op") "name"
-  let matchV ← gp ctx "reqmatch"
-  let dataV ← gp ctx "reqdata"
-  if opName == "update" || opName == "patch" then
-    let store ← gp client "store"
-    let entmap ← gp store entityName
-    let wid ← changedKey (← gp client "config") entityName dataV matchV
-    if !(← routedRecord ctx (← gp entmap wid)) then
-      let resp ← newMap #[("status", .num 404.0), ("statusText", .str "Not found"),
-                          ("headers", ← emptyMap)]
-      return (resp, none)
-  let out ← mockOp client entityName opName matchV dataV
-  let payload ← mockEnvelope ctx out
-  let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
-                      ("body", payload), ("headers", ← emptyMap)]
-  pure (resp, none)
+  let headers ← emptyMap
+  match (← mockOp ctx) with
+  | some out => do
+    let payload ← mockEnvelope ctx out
+    let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
+                        ("body", payload), ("headers", headers)]
+    pure (resp, none)
+  | none => do
+    let resp ← newMap #[("status", .num 404.0), ("statusText", .str "Not found"),
+                        ("headers", headers)]
+    pure (resp, none)
 
 -- ---------------------------------------------------------------------------
 -- Feature wiring
@@ -770,10 +800,17 @@ def opRemove (c : Value) (e : String) (m co : Value) : SIO Value := runOp c e "r
     write. The eight most recent pairs are kept. -/
 initialize sharedConfigs : IO.Ref (Array (IO.Ref Nat × String × Value)) ← IO.mkRef #[]
 
+/-- Whether a node can still be read: the scope that made it may have ended. -/
+def nodeLives (v : Value) : SIO Bool := do
+  try
+    let _ ← mapEntriesOf v
+    pure true
+  catch _ => pure false
+
 def sharedConfig (configJson : String) : SIO Value := do
   let key := (← read).injectHandlerFid
   for (cell, json, config) in (← sharedConfigs.get) do
-    if (← cell.ptrEq key) && json == configJson then return config
+    if (← cell.ptrEq key) && json == configJson && (← nodeLives config) then return config
   let config ← SdkJson.jsonRead configJson
   sharedConfigs.modify fun kept =>
     (kept.extract (kept.size + 1 - 8) kept.size).push (key, configJson, config)
@@ -792,21 +829,22 @@ def mkClientBase (options config : Value) (mode : String) : SIO Value := do
 
 /-- The store a test client answers from, seeded with these records by
     entity and key: each is found by its key, under `id` and its entity's own
-    id fields. -/
+    id fields. A seed that says what its route's parameter holds keeps it. -/
 def seedStore (c existing : Value) : SIO Unit := do
+  let config ← gp c "config"
   let store ← (match existing with
     | .map _ => clone existing
     | _ => emptyMap)
   for entName in (← keysof store) do
-    let own ← ownIdFields (← gp c "config") entName
+    let declared ← declaredIdField config entName
+    let own ← ownIdFields config entName
     let recs ← gp store entName
     for key in (← keysof recs) do
       let r ← gp recs key
       if SdkUtility.isMapV r then
         SdkUtility.sp r "id" (.str key)
         for f in own do
-          if isNv (← gp r f) || !(← besideId (← gp c "config") entName f) then
-            SdkUtility.sp r f (.str key)
+          if f == declared || isNv (← gp r f) then SdkUtility.sp r f (.str key)
   SdkUtility.sp c "store" store
 
 /-- A client of these options over `base`, else the SDK's own transport.

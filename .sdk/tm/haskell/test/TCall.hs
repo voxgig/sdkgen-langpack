@@ -9,7 +9,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, finally, try)
 import Control.Monad (forM, forM_, when)
 import Data.IORef
-import Data.List (isInfixOf, isSuffixOf, stripPrefix)
+import Data.List (isInfixOf, isSuffixOf, sort, stripPrefix)
 import Data.Maybe (isNothing)
 import Foreign.C (CInt (..), CString, withCString)
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
@@ -82,28 +82,55 @@ hooked action options status hook = do
                         , fInit = \_ _ -> pure (), fHook = hook }
     modifyIORef' (clFeatures sdk) (++ [probe])
 
--- A client in test mode, seeded with these records of one entity, whose route
--- takes these parameters and whose list takes a size.
-seeded :: [String] -> [(String, [(String, Value)])] -> IO Client
-seeded names records = do
+-- A point whose route has these parts. It requires the parameters they name and
+-- these of its query.
+pointAt :: [String] -> [String] -> Maybe String -> IO Value
+pointAt parts query action = do
+  let names = [init (drop 1 part) | part@('{' : _) <- parts]
+      required = mapM (\n -> jo [("name", Str n), ("orig", Str n), ("reqd", VBool True)])
+  path <- ja (map Str parts)
+  params <- ja =<< required names
+  queries <- ja =<< required query
+  args <- jo [("params", params), ("query", queries)]
+  exist <- ja (map Str names)
+  taken <- jo (("exist", exist) : [("$action", Str name) | Just name <- [action]])
+  tr <- jo [("req", Str "`reqdata`"), ("res", Str "`body`")]
+  jo [("parts", path), ("args", args), ("select", taken), ("transform", tr)]
+
+-- A client in test mode, seeded with these records of one entity, whose
+-- operations have these points.
+mockOf :: [(String, [Value])] -> [(String, [(String, Value)])] -> IO Client
+mockOf actions records = do
   cfg <- clone =<< makeConfig
-  let required = mapM (\n -> jo [("name", Str n), ("reqd", VBool True)])
-      point path query = do
-        parts <- ja (Str "moon" : [Str ("{" ++ n ++ "}") | n <- path])
-        params <- ja =<< required path
-        queries <- ja =<< required query
-        args <- jo [("params", params), ("query", queries)]
-        tr <- jo [("req", Str "`reqdata`"), ("res", Str "`body`")]
-        jo [("parts", parts), ("args", args), ("transform", tr)]
-  ops <- forM ["load", "create", "update", "remove", "list"] $ \action -> do
-    points <- ja . (: []) =<< (if action == "list" then point [] ["size"] else point names [])
-    (,) action <$> jo [("points", points)]
+  ops <- forM actions $ \(action, points) -> do
+    listed <- ja points
+    (,) action <$> jo [("points", listed)]
   moon <- jo . (: []) . (,) "op" =<< jo ops
   setp cfg "entity" =<< jo [("zzmoon", moon)]
   seeds <- jo =<< mapM (\(key, fields) -> (,) key <$> jo fields) records
   entity <- jo [("zzmoon", seeds)]
   topts <- jo [("entity", entity)]
   F.sdkTest cfg makeFeature topts VNoval
+
+-- The same, whose one route takes these parameters and whose list takes a size.
+seeded :: [String] -> [(String, [(String, Value)])] -> IO Client
+seeded names records = do
+  own <- forM ["load", "create", "update", "remove"] $ \action ->
+    (,) action . (: []) <$> pointAt ("moon" : ["{" ++ n ++ "}" | n <- names]) [] Nothing
+  list <- pointAt ["moon"] ["size"] Nothing
+  mockOf (("list", [list]) : own) records
+
+-- The same, with a route for each operation that takes no planet and one that
+-- takes it from the call or the entity. The last moon names none.
+orbiting :: IO Client
+orbiting = do
+  let around = pointAt ["planet", "{planet_id}", "moon"] [] Nothing
+  lists <- sequence
+    [pointAt ["moon"] [] Nothing, around, pointAt ["planet", "{planet_id}", "recent"] [] (Just "recent")]
+  own <- forM ["load", "update", "remove"] $ \action ->
+    (,) action <$> sequence [pointAt ["moon", "{id}"] [] Nothing, around]
+  mockOf (("list", lists) : own)
+    [("m1", [("planet_id", Str "a")]), ("m2", [("planet_id", Str "b")]), ("m3", [])]
 
 -- An operation's error, as its code and message.
 failure :: IO a -> IO (Maybe (String, String))
@@ -210,6 +237,17 @@ dotSegments c = do
     mapM_ (load ent) idents
     reqs <- readIORef sent
     pure (map fst reqs == map ("GET http://api.test/moon/" ++) idents)
+
+  runTest c "call.a_boolean_goes_out_as_true_or_false_and_a_fraction_in_digits" $ do
+    (ent, sent) <- (\p -> calls "load" p []) =<< moon
+    forM_ [True, False] $ \on -> do
+      flags <- ja [VBool True, VBool False]
+      match <- jo [("id", VBool on), ("archived", VBool on), ("flags", flags), ("ratio", VNum 0.05)]
+      eLoad ent match =<< emptyMap
+    reqs <- readIORef sent
+    pure (map fst reqs ==
+      [ "GET http://api.test/moon/" ++ on ++ "?archived=" ++ on ++ "&flags=true&flags=false&ratio=0.05"
+      | on <- ["true", "false"] ])
 
 contentTypes :: Counters -> IO ()
 contentTypes c = runTest c "call.a_delete_without_a_body_states_no_content_type_but_the_one_its_call_passes" $ do
@@ -557,23 +595,40 @@ seededRecords c = do
       title sdk args = do
         r <- try (call sdk eLoad args) :: IO (Either SomeException Entity)
         either (const (pure "missed")) (\ent -> eDataGet ent >>= \d -> getStrD d "title" "") r
+      ident ent = eDataGet ent >>= \d -> getStrD d "id" ""
 
   runTest c "call.test_mode_finds_a_record_by_a_number" $ do
     sdk <- seeded ["id"] [("7", [("title", Str "seven")]), ("8", [("title", Str "eight")])]
     found <- mapM (\v -> title sdk [("id", v)]) [VNum 8, Str "8", VNum 9]
     _ <- call sdk eUpdate [("id", VNum 7), ("title", Str "sept")]
     updated <- title sdk [("id", VNum 7)]
-    _ <- call sdk eCreate [("id", VNum 5), ("title", Str "five")]
-    created <- title sdk [("id", VNum 5)]
-    _ <- call sdk eRemove [("id", VNum 7)]
-    removed <- title sdk [("id", VNum 7)]
-    pure (found == ["eight", "eight", "missed"] && [updated, created, removed] == ["sept", "five", "missed"])
+    made <- call sdk eCreate [("id", VNum 5), ("title", Str "five")] >>= eDataGet >>= flip getp "id"
+    created <- mapM (\v -> title sdk [("id", v)]) [VNum 5, Str "5"]
+    removed <- forM [(VNum 7, Str "7"), (Str "5", VNum 5)] $ \(given, asked) -> do
+      _ <- call sdk eRemove [("id", given)]
+      title sdk [("id", asked)]
+    pure (found == ["eight", "eight", "missed"] && updated == "sept"
+      && (case made of VNum 5 -> True; _ -> False)
+      && created == ["five", "five"] && removed == ["missed", "missed"])
 
   runTest c "call.test_mode_matches_a_number_and_its_text" $ do
     sdk <- seeded ["id"] [("a", [("size", VNum 2)]), ("b", [("size", Str "2")]), ("c", [("size", VNum 3)])]
-    found <- forM [VNum 2, Str "2", VNum 4] $ \size ->
-      mapM (\ent -> eDataGet ent >>= \d -> getStrD d "id" "") =<< call sdk eList [("size", size)]
-    pure (found == [["a", "b"], ["b"], []])
+    found <- forM [VNum 2, Str "2", VNum 4] $ \size -> mapM ident =<< call sdk eList [("size", size)]
+    pure (found == [["a", "b"], ["a", "b"], []])
+
+  runTest c "call.test_mode_keeps_no_raw_body_in_a_record" $ do
+    sdk <- seeded ["id"] [("m1", [("title", Str "one")])]
+    written <- forM [(eCreate, "m2"), (eUpdate, "m1")] $ \(op, moon) -> do
+      record <- eDataGet =<< call sdk op
+        [("id", Str moon), ("title", Str "two"), ("$body", Str "a text")]
+      sort <$> keysof record
+    pure (written == replicate 2 ["id", "title"])
+
+  runTest c "call.test_mode_keeps_what_a_seed_says_of_its_route" $ do
+    sdk <- seeded ["moon_id"]
+      [ ("m1", [("title", Str "one")]), ("m2", [("moon_id", Str "own"), ("title", Str "two")]) ]
+    found <- forM ["m1", "own", "m2"] $ \moon -> title sdk [("moon_id", Str moon)]
+    pure (found == ["one", "two", "missed"])
 
   runTest c "call.test_mode_keeps_what_a_seed_says_beside_the_id" $ do
     sdk <- seeded ["planet_id", "id", "filename"]
@@ -583,3 +638,25 @@ seededRecords c = do
       \(moon, planet, filename) ->
         title sdk [("id", Str moon), ("planet_id", Str planet), ("filename", Str filename)]
     pure (found == ["one", "missed", "two"])
+
+  runTest c "call.test_mode_compares_a_call_with_the_route_it_takes" $ do
+    sdk <- orbiting
+    listed <- mapM ident =<< call sdk eList [("planet_id", Str "b")]
+    loaded <- ident =<< call sdk eLoad [("planet_id", Str "c")]
+    updated <- ident =<< call sdk eUpdate [("planet_id", Str "b"), ("title", Str "new")]
+    _ <- call sdk eRemove [("planet_id", Str "b")]
+    left <- mapM ident =<< call sdk eList []
+    pure (listed == ["m2", "m3"] && [loaded, updated] == ["m3", "m2"] && left == ["m1", "m3"])
+
+  runTest c "call.test_mode_counts_a_parameter_the_entity_holds_as_given" $ do
+    sdk <- orbiting
+    ent <- F.makeEntity sdk "zzmoon" VNoval
+    writeIORef (eMatch ent) =<< jo [("planet_id", Str "b")]
+    match <- emptyMap
+    loaded <- ident =<< eLoad ent match =<< emptyMap
+    pure (loaded == "m2")
+
+  runTest c "call.test_mode_rules_no_record_out_for_the_route_of_an_action" $ do
+    sdk <- orbiting
+    listed <- mapM ident =<< call sdk eList [("$action", Str "recent"), ("planet_id", Str "b")]
+    pure (listed == ["m1", "m2", "m3"])

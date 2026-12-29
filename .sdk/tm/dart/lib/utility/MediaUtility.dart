@@ -46,6 +46,34 @@ String headerValue(dynamic headers, String name) {
   return '';
 }
 
+// A response that has no body: a 204, a 304, or a zero content-length.
+bool noBody(dynamic status, dynamic headers) =>
+    204 == status ||
+    304 == status ||
+    '0' == headerValue(headers, 'content-length');
+
+// A null body is no content; an answer that names no body is read by its json.
+// One read already may keep no text.
+bool hasBody(dynamic res) =>
+    res is Map &&
+    (true == res['parsed'] ||
+        (res.containsKey('body')
+            ? null != res['body']
+            : !noBody(res['status'], res['headers'])));
+
+// A server's event stream: text, and no record.
+bool isEventStream(dynamic status, dynamic headers) =>
+    status is num &&
+    status < 400 &&
+    204 != status &&
+    304 != status &&
+    'text/event-stream' ==
+        headerValue(headers, 'content-type').split(';')[0].trim().toLowerCase();
+
+// The text as the JSON parser takes it, without a byte-order mark.
+String jsonText(String text) =>
+    text.startsWith('\uFEFF') ? text.substring(1) : text;
+
 // The declared JSON type alone, else every declared type in model order; nothing without a body.
 String? acceptOf(dynamic point) {
   final res = pointProp(point, 'response');

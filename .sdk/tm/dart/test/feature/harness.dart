@@ -9,10 +9,10 @@
 // are exercised (see `hasFeature`). Port of ts test/feature/harness.ts.
 
 import 'dart:async';
+import 'dart:convert' show jsonDecode;
 
 import '../utility.dart' show atPath;
 
-import '../../lib/ProjectNameSDK.dart';
 import '../../lib/ProjectNameError.dart';
 import '../../lib/Config.dart';
 import '../../lib/Operation.dart';
@@ -60,6 +60,14 @@ Map<String, dynamic> makeResponse(int status,
     'headers': h,
   };
 }
+
+// The same, of the text a transport would have read.
+Map<String, dynamic> makeTexted(String text) => {
+      ...makeResponse(200),
+      'body': text,
+      'json': () =>
+          jsonDecode(text.startsWith('\uFEFF') ? text.substring(1) : text),
+    };
 
 typedef ServerFn = dynamic Function(dynamic ctx, dynamic url, dynamic fetchdef);
 
@@ -170,6 +178,7 @@ Harness makeClient({
       'config': pipeconfig ?? config.toMap(),
       'ctrl': over['ctrl'] ?? {},
       'entity': over['entity'],
+      'point': over['point'],
       'shared': rootShared,
       'cleancfg': cleancfg,
       'reqmatch': over['reqmatch'] ?? {},
@@ -274,6 +283,7 @@ Harness makeClient({
 
     final ctx = makeCtx({
       'op': {'name': opname, 'entity': entity, 'input': opInput(opname)},
+      'point': o['point'],
       'entity': {'name': entity},
       'ctrl': o['ctrl'] ?? {},
       'reqmatch': o['reqmatch'],

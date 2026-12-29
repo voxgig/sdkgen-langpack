@@ -24,7 +24,7 @@
 import 'harness.dart';
 import 'omni.dart';
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show ProjectNameSDK;
 import '../lib/utility/voxgig_struct.dart' as s;
 
 const TEST_JSON_FILE = '../.sdk/test/test.json';

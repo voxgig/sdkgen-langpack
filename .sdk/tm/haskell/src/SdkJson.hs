@@ -12,9 +12,10 @@
 
 module SdkJson (jsonRead) where
 
-import Control.Exception (ErrorCall (..), throwIO)
+import Control.Exception (Exception, throwIO)
 import Data.Char (chr, digitToInt, isHexDigit)
 import Data.IORef
+import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 
 import VoxgigStruct
@@ -22,9 +23,19 @@ import VoxgigStruct
 -- The text not read yet, and the whole input, for the offset an error names.
 data In = In !(IORef T.Text) !T.Text
 
+-- A type of its own: its name tells text that is not JSON from a body that
+-- could not be read.
+newtype JsonError = JsonError String
+
+instance Show JsonError where
+  show (JsonError what) = what
+
+instance Exception JsonError
+
+-- A byte-order mark may stand before the value.
 jsonRead :: T.Text -> IO Value
 jsonRead input = do
-  ref <- newIORef input
+  ref <- newIORef (fromMaybe input (T.stripPrefix "\xFEFF" input))
   let src = In ref input
   v <- value src
   skipWs src
@@ -34,7 +45,7 @@ jsonRead input = do
 failAt :: In -> String -> IO a
 failAt (In ref input) what = do
   r <- readIORef ref
-  throwIO (ErrorCall ("jsonRead: " ++ what ++ " at offset " ++ show (T.length input - T.length r)))
+  throwIO (JsonError ("jsonRead: " ++ what ++ " at offset " ++ show (T.length input - T.length r)))
 
 skipWs :: In -> IO ()
 skipWs (In ref _) = modifyIORef' ref (T.dropWhile (`elem` (" \t\n\r" :: String)))

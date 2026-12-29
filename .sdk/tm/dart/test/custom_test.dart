@@ -5,7 +5,7 @@
 import 'harness.dart';
 import 'utility.dart' show atPath, credential;
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show ProjectNameSDK;
 
 void tests() {
   describe('Custom', () {

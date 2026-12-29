@@ -7,7 +7,7 @@ import { KIT, nom } from '@voxgig/apidef'
 
 import { dartOpArg, dartString } from './utility_dart'
 
-import { LANG } from './Language_dart'
+import { LANG, dartAccessor } from './Language_dart'
 
 
 // The features that place the credential after the auth step.
@@ -86,7 +86,7 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
   if (null != entity && null != op) {
     const eName = nom(entity, 'Name')
     const v = exampleVarName(eName.toLowerCase(), LANG)
-    const call = `await client.${eName}().${op}(${dartOpArg(entity, op)})`
+    const call = `await client.${dartAccessor(eName)}().${op}(${dartOpArg(entity, op)})`
     const body = 'list' === op ? `  final ${entityListVar(v, LANG)} = ${call};
   for (final item in ${entityListVar(v, LANG)}) {
     print(item.data());

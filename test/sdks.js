@@ -15,7 +15,8 @@ const { cmp, Project } = require('@voxgig/sdkgen')
 
 const { OFFLINE, offlineExamples, runExamples } = require('./examples')
 const {
-  PKG, TARGETS, CHILD, SHAPES, BINARY, NUMBERED, REQUIRED_OPTIONS, compile, consumerModel, docsRoot, only,
+  PKG, TARGETS, CHILD, SHAPES, OWNID, TAKEN, BINARY, NUMBERED, REQUIRED_OPTIONS, compile, consumerModel,
+  docsRoot, only,
 } = require('./stage')
 
 
@@ -66,7 +67,9 @@ const KEYLESS_RESOLVED = 'keyless: skipped, the secrets feature resolves the cre
 const SWEPT = ['content', 'response']
 
 // sdkgen's moved-options model: every option a caller sets moved to a path
-// of its own, each earlier path refused, and one option retired.
+// of its own, each earlier path refused, and one option retired. The switch of
+// audit is this pack's: MOVED_REQUIRED asks for an option of retry, which puts
+// retry in the feature map wherever its switch is.
 const MOVED_OPTIONS = `
 main: kit: option: {
   apikey: { path: 'login.value', was: ['apikey'] }
@@ -99,14 +102,18 @@ main: kit: option: {
   'clean.min': { path: 'redact.min', was: ['clean.min'] }
   'clean.values': { path: 'redact.values', was: ['clean.values'] }
   extend: { active: false, reason: 'not in this SDK' }
+  'feature.audit.active': { path: 'turn.audit', was: ['feature.audit.active'] }
+  'feature.retry.active': { path: 'repeat', was: ['feature.retry.active'] }
   'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries'] }
   'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
 }
 `
 
-// What sdkgen's moved-options lanes require as well: the choice of a scheme, and
-// an option of four features, one of which the model starts.
+// What sdkgen's moved-options lanes require as well: the choice of a scheme, an
+// option of four features, one of which the model starts, and the variable in
+// the server's address, where a client names no base.
 const MOVED_REQUIRED = REQUIRED_OPTIONS + `
+main: kit: info: servers: [ { url: 'https://api.example.test/{tenant}', variables: { tenant: { default: '' } } } ]
 main: kit: option: {
   'auth.scheme': required: true
   'feature.clienttrack.headers': required: true
@@ -274,24 +281,26 @@ const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) 
 
 
 // `public` declares no credential: PrepareAuth places nothing and the cases
-// that need one skip. Every other model declares one, so the suites place it:
-// `required` an `apikey` in an `api_key` header with no prefix, as petstore's
-// scheme does, `query` and `cookie` an `apikey` in the query or a cookie, and
-// the rest in `authorization`: `open` a bearer `token`, and `pair` and `basic`
-// a `username` and `password` as HTTP Basic. A cookie scheme's config names
+// that need one skip. It has the entities whose names are taken. Every other
+// model declares one, so the suites place it: `required` an `apikey` in an
+// `api_key` header with no prefix, as petstore's scheme does, `query` and
+// `cookie` an `apikey` in the query or a cookie, and the rest in
+// `authorization`: `open` a bearer `token`, and `pair` and `basic` a
+// `username` and `password` as HTTP Basic. A cookie scheme's config names
 // nothing in `needs`, so its 401 names no option.
 // `keyless` is what its SDK's construction and secrets tests print once they
 // have passed, which a run requires, since a skipped test exits cleanly too.
 // A run builds and runs the offline examples of each model's README, which
-// print `prints`. `required` numbers the records of one entity more, which its
-// README shows, and `shown` adds an example of each call.
+// print the record `test01`. `required` numbers the records of one entity more,
+// and `shown` adds an example of each call.
 // `pair` needs both options, and `basic` neither. `moved` is `open` with every
 // option a caller sets moved and `option` added to it, options its project
 // requires, as sdkgen's whole-suite moved-options lane moves and requires them.
 // `cookie` requires one of a feature alone. `few` is `open` generating only the
-// features in FEW, where every other model generates all. `started` names a
-// feature the model starts every client with: where it is secrets, the suites,
-// the clean sweep among them, run with it and their keyless cases skip.
+// features in FEW, and `bare` is `open` with none beside the test feature that
+// every model generates. `started` names a feature the model starts every
+// client with: where it is secrets, the suites, the clean sweep among them, run
+// with it and their keyless cases skip.
 // The seven set models are sdkgen's, one to one, each generating the secrets
 // feature alone, and `keyless` holds the lines their construction and secrets
 // suites print once every set case has run. This pack carries no hmac
@@ -320,7 +329,6 @@ const MODELS = {
   required: {
     auth: "main: kit: config: auth: { active: true, prefix: '', name: 'api_key', required: true }\n",
     entity: NUMBERED,
-    prints: 'id: 1',
     shown: SHOWN,
     keyless: [
       'keyless: refused without apikey',
@@ -336,6 +344,7 @@ const MODELS = {
   },
   public: {
     auth: '',
+    entity: TAKEN,
     keyless: [
       'keyless: sent 1 request, no credential',
       'keyless: with auth off, sent 1 request, no credential',
@@ -416,7 +425,7 @@ const MODELS = {
     option: MOVED_REQUIRED,
     started: 'rbac',
     keyless: [
-      'required: refused 21 client(s), created 0 with its feature off',
+      'required: refused 20 client(s), created 0 with its feature off',
       'keyless: sent 1 request, no credential',
       'keyless: with auth off, sent 1 request, no credential',
       'keyed: token set, sent 1 request with authorization: Bearer k1',
@@ -442,6 +451,21 @@ const MODELS = {
       'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
       'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
       "secrets: the client's header sent on 10 request(s), replaced on 8",
+    ],
+  },
+  bare: {
+    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
+    features: [],
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: token set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 names token',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
+      "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
+      'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
     ],
   },
   'two-required': {
@@ -557,7 +581,7 @@ const MODELS = {
 function leanMemory(rec) {
   const features = rec.features || FEATURES
   const counted = (name) => features.includes(name) ? '[1-9][\\d.]*' : '0[.0]*'
-  const recording = ['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim']
+  const recording = ['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim', 'retry']
     .filter((name) => features.includes(name))
   return [
     new RegExp('^memory: A: features .*, \\d+ operations \\([1-9]\\d* failed, ' +
@@ -585,6 +609,33 @@ function dartDeadline(rec) {
     ...(has('cost') ?
       [/^cost: 10 timed out request\(s\) charged 10 attempt\(s\) to their operation, 0 to _\.direct$/] : []),
   ]
+}
+
+// What a suite prints once it has run its tests of what sdkgen 5.7.0 and 5.8.0
+// changed: the paging table, the settings of a feature that starts, an event
+// stream past its bound, the methods of a direct request, and cut answers.
+const COVERED = [
+  {
+    line: /^paging: 60 case\(s\) walked$/,
+    where: (features) => features.includes('paging'),
+    targets: ['dart', 'haskell', 'lean']
+  },
+  {
+    line: /^features: a client held [1-9]\d* setting\(s\) of the model$/,
+    where: (features) => 0 < features.length,
+    targets: ['dart', 'haskell', 'lean']
+  },
+  { line: /^event stream: let go past 64 byte\(s\), at chunk \d+ of 2000$/, targets: ['dart', 'lean'] },
+  {
+    line: /^methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused$/,
+    targets: ['dart', 'haskell']
+  },
+  { line: /^answers: [1-9]\d* whole and 22 cut short, 0 misread$/, targets: ['dart'] },
+]
+
+function covered(target, rec) {
+  return COVERED.filter(({ where, targets }) => targets.includes(target) &&
+    (null == where || where(rec.features || FEATURES))).map(({ line }) => line)
 }
 
 // What every suite prints once its construction and secrets tests have
@@ -667,8 +718,8 @@ async function generate(out, env = process.env, name = 'open') {
     compile(consumer)
 
     const model = (plugins) => consumerModel(consumer.sdk,
-      CHILD + SHAPES + BINARY + (spec.entity || '') + active(features) + spec.auth + (spec.option || '') +
-      (plugins ? PLUGINS : ''))
+      CHILD + SHAPES + OWNID + BINARY + (spec.entity || '') + active(features) + spec.auth + (spec.option || '') +
+      (plugins && features.includes('secrets') ? PLUGINS : ''))
 
     const files = await sdkFiles(consumer, model(true))
     if (0 < Object.keys(without).length) {
@@ -710,7 +761,7 @@ async function generate(out, env = process.env, name = 'open') {
       model: name, features, keyless: spec.keyless, swept: SWEPT, without,
       ...(spec.sets ? { sets: true } : {}), ...(spec.unraw ? { unraw: true } : {}),
       ...(spec.started ? { started: spec.started } : {}),
-      examples: [{ dir: '.', prints: spec.prints || 'id: test01' },
+      examples: [{ dir: '.', prints: 'id: test01' },
         ...(spec.shown || []).map(([entity, op, prints]) =>
           ({ dir: Path.join(PAGES, entity + '-' + op), prints }))],
     }, null, 2) + '\n')
@@ -829,7 +880,8 @@ async function run(target, out, env = process.env, held = true) {
     }
   }
 
-  const unmatched = (held ? [...contract(rec), ...(suite.printed ? suite.printed(rec) : [])] : [])
+  const unmatched = (!held ? [] :
+    [...contract(rec), ...covered(target, rec), ...(suite.printed ? suite.printed(rec) : [])])
     .filter((re) => !lines.some((l) => re.test(l)))
   if (0 < unmatched.length) {
     throw new Error(target + ': the suite printed no line matching ' +
@@ -1074,18 +1126,35 @@ async function downloadLean(version, release, dir) {
 }
 
 
+// A command that prints nothing for this long has hung: a test program that
+// left a socket open never exits.
+const QUIET_MS = 8 * 60 * 1000
+
 function exec(cmd, args, cwd, env, relay = true) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const quiet = Number(env.SDKS_QUIET_MS) || QUIET_MS
     let output = ''
+    const hung = setTimeout(() => {
+      child.kill('SIGKILL')
+      child.stdout.destroy()
+      child.stderr.destroy()
+      reject(new Error('`' + [cmd, ...args].join(' ') + '` printed nothing for ' + quiet / 1000 +
+        ' s and was stopped; the last line it printed: ' + JSON.stringify(output.trim().split('\n').pop())))
+    }, quiet)
     const collect = (stream) => (chunk) => {
+      hung.refresh()
       output += chunk
       if (relay) stream.write(chunk)
     }
+    const ended = (settle) => (value) => {
+      clearTimeout(hung)
+      settle(value)
+    }
     child.stdout.on('data', collect(process.stdout))
     child.stderr.on('data', collect(process.stderr))
-    child.on('error', reject)
-    child.on('close', (code) => resolve({ code, output }))
+    child.on('error', ended(reject))
+    child.on('close', ended((code) => resolve({ code, output })))
   })
 }
 

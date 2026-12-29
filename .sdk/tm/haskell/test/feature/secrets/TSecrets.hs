@@ -796,7 +796,7 @@ exchangeTransportCases c ent = do
     ok <- case fds of
       [f] -> do
         r <- getStrD f "redirect" ""; t <- getp f "timeout"; h <- getp f "headers"; ct <- getStrD h "content-type" ""
-        pure ("manual" == r && (case t of VNum 30 -> True; _ -> False) && "application/json" == ct)
+        pure ("manual" == r && (case t of VNum 30000 -> True; _ -> False) && "application/json" == ct)
       _ -> pure False
     check c "exchange: the purchase goes through the base transport, bounded at 30 seconds, following no redirect"
       (isNothing err && ok)

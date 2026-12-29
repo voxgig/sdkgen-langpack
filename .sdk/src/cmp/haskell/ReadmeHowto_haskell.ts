@@ -1,5 +1,7 @@
 
-import { cmp, Content, pickExampleEntity, directRoute, cdTarget, entityListVar, optionPath } from '@voxgig/sdkgen'
+import {
+  cmp, Content, pickExampleEntity, directRoute, cdTarget, entityListVar, optionPath, targetFeatures,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -18,6 +20,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const fetchClient = hsCredential(model, target, [['base', 'Str "http://localhost:8080"'],
     ['system.fetch', 'mockFetch']])
   const fetchPath = optionPath(model, 'system.fetch') ?? 'system.fetch'
+  const timed = Object.values(targetFeatures(model, target)).some((f: any) => 'timeout' === f.name)
   const route = (method: string) => `  params <- jo [(${hsString(dx.param)}, Str "example")]
   args <- jo [("path", Str ${hsString(dx.path)}), ("method", Str ${hsString(method)}), ("params", params)]`
 
@@ -121,7 +124,12 @@ ${testModeExample}
 
 ### Use a custom fetch function
 
-Replace the HTTP transport with your own \`VFunc\` under \`${fetchPath}\`:
+Replace the HTTP transport with your own \`VFunc\` under \`${fetchPath}\`.
+Its argument is a list of the URL and the fetch definition. It returns the
+response as a map: its \`status\`, \`statusText\` and \`headers\`, its text as
+\`body\`, and a \`json\` function that returns the parsed body. A \`body\` of
+\`VNull\` says that there is nothing to read; without the key, the answer is
+read by its \`json\`:
 
 \`\`\`haskell
 {-# LANGUAGE PatternSynonyms #-}
@@ -136,7 +144,12 @@ customClient = do
         jo [("status", VNum 200), ("statusText", Str "OK"), ("json", jsonThunk body)])
 ${fetchClient.lines}  Sdk.newSdk opts
 \`\`\`
-
+${timed ? `
+Where the \`timeout\` feature is on, the \`timeout\` of the fetch definition is
+the time the request has, in milliseconds. The SDK does not interrupt your
+function: a call whose answer, or its body, comes later than that fails once it
+is there.
+` : ''}
 ### Run the test suite
 
 The generated suite runs offline, against the mock transport. This SDK

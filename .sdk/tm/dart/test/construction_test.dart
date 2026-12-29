@@ -23,9 +23,11 @@ import 'utility.dart'
         slotIds,
         spellings,
         unsetOptions,
-        valuesOf;
+        valuesOf,
+        walk;
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart'
+    show BaseFeature, ProjectNameError, ProjectNameSDK, config;
 import '../lib/utility/ErrUtility.dart';
 import '../lib/utility/OptionUtility.dart' show OPTION, featurePath;
 import '../lib/utility/voxgig_struct.dart' as vs;
@@ -1307,6 +1309,36 @@ void tests() {
               }))),
               entry.path));
       deepEqual(entry.dflt, vs.getpath(_made(atPath(_off())), entry.path));
+    });
+
+    // A feature that starts has the settings the model gives it, whether its
+    // switch alone is given or the model starts it, and wherever this SDK sets
+    // the switch.
+    test("a feature that starts has the model's settings", (t) async {
+      var held = 0;
+      for (final on in <String?>[null, ...config.feature.keys]) {
+        final given = asGiven(<String, dynamic>{'base': _BASE});
+        place(given, pathOf('auth.active'), false);
+        if (null != on) {
+          place(given, pathOf('feature.' + on + '.active'), true);
+        }
+        final options = filled(given);
+        final out = _made(options, config.toMap());
+        for (final name in config.feature.keys) {
+          if (true != walk(out, pathOf('feature.' + name + '.active'))) {
+            continue;
+          }
+          final settings = vs.getprop(config.feature[name], 'options');
+          for (final key in settings is Map ? settings.keys : const []) {
+            final path = pathOf('feature') + '.$name.$key';
+            if ('active' != key && null == walk(options, path)) {
+              deepEqual(settings[key], walk(out, path), path);
+              held++;
+            }
+          }
+        }
+      }
+      print('features: a client held $held setting(s) of the model');
     });
 
     // Each map an option with a default sits in: an empty one is filled, and a

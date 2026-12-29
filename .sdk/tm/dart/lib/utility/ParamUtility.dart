@@ -172,6 +172,12 @@ dynamic pointProp(dynamic point, String key) {
   if (null == point) return null;
   if (point is Map) return vs.getprop(point, key);
   switch (key) {
+    case 'kind':
+      return point.kind;
+    case 'graphql':
+      return point.graphql;
+    case 'select':
+      return point.select;
     case 'orig':
       return point.orig;
     case 'args':

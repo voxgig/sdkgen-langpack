@@ -4,13 +4,16 @@
 // harness pipeline against a simulated network. Port of ts test/feature.test.ts.
 
 import 'dart:async';
+import 'dart:convert' show jsonDecode;
+import 'dart:math' show min;
 
 import 'harness.dart';
 import 'utility.dart' show live;
 import 'feature/harness.dart';
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show ProjectNameSDK, config;
 import '../lib/utility/ErrUtility.dart';
+import '../lib/utility/voxgig_struct.dart' as vs;
 
 class Recording {
   final List calls = [];
@@ -31,6 +34,276 @@ Recording recordingServer([dynamic Function(int n, dynamic fetchdef)? reply]) {
 
 dynamic _hdr(Recording rec, int i, String name) =>
     rec.calls[i]['fetchdef']['headers'][name];
+
+// What a feature that lists its records on the client keeps of them. The
+// default keeps a thousand.
+const _maxCases = <(int, int, Map<String, dynamic>)>[
+  (3, 2, {'max': 2}),
+  (3, 0, {'max': 0}),
+  (3, 0, {'max': -1}),
+  (1001, 1000, {}),
+];
+
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves. One with "answers" gets them in
+// turn, and its record is that of the last one.
+final List _pagingCases = jsonDecode(r'''
+[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+  {"name": "a blank cursor",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a blank header",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+  {"name": "a cursor of 0", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+    "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a next page of 0",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "0"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a next page of false",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "more pages by their number", "query": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+      {"res": {"has_more": false}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "more pages by their number in the body", "fields": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "more pages and nothing to ask with",
+    "answers": [{"res": {"has_more": true}}],
+    "urls": ["/w?page=1"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+  {"name": "a link to the page just asked for", "options": {"limit": 5},
+    "answers": [{"res": {"next": "/w?page=1"}}],
+    "urls": ["/w?limit=5&page=1"],
+    "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+  {"name": "the page number just asked for",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+  {"name": "a cursor that comes back",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+  {"name": "a scroll until a page is empty", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+      {"res": [2], "headers": {"x-cursor": "s1"}},
+      {"res": [], "headers": {"x-cursor": "s1"}}],
+    "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "an empty page with a new cursor", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": "c2"}},
+      {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+    "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+    "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+    "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+  {"name": "a cursor beside an empty next cursor",
+    "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link to another origin",
+    "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+    "urls": ["/w?page=1"],
+    "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+      "hasMore": false, "unreachable": true}},
+  {"name": "a URL for the next page",
+    "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a path for the next page",
+    "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number where a next is a link", "options": {"next": "url"},
+    "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+  {"name": "a next that is a page number", "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link inside a next",
+    "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+      {"res": {"next": {"page": 4}}}],
+    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+    "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a next that is a flag", "query": ["page"],
+    "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+    "answers": [{"res": {"meta": {"after": true}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": {"id": 5}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+    "body": {"about": "x"},
+    "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+      {"res": {"next_cursor": {}}}],
+    "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+    "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+  {"name": "a page count", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+    "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+    "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+      {"res": {"pages": [3], "limit": 2, "total": 4}}],
+    "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+  {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+      {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+    "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size of 0", "query": ["page"],
+    "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next link whose URL holds a comma", "query": ["page"],
+    "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+    "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next page given as an object", "query": ["page"],
+    "answers": [{"res": {"next_page": {"offset": "b", "path": "/w?offset=b", "uri": "http://api.test/w?offset=b"}}},
+      {"res": {"nextPage": {"href": "/w?offset=c"}}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?offset=b", "/w?offset=c"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next object that holds a uri, and one without a link", "query": ["page"],
+    "answers": [{"res": {"next": {"uri": "/w?after=2"}}}, {"res": {"next_page": {"offset": "c"}}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a link that is not next", "query": ["page"],
+    "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside an empty header", "query": ["page"],
+    "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a next of null", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3, "next": null}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+    "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count on a route that takes no page",
+    "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+      {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+    "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+      {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+      {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+    "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+    "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+  {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+    "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
+]
+''');
+
+// A point as the generated config writes it.
+Map<String, dynamic> _pagingPoint(Map c) => null != c['vars']
+    ? {
+        'kind': 'graphql',
+        'method': 'POST',
+        'graphql': {
+          'vars': [
+            for (final name in c['vars']) {'name': name}
+          ],
+          'page': {
+            'connpath': 'data.w',
+            'cursor': 'pageInfo.endCursor',
+            'more': 'pageInfo.hasNextPage',
+          },
+        },
+      }
+    : {
+        'kind': 'http',
+        'method': null == c['fields'] ? 'GET' : 'POST',
+        'args': {
+          'query': [
+            for (final name in c['query'] ?? const [])
+              {'name': name, 'orig': name, 'kind': 'query'}
+          ],
+        },
+        'fields': c['fields'],
+        'transform': {
+          'res': '`body.items`',
+          'page': {
+            for (final entry in ((c['page'] ?? const {}) as Map).entries)
+              entry.key: '`${entry.value}`'
+          },
+        },
+      };
 
 void tests() {
   describe('feature', () {
@@ -121,6 +394,26 @@ void tests() {
             {'name': 'netsim', 'options': {'offline': true}}
           ]);
           equal('netsim_offline', errcode((await h.op({'op': 'load'}))['error']));
+        });
+
+        test('keeps the last max records', (t) async {
+          for (final (records, kept, options) in _maxCases) {
+            final h = makeClient(features: [
+              {
+                'name': 'netsim',
+                'options': {'errorTimes': 1, 'failTimes': 2, ...options}
+              }
+            ]);
+            for (var i = 0; i < records; i++) {
+              await h.op({'op': 'load'});
+            }
+            final track = h.client.track['netsim'];
+            final List applied = track['applied'];
+            deepEqual([records, kept], [track['calls'], applied.length]);
+            equal(0 < kept ? 503 : null,
+                applied.isEmpty ? null : applied[0]['failStatus'],
+                'the oldest record went first');
+          }
         });
 
         test('rateLimitTimes returns 429 + Retry-After', (t) async {
@@ -243,6 +536,75 @@ void tests() {
           equal(2000, clock.time);
         });
 
+        test('keeps the last max records', (t) async {
+          for (final (records, kept, options) in _maxCases) {
+            final clock = makeClock();
+            final rec = recordingServer(
+                (n, f) => makeResponse(n <= records ? 503 : 200, {}));
+            final h = makeClient(features: [
+              {
+                'name': 'retry',
+                'options': {
+                  'retries': records,
+                  'minDelay': 1,
+                  'factor': 1,
+                  'jitter': false,
+                  'sleep': clock.sleep,
+                  ...options
+                }
+              }
+            ], server: rec.server);
+            equal(true, (await h.op({'op': 'load'}))['ok']);
+            final track = h.client.track['retry'];
+            final List retries = track['retries'];
+            deepEqual([records, kept], [track['attempts'], retries.length]);
+            equal(0 < kept ? 2 : null,
+                retries.isEmpty ? null : retries[0]['attempt'],
+                'the oldest record went first');
+          }
+        });
+
+        test('a refusal of the SDK\'s own is not repeated, a failure is', (t) async {
+          Future<List<dynamic>> sent(String code, bool threw) async {
+            final clock = makeClock();
+            var calls = 0;
+            final h = makeClient(features: [
+              {
+                'name': 'retry',
+                'options': {
+                  'retries': 2,
+                  'minDelay': 1,
+                  'jitter': false,
+                  'sleep': clock.sleep
+                }
+              }
+            ], server: (ctx, _url, _fetchdef) {
+              calls++;
+              final err = ctx.error(code, 'no answer');
+              if (threw) {
+                throw err;
+              }
+              return err;
+            });
+            equal(code, errcode((await h.op({'op': 'load'}))['error']));
+            return [calls, h.client.track['retry']?['attempts'], clock.time];
+          }
+
+          for (final threw in [true, false]) {
+            for (final code in [
+              'fetch_getonly_block',
+              'fetch_mode_block',
+              'fetch_test_block',
+              'request_aborted'
+            ]) {
+              deepEqual([1, null, 0], await sent(code, threw), '$code $threw');
+            }
+            for (final code in ['timeout', 'netsim_conn', '']) {
+              deepEqual([3, 2, 3], await sent(code, threw), '$code $threw');
+            }
+          }
+        });
+
         test('default jitter path still succeeds', (t) async {
           // Drives netsim as the simulated network: runnable only when this
           // SDK was generated with it (the harness skips absent features).
@@ -283,6 +645,60 @@ void tests() {
             {'name': 'timeout', 'options': {'ms': 1000}}
           ]);
           equal(true, (await h.op({'op': 'load'}))['ok']);
+        });
+
+        // The answer comes at once and its body never, or in time.
+        test('a body that is late is held to the deadline', (t) async {
+          final slow = recordingServer((n, f) {
+            final res = makeResponse(200, {'id': 'w1'});
+            return 1 < n
+                ? res
+                : {...res, 'json': () => Completer<dynamic>().future};
+          });
+          final h = makeClient(features: [
+            {'name': 'timeout', 'options': {'ms': 30}}
+          ], server: slow.server);
+          equal('timeout', errcode((await h.op({'op': 'load'}))['error']));
+          equal(1, h.client.track['timeout']['count']);
+          final res = await h.op({'op': 'load'});
+          deepEqual([true, {'id': 'w1'}], [res['ok'], res['data']]);
+
+          if (!hasFeature('retry')) {
+            return;
+          }
+          slow.calls.clear();
+          final again = makeClient(features: [
+            {'name': 'timeout', 'options': {'ms': 30}},
+            {'name': 'retry', 'options': {'retries': 1, 'minDelay': 0}},
+          ], server: slow.server);
+          deepEqual({'id': 'w1'}, (await again.op({'op': 'load'}))['data']);
+          equal(2, slow.calls.length);
+        });
+
+        test('a body that breaks off keeps its failure, and is read once',
+            (t) async {
+          var reads = 0;
+          final h = makeClient(features: [
+            {'name': 'timeout', 'options': {'ms': 5000}}
+          ], server: (_ctx, _url, _fetchdef) => {
+                ...makeResponse(200),
+                'json': () {
+                  reads++;
+                  throw StateError('cut');
+                },
+              });
+          final res = await h.utility.fetcher(
+              h.rootctx, 'http://api.test/w', <String, dynamic>{});
+          for (var i = 0; i < 2; i++) {
+            dynamic failed;
+            try {
+              await res['json']();
+            } catch (err) {
+              failed = err;
+            }
+            ok(failed is StateError, '$failed');
+          }
+          equal(1, reads);
         });
 
         test('ms<=0 disables the timeout', (t) async {
@@ -392,6 +808,177 @@ void tests() {
           await h.op({'op': 'load', 'path': '/b'}); // evicts /a
           await h.op({'op': 'load', 'path': '/a'}); // miss again
           equal(3, rec.calls.length);
+        });
+
+        test('each answer has a body of its own, and an entry holds one form of it',
+            (t) async {
+          const text =
+              '{"id":"w1","list":[1,{"deep":true}],"part":1.5,"none":null}';
+          final answers = <(dynamic, int)>[
+            (makeTexted(text), text.length),
+            (makeTexted('\uFEFF' + text), 1 + text.length),
+            (
+              makeResponse(200, {
+                'id': 'w1',
+                'list': [1, <String, dynamic>{'deep': true}],
+                'part': 1.5,
+                'none': null
+              }),
+              'not-used'.length + text.length
+            ),
+          ];
+          for (final (answer, size) in answers) {
+            final want = {
+              'id': 'w1',
+              'list': [1, {'deep': true}],
+              'part': 1.5,
+              'none': null
+            };
+            final rec = recordingServer((n, f) => answer);
+            final h = makeClient(features: [
+              {'name': 'cache', 'options': {'ttl': 10000}}
+            ], server: rec.server);
+            for (final which in ['the miss', 'a hit', 'a later hit']) {
+              final res = await h.op({'op': 'load', 'path': '/w/1'});
+              final data = res['data'];
+              deepEqual(want, data, which + ' has a change made to an answer before it');
+              ok(identical(data, await res['ctx'].response.json()),
+                  which + ' gives another body at each read');
+              data['list'][1]['deep'] = 'changed';
+              data['id'] = 'changed';
+            }
+            deepEqual([1, size],
+                [rec.calls.length, (h.feature('cache') as dynamic).held]);
+          }
+        });
+
+        test('a max of zero or below stores nothing', (t) async {
+          for (final max in [0, -1]) {
+            final rec = recordingServer((n, f) => makeTexted('"$n"'));
+            final h = makeClient(features: [
+              {'name': 'cache', 'options': {'max': max}}
+            ], server: rec.server);
+            for (final read in ['1', '2']) {
+              equal(read, (await h.op({'op': 'load'}))['data']);
+            }
+            deepEqual({'hit': 0, 'miss': 0, 'bypass': 2}, h.client.track['cache'],
+                'max $max');
+            equal(0, (h.feature('cache') as dynamic).held);
+          }
+        });
+
+        test('size.max bounds the text of the whole store', (t) async {
+          const sizes = {'/a': 40, '/b': 40, '/c': 40, '/large': 90, '/over': 101};
+          var calls = 0;
+          final h = makeClient(features: [
+            {
+              'name': 'cache',
+              'options': {
+                'ttl': 10000,
+                'size': {'max': 100}
+              }
+            }
+          ], server: (_ctx, url, _fetchdef) {
+            calls++;
+            final path = url.toString().substring(url.toString().lastIndexOf('/'));
+            return makeTexted('"' + 'x' * (sizes[path]! - 2) + '"');
+          });
+          const steps = [
+            ('/a', 1, 40), ('/b', 2, 80),
+            // The oldest goes, and the two newest stay.
+            ('/c', 3, 80), ('/b', 3, 80), ('/c', 3, 80),
+            // Longer than the bound by itself: handed on whole, and nothing goes.
+            ('/over', 4, 80), ('/b', 4, 80),
+            ('/large', 5, 90), ('/large', 5, 90), ('/b', 6, 40),
+          ];
+          for (final (path, count, total) in steps) {
+            final res = await h.op({'op': 'load', 'path': path});
+            equal(sizes[path]! - 2, res['data'].length);
+            deepEqual([path, count, total],
+                [path, calls, (h.feature('cache') as dynamic).held]);
+          }
+          equal(1, h.client.track['cache']['bypass']);
+        });
+
+        test('an entry gives its text back', (t) async {
+          final clock = makeClock();
+          final rec = recordingServer(
+              (n, f) => 9 == n ? makeResponse(500) : makeTexted('"$n"'));
+          final h = makeClient(features: [
+            {
+              'name': 'cache',
+              'options': {'ttl': 10000, 'max': 2, 'now': clock.now}
+            }
+          ], server: rec.server);
+          const steps = [
+            ('load', '/a', 0, 3),
+            ('load', '/a', 20000, 3), // replaces the expired one
+            ('load', '/b', 0, 6),
+            ('load', '/c', 0, 6), // evicts /a
+            ('update', '/b', 0, 3),
+            ('update', '/c', 0, 0),
+            ('load', '/d', 0, 3),
+            ('load', '/e', 20000, 6),
+            ('load', '/d', 0, 3), // expired, and the read then failed
+          ];
+          for (final (op, path, wait, total) in steps) {
+            clock.advance(wait);
+            await h.op({'op': op, 'path': path});
+            deepEqual([op, path, total],
+                [op, path, (h.feature('cache') as dynamic).held]);
+          }
+        });
+
+        test('a header written anew for each call stays out of the key', (t) async {
+          // A feature, the names it gives its headers, and a header of the caller's.
+          final cases = <(String, Map<String, dynamic>, String)>[
+            ('clienttrack', {}, 'X-Client-Id'),
+            ('clienttrack', {'request': 'X-Call'}, 'X-Request-Id'),
+            ('telemetry', {}, 'X-Mine'),
+            ('telemetry', {'trace': 'X-A', 'span': 'X-B', 'parent': 'X-C'}, 'traceparent'),
+          ].where((c) => hasFeature(c.$1)).toList();
+          if (cases.isEmpty) {
+            t.skip('this SDK was generated without clienttrack and telemetry');
+            return;
+          }
+          for (final (name, headers, own) in cases) {
+            final rec = recordingServer();
+            final h = makeClient(features: [
+              {'name': 'cache', 'options': {'ttl': 10000}},
+              {'name': name, 'options': {'headers': headers}},
+            ], server: rec.server);
+            await h.ready();
+            final sent = <int>[];
+            for (final mine in [null, null, 'a', 'b', 'b']) {
+              await h.op({
+                'op': 'load',
+                'path': '/w/1',
+                'headers': {if (null != mine) own: mine}
+              });
+              sent.add(rec.calls.length);
+            }
+            deepEqual([1, 1, 2, 3, 3], sent, '$name $own');
+          }
+        });
+
+        test('idempotency keys keep two equal writes apart', (t) async {
+          if (!hasFeature('idempotency')) {
+            t.skip('this SDK was generated without the idempotency feature');
+            return;
+          }
+          final rec = recordingServer();
+          final h = makeClient(features: [
+            {
+              'name': 'cache',
+              'options': {
+                'methods': ['GET', 'POST']
+              }
+            },
+            {'name': 'idempotency'},
+          ], server: rec.server);
+          await h.op({'op': 'create', 'path': '/w'});
+          await h.op({'op': 'create', 'path': '/w'});
+          equal(2, rec.calls.length);
         });
 
         test('a body that declares another type than JSON passes by, unread',
@@ -569,6 +1156,26 @@ void tests() {
               .hasMatch(_hdr(rec, 0, 'traceparent').toString()));
         });
 
+        test('keeps the last max spans', (t) async {
+          for (final (records, kept, options) in _maxCases) {
+            var exported = 0;
+            final h = makeClient(features: [
+              {
+                'name': 'telemetry',
+                'options': {'exporter': (_span) => exported++, ...options}
+              }
+            ]);
+            for (var i = 1; i <= records; i++) {
+              await h.op({'op': 'load', 'entity': 'w$i'});
+            }
+            final track = h.client.track['telemetry'];
+            final List spans = track['spans'];
+            deepEqual([records, kept, 0], [exported, spans.length, track['active']]);
+            equal(0 < kept ? 'w2.load' : null, spans.isEmpty ? null : spans[0]['name'],
+                'the oldest span went first');
+          }
+        });
+
         test('records a failed span on error', (t) async {
           // Drives netsim as the simulated network: runnable only when this
           // SDK was generated with it (the harness skips absent features).
@@ -608,6 +1215,22 @@ void tests() {
           equal('[redacted]', seen[0]['headers']['authorization']);
         });
 
+        test('a max of zero or below keeps nothing', (t) async {
+          for (final max in [0, -1]) {
+            var seen = 0;
+            final h = makeClient(features: [
+              {
+                'name': 'debug',
+                'options': {'max': max, 'onEntry': (_e) => seen++}
+              }
+            ]);
+            await h.op({'op': 'load'});
+            await h.op({'op': 'list'});
+            deepEqual([0, 2], [h.client.track['debug']['entries'].length, seen],
+                'max $max');
+          }
+        });
+
         test('captures failures', (t) async {
           // Drives netsim as the simulated network: runnable only when this
           // SDK was generated with it (the harness skips absent features).
@@ -628,6 +1251,22 @@ void tests() {
     // --- audit --------------------------------------------------------------
     if (hasFeature('audit')) {
       describe('audit', () {
+        test('a max of zero or below keeps nothing', (t) async {
+          for (final max in [0, -1]) {
+            var seen = 0;
+            final h = makeClient(features: [
+              {
+                'name': 'audit',
+                'options': {'max': max, 'sink': (_r) => seen++}
+              }
+            ]);
+            await h.op({'op': 'load'});
+            await h.op({'op': 'list'});
+            deepEqual([0, 2], [h.client.track['audit']['records'].length, seen],
+                'max $max');
+          }
+        });
+
         test('one record per op with sink + actor', (t) async {
           // Drives netsim as the simulated network: runnable only when this
           // SDK was generated with it (the harness skips absent features).
@@ -732,6 +1371,57 @@ void tests() {
               .hasMatch(rec.calls[0]['url'].toString()));
           equal('abc', res['result'].paging['cursor']);
           equal(true, res['result'].paging['hasMore']);
+        });
+      });
+    }
+
+    if (hasFeature('paging')) {
+      describe('paging-cases', () {
+        var walked = 0;
+        for (final c in _pagingCases) {
+          test(c['name'], (t) async {
+            final List answers = c['answers'] ?? [c];
+            final sent = [];
+            final h = makeClient(features: [
+              {'name': 'paging', 'options': c['options']}
+            ], server: (_ctx, url, fetchdef) {
+              sent.add([url, vs.clone(fetchdef['body'])]);
+              final answer = answers[min(sent.length, answers.length) - 1];
+              return makeResponse(200, answer['res'], answer['headers']);
+            });
+            final ctrl = <String, dynamic>{'paging': <String, dynamic>{}};
+            for (var n = 1; n <= c['urls'].length; n++) {
+              final point = _pagingPoint(c);
+              final body = c['body'];
+              await h.op({
+                'op': 'list',
+                'path': '/w',
+                'method': point['method'],
+                'point': point,
+                'body': null == body ? null : Map<String, dynamic>.of(body),
+                'ctrl': ctrl,
+              });
+              if (n < answers.length) {
+                equal(true, ctrl['paging']['hasMore'], 'more after request $n');
+              }
+              if (n == answers.length) {
+                for (final part in c['paging'].keys) {
+                  deepEqual(c['paging'][part], ctrl['paging'][part], part);
+                }
+              }
+            }
+            deepEqual([for (final url in c['urls']) 'http://api.test$url'],
+                [for (final call in sent) call[0]]);
+            if (null != c['bodies']) {
+              deepEqual(c['bodies'], [for (final call in sent) call[1]]);
+            }
+            walked++;
+          });
+        }
+
+        test('every case is walked', (t) {
+          print('paging: $walked case(s) walked');
+          equal(_pagingCases.length, walked);
         });
       });
     }
@@ -1666,6 +2356,31 @@ void tests() {
           equal(1, actors[actor]['calls'], actor);
         }
         equal(3, actors.length);
+      });
+
+      test('cost: a price is read from an answer of the API\'s own origin',
+          (t) async {
+        for (final (url, source, amount) in const [
+          (null, 'header', 5),
+          ('', 'header', 5),
+          ('/w', 'header', 5),
+          ('http://api.test/moved', 'header', 5),
+          ('http://other.test/w', 'unit', 2),
+          ('https://api.test/w', 'unit', 2),
+        ]) {
+          final h = makeClient(features: [
+            {
+              'name': 'cost',
+              'options': {'header': 'x-cost', 'perUnit': 1, 'unit': 2}
+            }
+          ], server: (_ctx, _url, _fetchdef) => {
+                ...makeResponse(200, {}, {'x-cost': '5'}),
+                if (null != url) 'url': url,
+              });
+          await h.op({'op': 'load'});
+          final last = h.client.track['cost']['last'];
+          deepEqual([source, amount], [last['source'], last['amount']], '$url');
+        }
       });
     }
 

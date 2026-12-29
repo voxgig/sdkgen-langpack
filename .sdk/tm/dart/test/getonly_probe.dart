@@ -7,7 +7,7 @@ import 'dart:convert';
 import '../lib/Config.dart';
 import 'utility.dart' show UNKEYED, atHome, keyed, live;
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show ProjectNameSDK;
 
 Future<void> main() async {
   dynamic code(dynamic res) =>

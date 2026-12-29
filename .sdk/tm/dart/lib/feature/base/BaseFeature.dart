@@ -94,6 +94,14 @@ Future<void> pause(int ms, dynamic sleep, dynamic fetchdef) {
   return untilAbort<void>(done.future, fetchdef, timer.cancel);
 }
 
+// Adds a record and drops the oldest past `max`: zero or less keeps none.
+void keepLast(List<dynamic> records, dynamic record, num max) {
+  records.add(record);
+  while (records.isNotEmpty && max < records.length) {
+    records.removeAt(0);
+  }
+}
+
 // A callback a feature reports to never changes the outcome of the call it
 // reports on, whether it throws or the Future it returns fails.
 void callQuietly(dynamic callback, dynamic record) {

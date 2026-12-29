@@ -1,7 +1,7 @@
 import { cmp, Content, entityListVar, entityOps, fact, pickExampleEntity } from '@voxgig/sdkgen'
 import { KIT, getModelPath, nom } from '@voxgig/apidef'
 
-import { leanTestCall, leanVarName } from './utility_lean'
+import { leanNamespace, leanTestCall, leanVarName } from './utility_lean'
 
 import { LANG } from './Language_lean'
 
@@ -11,17 +11,22 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`) || {}
   const active = Object.values(entity).filter((e: any) => e.active !== false) as any[]
-  const ns = (e: any) => e.name.charAt(0).toUpperCase() + e.name.slice(1)
 
   const loader = active.find((e: any) => entityOps(e).includes('load'))
   if (null != loader) {
-    Content(`**Handle a missing record.** A \`load\` that finds nothing yields a
-non-map value, so match on it:
+    Content(`**Handle a missing record.** A \`load\` that finds nothing fails, as any
+call the API refuses does. With \`throw\` set to \`false\` in its control map it
+returns, and the map's \`err\` holds the \`status\` the API answered with, 404
+for a missing record:
 
 \`\`\`lean
-match (← ${ns(loader)}.load sdk m (← emptyMap)) with
-| .map _ => IO.println "found"
-| _ => IO.println "not found"
+let ctrl ← newMap #[("throw", .bool false)]
+let record ← ${leanNamespace(loader)}.load sdk m ctrl
+let err ← getprop ctrl (.str "err") .noval
+if isNullish err then
+  IO.println (← stringify record)
+else
+  IO.println s!"failed with status {← stringify (← getprop err (.str "status") .noval)}"
 \`\`\`
 
 `)
@@ -31,14 +36,16 @@ match (← ${ns(loader)}.load sdk m (← emptyMap)) with
     Content(`**Run a long-lived program.** Each operation releases what it made, but
 a result it returns stays on the heap after you drop it. Run each unit of work
 in a scope of your own that returns a scalar, and keep what you need as Lean
-data:
+data. A scope releases nothing when an error leaves it, so read the error from
+the control map there:
 
 \`\`\`lean
 for id in ids do
   let _ ← scope (do
-    match (← ${ns(loader)}.load sdk (← newMap #[("id", .str id)]) (← emptyMap)) with
-    | .map _ => IO.println s!"{id} found"
-    | _ => IO.println s!"{id} not found"
+    let ctrl ← newMap #[("throw", .bool false)]
+    let _ ← ${leanNamespace(loader)}.load sdk (← newMap #[("id", .str id)]) ctrl
+    let err ← getprop ctrl (.str "err") .noval
+    IO.println (if isNullish err then s!"{id} found" else s!"{id} failed")
     pure .noval)
 \`\`\`
 
@@ -66,7 +73,7 @@ def main : IO Unit := do
   let ctx ← mkCtx
   (do
 ${client}
-    let ${got} ← ${ns(example)}.${primaryOp} sdk ${args} (← emptyMap)
+    let ${got} ← ${leanNamespace(example)}.${primaryOp} sdk ${args} (← emptyMap)
     IO.println (← stringify ${got})
   ).run ctx
 \`\`\`

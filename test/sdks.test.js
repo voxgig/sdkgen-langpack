@@ -73,7 +73,7 @@ const MEMORY_LINES = [
   "memory: B: 108 operations, each in a scope of the caller's: nodes 7388, funcs 2101, modify 0, " +
     'injections 151 -> nodes 7388, funcs 2101, modify 0, injections 151',
   'memory: C: with no feature, 108 operations grow the heap by 420, all held by results, errors and arguments (420)',
-  ...['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim'].map((name) =>
+  ...['log', 'rbac', 'paging', 'cost', 'debug', 'audit', 'telemetry', 'netsim', 'retry'].map((name) =>
     'memory: C ' + name + ': N=108, +108 slots (exactly 108), funcs +0, injections +0'),
 ]
 
@@ -94,6 +94,27 @@ const CONTRACT_LINES = [
   'secrets: auth off with an unnamed exchange: 2 client(s) built',
 ]
 
+// What the suites print of sdkgen 5.7.0's and 5.8.0's changes, by target.
+const COVERED_LINES = {
+  dart: [
+    'paging: 60 case(s) walked',
+    'features: a client held 31 setting(s) of the model',
+    'event stream: let go past 64 byte(s), at chunk 3 of 2000',
+    'methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused',
+    'answers: 6 whole and 22 cut short, 0 misread',
+  ],
+  haskell: [
+    'paging: 60 case(s) walked',
+    'features: a client held 31 setting(s) of the model',
+    'methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused',
+  ],
+  lean: [
+    'paging: 60 case(s) walked',
+    'features: a client held 31 setting(s) of the model',
+    'event stream: let go past 64 byte(s), at chunk 7 of 2000',
+  ],
+}
+
 function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LINES]) {
   const out = Path.join(tmp, name)
   for (const target of ['dart', 'haskell', 'lean']) {
@@ -102,7 +123,7 @@ function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LIN
   const lean = Path.join(out, 'lean')
   Fs.writeFileSync(Path.join(lean, 'lean-toolchain'), pin + '\n')
   Fs.writeFileSync(Path.join(lean, 'suite.sh'), 'lake --version\n' +
-    [...CONTRACT_LINES, ...memory].map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join('') +
+    [...CONTRACT_LINES, ...COVERED_LINES.lean, ...memory].map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join('') +
     (null == passUnder ?
     'echo "PASS 1  FAIL 0"\n' :
     'if [ "$(lake --version)" = "lake ' + passUnder + '" ]; then echo "PASS 1  FAIL 0"; ' +
@@ -115,14 +136,14 @@ function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LIN
 // requires of that target alone and the construction and secrets lines, then a
 // tally that passes.
 function suiteSdk(name, target, lines, contract = CONTRACT_LINES, alloc = ['SDK    ALLOC 20 MB a test'],
-  deadline = DEADLINE_LINES) {
+  deadline = DEADLINE_LINES, covered = COVERED_LINES[target]) {
   const out = Path.join(tmp, name + '-' + target)
   const dir = Path.join(out, target)
   Fs.mkdirSync(dir, { recursive: true })
   Fs.writeFileSync(Path.join(dir, 'lean-toolchain'), 'leanprover/lean4:v4.32.1\n')
   Fs.writeFileSync(Path.join(dir, 'suite.sh'),
     [...('lean' === target ? MEMORY_LINES : []), ...('haskell' === target ? alloc : []),
-      ...('dart' === target ? deadline : []), ...contract, ...lines, 'PASS 3  FAIL 0']
+      ...('dart' === target ? deadline : []), ...contract, ...covered, ...lines, 'PASS 3  FAIL 0']
       .map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join(''))
   Fs.writeFileSync(Path.join(dir, 'Makefile'), 'test:\n\t@sh suite.sh\n')
   return out
@@ -460,7 +481,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
 
   test('only the models that require the credential refuse a keyless client', () => {
     deepStrictEqual(Object.keys(MODELS),
-      ['open', 'required', 'public', 'pair', 'basic', 'query', 'cookie', 'moved', 'few',
+      ['open', 'required', 'public', 'pair', 'basic', 'query', 'cookie', 'moved', 'few', 'bare',
         ...SET_MODELS])
     ok(!MODELS.open.auth.includes('required'))
     ok(MODELS.moved.auth.startsWith(MODELS.open.auth))
@@ -494,7 +515,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('a model names where its secrets suite re-places a bought token', () => {
     const placed = (name) => /\bin: '(query|cookie)'/.exec(MODELS[name].auth)?.[1] ?? 'header'
     deepStrictEqual(['query', 'cookie'].map(placed), ['query', 'cookie'])
-    for (const name of Object.keys(MODELS).filter((n) => !MODELS[n].sets)) {
+    for (const name of Object.keys(MODELS).filter((n) => !MODELS[n].sets && 'bare' !== n)) {
       const line = 'secrets: re-placed 1 bought token(s) in the ' + placed(name) +
         ' as prepareAuth places one'
       strictEqual(MODELS[name].keyless.includes(line), '' !== MODELS[name].auth, name)
@@ -523,8 +544,22 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     ok(MODELS.few.features.length < FEATURES.length)
     for (const name of ['proxy', 'cost', 'audit', 'cache']) ok(!MODELS.few.features.includes(name), name)
     ok(MODELS.few.features.includes('secrets'))
-    for (const name of Object.keys(MODELS).filter((n) => 'few' !== n && !SET_MODELS.includes(n))) {
+    for (const name of Object.keys(MODELS).filter((n) => !['few', 'bare', ...SET_MODELS].includes(n))) {
       strictEqual(MODELS[name].features, undefined, name)
+    }
+  })
+
+  test('bare is open with no feature beside test', () => {
+    strictEqual(MODELS.bare.auth, MODELS.open.auth)
+    deepStrictEqual(MODELS.bare.features, [])
+    deepStrictEqual(MODELS.bare.keyless, MODELS.open.keyless.filter((line) => !line.startsWith('secrets: ')))
+  })
+
+  test('moved moves the switch of a feature that has a required option, and of one that has none', () => {
+    const { auth, option } = MODELS.moved
+    for (const [name, asks] of [['retry', true], ['audit', false]]) {
+      match(auth, new RegExp("'feature\\." + name + "\\.active': \\{ path: '(?!feature\\.)"), name)
+      strictEqual(option.includes("'feature." + name + '.'), asks, name)
     }
   })
 
@@ -603,7 +638,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('generate refuses a model it does not know, before writing anything', async () => {
     const out = Path.join(tmp, 'unknown-model')
     await rejects(generate(out, env(), 'closed'),
-      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, two-required, two-served, signing, signing-required, client, refresh, bound\)/)
+      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, bare, two-required, two-served, signing, signing-required, client, refresh, bound\)/)
     ok(!Fs.existsSync(out))
   })
 })
@@ -755,6 +790,59 @@ describe('sdks.js requires the lines the map refusal and an unnamed exchange pri
     Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: ['retry', 'secrets'] }))
     await rejects(run('haskell', out, env()),
       /no line matching \^secrets: auth off with an unnamed exchange/)
+  })
+})
+
+
+describe('sdks.js requires the lines of what sdkgen 5.7.0 and 5.8.0 changed', () => {
+
+  for (const target of ['dart', 'haskell', 'lean']) {
+    test(target + ' fails without any one of them, unless it is a base branch\'s', async () => {
+      const all = COVERED_LINES[target]
+      for (const [i, line] of all.entries()) {
+        const out = suiteSdk('covered-' + i, target, PRIMARY_LINES, undefined, undefined, undefined,
+          all.filter((other) => line !== other))
+        await rejects(run(target, out, env()),
+          new RegExp('^Error: ' + target + ': the suite printed no line matching \\^' + line.slice(0, 8)))
+        strictEqual((await run(target, out, env(), false)).tallies.length, 1)
+      }
+    })
+  }
+
+  test('a record without paging asks for no table', async () => {
+    const lines = COVERED_LINES.dart.filter((line) => !line.startsWith('paging'))
+    const out = suiteSdk('covered-nopaging', 'dart', PRIMARY_LINES, undefined, undefined, undefined, lines)
+    Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: ['secrets'] }))
+    strictEqual((await run('dart', out, env())).tallies.length, 1)
+  })
+
+  test('a record of no feature asks for no setting of one', async () => {
+    const lines = COVERED_LINES.haskell.filter((line) => !/^(paging|features)/.test(line))
+    const out = suiteSdk('covered-nofeature', 'haskell', PRIMARY_LINES, undefined, undefined, undefined, lines)
+    Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: [] }))
+    strictEqual((await run('haskell', out, env())).tallies.length, 1)
+  })
+})
+
+
+describe('sdks.js stops a suite that never ends', () => {
+
+  test('one that goes silent fails, naming the last line it printed', async () => {
+    const out = suiteSdk('hung', 'haskell', PRIMARY_LINES)
+    Fs.appendFileSync(Path.join(out, 'haskell', 'suite.sh'), 'exec sleep 60\n')
+    const started = Date.now()
+    await rejects(run('haskell', out, env({ SDKS_QUIET_MS: '500' })),
+      /^Error: `make test` printed nothing for 0\.5 s and was stopped; the last line it printed: "PASS 3  FAIL 0"$/)
+    ok(Date.now() - started < 30000, 'the runner waited for the suite')
+  })
+
+  test('one that prints as it goes may take longer than that in all', async () => {
+    const out = suiteSdk('slow', 'haskell', PRIMARY_LINES)
+    const suite = Path.join(out, 'haskell', 'suite.sh')
+    Fs.writeFileSync(suite, 'for i in 1 2 3 4 5; do echo "$i"; sleep 0.3; done\n' + Fs.readFileSync(suite, 'utf8'))
+    strictEqual((await run('haskell', out, env({ SDKS_QUIET_MS: '1200' }))).tallies.length, 1)
   })
 })
 

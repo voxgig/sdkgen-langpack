@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'utility/MediaUtility.dart' show hasBody;
 import 'utility/voxgig_struct.dart' as vs;
 
 class Response {
@@ -13,6 +14,10 @@ class Response {
   bool unreadable = false;
   // Set by a transport that read the body as JSON, which may keep no text.
   bool parsed = false;
+  // The bytes of the body, set by a transport that counted them.
+  int? bytes;
+  // Whether there is a body for json to read.
+  bool readable = false;
 
   Response(dynamic resmap) {
     status = vs.getprop(resmap, 'status', -1);
@@ -23,6 +28,9 @@ class Response {
     err = vs.getprop(resmap, 'err');
     unreadable = true == vs.getprop(resmap, 'unreadable');
     parsed = true == vs.getprop(resmap, 'parsed');
+    final count = vs.getprop(resmap, 'bytes');
+    bytes = count is int ? count : null;
+    readable = hasBody(resmap);
   }
 
   Future<dynamic> json() async =>

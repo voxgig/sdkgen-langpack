@@ -6,7 +6,7 @@ import { KIT, getModelPath, nom } from '@voxgig/apidef'
 import { dartPackageName } from './Package_dart'
 import { dartTestCall } from './utility_dart'
 
-import { LANG } from './Language_dart'
+import { LANG, dartAccessor } from './Language_dart'
 
 
 const ReadmeExplanation = cmp(function ReadmeExplanation(props: any) {
@@ -24,8 +24,9 @@ just \`create({'name': 'example'})\`.
 
 For a typed, documented view of each entity and operation, the generated
 \`${Name}Types.dart\` provides a class per entity plus per-op request/match
-classes (e.g. \`${Name}.fromMap(entity.data())\` and \`model.toMap()\`), so you
-can convert to and from those maps wherever you want compile-time structure.
+classes. Each has a \`fromMap\` constructor, which takes \`entity.data()\`, and
+a \`toMap\` method, so you can convert to and from those maps wherever you want
+compile-time structure.
 The typed models follow the schema only when the SDK is regenerated.
 
 ### Package structure
@@ -63,7 +64,7 @@ Entity instances are stateful. After a successful \`${primaryOp}\`, the entity
 stores the returned data and match criteria internally.
 
 \`\`\`dart
-final ${eVar} = client.${eName}();
+final ${eVar} = client.${dartAccessor(eName)}();
 await ${eVar}.${primaryOp}(${dartTestCall(model, ex, primaryOp, '').arg});
 
 // ${eVar}.data() now returns the ${eVar} data from the last ${primaryOp}

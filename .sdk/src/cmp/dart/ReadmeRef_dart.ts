@@ -1,6 +1,7 @@
 
 import { cmp, each, Content, bodyNote, codecTier, canonToType, File, entityIdField, opRequestShape, opTypeShape, safeVarName, exampleVarName, optionDocs, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefOptions } from '@voxgig/sdkgen'
+import * as Sdkgen from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,11 +9,11 @@ import {
 } from '@voxgig/apidef'
 
 import { selectablePoints } from './mockExample_dart'
-import { dartLit, dartOpArg, dartString, unreadOptions } from './utility_dart'
+import { dartEntries, dartLit, dartOpArg, dartString, quickOptions, unreadOptions } from './utility_dart'
 
 import { dartPackageName } from './Package_dart'
 
-import { LANG } from './Language_dart'
+import { LANG, dartAccessor } from './Language_dart'
 
 
 // The names a call of an operation takes, less those the model only assumes.
@@ -155,7 +156,7 @@ final client = ${model.const.Name}SDK.test();
 
     // Entity factory methods
     publishedEntities.map((ent: any) => {
-      Content(`#### \`${ent.Name}([entopts])\`
+      Content(`#### \`${dartAccessor(ent.Name)}([entopts])\`
 
 Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass no argument for no initial data.
 
@@ -198,6 +199,8 @@ Close the connections the client keeps open between requests. Idle ones close at
 
 `)
 
+    ;(Sdkgen as any).ReadmeRefEvents?.({ target, data: '`data()`', direct: '`direct()`' })
+
 
     // Entity reference sections
     publishedEntities.map((ent: any) => {
@@ -220,7 +223,7 @@ Close the connections the client keeps open between requests. Idle ones close at
       }
 
       Content(`\`\`\`dart
-final ${eVar} = client.${ent.Name}();
+final ${eVar} = client.${dartAccessor(ent.Name)}();
 \`\`\`
 
 `)
@@ -279,14 +282,14 @@ ${desc}
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(', ')}}`
               : ''
             Content(`\`\`\`dart
-final result = await client.${ent.Name}().${opname}(${arg});
+final result = await client.${dartAccessor(ent.Name)}().${opname}(${arg});
 \`\`\`
 
 `)
           }
           else if ('list' === opname) {
             Content(`\`\`\`dart
-final results = await client.${ent.Name}().list(${dartOpArg(ent, 'list')});
+final results = await client.${dartAccessor(ent.Name)}().list(${dartOpArg(ent, 'list')});
 for (final ${eVar} in results) {
   print(${eVar}.data());
 }
@@ -298,7 +301,7 @@ for (final ${eVar} in results) {
             const createItems = opRequestShape(ent, 'create').items
               .filter((it: any) => !it.optional)
             Content(`\`\`\`dart
-final result = await client.${ent.Name}().create({
+final result = await client.${dartAccessor(ent.Name)}().create({
 `)
             createItems.map((it: any) => {
               Content(`  ${dartString(it.name)}: ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, LANG)}
@@ -320,7 +323,7 @@ final result = await client.${ent.Name}().create({
               (bodyless(ent.op[opname]) ? '' :
                 `  // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}\n`)
             Content(`\`\`\`dart
-final result = await client.${ent.Name}().${opname}({
+final result = await client.${dartAccessor(ent.Name)}().${opname}({
 ${updateLines}});
 \`\`\`
 
@@ -384,14 +387,16 @@ Return the entity options.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const options = quickOptions(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, any] => [`feature.${f.name}.active`, 'true']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${(Sdkgen as any).activationNote?.(off) ?? 'Features are activated via the `feature` option:'}
 
 \`\`\`dart
-final client = ${model.const.Name}SDK({
-  'feature': {
-${off.map((f: any) => `    '${f.name}': {'active': true},\n`).join('')}  },
+final client = ${model.const.Name}SDK({${dartEntries(options, '  ', 1)}
 });
 \`\`\`
 

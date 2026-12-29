@@ -9,6 +9,15 @@ import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
 
+// The SDK's own refusals: another attempt would be refused the same way.
+const REFUSED = [
+  'binary_redirect_refused', 'binary_source_refused', 'binary_source_spent',
+  'fetch_getonly_block', 'fetch_invalid', 'fetch_mode_block',
+  'fetch_no_client', 'fetch_no_transport', 'fetch_test_block', 'fetch_tls',
+  'hmac_body', 'hmac_credential', 'hmac_digest', 'hmac_secret',
+  'request_aborted'
+];
+
 // Automatic retry of transient failures with exponential backoff and
 // jitter. Wraps the active transport so a single operation call may make
 // several HTTP attempts. A failure is retryable when the transport throws
@@ -77,9 +86,9 @@ class RetryFeature extends BaseFeature {
 
       final retryable = _retryable(res);
       if (!retryable || attempt >= max) {
-        // Out of attempts: rethrow a thrown error to preserve pipeline
-        // semantics, otherwise return the last response/error.
-        if (threw && attempt >= max) {
+        // Rethrow a thrown error to preserve pipeline semantics, otherwise
+        // return the last response/error.
+        if (threw) {
           throw res;
         }
         return res;
@@ -97,7 +106,7 @@ class RetryFeature extends BaseFeature {
       return true;
     }
     if (iserr(res)) {
-      return true;
+      return !REFUSED.contains(errcode(res));
     }
     final status = vs.getprop(res, 'status');
     if (status is! num) {
@@ -142,12 +151,15 @@ class RetryFeature extends BaseFeature {
       track['retry'] = <String, dynamic>{'attempts': 0, 'retries': <dynamic>[]};
     }
     track['retry']['attempts']++;
-    track['retry']['retries'].add({
-      'attempt': attempt,
-      'status': vs.getprop(res, 'status'),
-      'error': iserr(res) ? ctx.utility.clean(ctx, errmsg(res)) : null,
-      'wait': wait,
-    });
+    keepLast(
+        track['retry']['retries'],
+        {
+          'attempt': attempt,
+          'status': vs.getprop(res, 'status'),
+          'error': iserr(res) ? ctx.utility.clean(ctx, errmsg(res)) : null,
+          'wait': wait,
+        },
+        options['max'] ?? 1000);
   }
 }
 

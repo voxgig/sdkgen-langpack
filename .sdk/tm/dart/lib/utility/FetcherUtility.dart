@@ -6,8 +6,9 @@ import 'dart:typed_data';
 import 'voxgig_struct.dart' as vs;
 
 import 'CleanUtility.dart' show cleanSecret;
-import 'MediaUtility.dart' show headerValue;
+import 'MediaUtility.dart' show headerValue, isEventStream;
 import 'OptionUtility.dart' show OPTION, featureOption, option;
+import 'ResultBodyUtility.dart' show eventBytes;
 
 // Several CDNs refuse a library's own agent, so a request without one
 // carries the browser-shaped agent the other targets send.
@@ -44,8 +45,9 @@ Future<dynamic> fetcher(dynamic ctx, dynamic fullurl, dynamic fetchdef) async {
       return refused;
     }
     final keepText = showsText(ctx);
+    final most = eventBytes(ctx);
     Future<dynamic> send(dynamic url, dynamic def) =>
-        _clientFetch(ctx.client, url, def, keepText);
+        _clientFetch(ctx.client, url, def, keepText, most);
     return _follows(fetchdef)
         ? _followRedirects(ctx, send, fullurl, fetchdef)
         : send(fullurl, fetchdef);
@@ -95,7 +97,8 @@ bool _follows(dynamic fetchdef) {
   return null == redirect || 'follow' == redirect;
 }
 
-String _originOf(String url) {
+// The scheme, host and port of an http URL, or '' for any other text.
+String originOf(String url) {
   try {
     return Uri.parse(url).origin;
   } catch (_e) {
@@ -153,7 +156,7 @@ Future<dynamic> _followRedirects(
     final toget = 303 == status
         ? 'HEAD' != method && 'GET' != method
         : 'POST' == method && 307 != status && 308 != status;
-    final cross = _originOf(next) != _originOf(url);
+    final cross = originOf(next) != originOf(url);
     final body = toget ? null : vs.getprop(def, 'body');
 
     if (null != body && cross) {
@@ -205,13 +208,14 @@ Future<dynamic> _followRedirects(
 // Default live transport over dart:io HttpClient. Returns a transport-shaped
 // map: { status, statusText, headers, body, json } — the same shape as the
 // test feature's mock, so the result pipeline treats both identically, plus
-// `unreadable` and `parsed`. A `timeout` in the fetch definition bounds the
-// whole request, every hop of a redirect included, in ms.
+// `url`, `unreadable`, `parsed` and `bytes`. A `timeout` in the fetch
+// definition bounds the whole request, every hop of a redirect included, in ms.
 //
 // Called directly, each request has a connection of its own. Set as
 // `system.fetch`, the default, an SDK client sends through _clientFetch.
 Future<dynamic> httpFetch(dynamic fullurl, dynamic fetchdef) {
-  Future<dynamic> alone(dynamic url, dynamic def) => _alone(url, def, true);
+  Future<dynamic> alone(dynamic url, dynamic def) =>
+      _alone(url, def, true, null);
   return _follows(fetchdef)
       ? _followRedirects(null, alone, fullurl, fetchdef)
       : alone(fullurl, fetchdef);
@@ -220,14 +224,14 @@ Future<dynamic> httpFetch(dynamic fullurl, dynamic fetchdef) {
 // On a client of its own, closed when the request ends, so a bound covers the
 // connect as well.
 Future<dynamic> _alone(
-    dynamic fullurl, dynamic fetchdef, bool keepText) async {
+    dynamic fullurl, dynamic fetchdef, bool keepText, int? most) async {
   final client = _httpClient(proxyRoute(fetchdef));
   final bound = _bound(fetchdef);
   if (null != bound) {
     client.connectionTimeout = bound;
   }
   try {
-    final sent = _send(client, fullurl, fetchdef, keepText);
+    final sent = _send(client, fullurl, fetchdef, keepText, most);
     return await (null == bound ? sent : sent.timeout(bound));
   } finally {
     client.close(force: true);
@@ -241,8 +245,10 @@ Duration? _bound(dynamic fetchdef) {
 
 // A request with no route keeps HttpClient's own default, which takes a proxy
 // from http_proxy, https_proxy and no_proxy in the environment.
+//
+// It hands gzip data that breaks off over as whole, so _bodyOf decodes it.
 HttpClient _httpClient(String? route) {
-  final http = HttpClient();
+  final http = HttpClient()..autoUncompress = false;
   if (null != route) {
     http.findProxy = (_url) => route;
   }
@@ -354,21 +360,22 @@ class _Stale implements Exception {
 
 // A request that can go out again, and carries no bound of its own, shares
 // its SDK client's kept-alive connections; any other has one of its own.
-Future<dynamic> _clientFetch(
-    dynamic owner, dynamic fullurl, dynamic fetchdef, bool keepText) async {
+Future<dynamic> _clientFetch(dynamic owner, dynamic fullurl, dynamic fetchdef,
+    bool keepText, int? most) async {
   final method =
       (vs.getprop(fetchdef, 'method', 'GET') ?? 'GET').toString().toUpperCase();
   if (null == owner ||
       null != _bound(fetchdef) ||
       !_resendable.contains(method)) {
-    return _alone(fullurl, fetchdef, keepText);
+    return _alone(fullurl, fetchdef, keepText, most);
   }
   final route = proxyRoute(fetchdef);
   final conns = _connections[owner] ??= _Connections();
   try {
-    return await _send(conns.open(route), fullurl, fetchdef, keepText, conns);
+    return await _send(
+        conns.open(route), fullurl, fetchdef, keepText, most, conns);
   } on _Stale {
-    return _alone(fullurl, fetchdef, keepText);
+    return _alone(fullurl, fetchdef, keepText, most);
   }
 }
 
@@ -500,18 +507,33 @@ class _Stop {
     }
   }
 
-  Future<Uint8List> read(Stream<List<int>> stream) {
+  // The whole body, or at least its first `most` bytes: what is left of it is
+  // never read, and the connection is dropped.
+  Future<Uint8List> read(Stream<List<int>> stream, [int? most]) {
     final all = BytesBuilder(copy: false);
     final body = _body = Completer<Uint8List>();
-    _read = stream.listen(all.add, onError: (Object err, StackTrace st) {
-      if (!body.isCompleted) {
-        body.completeError(err, st);
-      }
-    }, onDone: () {
+    void whole() {
       if (!body.isCompleted) {
         body.complete(all.takeBytes());
       }
-    }, cancelOnError: true);
+    }
+
+    void enough() {
+      if (null != most && most <= all.length) {
+        _read?.cancel();
+        whole();
+      }
+    }
+
+    _read = stream.listen((chunk) {
+      all.add(chunk);
+      enough();
+    }, onError: (Object err, StackTrace st) {
+      if (!body.isCompleted) {
+        body.completeError(err, st);
+      }
+    }, onDone: whole, cancelOnError: true);
+    enough();
     if (aborted) {
       _abort();
     }
@@ -519,13 +541,14 @@ class _Stop {
   }
 }
 
-Future<dynamic> _send(
-    HttpClient client, dynamic fullurl, dynamic fetchdef, bool keepText,
+Future<dynamic> _send(HttpClient client, dynamic fullurl, dynamic fetchdef,
+    bool keepText, int? most,
     [_Connections? conns]) async {
   final stop =
       _Stop(vs.getprop(fetchdef, 'signal'), null == conns ? client : null);
   try {
-    return await _sendTo(client, fullurl, fetchdef, keepText, conns, stop);
+    return await _sendTo(
+        client, fullurl, fetchdef, keepText, most, conns, stop);
   } finally {
     stop.done();
   }
@@ -534,6 +557,47 @@ Future<dynamic> _send(
 // As fetch's text() reads a body: a byte sequence that is not UTF-8 becomes
 // U+FFFD, so a redirect's page in another charset is still followed.
 String _text(List<int> bytes) => utf8.decode(bytes, allowMalformed: true);
+
+Future<Uint8List> _bodyOf(_Stop stop, HttpClientResponse res,
+    Map<String, dynamic> headers, int? most) async {
+  final coding = (headers['content-encoding'] ?? '').toString();
+  if ('gzip' != coding.trim().toLowerCase()) {
+    return stop.read(res, most);
+  }
+  final sent = BytesBuilder(copy: false);
+  final whole = await stop.read(
+      res.map<List<int>>((chunk) {
+        sent.add(chunk);
+        return chunk;
+      }).transform(gzip.decoder),
+      most);
+  if ((null == most || whole.length < most) &&
+      _brokeOff(sent.takeBytes(), whole.length)) {
+    throw const HttpException('the gzip data of the body broke off');
+  }
+  return whole;
+}
+
+// Whether gzip data lacks the end that states the length of what it holds. The
+// end of several members states that of the last alone, so no such data is judged.
+bool _brokeOff(Uint8List sent, int length) {
+  if (sent.isEmpty || 0x1F != sent[0]) {
+    return false;
+  }
+  if (sent.length < 18) {
+    return true;
+  }
+  final stated = ByteData.sublistView(sent, sent.length - 4);
+  if (length % 0x100000000 == stated.getUint32(0, Endian.little)) {
+    return false;
+  }
+  for (var at = 1; at < sent.length - 2; at++) {
+    if (0x1F == sent[at] && 0x8B == sent[at + 1] && 8 == sent[at + 2]) {
+      return false;
+    }
+  }
+  return true;
+}
 
 // Text goes out in the charset its content type names, and as UTF-8 where that
 // names none.
@@ -557,7 +621,7 @@ List<int>? _bodyBytes(dynamic body, String type) {
 // A body is decoded straight from its bytes to JSON, and its text is kept only
 // where something reads it, or where it is not JSON or not a success.
 Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
-    bool keepText, _Connections? conns, _Stop stop) async {
+    bool keepText, int? most, _Connections? conns, _Stop stop) async {
   final uri = Uri.parse(fullurl.toString());
   final method =
       (vs.getprop(fetchdef, 'method', 'GET') ?? 'GET').toString();
@@ -627,8 +691,26 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
     }
     rethrow;
   }
-  final keep = keepText || 200 > res.statusCode || 300 <= res.statusCode;
-  String? text = keep ? _text(await stop.read(res)) : null;
+
+  final hmap = <String, dynamic>{};
+  res.headers.forEach((name, values) {
+    hmap[name.toLowerCase()] = values.join(', ');
+  });
+
+  final events = isEventStream(res.statusCode, hmap);
+  final takes = !events || null == most
+      ? null
+      : most <= res.contentLength
+          ? 0
+          : most;
+  final whole = await _bodyOf(stop, res, hmap, takes);
+  if (null == takes || whole.length < takes) {
+    conns?.finish(socket);
+  }
+
+  final keep =
+      keepText || events || 200 > res.statusCode || 300 <= res.statusCode;
+  String? text = keep ? _text(whole) : null;
 
   dynamic parsed;
   var unreadable = false;
@@ -643,7 +725,6 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
       }
     }
   } else {
-    final whole = await stop.read(res);
     try {
       parsed = _jsonBytes.convert(whole);
       read = true;
@@ -652,22 +733,18 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
       unreadable = '' != text.trim();
     }
   }
-  conns?.finish(socket);
-
-  final hmap = <String, dynamic>{};
-  res.headers.forEach((name, values) {
-    hmap[name.toLowerCase()] = values.join(', ');
-  });
 
   dynamic jsonBody() => parsed;
 
   return {
     'status': res.statusCode,
     'statusText': res.reasonPhrase,
+    'url': uri.toString(),
     'headers': hmap,
-    'body': null == text || '' == text ? null : text,
+    'body': null == text || ('' == text && !events) ? null : text,
     'json': jsonBody,
     'unreadable': unreadable,
     'parsed': read,
+    'bytes': whole.length,
   };
 }

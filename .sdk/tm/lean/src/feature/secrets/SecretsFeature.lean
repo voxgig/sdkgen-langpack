@@ -104,9 +104,9 @@ def GRANT_CLIENT : String := "client_credentials"
 def CLIENT_ID : String := "client.id"
 def CLIENT_SECRET : String := "client.secret"
 
-/-- The purchase's own bound, in seconds: the timeout feature's wrapper is
+/-- The purchase's own bound, in milliseconds: the timeout feature's wrapper is
     above it. -/
-def EXCHANGE_TIMEOUT : Float := 30.0
+def EXCHANGE_TIMEOUT : Float := 30000.0
 
 def REDIRECT_MAX : Nat := 5
 

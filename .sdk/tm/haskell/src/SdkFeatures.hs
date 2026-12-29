@@ -15,12 +15,13 @@ import Control.Concurrent (threadDelay)
 import Control.Exception
   ( SomeAsyncException, SomeException, displayException, fromException, throwIO
   , toException, try )
-import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, when)
+import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, when, zipWithM, (<=<))
 import Data.Bits ((.&.), (.|.), rotateL, shiftL, xor)
 import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, toLower)
 import Data.IORef
-import Data.List (dropWhileEnd, isPrefixOf, nub, sortBy)
-import Data.Maybe (isJust, isNothing)
+import Data.List (dropWhileEnd, find, isPrefixOf, nub, partition, sort, sortBy)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
+import qualified Data.Text as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Numeric (showHex)
@@ -29,11 +30,12 @@ import System.IO (IOMode (ReadMode), hGetChar, hPutStrLn, stderr, withBinaryFile
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), emptyList, emptyMap, mkList
-  , getprop, setprop, delprop, getelem, keysof, listItems
-  , clone, merge, transform, select, size, isempty, ismap, isNoval, isNullish
-  , vint, walk )
+  , getprop, setprop, delprop, keysof, listItems, mapEntries
+  , clone, merge, transform, select, size, isempty, ismap, isnode, isNoval, isNullish
+  , stringify, vint, walk )
 import SdkTypes
 import SdkHelpers
+import SdkJson (jsonRead)
 import SdkOption hiding (secretsActive)
 import SdkRuntime
 
@@ -113,6 +115,15 @@ quietly act = do
     Right () -> pure ()
     Left e | isAsyncException e -> throwIO e
            | otherwise -> pure ()
+
+-- The names of the headers that features write anew for each call.
+percall :: Context -> IO [String]
+percall ctx = map vstring <$> (listItems =<< scratchGet ctx "percall")
+
+addPercall :: Context -> [String] -> IO ()
+addPercall ctx names = do
+  held <- percall ctx
+  scratchSet ctx "percall" =<< ja (map Str (held ++ names))
 
 -- The platform's random source where it has one; the SDK's own generator
 -- otherwise, which is not a cryptographic one.
@@ -204,10 +215,16 @@ retryFeature = do
                 _ -> retryAfterMs (vstring ra) <$> defaultNowMs
             _ -> pure Nothing
         _ -> pure Nothing
-      retryable resV merr =
-        if isJust merr then pure True
-        else if isNoval resV then pure True
-        else case resV of { VMap _ -> do { st <- getp resV "status"; sts <- statuses; pure (case st of { VNum n -> truncate n `elem` sts; _ -> False }) }; _ -> pure False }
+      -- The SDK's own refusals: another attempt would be refused the same way.
+      refused err = (`elem` [ "fetch_getonly_block", "fetch_invalid", "fetch_mode_block"
+                            , "fetch_no_transport", "fetch_test_block", "request_aborted" ]) <$> errCode err
+      retryable out = case out of
+        Left e | isAsyncException e -> pure False
+               | Just (SdkException err) <- fromException e -> not <$> refused err
+               | otherwise -> pure True
+        Right (_, Just err) -> not <$> refused err
+        Right (resV, _) | isNoval resV -> pure True
+                        | otherwise -> do st <- getp resV "status"; sts <- statuses; pure (case st of { VNum n -> truncate n `elem` sts; _ -> False })
       backoff resV attempt = do
         opts <- readIORef options
         minDelay <- optNum opts "minDelay" 50; maxDelay <- optNum opts "maxDelay" 2000; factor <- optNum opts "factor" 2
@@ -219,16 +236,26 @@ retryFeature = do
             jv <- getp opts "jitter"
             jitter <- case jv of VBool False -> pure 0; _ -> do j <- randInt (max 1 (round minDelay)); pure (fromIntegral j)
             pure (min maxDelay (base + jitter))
-      track ctx = do cl <- cc ctx; bucket <- trackBucket cl "retry" (do rs <- emptyList; jo [("attempts", VNum 0), ("retries", rs)]); bumpNum bucket "attempts" 1
+      track ctx attempt out wait = do
+        cl <- cc ctx; bucket <- trackBucket cl "retry" (do rs <- emptyList; jo [("attempts", VNum 0), ("retries", rs)])
+        bumpNum bucket "attempts" 1
+        status <- either (const (pure VNoval)) ((`getp` "status") . fst) out
+        failed <- either (fmap (: []) . thrownText) (mapM errMsg . maybeToList . snd) out
+        record <- cleanUtil ctx =<< jo ([("attempt", vint attempt)] ++ [("status", status) | VNum _ <- [status]]
+          ++ [("error", Str msg) | msg <- failed] ++ [("wait", VNum wait)])
+        opts <- readIORef options
+        retries <- getp bucket "retries"; appendList retries record
+        trimList retries =<< optInt opts "max" 1000
+      thrownText e = case fromException e of Just (SdkException err) -> errMsg err; Nothing -> pure (displayException e)
       withRetry ctx url fd inner = do
         opts <- readIORef options
         retries <- optInt opts "retries" 2
         let loop attempt = do
               out <- try (inner ctx url fd)
-              ret <- either (pure . not . isAsyncException) (uncurry retryable) out
+              ret <- retryable out
               -- What the last attempt threw is thrown on, as it came.
               if not ret || attempt >= retries then either throwIO pure out
-              else do w <- backoff (either (const VNoval) fst out) attempt; track ctx; sleepOf opts w; loop (attempt + 1)
+              else do w <- backoff (either (const VNoval) fst out) attempt; track ctx (attempt + 1) out w; sleepOf opts w; loop (attempt + 1)
         loop 0
       initFn ctx opts = do
         om <- toOptsMap opts; writeIORef options om
@@ -291,19 +318,32 @@ timeoutFeature = do
         else do
           fdC <- clone fd
           fd2 <- case fdC of VMap _ -> pure fdC; _ -> emptyMap
-          setp fd2 "timeout" (VNum (ms / 1000))
+          setp fd2 "timeout" (VNum ms)
           start <- nowOf opts
           (res, err) <- inner ctx url fd2
+          whole <- if isJust err then pure res else readAhead res
           now <- nowOf opts
           let elapsed = now - start
           if elapsed > ms
             then do track ctx ms; e <- mkErr "timeout" ("Request exceeded timeout of " ++ show (truncate ms :: Int) ++ "ms"); pure (VNoval, Just e)
-            else pure (res, err)
+            else pure (whole, err)
       initFn ctx opts = do
         om <- toOptsMap opts; writeIORef options om
         a <- optActive opts; writeIORef active a
         when a $ do u <- cu ctx; inner <- readIORef (uFetcher u); writeIORef (uFetcher u) (\c ur f -> withTimeout c ur f inner)
   pure Feature { fName = "timeout", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = \_ _ -> pure () }
+
+-- An answer whose body has been read: its json gives, or raises, again what it
+-- did the once.
+readAhead :: Value -> IO Value
+readAhead res = do
+  json <- getp res "json"
+  held <- if isCallable json then hasBody res else pure False
+  if not held then pure res else do
+    out <- attempted (callJson json)
+    again <- copyMap res
+    setp again "json" (vfunc0 (either throwIO pure out))
+    pure again
 
 -- ------------------------------------------------------------------
 -- ratelimit
@@ -342,41 +382,82 @@ ratelimitFeature = do
 -- cache
 -- ------------------------------------------------------------------
 
+-- What an entry keeps of an answer: its text, and a copy of the values where
+-- reading the text does not give them.
+data CacheSnapshot = CacheSnapshot
+  { cnPlain :: [(String, Value)], cnHeaders :: Value, cnText :: Maybe T.Text
+  , cnEmpty :: Bool, cnValues :: Maybe Value }
+
+data CacheEntry = CacheEntry
+  { ceExpiry :: Double, ceScope :: String, ceSize :: Int, ceSnapshot :: CacheSnapshot }
+
+-- The entries by key, oldest first, and the total of their sizes.
+data CacheHeld = CacheHeld { chEntries :: ![(String, CacheEntry)], chSize :: !Int }
+
 cacheFeature :: IO Feature
-cacheFeature = do
+cacheFeature = cacheFeatureOver =<< newIORef (CacheHeld [] 0)
+
+cacheFeatureOver :: IORef CacheHeld -> IO Feature
+cacheFeatureOver store = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
-  -- key -> (expiry, scope, snapshot), oldest first.
-  store <- newIORef ([] :: [(String, (Double, String, Value))])
   secret <- newIORef ([] :: [Int])
   let track ctx kind = do cl <- cc ctx; bucket <- trackBucket cl "cache" (jo [("hit", VNum 0), ("miss", VNum 0), ("bypass", VNum 0)]); bumpNum bucket kind 1
-      cacheable res = case res of { VMap _ -> do { st <- getp res "status"; pure (case st of { VNum n -> n >= 200 && n < 300; _ -> False }) }; _ -> pure False }
+      change f = atomicModifyIORef' store (\held -> (f held, ()))
+      bounds = do
+        opts <- readIORef options
+        sizes <- getp opts "size"
+        (,) <$> optInt opts "max" 256 <*> optNum sizes "max" 33554432
+      -- Any text is over the bound where the store may hold no entry.
+      over size = do (most, bytes) <- bounds; pure (most < 1 || bytes < fromIntegral (size :: Int))
+      -- A body the transport could not read as JSON passes through, for the
+      -- operation to report. One that declares another type than JSON, or is
+      -- too long, passes by unread.
+      storable res = do
+        status <- getp res "status"
+        unread <- isTrueV <$> getp res "unreadable"
+        ctype <- (`headerText` "content-type") =<< getp res "headers"
+        body <- getp res "body"
+        long <- case body of VStr text -> over (T.length text); _ -> pure False
+        pure (not unread && not long && (null ctype || isJsonMedia ctype)
+          && case status of VNum n -> n >= 200 && n < 300; _ -> False)
       snapshot res = do
-        jv <- getp res "json"
-        d <- case jv of VFunc _ -> callJson jv; _ -> pure VNoval
+        plain <- forM ["status", "statusText", "url"] $ \k -> (,) k <$> getp res k
+        given <- getp res "headers"
         headers <- emptyMap
-        h <- getp res "headers"
-        case h of { VMap _ -> do { ks <- keysof h; forM_ ks $ \k -> do { vv <- getp h k; setp headers (lower k) vv } }; _ -> pure () }
-        st <- getp res "status"; stt <- getp res "statusText"
-        jo [("status", st), ("statusText", stt), ("data", d), ("headers", headers)]
-      replay snap = do
-        d <- getp snap "data"; st <- getp snap "status"; stt <- getp snap "statusText"
-        h <- getp snap "headers"; hC <- clone h; h2 <- case hC of VMap _ -> pure hC; _ -> emptyMap
-        jo [("status", st), ("statusText", stt), ("body", Str "not-used"), ("json", jsonThunk d), ("headers", h2)]
-      evict = do opts <- readIORef options; mx <- optInt opts "max" 256; let go = do s <- readIORef store; when (length s >= mx) (case s of (_ : tl) -> writeIORef store tl >> go; [] -> pure ()) in go
-      digest headers = do
-        ks <- case headers of VMap _ -> keysof headers; _ -> pure []
-        pairs <- fmap concat $ mapM (\k -> do
-          v <- getp headers k
-          pure (if isNullish v then [] else [(lower k, vstring v)])) ks
+        mapEntries given >>= mapM_ (\(k, v) -> setp headers (lower k) v)
+        body <- getp res "body"
+        full <- hasBody res
+        pure CacheSnapshot { cnPlain = plain, cnHeaders = headers, cnEmpty = not full, cnValues = Nothing
+                           , cnText = case body of VStr text -> Just text; _ -> Nothing }
+      -- The snapshot with its body, and the body of this answer. It keeps the
+      -- text alone where reading it gives what the answer's json gave.
+      hold snap given = do
+        body <- cacheBody snap
+        same <- cacheSame body given
+        if same then pure (snap, body) else do
+          values <- clone given
+          let kept = snap { cnValues = Just values }
+          (,) kept <$> cacheBody kept
+      -- A replay offers no text the original did not.
+      replay snap body = do
+        headers <- clone (cnHeaders snap)
+        out <- jo (cnPlain snap ++ [ ("headers", headers), ("json", jsonThunk body)
+          , ("body", if cnEmpty snap then VNull else maybe VNoval VStr (cnText snap)) ])
+        pure (out, Nothing)
+      -- A header that a feature writes anew for each call is no part of the
+      -- request.
+      digest ctx headers = do
+        anew <- percall ctx
+        pairs <- mapEntries headers
         key <- readIORef secret
-        let text = concatMap (\(k, v) -> k ++ ":" ++ v ++ "\n") (sortBy compare pairs)
-        pure (hex64 (siphash24 key (utf8Bytes text)))
+        let kept = sortBy compare [(lower k, vstring v) | (k, v) <- pairs, k `notElem` anew, not (isNullish v)]
+        pure (hex64 (siphash24 key (utf8Bytes (concatMap (\(k, v) -> k ++ ":" ++ v ++ "\n") kept))))
       -- A write drops its own path, what lies under it and its parent listing.
       invalidate url = do
         let path = urlScope url
             collection = urlParent path
-        modifyIORef store (filter (\(_, (_, scope, _)) -> not (scopeUnder scope path || scope == collection)))
+        change (cacheDrop (\_ entry -> scopeUnder (ceScope entry) path || ceScope entry == collection))
       through ctx url fd inner = do
         opts <- readIORef options
         meth <- (\v -> case v of Str s -> upper s; _ -> "GET") <$> getp fd "method"
@@ -387,37 +468,89 @@ cacheFeature = do
             invalidate url
             either (\e -> throwIO (e :: SomeException)) pure r
         else do
-          hd <- digest =<< getp fd "headers"
+          hd <- digest ctx =<< getp fd "headers"
           let key = meth ++ " " ++ url ++ " " ++ hd
           now <- nowOf opts
-          s <- readIORef store
-          case lookup key s of
-            Just (expiry, _, snp) | expiry > now -> do track ctx "hit"; rp <- replay snp; pure (rp, Nothing)
-            _ -> doMiss ctx url fd inner opts key now
+          hit <- atomicModifyIORef' store $ \held -> case lookup key (chEntries held) of
+            Just entry | ceExpiry entry > now -> (held, Just (ceSnapshot entry))
+            _ -> (cacheDrop (\k _ -> k == key) held, Nothing)
+          case hit of
+            Just snap -> do track ctx "hit"; replay snap =<< cacheBody snap
+            Nothing -> doMiss ctx url fd inner opts key now
       doMiss ctx url fd inner opts key now = do
         (res, err) <- inner ctx url fd
-        ok <- cacheable res
-        if isNothing err && ok
-          then do
-            snp <- snapshot res
-            ttl0 <- optNum opts "ttl" 5000
-            ttl <- flip cacheLifetime ttl0 =<< getp snp "headers"
-            if ttl <= 0 then do track ctx "bypass"; rp <- replay snp; pure (rp, Nothing)
-            else do
-              modifyIORef store (filter ((/= key) . fst))
-              evict
-              modifyIORef store (++ [(key, (now + ttl, urlScope url, snp))])
-              track ctx "miss"
-              rp <- replay snp; pure (rp, Nothing)
-          else do track ctx "bypass"; pure (res, err)
+        ok <- if isJust err then pure False else storable res
+        ttl0 <- optNum opts "ttl" 5000
+        ttl <- if ok then flip cacheLifetime ttl0 =<< getp res "headers" else pure 0
+        if ttl <= 0 then do track ctx "bypass"; pure (res, err) else do
+          json <- getp res "json"
+          full <- hasBody res
+          out <- attempted (if full && isCallable json then callJson json else pure VNoval)
+          case out of
+            -- Not stored: the operation meets the failure.
+            Left failed -> do
+              track ctx "bypass"
+              again <- copyMap res
+              setp again "json" (vfunc0 (throwIO failed))
+              pure (again, Nothing)
+            Right given -> do
+              (snap, body) <- flip hold given =<< snapshot res
+              size <- cacheSize snap
+              long <- over size
+              if long then track ctx "bypass" else do
+                (most, bytes) <- bounds
+                change (cachePut most bytes key (CacheEntry (now + ttl) (urlScope url) size snap))
+                track ctx "miss"
+              replay snap body
       initFn ctx opts = do
         om <- toOptsMap opts; writeIORef options om
         a <- optActive opts; writeIORef active a
         when a $ do
-          writeIORef store []
+          writeIORef store (CacheHeld [] 0)
           writeIORef secret =<< randomBytes 16
           u <- cu ctx; inner <- readIORef (uFetcher u); writeIORef (uFetcher u) (\c ur f -> through c ur f inner)
   pure Feature { fName = "cache", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = \_ _ -> pure () }
+
+-- A body of one answer's own. A blank text has no values.
+cacheBody :: CacheSnapshot -> IO Value
+cacheBody snap = case (cnValues snap, cnText snap) of
+  (Just values, _) -> clone values
+  (_, Just text) | not (T.null (T.strip text)) -> orNoval (jsonRead text)
+  _ -> pure VNoval
+
+-- Whether two bodies are the same in kind, in value and in order. What the
+-- reader never makes is not the same.
+cacheSame :: Value -> Value -> IO Bool
+cacheSame a b = case (a, b) of
+  (VNoval, VNoval) -> pure True
+  (VNull, VNull) -> pure True
+  (VBool x, VBool y) -> pure (x == y)
+  (VNum x, VNum y) -> pure (x == y && isNegativeZero x == isNegativeZero y)
+  (VStr x, VStr y) -> pure (x == y)
+  (VList _, VList _) -> do xs <- listItems a; ys <- listItems b; alike xs ys
+  (VMap _, VMap _) -> do
+    xs <- mapEntries a; ys <- mapEntries b
+    if map fst xs /= map fst ys then pure False else alike (map snd xs) (map snd ys)
+  _ -> pure False
+  where alike xs ys = if length xs /= length ys then pure False else and <$> zipWithM cacheSame xs ys
+
+cacheSize :: CacheSnapshot -> IO Int
+cacheSize snap = do
+  values <- maybe (pure 0) (fmap length . jsonifyCompact) (cnValues snap)
+  pure (maybe 0 T.length (cnText snap) + values)
+
+cacheDrop :: (String -> CacheEntry -> Bool) -> CacheHeld -> CacheHeld
+cacheDrop gone (CacheHeld entries size) = CacheHeld kept (size - sum (map (ceSize . snd) lost))
+  where (lost, kept) = partition (uncurry gone) entries
+
+-- An entry in place of the one under its key, once the oldest have made room.
+cachePut :: Int -> Double -> String -> CacheEntry -> CacheHeld -> CacheHeld
+cachePut most bytes key entry held = CacheHeld (chEntries roomy ++ [(key, entry)]) (chSize roomy + ceSize entry)
+  where
+    roomy = room (cacheDrop (\k _ -> k == key) held)
+    room (CacheHeld ((_, oldest) : rest) size)
+      | most <= length rest + 1 || bytes < fromIntegral (size + ceSize entry) = room (CacheHeld rest (size - ceSize oldest))
+    room full = full
 
 -- The configured ttl, capped by the response's Cache-Control; zero when the
 -- response may not be stored.
@@ -644,6 +777,7 @@ telemetryFeature = do
             out <- cleanUtil ctx spanV
             t <- telemetry ctx; bumpNum t "active" (-1)
             spans <- getp t "spans"; appendList spans out
+            trimList spans =<< optInt opts "max" 1000
             expv <- getp opts "exporter"; case expv of VFunc _ -> quietly (() <$ callVfn expv out); _ -> pure ()
           _ -> pure ()
       hookFn name ctx = do
@@ -666,6 +800,7 @@ telemetryFeature = do
                 th <- hget "trace" "X-Trace-Id"; tid <- getp spanV "traceId"; setp hdrs th tid
                 sh <- hget "span" "X-Span-Id"; sid <- getp spanV "spanId"; setp hdrs sh sid
                 ph <- hget "parent" "traceparent"; setp hdrs ph (Str ("00-" ++ vstring tid ++ "-" ++ vstring sid ++ "-01"))
+                addPercall ctx [th, sh, ph]
               _ -> pure ()
           "PreDone" -> do ok <- resultOk ctx; close ctx ok
           "PreUnexpected" -> close ctx False
@@ -849,6 +984,7 @@ clienttrackFeature = do
                 agentH <- hget "agent" "User-Agent"; setNC hdrs agentH nm
                 clientH <- hget "client" "X-Client-Id"; setNC hdrs clientH s
                 reqH <- hget "request" "X-Request-Id"; setp hdrs reqH (Str rid)
+                addPercall ctx [reqH]
                 cl <- cc ctx
                 bucket <- trackBucket cl "clienttrack" (jo [("session", Str s), ("requests", VNum 0), ("clientName", Str nm)])
                 setp bucket "requests" (vint reqCount); setp bucket "lastRequestId" (Str rid)
@@ -865,146 +1001,397 @@ pagingFeature :: IO Feature
 pagingFeature = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
-  let isList ctx = do opts <- readIORef options; ops <- optStrList opts "ops" ["list"]; op <- readIORef (cOp ctx); pure (opName op `elem` ops)
-      numOf v = case v of VNoval -> VNoval; VNull -> VNoval; _ -> case reads (strip (vstring v)) :: [(Double, String)] of { [(x, "")] -> VNum x; _ -> VNoval }
-      hookFn name ctx = do
-        a <- readIORef active; il <- isList ctx
-        when (a && il) $ case name of
+  let hookFn name ctx = do
+        a <- readIORef active
+        opts <- readIORef options
+        ops <- optStrList opts "ops" ["list"]
+        op <- readIORef (cOp ctx)
+        when (a && opName op `elem` ops) $ case name of
           "PreRequest" -> do
-            specV <- readIORef (cSpec ctx)
-            case specV of
-              VMap _ -> do
-                qv <- getp specV "query"
-                q <- case qv of VMap _ -> pure qv; _ -> do m <- emptyMap; setp specV "query" m; pure m
-                opts <- readIORef options
-                pageParam <- optStr opts "pageParam" "page"; limitParam <- optStr opts "limitParam" "limit"; cursorParam <- optStr opts "cursorParam" "cursor"
-                ctrl <- readIORef (cCtrl ctx); pgv <- getp ctrl "paging"; let paging = case pgv of { VMap _ -> pgv; _ -> VNoval }
-                -- GraphQL paginates through operation VARIABLES, not the
-                -- query string. This hook runs after makeSpec, so spec.body
-                -- already holds the { query, variables } envelope, and before
-                -- makeFetchDef serialises it.
-                point <- readIORef (cPoint ctx)
-                kind <- getStrD point "kind" ""
-                let field k = case paging of VMap _ -> getp paging k; _ -> pure VNoval
-                cur <- field "cursor"; nxt <- field "next"
-                base <- getStrD specV "base" ""
-                if kind == "graphql" then graphqlPreRequest opts specV point paging else do
-                  case nxt of
-                    _ | not (isNullish cur) -> setp q cursorParam cur
-                    Str link | not (linkForeign link base) -> followLink specV link
-                    _ -> do
-                      pv <- getp q pageParam
-                      when (isNullish pv) $ do
-                        -- A record written back by PreResult holds the page
-                        -- just fetched as `page` and the one to fetch as
-                        -- `nextPage`, so nextPage wins.
-                        np <- field "nextPage"; pg <- field "page"; sp <- getp opts "startPage"
-                        setp q pageParam (head ([v | v <- [np, pg, sp], not (isNullish v)] ++ [VNum 1]))
-                  lim <- getp opts "limit"
-                  q2 <- getp specV "query"
-                  unless (isNullish lim) $ do lv <- getp q2 limitParam; when (isNullish lv) (setp q2 limitParam lim)
-              _ -> pure ()
+            spec <- readIORef (cSpec ctx)
+            when (ismap spec) (pagingAsk opts ctx spec)
           "PreResult" -> do
-            rv <- readIORef (cResult ctx)
-            case rv of
-              VMap _ -> do
-                hv <- getp rv "headers"; let headers = case hv of { VMap _ -> hv; _ -> VNoval }
-                headersM <- case headers of VMap _ -> pure headers; _ -> emptyMap
-                body <- getp rv "body"
-                xpage <- numOf <$> headerCI headersM "x-page"
-                xtot <- numOf <$> headerCI headersM "x-total-count"
-                xnext <- numOf <$> headerCI headersM "x-next-page"
-                paging <- jo [("page", xpage), ("totalCount", xtot), ("nextPage", xnext), ("next", VNoval), ("cursor", VNoval), ("foreign", VNoval), ("hasMore", VBool False)]
-                lnk <- headerCI headersM "link"
-                case lnk of VNoval -> pure (); VNull -> pure (); _ -> case linkNext (vstring lnk) of Just nx -> setp paging "next" (Str nx); Nothing -> pure ()
-                -- Relay connections carry the cursor in pageInfo, at the
-                -- path the model recorded for this op. `explicitMore` is set
-                -- when the server states hasMore outright, rather than
-                -- leaving it to be inferred from the presence of a cursor.
-                point <- readIORef (cPoint ctx)
-                gqlpage <- getpathS point "graphql.page"
-                relayMore <- case (gqlpage, body) of
-                  (VMap _, VMap _) -> do
-                    -- `connpath` locates the connection object inside the
-                    -- response envelope (data.<field>); the cursor/more paths
-                    -- are relative to it.
-                    connpath <- getStrD gqlpage "connpath" ""
-                    conn <- if null connpath then pure body else do
-                      sub <- getpathS body connpath
-                      pure (if isNullish sub then body else sub)
-                    cursorpath <- getStrD gqlpage "cursor" ""
-                    when (not (null cursorpath)) $ do
-                      c <- getpathS conn cursorpath
-                      when (not (isNullish c)) (setp paging "cursor" c)
-                    morepath <- getStrD gqlpage "more" ""
-                    if null morepath then pure False else do
-                      mv <- getpathS conn morepath
-                      case mv of
-                        VBool mb -> do setp paging "hasMore" (VBool mb); pure True
-                        _ -> pure False
-                  _ -> pure False
-                opts <- readIORef options
-                mode <- optStr opts "next" "auto"
-                bodyMore <- case body of
-                  VMap _ -> do
-                    let set k v = unless (isNullish v) (setp paging k v)
-                    bn <- getp body "next"
-                    unless (isNullish bn) $
-                      if isLink mode bn
-                        then do cn <- getp paging "next"; when (isNullish cn) (setp paging "next" bn)
-                        else setp paging "cursor" bn
-                    set "cursor" =<< getp body "next_cursor"
-                    set "cursor" =<< getp body "cursor"
-                    set "cursor" =<< getp body "nextCursor"
-                    np0 <- getp paging "nextPage"
-                    when (isNullish np0) $ do
-                      bnp <- getp body "nextPage"; bnp2 <- getp body "next_page"
-                      let np = if isNullish bnp then bnp2 else bnp
-                      case np of VNum _ -> setp paging "nextPage" np; Str _ -> setp paging "nextPage" np; _ -> pure ()
-                    hmu <- getp body "has_more"
-                    m1 <- case hmu of { VBool bb -> do { setp paging "hasMore" (VBool bb); pure True }; _ -> pure False }
-                    bhm <- getp body "hasMore"
-                    m2 <- case bhm of { VBool bb -> do { setp paging "hasMore" (VBool bb); pure True }; _ -> pure False }
-                    pure (m1 || m2)
-                  _ -> pure False
-                -- A link to another origin is recorded, never followed, and
-                -- ends the walk.
-                specV <- readIORef (cSpec ctx)
-                base <- case specV of VMap _ -> getStrD specV "base" ""; _ -> optionString ctx "base"
-                url <- case specV of VMap _ -> getStrD specV "url" ""; _ -> pure ""
-                nx0 <- getp paging "next"
-                case nx0 of
-                  Str link -> do
-                    let resolved = resolveLink link url
-                    if linkForeign resolved base
-                      then do setp paging "foreign" (Str resolved); setp paging "next" VNoval
-                      else setp paging "next" (Str resolved)
-                  _ -> pure ()
-                -- Cursor presence only INFERS another page. When the server
-                -- stated the answer outright — relay's `hasNextPage: false`,
-                -- or a body `hasMore` — that wins: a final page normally
-                -- carries both an end cursor and hasNextPage false, and
-                -- inferring from the cursor there would send the caller back
-                -- for a page that does not exist, forever.
-                let explicitMore = relayMore || bodyMore
-                hmV <- getp paging "hasMore"; nx <- getp paging "next"; cu2 <- getp paging "cursor"; np <- getp paging "nextPage"
-                let hm = isTrueV hmV || not (isNullish nx) || not (isNullish cu2) || not (isNullish np)
-                when (not explicitMore) (setp paging "hasMore" (VBool hm))
-                fgn <- getp paging "foreign"
-                when (not (isNullish fgn) && isNullish cu2 && isNullish np) (setp paging "hasMore" (VBool False))
-                setp rv "paging" paging
-                -- The caller's own paging map is refilled in place, so the
-                -- control passed in carries the record once the call returns.
-                ctrl <- readIORef (cCtrl ctx)
-                held <- getp ctrl "paging"
-                case held of
-                  VMap _ -> do pc <- clone paging; overwriteMap held pc
-                  _ -> setp ctrl "paging" paging
-                cl <- cc ctx; lastM <- jo [("last", paging)]; trackSet cl "paging" lastM
-              _ -> pure ()
+            result <- readIORef (cResult ctx)
+            when (ismap result) (pagingRead opts ctx result False)
+          -- Only now are the records of a page unwrapped. One without any ends
+          -- a scroll.
+          "PreDone" -> do
+            result <- readIORef (cResult ctx)
+            paging <- getp result "paging"
+            records <- getp result "resdata"
+            count <- case records of VList _ -> length <$> listItems records; _ -> pure 1
+            when (ismap paging && count == 0) (pagingRead opts ctx result True)
           _ -> pure ()
       initFn _ opts = do om <- toOptsMap opts; writeIORef options om; a <- optActive opts; writeIORef active a
   pure Feature { fName = "paging", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = hookFn }
+
+-- What the next page can be asked for with, best first.
+pagingParts :: [String]
+pagingParts = ["cursor", "next", "nextPage"]
+
+-- The places of a next page in a body. A body with one of them, even an empty
+-- one, says there whether a page follows, and its counts are not read.
+pagingPlaces :: [String]
+pagingPlaces = [ "next", "cursor", "nextCursor", "next_cursor", "nextPage", "next_page"
+               , "hasMore", "has_more" ]
+
+pagingPages :: [String]
+pagingPages = [ "totalPages", "total_pages", "pageCount", "page_count", "lastPage", "last_page"
+              , "numPages", "num_pages", "pages" ]
+
+pagingSizes :: [String]
+pagingSizes = [ "pageSize", "page_size", "perPage", "per_page", "itemsPerPage", "items_per_page"
+              , "limit" ]
+
+pagingAsk :: Value -> Context -> Value -> IO ()
+pagingAsk opts ctx spec = do
+  point <- readIORef (cPoint ctx)
+  ctrl <- readIORef (cCtrl ctx)
+  paging <- toMap <$> getp ctrl "paging"
+  -- GraphQL paginates through operation VARIABLES, not the query string. This
+  -- hook runs after makeSpec, so spec.body already holds the { query,
+  -- variables } envelope, and before makeFetchDef serialises it.
+  graphql <- pagingGraphql point
+  if graphql then graphqlPreRequest opts spec point paging else do
+    base <- getStrD spec "base" ""
+    pageParam <- pagingName opts "pageParam" "page"
+    limitParam <- pagingName opts "limitParam" "limit"
+    cursorParam <- pagingName opts "cursorParam" "cursor"
+    order <- pagingOrder opts point
+    asked <- flip filterM order $ \part -> do
+      v <- getp paging part
+      pure (case v of
+        Str link | part == "next" -> not (linkForeign link base)
+        _ -> part /= "next" && not (isNullish v))
+    case take 1 asked of
+      ["cursor"] -> do
+        place <- pagingPlace spec point cursorParam
+        getp paging "cursor" >>= setp place cursorParam
+      ["next"] -> getp paging "next" >>= followLink spec . vstring
+      _ -> do
+        -- A record written back by PreResult holds the page just fetched as
+        -- `page` and the one to fetch as `nextPage`, so nextPage wins.
+        held <- mapM (getp paging) ["nextPage", "page"]
+        byCursor <- pagingByCursor point cursorParam pageParam
+        start <- getp opts "startPage"
+        pagingFill spec point pageParam
+          (firstGiven (held ++ (if byCursor then [] else [start, VNum 1])))
+    getp opts "limit" >>= pagingFill spec point limitParam
+
+pagingRead :: Value -> Context -> Value -> Bool -> IO ()
+pagingRead opts ctx result noRecords = do
+  point <- readIORef (cPoint ctx)
+  spec <- readIORef (cSpec ctx)
+  body <- getp result "body"
+  bodyKeys <- case body of VMap _ -> map fst <$> mapEntries body; _ -> pure []
+  sent <- getp result "headers" >>= mapEntries
+  headers <- jo [(lower k, v) | (k, v) <- sent]
+  status <- getp result "status"
+  resdata <- getp result "resdata"
+  answer <- jo [("status", status), ("headers", headers), ("body", body), ("resdata", resdata)]
+
+  -- A part of a page the model finds in the answer is read at its path alone.
+  form <- pagingForm point
+  let formed = fmap (not . isNullish) . getp form
+      found part = getp form part >>= pagingAt answer
+  ownCursor <- formed "cursor"
+  ownNext <- formed "next"
+  ownMore <- formed "more"
+
+  page <- pagingNum <$> getp headers "x-page"
+  stated <- pagingNum <$> getp headers "x-total-count"
+  total <- if isNoval stated then pagingNum . pagingMark <$> found "total" else pure stated
+  numbered <- pagingNext . pagingNum <$> getp headers "x-next-page"
+  linked <- maybe VNoval (pagingMark . Str) . linkNext . vstring <$> getp headers "link"
+
+  -- Relay connections carry the cursor in pageInfo, at the path the model
+  -- recorded for this op.
+  gqlpage <- getpathS point "graphql.page"
+  (endCursor, hasNextPage) <- if not (ismap gqlpage && ismap body) then pure (VNoval, VNoval) else do
+    -- `connpath` locates the connection object inside the response envelope
+    -- (data.<field>); the cursor and more paths are relative to it.
+    sub <- getp gqlpage "connpath" >>= pagingAt body
+    let conn = if isNullish sub then body else sub
+    (,) <$> (pagingMark <$> (getp gqlpage "cursor" >>= pagingAt conn))
+        <*> (getp gqlpage "more" >>= pagingAt conn)
+
+  -- A `next` is a link, the number of a page, a cursor, or whether one follows.
+  mode <- optStr opts "next" "auto"
+  held <- if ownNext then found "next" else getp body "next"
+  next <- pagingCursor opts point held
+  href <- pagingLink mode held
+  byNumber <- pagingByNumber opts point
+  let counted = byNumber && isJust (pagingWhole next)
+      link1 | isNullish href = linked
+            | ownNext = href
+            | otherwise = firstGiven [linked, href]
+      number1 = if isNullish href && counted then firstGiven [numbered, pagingNum next] else numbered
+      cursor1 = if isNullish href && not counted then firstGiven [next, endCursor] else endCursor
+
+  -- Beside a next cursor, even an empty one, `cursor` names the page at hand.
+  let beside = filter (`elem` bodyKeys) ["nextCursor", "next_cursor"]
+  cursors <- forM (if null beside then ["cursor"] else ["nextCursor", "next_cursor"]) $ \k ->
+    getp body k >>= pagingCursor opts point
+  cursor2 <- if ownCursor then found "cursor" >>= pagingCursor opts point
+             else pure (firstGiven (cursors ++ [cursor1]))
+
+  onward <- mapM (getp body) ["nextPage", "next_page"]
+  hrefs <- mapM (pagingLink mode) onward
+  let number = firstGiven (map pagingNext onward)
+      along = if isJust (pagingWhole number) then VNoval else firstGiven hrefs
+      number2 = if isNullish along then firstGiven [number1, number] else number1
+      link2 = if ownNext then link1 else firstGiven [link1, along]
+
+  -- Whether another page follows, where the answer states it.
+  flags <- if ownMore then (: []) <$> found "more"
+           else (held :) <$> mapM (getp body) ["has_more", "hasMore"]
+  let explicitMore = listToMaybe (reverse [b | VBool b <- hasNextPage : flags])
+
+  -- A link to another origin is recorded, never followed.
+  base <- if ismap spec then getStrD spec "base" "" else optionString ctx "base"
+  url <- getStrD spec "url" ""
+  let resolved = case link2 of Str link -> Str (resolveLink link url); _ -> link2
+      foreignTo = linkForeign (vstring resolved) base
+
+  -- An unchanged cursor is no next one where no record came with it, or where
+  -- the link that was followed held it.
+  followed <- isTrueV <$> getp spec "followed"
+  repeated <- pagingSame opts ctx "cursor" cursor2
+  let cursor3 = if (noRecords || followed) && repeated then VNoval else cursor2
+
+  paging <- jo
+    [ ("page", page), ("totalCount", total), ("nextPage", number2)
+    , ("next", if foreignTo then VNoval else resolved), ("cursor", cursor3)
+    , ("foreign", if foreignTo then resolved else VNoval), ("hasMore", VBool False) ]
+
+  -- What the server states wins over what a cursor implies: a last page normally
+  -- carries both an end cursor and `hasNextPage: false`.
+  let offered = any (not . isNullish) [resolved, cursor3, number2]
+  counts <- if offered || noRecords then pure False else pagingCounts opts ctx answer total
+  when (fromMaybe (offered || counts) explicitMore) $ do
+    unless offered $ pagingPageAfter opts ctx >>= setp paging "nextPage" . maybe VNoval VNum
+    pagingAdvance opts ctx paging
+
+  setp result "paging" paging
+  -- The caller's own paging map is refilled in place, so the control passed in
+  -- carries the record once the call returns.
+  ctrl <- readIORef (cCtrl ctx)
+  own <- getp ctrl "paging"
+  if ismap own then clone paging >>= overwriteMap own else setp ctrl "paging" paging
+  cl <- cc ctx
+  jo [("last", paging)] >>= trackSet cl "paging"
+
+-- An empty name reads as the default.
+pagingName :: Value -> String -> String -> IO String
+pagingName opts key dflt = (\name -> if null name then dflt else name) <$> optStr opts key dflt
+
+pagingGraphql :: Value -> IO Bool
+pagingGraphql point = (== "graphql") <$> getStrD point "kind" ""
+
+-- Where the model says a list on this point puts the parts of a page.
+pagingForm :: Value -> IO Value
+pagingForm point = getpathS point "transform.page"
+
+-- What a node holds at a path the model writes, between backticks or bare.
+pagingAt :: Value -> Value -> IO Value
+pagingAt node path = case filter (/= '`') (vstring path) of
+  "" -> pure VNoval
+  p -> getpathS node p
+
+firstGiven :: [Value] -> Value
+firstGiven = fromMaybe VNoval . find (not . isNullish)
+
+-- A link, a page number or a count is text or a number. A last page often holds
+-- blank text where the others hold a cursor.
+pagingMark :: Value -> Value
+pagingMark v = case v of
+  VNum _ -> v
+  Str s | not (all isSpace s) -> v
+  _ -> VNoval
+
+-- What stands for a next page. A scan that is over holds 0 there.
+pagingNext :: Value -> Value
+pagingNext v = if vstring v == "0" then VNoval else pagingMark v
+
+pagingNum :: Value -> Value
+pagingNum v = case reads (dropWhileEnd isSpace (vstring v)) :: [(Double, String)] of
+  [(n, "")] | not (isNaN n || isInfinite n) -> VNum n
+  _ -> VNoval
+
+-- A whole number, or text of digits alone.
+pagingWhole :: Value -> Maybe Double
+pagingWhole v = case pagingNum v of
+  VNum n | all isDigit (vstring v) -> Just n
+  _ -> Nothing
+
+pagingInBody :: Value -> String -> IO Bool
+pagingInBody point name = elem name <$> pointFields point
+
+pagingDeclares :: Value -> String -> IO Bool
+pagingDeclares point name = do
+  inBody <- pagingInBody point name
+  lists <- mapM (getpathS point) ["args.query", "graphql.vars"]
+  args <- concat <$> mapM (\l -> case l of VList _ -> listItems l; _ -> pure []) lists
+  names <- forM args $ \arg -> mapM (getp arg) ["name", "orig"]
+  pure (inBody || name `elem` [n | Str n <- concat names])
+
+-- The name a cursor or a page number travels under.
+pagingParam :: Value -> Value -> String -> IO String
+pagingParam opts point part
+  | part == "nextPage" = pagingName opts "pageParam" "page"
+  | otherwise = do
+      graphql <- pagingGraphql point
+      if graphql then pagingName opts "afterVar" "after" else pagingName opts "cursorParam" "cursor"
+
+-- The link a value holds. HAL writes one as an object.
+pagingLink :: String -> Value -> IO Value
+pagingLink mode v = case v of
+  VMap _ -> do
+    texts <- mapM (getp v) ["href", "url", "uri"]
+    pure (firstGiven [pagingMark t | t@(Str _) <- texts])
+  _ -> pure (let next = pagingNext v in if isLink mode next then next else VNoval)
+
+-- Text or a number, and a map or a list too where the body carries it.
+pagingCursor :: Value -> Value -> Value -> IO Value
+pagingCursor opts point v
+  | isnode v = do
+      none <- isempty v
+      carried <- pagingInBody point =<< pagingParam opts point "cursor"
+      pure (if carried && not none then v else VNoval)
+  | otherwise = pure (pagingNext v)
+
+-- Whether a number in `next` is that of a page: the route takes one, and no
+-- cursor.
+pagingByNumber :: Value -> Value -> IO Bool
+pagingByNumber opts point = do
+  mode <- optStr opts "next" "auto"
+  paged <- pagingDeclares point =<< pagingParam opts point "nextPage"
+  cursored <- pagingDeclares point =<< pagingParam opts point "cursor"
+  pure (mode /= "cursor" && paged && not cursored)
+
+-- The parts a route can be asked with, best first. A link holds its own
+-- request, and a server may ignore a name that its route does not declare.
+pagingOrder :: Value -> Value -> IO [String]
+pagingOrder opts point = do
+  let known part = if part == "next" then pure True
+                   else pagingDeclares point =<< pagingParam opts point part
+  graphql <- pagingGraphql point
+  declared <- filterM known (if graphql then ["cursor"] else pagingParts)
+  pure (declared ++ [part | not graphql, part <- pagingParts, part `notElem` declared])
+
+-- Whether following a link would send the request just answered once more. One
+-- that names no origin is on the base's own.
+pagingRepeats :: Value -> Value -> String -> IO Bool
+pagingRepeats opts spec link = do
+  url <- getStrD spec "url" ""
+  limit <- getp opts "limit"
+  limitParam <- pagingName opts "limitParam" "limit"
+  auth <- authNames spec
+  let asked text =
+        let (path, pairs) = splitLink text
+            origin = urlOrigin text
+            sized = [(limitParam, vstring limit) | not (isNullish limit), limitParam `notElem` map fst pairs]
+        in ( if null origin then urlOrigin url else origin, dropWhile (== '/') path
+           , sort (filter ((`notElem` auth) . fst) (sized ++ pairs)) )
+  pure (not (null url) && asked url == asked link)
+
+pagingAsked :: Value -> Context -> String -> IO Value
+pagingAsked opts ctx part = do
+  point <- readIORef (cPoint ctx)
+  spec <- readIORef (cSpec ctx)
+  name <- pagingParam opts point part
+  body <- getp spec "body"
+  graphql <- pagingGraphql point
+  inBody <- pagingInBody point name
+  place <- if graphql then getp body "variables"
+           else if inBody && isnode body then pure body
+           else getp spec "query"
+  getp place name
+
+-- Whether a part holds what the request just answered was asked for with.
+pagingSame :: Value -> Context -> String -> Value -> IO Bool
+pagingSame opts ctx part v
+  | isNullish v = pure False
+  | part == "next" = do spec <- readIORef (cSpec ctx); pagingRepeats opts spec (vstring v)
+  | otherwise = do
+      was <- pagingAsked opts ctx part
+      if isNullish was then pure False else (==) <$> stringify was <*> stringify v
+
+-- The walk goes on with the first part that asks for something new, else with
+-- the cursor of a scroll. A part that comes before it leaves the record.
+pagingAdvance :: Value -> Context -> Value -> IO ()
+pagingAdvance opts ctx paging = do
+  point <- readIORef (cPoint ctx)
+  order <- pagingOrder opts point
+  held <- filterM (fmap (not . isNullish) . getp paging) order
+  fresh <- filterM (\part -> getp paging part >>= fmap not . pagingSame opts ctx part) held
+  scroll <- filterM (pagingDeclares point <=< pagingParam opts point) (filter (== "cursor") held)
+  let chosen = take 1 (fresh ++ scroll)
+  setp paging "hasMore" (VBool (not (null chosen)))
+  if null chosen then setp paging "unreachable" (VBool True)
+    else forM_ (takeWhile (`notElem` chosen) order) $ \part -> setp paging part VNoval
+
+-- The page after the one asked for, on a route that takes a page number.
+pagingPageAfter :: Value -> Context -> IO (Maybe Double)
+pagingPageAfter opts ctx = do
+  point <- readIORef (cPoint ctx)
+  graphql <- pagingGraphql point
+  declared <- pagingDeclares point =<< pagingParam opts point "nextPage"
+  asked <- pagingNum <$> pagingAsked opts ctx "nextPage"
+  pure (case asked of VNum n | declared && not graphql -> Just (n + 1); _ -> Nothing)
+
+-- Whether the counts in an answer leave a page after this one: the number of
+-- pages, else a page's size and the total.
+pagingCounts :: Value -> Context -> Value -> Value -> IO Bool
+pagingCounts opts ctx answer total = do
+  form <- pagingForm =<< readIORef (cPoint ctx)
+  headers <- getp answer "headers"
+  body <- getp answer "body"
+  keys <- case body of VMap _ -> map fst <$> mapEntries body; _ -> pure []
+  named <- mapM (getp form) ["cursor", "next", "more"]
+  sent <- mapM (getp headers) ["link", "x-next-page"]
+  after <- pagingPageAfter opts ctx
+  start <- optNum opts "startPage" 1
+  let stated = any (not . isNullish) (named ++ sent) || any (`elem` keys) pagingPlaces
+      count part names = do
+        path <- getp form part
+        vals <- if isNullish path then mapM (getp body) names else (: []) <$> pagingAt answer path
+        pure (listToMaybe (mapMaybe pagingWhole vals))
+  pages <- count "pages" pagingPages
+  size <- count "size" pagingSizes
+  pure (case (fmap (subtract start) after, pages, size, total) of
+    _ | stated -> False
+    (Just asked, Just n, _, _) -> asked < n
+    (Just asked, _, Just n, VNum t) -> 0 < n && asked * n < t
+    _ -> False)
+
+-- A route that takes or answers a cursor and declares no page number starts
+-- without one, since its server may refuse a parameter it does not declare.
+pagingByCursor :: Value -> String -> String -> IO Bool
+pagingByCursor point cursorParam pageParam = do
+  paged <- pagingDeclares point pageParam
+  cursored <- pagingDeclares point cursorParam
+  answered <- pagingForm point >>= flip getp "cursor"
+  pure (not paged && (cursored || not (isNullish answered)))
+
+-- Where a name travels: in the body where the route's body declares it, else in
+-- the query.
+pagingPlace :: Value -> Value -> String -> IO Value
+pagingPlace spec point name = do
+  inBody <- pagingInBody point name
+  body <- getp spec "body"
+  if inBody && isNullish body then madeAt "body"
+    else if inBody && ismap body then pure body
+    else do
+      query <- getp spec "query"
+      if ismap query then pure query else madeAt "query"
+  where madeAt key = do m <- emptyMap; setp spec key m; pure m
+
+pagingFill :: Value -> Value -> String -> Value -> IO ()
+pagingFill spec point name v = do
+  place <- pagingPlace spec point name
+  was <- getp place name
+  when (isNullish was && not (isNullish v)) (setp place name v)
 
 -- The target of a Link header's rel="next" entry.
 linkNext :: String -> Maybe String
@@ -1098,24 +1485,34 @@ removeDots = go ""
           in go (out ++ lead ++ seg) rest
     dropLast out = reverse (drop 1 (dropWhile (/= '/') (reverse out)))
 
+-- A URL's path as it is written, and the pairs of its query decoded.
+splitLink :: String -> (String, [(String, String)])
+splitLink url = (path, map decoded (filter (not . null) (splitOnChar '&' (fromMaybe "" query))))
+  where
+    (path, query) = splitQuery (takeWhile (/= '#') (drop (length (originOf url)) url))
+    decoded pair = let (k, v) = break (== '=') pair in (unescape k, unescape (drop 1 v))
+    unescape t = fromMaybe t (percentDecode (map (\c -> if '+' == c then ' ' else c) t))
+
+-- The query parameters that carry the credential.
+authNames :: Value -> IO [String]
+authNames spec = do
+  names <- getp spec "authquery"
+  case names of VList _ -> (\its -> [x | Str x <- its]) <$> listItems names; _ -> pure []
+
 -- The request goes to the link's path and query, on the SDK's own origin,
 -- keeping the credential's query parameters.
 followLink :: Value -> String -> IO ()
 followLink spec link = do
-  let (lpath, lquery) = splitQuery (takeWhile (/= '#') (drop (length (originOf link)) link))
-      unescape t = let t' = map (\c -> if '+' == c then ' ' else c) t in maybe t id (percentDecode t')
+  let (path, pairs) = splitLink link
   base <- getStrD spec "base" ""
   query <- emptyMap
-  forM_ (filter (not . null) (splitOnChar '&' (maybe "" id lquery))) $ \pair -> do
-    let (k, v) = break (== '=') pair
-    setp query (unescape k) (Str (unescape (drop 1 v)))
-  oldq <- getp spec "query"
-  aq <- getp spec "authquery"
-  authq <- case aq of { VList _ -> do { its <- listItems aq; pure [x | Str x <- its] }; _ -> pure [] }
-  forM_ authq $ \k -> getp oldq k >>= setp query k
+  forM_ pairs $ \(k, v) -> setp query k (Str v)
+  was <- getp spec "query"
+  auth <- authNames spec
+  forM_ auth $ \k -> getp was k >>= setp query k
   setp spec "base" (Str (originOf base))
   setp spec "prefix" (Str "")
-  setp spec "path" (Str lpath)
+  setp spec "path" (Str path)
   setp spec "suffix" (Str "")
   setp spec "followed" (VBool True)
   setp spec "query" query
@@ -1132,8 +1529,8 @@ graphqlPreRequest opts specV point paging = do
         VMap _ -> pure vv
         _ -> do m <- emptyMap; setp body "variables" m; pure m
 
-      afterVar <- optStr opts "afterVar" "after"
-      firstVar <- optStr opts "firstVar" "first"
+      afterVar <- pagingName opts "afterVar" "after"
+      firstVar <- pagingName opts "firstVar" "first"
 
       -- Only bind variables the operation actually declares, or the server
       -- rejects the document.
@@ -1270,7 +1667,10 @@ costFeature = do
       -- failures would otherwise be free and a deny budget could not stop it.
       charge ctx url fd inner = do
         r <- try (inner ctx url fd) :: IO (Either SomeException (Value, Maybe Value))
-        (amount, source) <- priceOf ctx (either (const VNoval) fst r)
+        let res = either (const VNoval) fst r
+        answered <- getStrD res "url" ""
+        -- Another server's answer states no price of this API's.
+        (amount, source) <- priceOf ctx (if linkForeign answered url then VNoval else res)
         pending <- pendingOf ctx
         bumpNum pending "attempts" 1
         bumpNum pending "amount" amount
@@ -1470,6 +1870,7 @@ netsimFeature = do
         cl <- cc ctx
         bucket <- trackBucket cl "netsim" (do ap <- emptyList; jo [("calls", VNum 0), ("applied", ap)])
         bumpNum bucket "calls" 1; ap <- getp bucket "applied"; appendList ap applied
+        opts <- readIORef options; trimList ap =<< optInt opts "max" 1000
         ctrl <- readIORef (cCtrl ctx); explain <- getp ctrl "explain"; case explain of VMap _ -> setp explain "netsim" bucket; _ -> pure ()
       respond status dat extra = do
         out <- jo [("status", vint status), ("statusText", Str "OK"), ("json", jsonThunk dat), ("body", Str "not-used")]
@@ -1566,31 +1967,23 @@ ownIdFields cfg entname = do
   let own = case declared of Str f | f /= "" && f /= "id" -> f; _ -> route
   pure (filter (/= "id") (nub [own, route]))
 
--- Whether a route takes this parameter beside `{id}`. The key then stands for
--- `id` alone, and the seed says what the parameter holds.
-besideId :: Value -> String -> String -> IO Bool
-besideId cfg entname field = do
-  declared <- getpathS cfg ("entity." ++ entname ++ ".id.field")
-  if vstring declared == field then pure False
-    else or <$> mapM taken ["load", "remove", "update", "patch"]
-  where
-    taken opname = do
-      pv <- getpathS cfg ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
-      points <- case pv of VList _ -> filter ismap <$> listItems pv; _ -> pure []
-      or <$> mapM (\pt -> do
-        ps <- getp pt "parts"
-        parts <- case ps of VList _ -> map vstring <$> listItems ps; _ -> pure []
-        pure (all (`elem` parts) ["{id}", "{" ++ field ++ "}"])) points
-
--- A seeded record's key, under `id` and each other name it is found by.
+-- A seeded record's key, under `id` and each other name it is found by. A seed
+-- that says what its route's parameter holds keeps it.
 seedKey :: Value -> String -> Value -> Value -> IO ()
 seedKey cfg entname key record = do
   setp record "id" key
+  declared <- vstring <$> getpathS cfg ("entity." ++ entname ++ ".id.field")
   own <- ownIdFields cfg entname
   forM_ own $ \field -> do
     held <- getp record field
-    beside <- besideId cfg entname field
-    when (isNullish held || not beside) (setp record field key)
+    when (isNullish held || declared == field) (setp record field key)
+
+-- An id is compared as text: the call or the record may hold it as a number.
+idForms :: Value -> IO [Value]
+idForms v
+  | not (null text) && all isDigit text = (: []) <$> jo [("`$LIKE`", Str ("^" ++ text ++ "$"))]
+  | otherwise = pure (v : [Str text | VNum _ <- [v]])
+  where text = vstring v
 
 routeIdField :: Value -> String -> IO String
 routeIdField cfg entname = go ["load", "remove", "update", "patch"] ""
@@ -1635,6 +2028,7 @@ testFeature = do
         out <- jo [("status", vint status), ("statusText", Str "OK"), ("json", jsonThunk payload), ("body", Str "not-used")]
         case extra of { Just e@(VMap _) -> do { ks <- keysof e; forM_ ks $ \k -> do { v <- getp e k; setp out k v } }; _ -> pure () }
         pure (out, Nothing)
+      missed fctx = respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Not found")]
       buildArgs fctx op args = do
         let opname = opName op
         ment <- readIORef (cEntity fctx); let entname = maybe "_" eName ment
@@ -1682,9 +2076,8 @@ testFeature = do
             unless (isNullish v) $ do
               kaV <- case opAlias op of VMap _ -> getp (opAlias op) key; _ -> pure VNoval
               kfV <- case idfrom of VMap _ -> getp idfrom key; _ -> pure VNoval
-              -- A record's id is its map key, so a number is also tried as its
-              -- text.
-              orItems <- forM (v : [Str (vstring v) | VNum _ <- [v]]) $ \form -> do
+              forms <- idForms v
+              orItems <- forM forms $ \form -> do
                 plain <- jo [(key, form)]
                 alias <- case kaV of Str ka -> (: []) <$> jo [(ka, form)]; _ -> pure []
                 -- An ALTERNATIVE, never a replacement: a seed may keep the
@@ -1701,65 +2094,76 @@ testFeature = do
         ctrl <- readIORef (cCtrl fctx); explain <- getp ctrl "explain"
         case explain of { VMap _ -> do { tq <- jo [("query", q)]; setp explain "test" tq }; _ -> pure () }
         pure q
-      resolveMatch fctx explicit = do
-        sz <- case explicit of VMap _ -> size explicit; _ -> pure 0
-        let isMapNonEmpty = case explicit of { VMap _ -> sz > 0; _ -> False }
-        if isMapNonEmpty then pure explicit
-        else do
-          mv <- readIORef (cMatch fctx); r1 <- trySrc mv
-          case r1 of
-            Just v -> jo [("id", v)]
-            Nothing -> do dv <- readIORef (cData fctx); r2 <- trySrc dv; case r2 of Just v -> jo [("id", v)]; Nothing -> emptyMap
-      trySrc src = case src of
-        VMap _ -> do i <- getp src "id"; pure (case i of VNoval -> Nothing; Str "__UNDEFINED__" -> Nothing; v -> Just v)
-        _ -> pure Nothing
+      -- The stored records a call means. The route it took may ask for more than
+      -- the one buildArgs reads, or take it from the entity. Most seeds name no
+      -- parent, so that rules out only a record that holds another value.
+      matching fctx op entmap args = do
+        found <- buildArgs fctx op args >>= select entmap >>= listItems
+        point <- readIORef (cPoint fctx)
+        action <- getp point "select" >>= flip getp "$action"
+        if not (ismap point && isNullish action) then pure found else do
+          cfg <- readIORef (cConfig fctx)
+          idfrom <- getpathS cfg ("entity." ++ opEntity op ++ ".id.from")
+          needs <- fmap concat $ forM ["params", "query"] $ \kind -> do
+            defs <- argDefs point kind
+            fmap concat $ forM defs $ \arg -> do
+              name <- getStrD arg "name" ""
+              reqd <- isTrueV <$> getp arg "reqd"
+              val <- if kind == "query" then getp args name else paramValue fctx point name
+              pure [(name, vstring val) | reqd, name /= "id", not (isNullish val)]
+          let agrees ent (name, text) = do
+                place <- getp idfrom name
+                held <- sequence [getp ent name, case place of Str p -> getpathS ent p; _ -> pure VNoval]
+                let texts = [vstring v | v <- held, not (isNullish v), not (isnode v)]
+                pure (null texts || text `elem` texts)
+          filterM (\ent -> and <$> mapM (agrees ent) needs) found
+      -- The record the mock keeps: `$body` is for the wire alone.
+      recordOf fctx = do
+        rd <- readIORef (cReqdata fctx)
+        case rd of VMap _ -> withoutKeys ["$body"] rd; _ -> emptyMap
       makeMock entity = \fctx _url _fd -> do
         op <- readIORef (cOp fctx)
         entmapV <- getp entity (opEntity op); entmap <- case entmapV of VMap _ -> pure entmapV; _ -> emptyMap
         case opName op of
           "load" -> do
-            rm <- readIORef (cReqmatch fctx); m <- resolveMatch fctx rm
-            args <- buildArgs fctx op m; found <- select entmap args; ent <- getelem found (VNum 0)
-            if isNullish ent then respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Not found")]
-            else do delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
+            found <- readIORef (cReqmatch fctx) >>= matching fctx op entmap
+            case found of
+              [] -> missed fctx
+              (ent : _) -> do delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
           "list" -> do
-            rm <- readIORef (cReqmatch fctx)
-            args <- buildArgs fctx op rm; found <- select entmap args
-            if isNullish found then respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Not found")]
-            else do { case found of { VList _ -> do { its <- listItems found; forM_ its (\i -> delp i "$KEY") }; _ -> pure () }; c <- clone found; respondM fctx 200 c Nothing }
+            found <- readIORef (cReqmatch fctx) >>= matching fctx op entmap
+            forM_ found $ \ent -> delp ent "$KEY"
+            c <- ja found >>= clone
+            respondM fctx 200 c Nothing
           opn | opn `elem` ["update", "patch"] -> do
             -- Found as a load finds its record, never another one.
-            rd <- readIORef (cReqdata fctx)
-            record <- case rd of VMap _ -> withoutKeys ["$body"] rd; _ -> emptyMap
-            args <- buildArgs fctx op record; found <- select entmap args; ent <- getelem found (VNum 0)
-            if isNullish ent then respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Not found")]
-            else do
-              case ent of { VMap _ -> case rd of { VMap _ -> do { ks <- keysof rd; forM_ ks (\k -> do { v <- getp rd k; setp ent k v }) }; _ -> pure () }; _ -> pure () }
-              delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
+            record <- recordOf fctx
+            found <- matching fctx op entmap record
+            case found of
+              [] -> missed fctx
+              (ent : _) -> do
+                ks <- keysof record
+                forM_ ks $ \k -> getp record k >>= setp ent k
+                delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
           "remove" -> do
-            rm <- readIORef (cReqmatch fctx); m <- resolveMatch fctx rm
-            args <- buildArgs fctx op m; found <- select entmap args; ent <- getelem found (VNum 0)
-            case ent of VMap _ -> do { eid <- getp ent "id"; () <$ delprop entmap eid }; _ -> pure ()
+            found <- readIORef (cReqmatch fctx) >>= matching fctx op entmap
+            forM_ (take 1 found) $ \ent -> getp ent "id" >>= delprop entmap
             respondM fctx 200 VNoval Nothing
           "create" -> do
-            rd <- readIORef (cReqdata fctx)
-            _ <- buildArgs fctx op rd
+            ent <- clone =<< recordOf fctx
+            _ <- buildArgs fctx op ent
             u <- cu fctx; pfn <- readIORef (uParam u); eidV <- pfn fctx (Str "id")
             eid <- if isNullish eidV then Str <$> randId16 else pure eidV
-            ent <- clone rd
-            case ent of
-              VMap _ -> do
-                setp ent "id" eid
-                -- A record created during the run is found by the same keys
-                -- the seeded ones are.
-                cfg <- readIORef (cConfig fctx)
-                own <- ownIdFields cfg (opEntity op)
-                forM_ own $ \field -> do
-                  held <- getp ent field
-                  when (isNullish held) (setp ent field eid)
-                setp entmap (vstring eid) ent
-                delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
-              _ -> respondM fctx 200 ent Nothing
+            setp ent "id" eid
+            -- A record created during the run is found by the same keys the
+            -- seeded ones are.
+            cfg <- readIORef (cConfig fctx)
+            own <- ownIdFields cfg (opEntity op)
+            forM_ own $ \field -> do
+              held <- getp ent field
+              when (isNullish held) (setp ent field eid)
+            setp entmap (vstring eid) ent
+            delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
           _ -> respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Unknown operation")]
       makeNetsim net inner = do
         netcalls <- newIORef (0 :: Int)
@@ -1975,30 +2379,36 @@ rawRequest client fetchargs = do
                 VMap _ -> do
                   st <- getp fetched "status"; let status = toInt st
                   headersV <- getp fetched "headers"; headers <- case headersV of VMap _ -> pure headersV; _ -> emptyMap
-                  clv <- getp headers "content-length"; let cl = case clv of { Str s -> s; VNum n -> show (truncate n :: Int); _ -> "" }
-                  let noBody = status == 204 || status == 304 || cl == "0"
-                  -- A body that does not parse leaves data unset; the call still reports its status.
-                  jsonData <- if noBody then pure VNoval else do jf <- getp fetched "json"; case jf of VFunc _ -> orNoval (callJson jf); _ -> pure VNoval
-                  unr <- getp fetched "unreadable"
+                  empty <- noBody status headers
+                  held <- hasBody fetched
+                  jf <- getp fetched "json"
+                  out <- attempted (if held && not empty && isCallable jf then callJson jf else pure VNoval)
+                  unread <- isTrueV <$> getp fetched "unreadable"
                   body <- getp fetched "body"
                   binary <- isBinaryResponse VNoval =<< headerText headers "content-type"
-                  -- Bytes are not text: decoding them would invent characters.
-                  let text = case (binary, noBody, body) of
+                  stream <- isEventStream status headers
+                  let served = status >= 200 && status < 300
+                      record = either (const VNoval) id out
+                      events = stream && (case body of VStr _ -> True; _ -> False)
+                      -- Bytes are not text: decoding them would invent characters.
+                      text = case (binary, empty, body) of
                         (True, _, _) -> []
                         (_, True, _) -> [("text", Str "")]
-                        (_, _, Str s) -> [("text", Str s)]
+                        (_, _, VStr _) -> [("text", body)]
                         _ -> []
-                      fields = [("status", vint status), ("headers", headers), ("data", jsonData)] ++ text
-                  case (noBody, unr) of
-                    (False, VBool True) -> do
+                      fields = [ ("status", vint status), ("headers", headers)
+                               , ("data", if events && isNullish record then body else record) ] ++ text
+                  if empty || events || (either (const False) (const True) out && not unread)
+                    then jo (("ok", VBool served) : fields)
+                    else do
                       stt <- getStrD fetched "statusText" ""
-                      failed <- if status >= 200 && status < 300 then pure VNoval
+                      failed <- if served then pure VNoval
                         else mkErr "request_status" ("request: " ++ show status ++ ": " ++ stt)
                       sent <- getp fetchdef "headers"
-                      e <- unreadableBody ctx status headers body sent failed
+                      e <- either (bodyError ctx status headers body sent failed)
+                        (const (unreadableBody ctx status headers body sent failed)) out
                       ev <- cleanUtil ctx =<< errToValue e
                       jo ([("ok", VBool False)] ++ fields ++ [("err", ev)])
-                    _ -> jo (("ok", VBool (status >= 200 && status < 300)) : fields)
                 _ -> do e <- mkErr "direct_invalid" "invalid response type"; ev <- errToValue e; jo [("ok", VBool False), ("err", ev)]
       case attempt of
         Right out -> pure out
@@ -2009,12 +2419,7 @@ rawRequest client fetchargs = do
             Nothing -> throwIO cleaned
 
 orNoval :: IO Value -> IO Value
-orNoval act = do
-  r <- try act
-  case r of
-    Right v -> pure v
-    Left e | isAsyncException e -> throwIO e
-           | otherwise -> pure VNoval
+orNoval act = either (const VNoval) id <$> attempted act
 
 isAsyncException :: SomeException -> Bool
 isAsyncException e = isJust (fromException e :: Maybe SomeAsyncException)

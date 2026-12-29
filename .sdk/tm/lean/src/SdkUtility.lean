@@ -547,15 +547,24 @@ partial def overlay (base over : Value) : SIO Value := do
   | _, .noval => pure base
   | _, _ => pure over
 
+/-- Whether a feature starts: its switch may sit outside the feature map. -/
+def starts (name : String) (dflt : Value) (layers : Array Value) : SIO Bool := do
+  let keys := ((SdkOption.featurePath name "active").splitOn ".").toArray
+  for layer in layers do
+    let on ← SdkOption.walkKeys layer keys
+    if !(isNullish on) then return on == .bool true
+  pure ((← gp dflt "active") == .bool true)
+
 /-- The model's options for a feature sit beneath the caller's, for a feature
     the caller names or its model switches on. -/
-def featureDefaults (cfgfeature feature : Value) : SIO Value := do
+def featureDefaults (cfgfeature : Value) (layers : Array Value) (feature : Value) : SIO Value := do
   if !(isNullish feature) && !(isMapV feature) then return feature
   let out ← SdkOption.copyMap feature
   for name in (← keysof cfgfeature) do
     let dflt ← getpropRaw (← gp cfgfeature name) "options"
     let given ← getpropRaw out name
-    if isMapV dflt && (isMapV given || (isNullish given && (← gp dflt "active") == .bool true)) then
+    let usable ← if isNullish given then starts name dflt layers else pure (isMapV given)
+    if isMapV dflt && usable then
       sp out name (← overlay (← clone dflt) given)
   if isNullish feature && (← keysof out).isEmpty then return feature
   pure out
@@ -886,7 +895,8 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
     let (c, o) ← setExchange config cfgopts set
     config1 := c
     cfgopts := o
-  let fdefaults ← featureDefaults (← gp config1 "feature") (← SdkOption.walkKeys opts fkeys)
+  let fdefaults ← featureDefaults (← gp config1 "feature") #[opts, cfgopts]
+    (← SdkOption.walkKeys opts fkeys)
   if isMapV fdefaults then SdkOption.place opts fkeys fdefaults
   opts ← overlay cfgopts opts
   for e in SdkOption.entries do
@@ -1736,6 +1746,63 @@ def transformRequest (ctx : Value) : SIO Value := do
     | _ => pure reqdata
   omitKeys out #["$action"]
 
+/-- A server's event stream: text, and no record. A 204 or a 304 has no body. -/
+def isEventStream (status : Float) (ctype : String) : Bool :=
+  status < 400.0 && status != 204.0 && status != 304.0 &&
+    (trimS ((ctype.splitOn ";").headD "")).toLower == "text/event-stream"
+
+/-- Whether an operation takes an event stream where its model gives JSON. A
+    list does not: a stream is no list of records. -/
+def takesEvents (ctx : Value) : SIO Bool := do
+  let opname ← opnameOf ctx
+  let kind ← gpS (← gp (← gp ctx "point") "response") "kind"
+  pure (opname != "" && opname != "list" && kind != "raw")
+
+/-- A count of bytes: a whole number that a double holds exactly. -/
+def byteCount : Value → Option Nat
+  | .num n => if n >= 0.0 && n <= 9007199254740991.0 && n.floor == n then some n.toUInt64.toNat else none
+  | _ => none
+
+/-- The most bytes of an event stream that a call takes. -/
+def maxBuffer (ctx : Value) : SIO Nat := do
+  let e := SdkOption.entry "limit.buffer"
+  match byteCount (← SdkOption.entryValue ctx e) with
+  | some n => pure n
+  | none => pure ((byteCount (← SdkOption.dfltOf e)).getD 16777216)
+
+/-- The refusal of a text past the bound: by its stated length, else by its
+    bytes. -/
+def refuseLong (ctx : Value) (text : String) (headers : Value) : SIO (Option Value) := do
+  let most ← maxBuffer ctx
+  let stated := (trimS (← headerText headers "content-length")).toNat?.getD 0
+  if stated <= most && text.utf8ByteSize <= most then return none
+  let how := if most < stated then s!"of {stated} bytes exceeds" else "is longer than"
+  pure (some (← mkErr "response_too_large"
+    s!"response: body {how} {SdkOption.path "limit.buffer"} ({most} bytes)"))
+
+/-- The text of an event stream that answers an operation. -/
+def eventText (ctx : Value) : SIO (Option String) := do
+  let resultV ← gp ctx "result"
+  let status := jsNumber (← gp resultV "status")
+  let ctype ← headerText (← gp resultV "headers") "content-type"
+  match (← gp (← gp ctx "response") "body") with
+  | .str text =>
+    let read := isEventStream status ctype && (← takesEvents ctx) && !(← isErrV (← gp resultV "err"))
+    pure (if read then some text else none)
+  | _ => pure none
+
+/-- An event stream as the record: the JSON value it is, else its text. -/
+def eventBody (text : String) : SIO Value := do
+  let value ← if SdkJson.jsonValid text then SdkJson.jsonRead text else pure .noval
+  if isNullish value then newMap #[("$body", .str text)] else pure value
+
+/-- Whether the record is an event stream's text, which no response transform
+    reads. -/
+def isEventRecord (ctx : Value) : SIO Bool := do
+  match (← eventText ctx), (← gp (← gp (← gp ctx "result") "body") "$body") with
+  | some _, .str _ => pure true
+  | _, _ => pure false
+
 def transformResponse (ctx : Value) : SIO Value := do
   let specV ← gp ctx "spec"
   match specV with
@@ -1745,6 +1812,10 @@ def transformResponse (ctx : Value) : SIO Value := do
   match resultV with
   | .map _ => do
     if !(truthy (← gp resultV "ok")) then pure .noval
+    else if (← isEventRecord ctx) then do
+      let body ← gp resultV "body"
+      sp resultV "resdata" body
+      pure body
     else do
       let point ← gp ctx "point"
       match (← gp point "transform") with
@@ -2063,7 +2134,11 @@ def resultBody (ctx : Value) : SIO Unit := do
   match responseV, resultV with
   | .map _, .map _ => do
     let body ← gp responseV "body"
-    if truthy (← gp responseV "unreadable") then
+    if let some text := (← eventText ctx) then
+      match (← refuseLong ctx text (← gp resultV "headers")) with
+      | some e => sp resultV "err" e
+      | none => sp resultV "body" (← eventBody text)
+    else if truthy (← gp responseV "unreadable") then
       let specV ← gp ctx "spec"
       let sent ← match specV with
         | .map _ => gp specV "headers"
@@ -2494,11 +2569,10 @@ def makePoint (ctx : Value) : SIO Value := do
   sp ctx "point" chosen
   pure chosen
 
-/-- A server may refuse a content type without a body. A GET, where none does,
-    keeps the client's, and a call that passes a type itself keeps its own. -/
+/-- A server may refuse a content type without a body. None does for a GET or a
+    HEAD, which keep the client's, and a call that passes a type itself keeps it. -/
 def dropUnusedType (ctx specV : Value) : SIO Unit := do
-  let kind ← gpS (← gp (← gp ctx "point") "body") "kind"
-  if isNullish (← gp specV "body") && ((← gpS specV "method") == "DELETE" || kind == "none") then
+  if isNullish (← gp specV "body") && !(#["GET", "HEAD"].contains (← gpS specV "method")) then
     if !((← ownNames ctx).contains (placed "header" "content-type")) then
       dropHeaders (← gp specV "headers") #["content-type"]
 

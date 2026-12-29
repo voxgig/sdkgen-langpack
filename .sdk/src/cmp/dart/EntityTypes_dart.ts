@@ -14,7 +14,7 @@ import {
 
 import { dartString } from './utility_dart'
 
-import { LANG } from './Language_dart'
+import { LANG, dartTypeNames } from './Language_dart'
 
 
 // No field's name: Dart's reserved words, and the members every class here has.
@@ -142,6 +142,8 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 
   warnEntityTypeCollisions(entity, log, LANG)
 
+  const typeNames = dartTypeNames(model)
+
   File({ name: model.const.Name + 'Types.' + target.ext }, () => {
 
     Content(`// Typed models for the ${model.const.Name} SDK.
@@ -152,7 +154,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 // Do not edit by hand.
 //
 // The operation pipeline passes plain maps; these classes are the typed,
-// convertible view: \`${model.const.Name}.fromMap(ent.data())\` / \`model.toMap()\`.
+// convertible view: \`fromMap(ent.data())\` makes one, and \`toMap()\` its map.
 
 `)
 
@@ -161,7 +163,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
       const fields = (ent.fields ? each(ent.fields) : [])
         .filter((f: any) => f.a !== false)
 
-      emitClass(Name, fields.map((f: any) => ({
+      emitClass(typeNames[Name] ?? Name, fields.map((f: any) => ({
         name: f.n,
         type: f.t,
         optional: false === f.r,

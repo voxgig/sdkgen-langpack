@@ -10,7 +10,7 @@ import {
 import { dartPackageName } from './Package_dart'
 import { dartClient, dartLit, dartOpArg, dartString, hasParamAncestors } from './utility_dart'
 
-import { LANG } from './Language_dart'
+import { LANG, dartAccessor } from './Language_dart'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -64,7 +64,7 @@ iterate it and read each record with \`.data()\`.
 
 \`\`\`dart
 try {
-  final ${entityListVar(eVar, LANG)} = await client.${eName}().list(${dartOpArg(exampleEntity, 'list')});
+  final ${entityListVar(eVar, LANG)} = await client.${dartAccessor(eName)}().list(${dartOpArg(exampleEntity, 'list')});
   for (final item in ${entityListVar(eVar, LANG)}) {
     print(item.data());
   }
@@ -102,7 +102,7 @@ ${neName} is nested under ${parentName}, so provide the \`${parentParam}\`.
 
 \`\`\`dart
 try {
-  final ${neVar} = await client.${neName}().load({${neMatch.join(', ')}});
+  final ${neVar} = await client.${dartAccessor(neName)}().load({${neMatch.join(', ')}});
   print(${neVar}.data());
 } catch (err) {
   print('load failed: $err');
@@ -129,7 +129,7 @@ try {
 
 \`\`\`dart
 try {
-  final ${eVar} = await client.${eName}().load(${loadArg});
+  final ${eVar} = await client.${dartAccessor(eName)}().load(${loadArg});
   print(${eVar}.data());
 } catch (err) {
   print('load failed: $err');
@@ -171,7 +171,7 @@ try {
 `)
       if (opnames.includes('create')) {
         Content(`// Create — returns the created entity; data() reads its record
-final created = await client.${eName}().create({${examplePairs('create').join(', ')}});
+final created = await client.${dartAccessor(eName)}().create({${examplePairs('create').join(', ')}});
 
 `)
       }
@@ -179,14 +179,14 @@ final created = await client.${eName}().create({${examplePairs('create').join(',
         const updatePairs = (idF ? [`${dartString(idF)}: ${idValueFor('update')}`] : []).concat(examplePairs('update'))
         const fromCreated = null != dataIdF && opnames.includes('create')
         Content(`// Update${fromCreated ? " — the id comes off the created entity's data()" : ''}
-await client.${eName}().update({${updatePairs.join(', ')}});
+await client.${dartAccessor(eName)}().update({${updatePairs.join(', ')}});
 
 `)
       }
       if (opnames.includes('patch')) {
         const patchPairs = (idF ? [`${dartString(idF)}: ${idValueFor('patch')}`] : []).concat(examplePairs('patch'))
         Content(`// Patch — sends only the fields given
-await client.${eName}().patch({${patchPairs.join(', ')}});
+await client.${dartAccessor(eName)}().patch({${patchPairs.join(', ')}});
 
 `)
       }
@@ -198,7 +198,7 @@ await client.${eName}().patch({${patchPairs.join(', ')}});
           .map((it: any) => `${dartString(it.name)}: ` + (it.name === idF
             ? idValueFor('remove') : dartLit(it.type, 'example_' + it.name)))
         Content(`// Remove — returns the entity, marked as deleted
-await client.${eName}().remove(${removePairs.length ? `{${removePairs.join(', ')}}` : ''});
+await client.${dartAccessor(eName)}().remove(${removePairs.length ? `{${removePairs.join(', ')}}` : ''});
 `)
       }
       Content(`\`\`\`

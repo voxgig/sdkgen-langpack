@@ -6,17 +6,17 @@ import 'dart:math';
 
 import '../../utility/ErrUtility.dart';
 import '../../utility/FetcherUtility.dart' show showsText;
-import '../../utility/MediaUtility.dart' show headerValue, isJsonMedia;
+import '../../utility/MediaUtility.dart'
+    show hasBody, headerValue, isJsonMedia, jsonText;
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
 
 // Response caching for safe (read) requests, per client: see the features
 // reference for the key, the write invalidation and the Cache-Control rules.
-// A response is read once on capture, so its caller and later hits replay
-// the same body. An entry keeps the text only for a request that shows it,
-// as the transport does, and a body that is not JSON passes on unstored. A
-// body that declares a type other than JSON passes on unread.
+// A response is read once on capture. An entry keeps its text, which each
+// answer reads anew, so that no caller changes another's body. A body that is
+// not JSON passes on unstored, and one that declares another type unread.
 //
 // Dart's core libraries have no HMAC: SipHash-2-4 under a random per-client
 // key separates header sets within one store without holding a header value.
@@ -24,6 +24,7 @@ import '../base/BaseFeature.dart';
 class CacheFeature extends BaseFeature {
   dynamic _client;
   final Map<String, dynamic> _store = {};
+  num _size = 0;
   List<int> _secret = const [];
 
   CacheFeature() {
@@ -43,6 +44,7 @@ class CacheFeature extends BaseFeature {
     }
 
     _store.clear();
+    _size = 0;
     final random = Random.secure();
     _secret = List<int>.generate(16, (_i) => random.nextInt(256));
 
@@ -77,54 +79,68 @@ class CacheFeature extends BaseFeature {
         ' ' +
         url.toString() +
         ' ' +
-        _digest(vs.getprop(fetchdef, 'headers'));
+        _digest(ctx, vs.getprop(fetchdef, 'headers'));
     final now = _now();
     final hit = _store[key];
     final shows = showsText(ctx);
 
-    if (null != hit && hit['expiry'] > now && _answers(hit['snapshot'], shows)) {
+    if (null != hit &&
+        hit['expiry'] > now &&
+        _answers(hit['snapshot'], shows)) {
       _track('hit');
-      return _replay(hit['snapshot'], shows);
+      return _replay(hit['snapshot'], shows, _body(hit['snapshot']));
     }
+    _drop(key);
 
     final res = await Future.value(inner(ctx, url, fetchdef));
 
-    if (_cacheable(res) && !_json(res)) {
+    if (!_cacheable(res)) {
       _track('bypass');
       return res;
     }
 
-    if (_cacheable(res) && true != vs.getprop(res, 'unreadable')) {
-      final snapshot = await _snapshot(res, shows);
-      final ttl = cacheLifetime(
-          snapshot['headers'], null == options['ttl'] ? 5000 : options['ttl']);
-      if (null != snapshot['failed'] || ttl <= 0) {
+    dynamic data;
+    final jsonFn = vs.getprop(res, 'json');
+    if (jsonFn is Function && hasBody(res)) {
+      try {
+        data = await Future.value(jsonFn());
+      } catch (failed) {
+        // Not stored: the operation meets the failure.
         _track('bypass');
-        return _replay(snapshot, shows);
+        return {...(res as Map), 'json': () => throw failed};
       }
-      _store.remove(key);
-      _evict();
-      _store[key] = <String, dynamic>{
-        'expiry': now + ttl,
-        'scope': urlScope(url.toString()),
-        'snapshot': snapshot,
-      };
-      _track('miss');
-      return _replay(snapshot, shows);
     }
 
-    _track('bypass');
-    return res;
+    final snapshot = _snapshot(res, data, shows);
+    final ttl = cacheLifetime(snapshot['headers'], options['ttl'] ?? 5000);
+    final size = snapshotSize(snapshot);
+    if (ttl <= 0 || _sizeMax() < size) {
+      _track('bypass');
+    } else {
+      _put(key, <String, dynamic>{
+        'expiry': now + ttl,
+        'scope': urlScope(url.toString()),
+        'size': size,
+        'snapshot': snapshot,
+      });
+      _track('miss');
+    }
+    return _replay(snapshot, shows, data);
   }
 
   // The keyed hash itself, for its reference vectors.
   int siphash(List<int> key, List<int> data) => siphash24(key, data);
 
-  String _digest(dynamic headers) {
+  // The length of the bodies the store holds.
+  num get held => _size;
+
+  // A header that a feature writes anew for each call is no part of the request.
+  String _digest(dynamic ctx, dynamic headers) {
+    final percall = ctx.out['percall'] ?? const [];
     final pairs = <List<String>>[];
     if (headers is Map) {
       headers.forEach((k, v) {
-        if (null != v) {
+        if (null != v && !percall.contains(k)) {
           pairs.add([k.toString().toLowerCase(), v.toString()]);
         }
       });
@@ -140,81 +156,97 @@ class CacheFeature extends BaseFeature {
   void _invalidate(String url) {
     final path = urlScope(url);
     final collection = urlParent(path);
-    _store.removeWhere((_k, entry) {
-      final scope = entry['scope'].toString();
-      return scopeUnder(scope, path) || scope == collection;
-    });
+    for (final key in _store.keys.toList()) {
+      final scope = _store[key]['scope'].toString();
+      if (scopeUnder(scope, path) || scope == collection) {
+        _drop(key);
+      }
+    }
   }
 
-  // An entry kept without its text cannot answer a request that shows it.
-  bool _answers(dynamic snapshot, bool shows) =>
-      !shows || true != snapshot['read'] || null != snapshot['body'];
-
   bool _cacheable(dynamic res) {
-    if (null == res || iserr(res)) {
+    if (null == res || iserr(res) || true == vs.getprop(res, 'unreadable')) {
       return false;
     }
     final status = vs.getprop(res, 'status');
-    return status is num && status >= 200 && status < 300;
+    return status is num && status >= 200 && status < 300 && _json(res);
   }
+
+  // The transport leaves the text out for a request that does not show it.
+  bool _answers(dynamic snapshot, bool shows) =>
+      !shows ||
+      true == snapshot['shown'] ||
+      true != snapshot['read'] ||
+      null != snapshot['text'];
 
   bool _json(dynamic res) {
     final type = headerValue(vs.getprop(res, 'headers'), 'content-type');
     return '' == type || isJsonMedia(type);
   }
 
-  // `read` says the result step reads the body: it had text, or the
-  // transport parsed it. A body whose json() fails is replayed whole, with
-  // its failure, and is not stored.
-  Future<Map<String, dynamic>> _snapshot(dynamic res, bool shows) async {
-    final body = vs.getprop(res, 'body');
+  // An entry keeps one form of the body: its text where that reads as what the
+  // answer's json gave, else a copy of those values.
+  Map<String, dynamic> _snapshot(dynamic res, dynamic data, bool shows) {
     final headers = <String, dynamic>{};
     final rh = vs.getprop(res, 'headers');
     if (rh is Map) {
       rh.forEach((k, v) => headers[k.toString()] = v);
     }
-    final snapshot = <String, dynamic>{
+    final body = vs.getprop(res, 'body');
+    final reads = body is String &&
+        (true == vs.getprop(res, 'parsed') || readsAs(body, data));
+    return <String, dynamic>{
       'status': vs.getprop(res, 'status'),
       'statusText': vs.getprop(res, 'statusText'),
+      'url': vs.getprop(res, 'url'),
       'headers': headers,
-      'read': null != body || true == vs.getprop(res, 'parsed'),
-      'body': shows ? body : null,
-    };
-    final jsonFn = vs.getprop(res, 'json');
-    if (jsonFn is Function) {
-      try {
-        snapshot['data'] = await Future.value(jsonFn());
-      } catch (err) {
-        snapshot['failed'] = err;
-        snapshot['body'] = body;
-      }
-    }
-    return snapshot;
-  }
-
-  dynamic _replay(Map<String, dynamic> snapshot, bool shows) {
-    final data = snapshot['data'];
-    final failed = snapshot['failed'];
-    return <String, dynamic>{
-      'status': snapshot['status'],
-      'statusText': snapshot['statusText'],
-      'headers': Map<String, dynamic>.from(snapshot['headers']),
-      'body': shows || null != failed ? snapshot['body'] : null,
-      'json': null == failed ? () => data : () => throw failed,
-      'unreadable': false,
-      'parsed': snapshot['read'],
+      'shown': shows,
+      'read': hasBody(res),
+      'text': body is String ? body : null,
+      'reads': reads,
+      'data': reads ? null : vs.clone(data),
     };
   }
 
-  void _evict() {
-    final max = null == options['max'] ? 256 : (options['max'] as num).toInt();
-    while (_store.length >= max) {
-      if (_store.isEmpty) {
-        break;
-      }
-      _store.remove(_store.keys.first);
+  // A body of one answer's own.
+  dynamic _body(dynamic snapshot) => true == snapshot['reads']
+      ? jsonDecode(jsonText(snapshot['text']))
+      : vs.clone(snapshot['data']);
+
+  dynamic _replay(dynamic snapshot, bool shows, dynamic data) =>
+      <String, dynamic>{
+        'status': snapshot['status'],
+        'statusText': snapshot['statusText'],
+        'url': snapshot['url'],
+        'headers': Map<String, dynamic>.from(snapshot['headers']),
+        'body': shows ? snapshot['text'] : null,
+        'json': () => data,
+        'unreadable': false,
+        'parsed': snapshot['read'],
+      };
+
+  void _put(String key, Map<String, dynamic> entry) {
+    _drop(key);
+    final max = options['max'] ?? 256;
+    while (_store.isNotEmpty &&
+        (max <= _store.length || _sizeMax() < _size + entry['size'])) {
+      _drop(_store.keys.first);
+    }
+    _store[key] = entry;
+    _size += entry['size'];
+  }
+
+  void _drop(String key) {
+    final entry = _store.remove(key);
+    if (null != entry) {
+      _size -= entry['size'];
     }
   }
+
+  // No text where the store may hold no entry.
+  num _sizeMax() => (options['max'] ?? 256) < 1
+      ? -1
+      : vs.getprop(options['size'], 'max') ?? 33554432;
 
   num _now() {
     final now = options['now'];
@@ -236,6 +268,22 @@ class CacheFeature extends BaseFeature {
 const SAFE_METHODS = ['GET', 'HEAD'];
 
 const UNSTORED = ['no-store', 'private', 'no-cache'];
+
+// Whether the text is JSON of these values, in this order.
+bool readsAs(String text, dynamic data) {
+  try {
+    return jsonEncode(jsonDecode(jsonText(text))) == jsonEncode(data);
+  } catch (_e) {
+    return false;
+  }
+}
+
+int snapshotSize(dynamic snapshot) =>
+    (snapshot['text'] ?? '').length +
+    (true == snapshot['reads']
+        ? 0
+        : jsonEncode(snapshot['data'], toEncodable: (val) => val.toString())
+            .length);
 
 // The configured ttl, capped by the response's Cache-Control; zero when the
 // response may not be stored.

@@ -264,15 +264,21 @@ partial def vItems (a : String) (p0 : Nat) : Option Nat := do
 
 end
 
+/-- Where a text's value may start: one byte-order mark is no part of it. -/
+def valueStart (s : String) : Nat := if s.startsWith "\uFEFF" then 3 else 0
+
+/-- A text's first character, past a byte-order mark and white space. -/
+def firstChar (s : String) : Option Char := jPeek (jSkipWs { src := s, pos := ⟨valueStart s⟩ })
+
 /-- Whether `s` holds exactly one JSON value, whitespace aside. -/
 def jsonValid (s : String) : Bool :=
-  match vVal s 0 with
+  match vVal s (valueStart s) with
   | some p => vWs s p == s.utf8ByteSize
   | none => false
 
 /-- Parse a JSON string into a struct `Value` (empty/blank input -> noval). -/
 def jsonRead (s : String) : SIO Value := do
   if s.all isWs then pure .noval
-  else pure (← jVal { src := s, pos := ⟨0⟩ }).1
+  else pure (← jVal { src := s, pos := ⟨valueStart s⟩ }).1
 
 end SdkJson

@@ -32,6 +32,8 @@ import {
   serverVariables
 } from '@voxgig/sdkgen'
 
+import { dartAccessor } from './Language_dart'
+
 
 import {
   projectPath, dartString, dartStringLiteral} from './utility_dart'
@@ -93,6 +95,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
         replace: {
           SdkName: nom(model.const, 'Name'),
           EntityName: nom(entity, 'Name'),
+          EntityAccessor: dartAccessor(nom(entity, 'Name')),
           entityname: entity.name,
           PROJECTNAME: PROJENVNAME,
           ...stdrep,
@@ -120,7 +123,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
         });
         dynamic failed;
         try {
-          await testsdk.${nom(entity, 'Name')}().${hookop}(<String, dynamic>{});
+          await testsdk.${dartAccessor(nom(entity, 'Name'))}().${hookop}(<String, dynamic>{});
         } catch (err) {
           failed = err;
         }
@@ -154,7 +157,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
           .readAsStringSync());
       final news = (fixture['new']?['${entity.name}'] ?? <String, dynamic>{}) as Map;
       final ent = ${model.Name}SDK.test(<String, dynamic>{'entity': fixture['existing']})
-          .${nom(entity, 'Name')}();
+          .${dartAccessor(nom(entity, 'Name'))}();
       final cdata = Map<String, dynamic>.from(
           news.isEmpty ? <String, dynamic>{} : news.values.first as Map);
 ${createParents.length ? `      final seeded = (fixture['existing']?['${entity.name}'] ?? <String, dynamic>{}) as Map;
@@ -216,7 +219,7 @@ ${patchParents.map((n) => `        ${dartString(n)}: created[${dartString(n)}],
       }
 
       final testsdk = ${model.Name}SDK.test(seed, atPath(sdkopts));
-      final ent = testsdk.${nom(entity, 'Name')}();
+      final ent = testsdk.${dartAccessor(nom(entity, 'Name'))}();
 
       final seen = [];
       await for (final item in ent.stream('list', <String, dynamic>{})) {
@@ -227,7 +230,7 @@ ${patchParents.map((n) => `        ${dartString(n)}: created[${dartString(n)}],
       // Fallback: with streaming inactive, stream() still yields both items
       // from the materialised result.
       final plainsdk = ${model.Name}SDK.test(seed);
-      final plainent = plainsdk.${nom(entity, 'Name')}();
+      final plainent = plainsdk.${dartAccessor(nom(entity, 'Name'))}();
       final seen2 = [];
       await for (final item in plainent.stream('list', <String, dynamic>{})) {
         seen2.add(item);
@@ -410,7 +413,7 @@ const generateCreate: OpGen = (ctx, step, index) => {
       // CREATE
 `)
   if (needsEnt) {
-    Content(`      final ${entvar} = client.${nom(entity, 'Name')}();
+    Content(`      final ${entvar} = client.${dartAccessor(nom(entity, 'Name'))}();
 `)
   }
   if (hasDatvar) {
@@ -457,7 +460,7 @@ const generateList: OpGen = (ctx, step, index) => {
       // LIST
 `)
   if (needsEnt) {
-    Content(`      final ${entvar} = client.${nom(entity, 'Name')}();
+    Content(`      final ${entvar} = client.${dartAccessor(nom(entity, 'Name'))}();
 `)
   }
   Content(`      final ${matchvar} = <String, dynamic>{};
@@ -525,7 +528,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
       // UPDATE
 `)
   if (needsEnt) {
-    Content(`      final ${entvar} = client.${nom(entity, 'Name')}();
+    Content(`      final ${entvar} = client.${dartAccessor(nom(entity, 'Name'))}();
 `)
   }
   Content(`      final ${updvar} = <String, dynamic>{};
@@ -541,7 +544,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 `)
     }
   })
-
+  Content(parentMatch(step, updvar, entity, hasEntIdU ? srcdatavar : undefined))
 
   for (let sI = 0; sI < step.s.length; sI++) {
     const spec = step.s[sI]
@@ -628,7 +631,7 @@ const generateLoad: OpGen = (ctx, step, index) => {
       Content(`
       // LOAD: skipped — no entity id field and load requires path params.
       // Entity-var is declared here so later flow steps still compile.
-      final ${entvar} = client.${nom(entity, 'Name')}();
+      final ${entvar} = client.${dartAccessor(nom(entity, 'Name'))}();
 `)
     }
     return
@@ -638,7 +641,7 @@ const generateLoad: OpGen = (ctx, step, index) => {
       // LOAD
 `)
   if (!hasEntVar) {
-    Content(`      final ${entvar} = client.${nom(entity, 'Name')}();
+    Content(`      final ${entvar} = client.${dartAccessor(nom(entity, 'Name'))}();
 `)
   }
   if (!hasSrcData && hasEntId) {
@@ -677,7 +680,7 @@ const generateRemove: OpGen = (ctx, step, index) => {
       // REMOVE
 `)
   if (needsEnt) {
-    Content(`      final ${entvar} = client.${nom(entity, 'Name')}();
+    Content(`      final ${entvar} = client.${dartAccessor(nom(entity, 'Name'))}();
 `)
   }
   // Always match the prior-created entity by id. The mock test feature

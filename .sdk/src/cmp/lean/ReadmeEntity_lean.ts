@@ -1,6 +1,8 @@
 import { cmp, Content, entityOps, fact } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
+import { leanNamespace } from './utility_lean'
+
 // One section per active entity: its op namespace and the calls it supports.
 const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
   const { ctx$: { model } } = props
@@ -15,7 +17,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 `)
 
   for (const entity of entities) {
-    const ns = entity.name.charAt(0).toUpperCase() + entity.name.slice(1)
+    const ns = leanNamespace(entity)
     let rows = ''
     for (const op of entityOps(entity)) {
       const call =

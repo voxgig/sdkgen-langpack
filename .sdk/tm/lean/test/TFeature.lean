@@ -14,6 +14,7 @@ import SdkFeatures
 import SdkClient
 import TestUtility
 import Std.Async.TCP
+import Std.Async.Timer
 
 open VoxgigStruct
 
@@ -826,6 +827,517 @@ def pagingCases : SIO Unit := do
       && SdkFeature.resolveLink "/p/./q/../r" "http://api.test/a" == "/p/r")
     "paging: a link resolves against the request's URL as RFC 3986 says"
 
+/-- A client over a base transport with one feature, set up as the constructor
+    would from options under the keys its source reads. -/
+def alone (name : String) (opts : Array (String × Value)) (base : SdkFeature.Fetcher) :
+    SIO (SdkFeature.Feature × Value) := do
+  let client ← TestUtility.mkClientWith (← emptyMap) (← pipeFeatured) base
+  let feature ← SdkFeatures.makeFeature name
+  feature.init (← newMap #[("client", client)]) (← onOpts opts)
+  pure (feature, client)
+
+/-- A GET through a client's transport, for a call of its own. -/
+def fetchAt (client : Value) (path : String) : SIO (Value × Option Value) := do
+  let ctx ← SdkRuntime.opContext client "w" "load" .noval .noval .noval
+  (← SdkFeature.getFetcher client) ctx ("http://api.test" ++ path)
+    (← newMap #[("method", .str "GET"), ("headers", ← emptyMap)])
+
+/-- The count of a feature's records and the records it keeps, once it has made
+    `records` of them under this `max`. -/
+def recorded (name : String) (records : Nat) (max : Array (String × Value)) :
+    SIO (Float × Array Value) := do
+  let n ← IO.mkRef 0
+  let extra : Array (String × Value) := match name with
+    | "netsim" => #[("errorTimes", .num 1.0), ("failTimes", .num 2.0)]
+    | "retry" => #[("retries", .num records.toFloat), ("minDelay", .num 0.0), ("maxDelay", .num 0.0)]
+    | _ => #[]
+  let (feature, client) ← alone name (extra ++ max) fun _ _ _ => do
+    let k ← n.modifyGet fun k => (k + 1, k + 1)
+    answer (if k ≤ records then 503.0 else 200.0) "S" (← emptyMap) #[]
+  let calls := if name == "retry" then 1 else records
+  for i in [0:calls] do
+    let _ ← scope (do
+      if name == "netsim" || name == "retry" then
+        let _ ← fetchAt client "/w"
+      else
+        let ctx ← SdkRuntime.opContext client s!"w{i + 1}" "load" .noval .noval .noval
+        SdkUtility.sp ctx "spec" (← newMap #[("url", .str "http://api.test/w"), ("headers", ← emptyMap)])
+        for stage in #["PrePoint", "PreRequest", "PreDone"] do feature.hook stage ctx
+      pure (.num 0.0))
+  let b ← bucketOf client name
+  let (count, list) := match name with
+    | "netsim" => ("calls", "applied")
+    | "retry" => ("attempts", "retries")
+    | "telemetry" => ("active", "spans")
+    | "audit" => ("", "records")
+    | _ => ("", "entries")
+  pure (← numAt b count, ← listItemsOf (← gp b list))
+
+/-- The records a feature keeps: the newest `max`, and none under a `max` of
+    zero or below. The count beside them has them all. -/
+def boundCases : SIO Unit := do
+  let bounds : Array (Nat × Nat × Array (String × Value)) := #[(3, 2, #[("max", .num 2.0)]),
+    (3, 0, #[("max", .num 0.0)]), (3, 0, #[("max", .num (-1.0))]), (1001, 1000, #[])]
+  for (made, kept, max) in bounds do
+    let oldest := made - kept + 1
+    let (calls, applied) ← recorded "netsim" made max
+    check (calls == made.toFloat && applied.size == kept)
+      s!"netsim: {made} calls under max {← jsonify (← newMap max)} keep {kept} ({calls}, {applied.size})"
+    let (attempts, retries) ← recorded "retry" made max
+    let first ← numAt (retries.getD 0 .noval) "attempt"
+    check (attempts == made.toFloat && retries.size == kept && (kept == 0 || first == oldest.toFloat))
+      s!"retry: {made} retries keep the last {kept} ({attempts}, {retries.size}, from {first})"
+    let (active, spans) ← recorded "telemetry" made max
+    let name ← gpS (spans.getD 0 .noval) "name"
+    check (active == 0.0 && spans.size == kept && (kept == 0 || name == s!"w{oldest}.load"))
+      s!"telemetry: {made} spans keep the last {kept} ({active}, {spans.size}, from {name})"
+  for name in #["debug", "audit"] do
+    let mut sizes : Array Nat := #[]
+    for max in #[2.0, 0.0, -1.0] do
+      sizes := sizes.push (← recorded name 3 #[("max", .num max)]).2.size
+    check (sizes == #[2, 0, 0]) s!"{name}: a max of zero or below keeps nothing ({sizes})"
+
+/-- retry: what the SDK itself refuses is not asked for again, and a record
+    says what each retry followed. -/
+def refusalCases : SIO Unit := do
+  let asked (code : String) : SIO (Nat × Float) := do
+    let n ← IO.mkRef 0
+    let (_, client) ← alone "retry" #[("retries", .num 2.0), ("minDelay", .num 1.0)] fun _ _ _ => do
+      n.modify (· + 1)
+      pure (.noval, some (← SdkUtility.mkErr code "refused"))
+    let _ ← fetchAt client "/w"
+    pure (← n.get, ← numAt (← bucketOf client "retry") "attempts")
+  for code in SdkFeatures.REFUSED do
+    let (calls, attempts) ← asked code
+    check (calls == 1 && attempts == 0.0) s!"retry: {code} is not retried ({calls}, {attempts})"
+  for code in #["timeout", "netsim_conn", "fetch_system", ""] do
+    let (calls, attempts) ← asked code
+    check (calls == 3 && attempts == 2.0) s!"retry: and '{code}' is ({calls}, {attempts})"
+  let n ← IO.mkRef 0
+  let (_, client) ← alone "retry" #[("retries", .num 2.0), ("minDelay", .num 1.0)] fun _ _ _ => do
+    match (← n.modifyGet fun k => (k, k + 1)) with
+    | 0 => answer 503.0 "S" (← emptyMap) #[]
+    | 1 => pure (.noval, some (← SdkUtility.mkErr "boom" "refused"))
+    | _ => okReply
+  let _ ← fetchAt client "/w"
+  let mut said : Array (Float × Float × Float × String) := #[]
+  for r in (← listItemsOf (← gp (← bucketOf client "retry") "retries")) do
+    said := said.push (← numAt r "attempt", ← numAt r "wait", ← numAt r "status", ← gpS r "error")
+  check (said == #[(1.0, 1.0, 503.0, ""), (2.0, 2.0, 0.0, "refused")])
+    s!"retry: a record names the attempt, the wait and what it followed ({said})"
+
+/-- A text whose JSON is this long. -/
+def textOf (size : Nat) : Value := .str (String.ofList (List.replicate (size - 2) 'x'))
+
+/-- cache: the entries it holds, in number and in size, and each answer's own
+    body. -/
+def cacheStoreCases : SIO Unit := do
+  for max in #[0.0, -1.0] do
+    let (_, client) ← alone "cache" #[("max", .num max)] fun _ _ _ => okReply
+    for _ in [0:2] do let _ ← fetchAt client "/w"
+    let said ← jsonify (← bucketOf client "cache") (← newMap #[("indent", .num 0.0)])
+    check (said == "{\"hit\":0,\"miss\":0,\"bypass\":2}") s!"cache: a max of {max} stores nothing ({said})"
+
+  let n ← IO.mkRef 0
+  let sizes : Array (String × Nat) := #[("/large", 90), ("/over", 101)]
+  let (_, sized) ← alone "cache" #[("size", ← newMap #[("max", .num 100.0)])] fun _ u _ => do
+    n.modify (· + 1)
+    let size := ((sizes.find? fun e => u.endsWith e.1).map (·.2)).getD 40
+    answer 200.0 "OK" (textOf size) #[]
+  let mut calls : Array Nat := #[]
+  for path in ["/a", "/b", "/c", "/b", "/c", "/over", "/b", "/large", "/large", "/b"] do
+    let _ ← fetchAt sized path
+    calls := calls.push (← n.get)
+  let bypass ← numAt (← bucketOf sized "cache") "bypass"
+  check (calls == #[1, 2, 3, 3, 3, 4, 4, 5, 5, 6] && bypass == 1.0)
+    s!"cache: the oldest entries make room by size, and a longer body is not stored ({calls}, {bypass})"
+
+  let (_, own) ← alone "cache" #[] fun _ _ _ => do
+    answer 200.0 "OK" (← newMap #[("id", .str "i1")]) #[]
+  let mut ids : Array String := #[]
+  for _ in [0:3] do
+    let body ← gp (← fetchAt own "/w").1 "body"
+    ids := ids.push (← gpS body "id")
+    SdkUtility.sp body "id" (.str "changed")
+  check (ids == #["i1", "i1", "i1"]) s!"cache: each answer has a body of its own ({ids})"
+
+  let asked ← IO.mkRef 0
+  let bypassed (opts : Array (String × Value)) (reply : SIO (Value × Option Value)) : SIO (Nat × Float) := do
+    asked.set 0
+    let (_, client) ← alone "cache" opts fun _ _ _ => do asked.modify (· + 1); reply
+    let _ ← fetchAt client "/w"
+    IO.sleep 5
+    let _ ← fetchAt client "/w"
+    pure (← asked.get, ← numAt (← bucketOf client "cache") "bypass")
+  let unread : SIO (Value × Option Value) := do
+    pure (← newMap #[("status", .num 200.0), ("body", .str "<p>"), ("unreadable", .bool true)], none)
+  let typed ← bypassed #[] (do answer 200.0 "OK" (.str "a") #[("Content-Type", .str "text/csv")])
+  let broken ← bypassed #[] unread
+  let aged ← bypassed #[("ttl", .num 1.0)] okReply
+  let json ← bypassed #[] (do answer 200.0 "OK" (.str "a") #[("Content-Type", .str "application/json; charset=utf-8")])
+  check (typed == (2, 2.0) && broken == (2, 2.0) && aged == (2, 0.0) && json == (1, 0.0))
+    s!"cache: another type and an unread body pass by, and an entry ends with its ttl ({typed} {broken} {aged} {json})"
+
+/-- cache: beside a feature that writes a header anew for each call, a second
+    load is a hit, and a header of the caller's own still tells calls apart. -/
+def percallCases : SIO Unit := do
+  let named (kvs : Array (String × Value)) : SIO (Array (String × Value)) := do
+    pure #[("headers", ← newMap kvs)]
+  let cases : Array (String × Array (String × Value) × String) := #[("clienttrack", #[], "X-Mine"),
+    ("clienttrack", ← named #[("request", .str "X-Call")], "X-Request-Id"),
+    ("telemetry", #[], "X-Mine"),
+    ("telemetry", ← named #[("trace", .str "X-A"), ("span", .str "X-B"), ("parent", .str "X-C")],
+      "traceparent")]
+  for (name, opts, own) in cases do
+    if (← TestUtility.without #["cache", name] s!"cache: a load beside {name}") then continue
+    let w ← mkWire
+    let client ← TestUtility.mkClientWith (← liveOpts #[("cache", ← onOpts #[]), (name, ← onOpts opts)])
+      (← pipeFeatured) (recording w (do
+        answer 200.0 "OK" (← newMap #[("widget", ← newMap #[("id", .str "i1")])]) #[]))
+    let value ← IO.mkRef ""
+    addProbe client fun stage ctx => do
+      let v ← value.get
+      if stage == "PreRequest" && v != "" then
+        SdkUtility.sp (← SdkUtility.gpMap (← gp ctx "spec") "headers") own (.str v)
+    let mut calls : Array Nat := #[]
+    for v in #["", "", "a", "b", "b"] do
+      value.set v
+      let _ ← SdkRuntime.opLoad client "widget" (← newMap #[("id", .str "i1")]) (← emptyMap)
+      calls := calls.push (← w.calls.get)
+    check (calls == #[1, 1, 2, 3, 3]) s!"cache: a load beside {name} and {own} ({calls})"
+  if (← TestUtility.without #["cache", "idempotency"] "cache: two writes with keys of their own") then return
+  let w ← mkWire
+  let client ← TestUtility.mkClientWith (← liveOpts #[("idempotency", ← onOpts #[]),
+      ("cache", ← onOpts #[("methods", ← newList #[.str "GET", .str "POST"])])]) (← pipeFeatured)
+    (recording w (do answer 200.0 "OK" (← emptyMap) #[]))
+  for _ in [0:2] do
+    let _ ← SdkRuntime.opCreate client "widget" (← newMap #[("title", .str "T")]) (← emptyMap)
+  check ((← w.calls.get) == 2) s!"cache: two writes with keys of their own are two calls ({← w.calls.get})"
+
+/-- cost: a price is read from an answer of the API's own origin alone. -/
+def priceOriginCases : SIO Unit := do
+  let priced (url : Option String) : SIO (String × Float) := do
+    let (feature, client) ← alone "cost" #[("header", .str "x-cost"), ("perUnit", .num 1.0),
+        ("unit", .num 2.0)] fun _ _ _ => do
+      let (res, err) ← answer 200.0 "OK" (← emptyMap) #[("x-cost", .str "5")]
+      if let some u := url then SdkUtility.sp res "url" (.str u)
+      pure (res, err)
+    let ctx ← SdkRuntime.opContext client "w" "load" .noval .noval .noval
+    feature.hook "PrePoint" ctx
+    let _ ← (← SdkFeature.getFetcher client) ctx "http://api.test/w" (← emptyMap)
+    feature.hook "PreDone" ctx
+    let last ← gp (← bucketOf client "cost") "last"
+    pure (← gpS last "source", ← numAt last "amount")
+  for url in #[none, some "", some "/w", some "http://api.test/moved"] do
+    let got ← priced url
+    check (got == ("header", 5.0)) s!"cost: a price of the API's own is read ({url}: {got})"
+  for url in #[some "http://other.test/w", some "https://api.test/w"] do
+    let got ← priced url
+    check (got == ("unit", 2.0)) s!"cost: and one of another origin is not ({url}: {got})"
+
+/-- What the config says of a list's paging, the answer the list gets, the
+    requests it sends and the record it leaves. A row with `answers` gets them
+    in turn, and its record is that of the last one. -/
+def pagingTable : String := r#"[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+  {"name": "a blank cursor",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a blank header",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+  {"name": "a cursor of 0", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+    "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a next page of 0",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "0"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a next page of false",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "more pages by their number", "query": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+      {"res": {"has_more": false}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "more pages by their number in the body", "fields": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "more pages and nothing to ask with",
+    "answers": [{"res": {"has_more": true}}],
+    "urls": ["/w?page=1"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+  {"name": "a link to the page just asked for", "options": {"limit": 5},
+    "answers": [{"res": {"next": "/w?page=1"}}],
+    "urls": ["/w?limit=5&page=1"],
+    "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+  {"name": "the page number just asked for",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+  {"name": "a cursor that comes back",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+  {"name": "a scroll until a page is empty", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+      {"res": [2], "headers": {"x-cursor": "s1"}},
+      {"res": [], "headers": {"x-cursor": "s1"}}],
+    "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "an empty page with a new cursor", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": "c2"}},
+      {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+    "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+    "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+    "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+  {"name": "a cursor beside an empty next cursor",
+    "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link to another origin",
+    "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+    "urls": ["/w?page=1"],
+    "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+      "hasMore": false, "unreachable": true}},
+  {"name": "a URL for the next page",
+    "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a path for the next page",
+    "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number where a next is a link", "options": {"next": "url"},
+    "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}}
+]"#
+
+/-- The rest of that table. -/
+def pagingTableRest : String := r#"[
+  {"name": "a next that is a page number", "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link inside a next",
+    "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+      {"res": {"next": {"page": 4}}}],
+    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+    "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a next that is a flag", "query": ["page"],
+    "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+    "answers": [{"res": {"meta": {"after": true}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": {"id": 5}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+    "body": {"about": "x"},
+    "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+      {"res": {"next_cursor": {}}}],
+    "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+    "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+  {"name": "a page count", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+    "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+    "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+      {"res": {"pages": [3], "limit": 2, "total": 4}}],
+    "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+  {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+      {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+    "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size of 0", "query": ["page"],
+    "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next link whose URL holds a comma", "query": ["page"],
+    "answers": [{"res": {"id": 3}, "headers": {"link": "</w,x?page=2>; rel=next"}}, {"res": {"id": 3}}],
+    "urls": ["/w?page=1", "/w,x?page=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next page given as an object", "query": ["page"],
+    "answers": [{"res": {"next_page": {"offset": "b", "path": "/w?offset=b", "uri": "http://api.test/w?offset=b"}}},
+      {"res": {"nextPage": {"href": "/w?offset=c"}}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?offset=b", "/w?offset=c"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a next object that holds a uri, and one without a link", "query": ["page"],
+    "answers": [{"res": {"next": {"uri": "/w?after=2"}}}, {"res": {"next_page": {"offset": "c"}}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a link that is not next", "query": ["page"],
+    "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside an empty header", "query": ["page"],
+    "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a next of null", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3, "next": null}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+    "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count on a route that takes no page",
+    "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+      {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+    "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+      {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+      {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+    "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+    "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+  {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+    "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
+]"#
+
+/-- A row's point, as the generated config writes one. -/
+def pagingPoint (row : Value) : SIO Value := do
+  let parts ← newList #[.str "w"]
+  let select ← emptyMap
+  if let .list id := (← gp row "vars") then
+    let vars ← (← listItems id).mapM fun n => newMap #[("name", n), ("from", n)]
+    let page ← newMap #[("connpath", .str "data.w"), ("cursor", .str "pageInfo.endCursor"),
+      ("more", .str "pageInfo.hasNextPage")]
+    let graphql ← newMap #[("doc", .str "q"), ("vars", ← newList vars), ("page", page)]
+    let transform ← newMap #[("req", .str "`reqdata`"), ("res", .str "`body.data.w`")]
+    return (← newMap #[("kind", .str "graphql"), ("method", .str "POST"), ("parts", parts),
+      ("args", ← emptyMap), ("select", select), ("graphql", graphql), ("transform", transform)])
+  let query ← (← listItemsOf (← gp row "query")).mapM fun n =>
+    newMap #[("name", n), ("orig", n), ("kind", .str "query")]
+  let fields ← listItemsOf (← gp row "fields")
+  let page := (← mapEntriesOf (← gp row "page")).map fun (part, path) =>
+    (part, Value.str ("`" ++ SdkUtility.vs path ++ "`"))
+  let transform ← newMap #[("req", .str "`reqdata`"), ("res", .str "`body`"), ("page", ← newMap page)]
+  newMap #[("kind", .str "http"), ("method", .str (if fields.isEmpty then "GET" else "POST")),
+    ("parts", parts), ("args", ← newMap #[("query", ← newList query)]), ("fields", ← newList fields),
+    ("select", select), ("transform", transform)]
+
+/-- A row's lists, one after another with the same control: what differs from
+    what the row says. -/
+def pagingRow (row : Value) : SIO (Array String) := do
+  let answers ← match (← gp row "answers") with
+    | .list id => listItems id
+    | _ => pure #[row]
+  let graphql := !(SdkRuntime.isNv (← gp row "vars"))
+  let config ← SdkJson.jsonRead (← pipeFeatured)
+  let op ← newMap #[("name", .str "list"), ("points", ← newList #[← pagingPoint row])]
+  let ent ← newMap #[("name", .str "w"), ("op", ← newMap #[("list", op)])]
+  SdkUtility.sp config "entity" (← newMap #[("w", ent)])
+  let w ← mkWire
+  let options := (← mapEntriesOf (← gp row "options")).map fun (name, v) =>
+    (if name == "startPage" then "start" else name, v)
+  let opts ← liveOpts #[("paging", ← onOpts options)]
+  let c ← TestUtility.mkClientWith opts (← jsonEncode config) (recording w (do
+    let sent ← w.calls.get
+    let given := answers[min sent answers.size - 1]!
+    answer 200.0 "OK" (← gp given "res") (← mapEntriesOf (← gp given "headers"))))
+  let given ← if graphql then pure Value.noval else gp row "body"
+  let ctrl ← newMap #[("paging", ← emptyMap)]
+  let urls ← listItemsOf (← gp row "urls")
+  let bodies ← listItemsOf (← gp row "bodies")
+  let mut wrong : Array String := #[]
+  for i in [0:urls.size] do
+    let _ ← SdkRuntime.opList c "w" given ctrl
+    let url ← w.url.get
+    if url != "http://api.test" ++ (if graphql then "/" else SdkUtility.vs urls[i]!) then
+      wrong := wrong.push s!"request {i + 1} went to {url}"
+    if let some body := bodies[i]? then
+      let sent ← jsonEncode (← gp (← w.fetchdef) "body") true
+      if sent != (← jsonEncode body true) then
+        wrong := wrong.push s!"request {i + 1} carried {sent}"
+    let paging ← gp ctrl "paging"
+    if i + 1 < answers.size && (← gp paging "hasMore") != .bool true then
+      wrong := wrong.push s!"no page follows answer {i + 1}"
+    if i + 1 == answers.size then
+      for (part, want) in (← mapEntriesOf (← gp row "paging")) do
+        let held ← jsonEncode (← gp paging part)
+        if held != (← jsonEncode want) then wrong := wrong.push s!"{part} is {held}"
+  pure wrong
+
+def pagingTableCases : SIO Unit := do
+  if (← TestUtility.without #["paging"] "paging: the walks of the table") then return
+  let mut walked := 0
+  for table in #[pagingTable, pagingTableRest] do
+    for row in (← listItemsOf (← SdkJson.jsonRead table)) do
+      let said ← try scope (do pure (.str ("; ".intercalate (← pagingRow row).toList)))
+        catch e => pure (.str (toString e))
+      check (said == .str "") s!"paging: {← gpS row "name"} ({SdkUtility.vs said})"
+      walked := walked + 1
+  IO.println s!"paging: {walked} case(s) walked"
+
 /-- pipeline: PreDone on every exit, after PreUnexpected when the call leaves
     early, and what a late PreDone throws. -/
 def exitCases : SIO Unit := do
@@ -892,8 +1404,8 @@ def mockOwnRouteCases : SIO Unit := do
   let byNumber ← loaded (.num 1.0)
   check (byText == "x" && byNumber == "x")
     s!"test mode: a load finds the record its own route names ({byText}, {byNumber})"
-  let other ← loaded (.str "2")
-  check (other == "") s!"test mode: a load of another record finds nothing ({other})"
+  let other ← thrown (do pure (.str (← loaded (.str "2"))))
+  check (hasSub other "404") s!"test mode: a load of another record answers 404 ({other})"
   let change (user : Value) : SIO String := do
     let d ← newMap #[("user_id", user), ("text", .str "y")]
     thrown (SdkRuntime.opPatch c "profile" (← emptyMap) d (← emptyMap))
@@ -1047,7 +1559,7 @@ if [ -n "$f" ]; then
   printf '%s' "$f" > "$d/bodypath"
 fi
 if [ -n "$PROBE_FAIL" ]; then echo "curl: (7) Failed to connect" >&2; exit 7; fi
-printf 'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\r\n{"id":"w1"}\n201'
+printf 'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\r\n{"id":"w1"}'
 "#
 
 /-- The child's half: a live client over curl creates a record whose body
@@ -1241,6 +1753,152 @@ def sendFromCurlrcHome (s : Std.Async.TCP.Socket.Server) (url : String) : IO (St
     let (head, _) ← served.block
     pure (said, head)
 
+/-- Answers one request as `reply` writes it, and gives what `reply` gives. -/
+def serveReply (s : Std.Async.TCP.Socket.Server)
+    (reply : Std.Async.TCP.Socket.Client → Std.Async.Async Nat) : Std.Async.Async Nat := do
+  let c ← s.accept
+  let _ ← recvUntil c .empty (fun b => (headEnd b).isSome)
+  let out ← reply c
+  try c.shutdown catch _ => pure ()
+  return out
+
+/-- The head of an answer whose body comes in chunks. -/
+def chunkedHead (status kind : String) : String :=
+  s!"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+
+def chunk (s : String) : String :=
+  String.ofList (Nat.toDigits 16 s.utf8ByteSize) ++ "\r\n" ++ s ++ "\r\n"
+
+/-- Sends `part` up to `n` times, two milliseconds apart, until the peer is
+    gone, and counts them. -/
+partial def sendPaced (c : Std.Async.TCP.Socket.Client) (part : String) (n : Nat) (sent : Nat := 0) :
+    Std.Async.Async Nat := do
+  if sent >= n then return sent
+  let gone ← try (do c.send part.toUTF8; pure false) catch _ => pure true
+  if gone then return sent
+  Std.Async.sleep 2
+  sendPaced c part n (sent + 1)
+
+/-- An answer in chunks: `part` up to `n` times, paced, and then `last`. Gives
+    how many parts went out before the peer was gone. -/
+def paced (head part : String) (n : Nat) (last : String) (c : Std.Async.TCP.Socket.Client) :
+    Std.Async.Async Nat := do
+  c.send head.toUTF8
+  let sent ← sendPaced c (chunk part) n
+  if sent == n then
+    let ending := (if last == "" then "" else chunk last) ++ "0\r\n\r\n"
+    try c.send ending.toUTF8 catch _ => pure ()
+  return sent
+
+/-- A load over curl: its record, its error's code and message, the
+    milliseconds it took, and what the listener's reply gave. -/
+structure Loaded where
+  record : Value
+  code : String
+  message : String
+  took : Float
+  sent : Nat
+
+/-- Loads a widget from `s` through a client with these options, and with these
+    features set up as the constructor would from options under the keys their
+    source reads. -/
+def loadFrom (s : Std.Async.TCP.Socket.Server) (opts : Array (String × Value))
+    (features : Array (String × Array (String × Value)))
+    (reply : Std.Async.TCP.Socket.Client → Std.Async.Async Nat) : SIO Loaded := do
+  let base := s!"http://127.0.0.1:{(← s.getSockName).port}"
+  let client ← TestUtility.mkClientV (← TestUtility.nested (opts.push ("base", .str base))) pipeConfig
+  for (name, given) in features do
+    let feature ← SdkFeatures.makeFeature name
+    feature.init (← newMap #[("client", client)]) (← onOpts given)
+  let ctrl ← newMap #[("throw", .bool false)]
+  let served ← (serveReply s reply).toIO
+  let start ← SdkFeature.nowMs
+  let record ← SdkRuntime.opLoad client "widget" (← newMap #[("id", .str "w1")]) ctrl
+  let took := (← SdkFeature.nowMs) - start
+  let err ← gp ctrl "err"
+  let sent ← served.block
+  pure { record, code := ← gpS err "code", message := ← gpS err "message", took, sent }
+
+/-- A HEAD's answer states a length and has no body, so curl must not wait for
+    one. -/
+def headMethodCases (s : Std.Async.TCP.Socket.Server) : SIO Unit := do
+  let lines := (SdkRuntime.curlConfig "HEAD" probeUrl 1.0 #[] .none "").splitOn "\n"
+  check (lines.contains "head" && !(lines.any (·.startsWith "request")))
+    s!"transport: a HEAD is asked for as one ({lines})"
+  let served ← (serveReply s fun c => do
+    c.send "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n".toUTF8
+    let _ ← try c.recv? 1 catch _ => pure none
+    return 0).toIO
+  let start ← SdkFeature.nowMs
+  let r ← SdkRuntime.curlFetch "HEAD" s!"http://127.0.0.1:{(← s.getSockName).port}/w" #[] none 5.0 ""
+  let took := (← SdkFeature.nowMs) - start
+  let _ ← served.block
+  check (r.status == 200 && r.body == "" && took < 4000.0)
+    s!"transport: a HEAD does not wait for a body ({r.status}, {took} ms)"
+
+def widgetText : String := "{\"widget\": {\"id\": \"w1\"}}"
+
+/-- What breaks an answer's body off, and an answer that ends so. -/
+def brokenReplies : Array (String × (Std.Async.TCP.Socket.Client → Std.Async.Async Nat)) :=
+  let sends (text : String) : Std.Async.TCP.Socket.Client → Std.Async.Async Nat := fun c => do
+    c.send text.toUTF8
+    return 0
+  #[("a body short of its stated length", sends ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" ++
+      "Content-Length: 100\r\nConnection: close\r\n\r\n" ++ widgetText)),
+    ("a body without its last chunk", sends (chunkedHead "200 OK" "application/json" ++ chunk widgetText)),
+    ("an event stream without its last chunk", sends (chunkedHead "200 OK" "text/event-stream" ++
+      chunk "data: one\n\n"))]
+
+def brokenBodyCases (s : Std.Async.TCP.Socket.Server) : SIO Unit := do
+  for (what, reply) in brokenReplies do
+    let cut ← loadFrom s #[] #[] reply
+    check (cut.code == "request_transport" && hasSub cut.message "curl failed (18)")
+      s!"transport: {what} is an error, and no record ({cut.code} {cut.message})"
+
+/-- timeout: the deadline covers an answer's body, and the transport gets it in
+    milliseconds. -/
+def slowBodyCases (s : Std.Async.TCP.Socket.Server) : SIO Unit := do
+  let within (ms : Float) : Array (String × Array (String × Value)) := #[("timeout", #[("ms", .num ms)])]
+  for status in #["200 OK", "500 Down"] do
+    let late ← loadFrom s #[] (within 200.0) (paced (chunkedHead status "application/json") " " 1000 widgetText)
+    check (late.code == "timeout" && late.took < 1500.0 && late.sent < 1000)
+      s!"timeout: a late body under {status} ends the call at its deadline ({late.code}, {late.took} ms)"
+  let soon ← loadFrom s #[] (within 20000.0) (paced (chunkedHead "200 OK" "application/json") " " 20 widgetText)
+  check (soon.code == "" && (← gpS soon.record "id") == "w1")
+    s!"timeout: a body in time is read as ever ({soon.code} {soon.message})"
+  for (what, reply) in brokenReplies do
+    let cut ← loadFrom s #[] (within 20000.0) reply
+    check (cut.code == "request_transport") s!"timeout: {what} keeps its own error ({cut.code})"
+  let w ← mkWire
+  let (_, client) ← alone "timeout" #[("ms", .num 5000.0)] (recording w okReply)
+  let _ ← fetchAt client "/w"
+  let told ← gp (← w.fetchdef) "timeout"
+  check (told == .num 5000.0) s!"timeout: the transport is told its deadline in milliseconds ({← stringify told})"
+
+/-- An event stream is read as it comes, and no further than one byte past
+    `limit.buffer`. -/
+def eventStreamCases (s : Std.Async.TCP.Socket.Server) : SIO Unit := do
+  let part := "data: one\n\n"
+  let head := chunkedHead "200 OK" "text/event-stream"
+  let whole ← loadFrom s #[] #[] (paced head part 3 "data: [DONE]\n\n")
+  check (whole.code == "" && (← gpS whole.record "$body") == part ++ part ++ part ++ "data: [DONE]\n\n")
+    s!"event stream: one that ends is the record, as its text ({whole.code} {whole.message})"
+  let bound : Array (String × Value) := #[("limit.buffer", .num 64.0)]
+  let long ← loadFrom s bound #[] (paced head part 2000 "")
+  check (long.code == "response_too_large" && hasSub long.message "is longer than" && long.sent < 500)
+    s!"event stream: one past the bound is let go ({long.code} {long.message})"
+  IO.println s!"event stream: let go past 64 byte(s), at chunk {long.sent} of 2000"
+  let stated ← loadFrom s bound #[] fun c => do
+    c.send ("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 22000\r\n" ++
+      "Connection: close\r\n\r\n").toUTF8
+    sendPaced c part 2000
+  check (stated.code == "response_too_large" && hasSub stated.message "of 22000 bytes exceeds" &&
+      stated.sent < 500)
+    s!"event stream: one that states a length past it is not read ({stated.message}, {stated.sent})"
+  let cuts := #["aé".toUTF8, "aé".toUTF8.extract 0 2, "é!!!!".toUTF8.extract 1 6].map SdkRuntime.cutText
+  check (cuts == #[some "aé", some "a\uFFFD", none])
+    s!"event stream: a character that the bound cuts is a replacement character ({cuts})"
+
 def realCurlCases : SIO Unit := do
   let hasCurl ← try pure ((← IO.Process.output { cmd := "curl", args := #["--version"] }).exitCode == 0)
     catch _ => pure false
@@ -1277,6 +1935,8 @@ def realCurlCases : SIO Unit := do
     check (said == "curlrc-probe: 201" && rcHead.startsWith "POST " && !hasSub rcHead.toLower "x-curlrc")
       s!"transport: curl reads no .curlrc, so a header one names is not sent ({said})"
   catch e => fail s!"transport: curl sends a request from its config ({e})"
+  for cases in #[headMethodCases, brokenBodyCases, slowBodyCases, eventStreamCases] do
+    try cases s catch e => fail s!"transport: curl reads an answer's body ({e})"
 
 -- ---------------------------------------------------------------------------
 -- What reading a large response costs, measured in a child of this
@@ -1288,7 +1948,7 @@ def manyLinesOutput (lines : Nat) : String := Id.run do
   let mut s := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
   for _ in [0:lines] do
     s := s ++ "a\n"
-  return s ++ "\n200"
+  return s
 
 /-- The process's peak resident memory in KiB, where Linux reports it. -/
 def peakKiB : IO Nat := do
@@ -1302,7 +1962,7 @@ def peakKiB : IO Nat := do
 /-- The child's half: parse the output, print the status and the body's
     size, and only then the peak, so the parse cannot move past it. -/
 def parseProbe (lines : Nat) : IO Unit := do
-  let r := SdkRuntime.parseCurlStdout (manyLinesOutput lines)
+  let r := SdkRuntime.parseCurlOutput (manyLinesOutput lines)
   IO.println s!"parse: {r.status} {r.body.utf8ByteSize}"
   IO.println s!"peak: {← peakKiB}"
 
@@ -1355,8 +2015,7 @@ def transportCases : SIO Unit := do
   -- REGRESSION PIN: only 1xx blocks were skipped, so every https request
   -- through an HTTP proxy - including one configured by https_proxy alone -
   -- read the tunnel's reply as the response: no headers, and the origin's
-  -- own status line as the body. `-w %{http_code}` patched the status back,
-  -- so the result looked right and carried nothing.
+  -- own status line as the body.
   (do
     let r := SdkRuntime.parseCurlOutput
       "HTTP/1.1 200 Connection Established\r\n\r\nHTTP/2 404 \r\ncontent-type: application/json\r\n\r\n{\"error\":\"gone\"}"
@@ -1496,11 +2155,17 @@ def routeCases : SIO Unit := do
   mockEnvelopeCases
   optionCases
   retryCases
+  refusalCases
+  boundCases
   cacheCases
+  cacheStoreCases
+  percallCases
+  priceOriginCases
   rbacCases
   actionKeyCases
   telemetryCases
   pagingCases
+  pagingTableCases
   exitCases
   mockRouteCases
   mockOwnRouteCases
@@ -2042,6 +2707,13 @@ def configCases : SIO Unit := do
     if shared != (← stringify (← SdkJson.jsonRead json)) then changed := changed.push (shared.take 120).toString
   check changed.isEmpty
     s!"config: every case above leaves the shared config as parsed{if changed.isEmpty then "" else s!" ({changed})"}"
+  let own := (← pipeFeatured) ++ "\n"
+  let mut said : Array String := #[]
+  for _ in [0:2] do
+    said := said.push (← thrown (scope (do
+      let c ← TestUtility.mkClientWith (← liveOpts #[]) own (recording (← mkWire) okReply)
+      SdkRuntime.opList c "widget" (← emptyMap) (← emptyMap))))
+  check (said == #["", ""]) s!"config: a client made in a scope leaves nothing to the next one ({said})"
 
 def main (args : List String) : IO UInt32 := do
   let sctx ← mkCtx

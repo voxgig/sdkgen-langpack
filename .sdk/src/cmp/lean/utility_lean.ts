@@ -166,11 +166,11 @@ function leanCommands(model: any, target: any): {
 
 
 // The options a README lists: none a Lean value cannot carry (a function), and
-// no TLS or buffer setting, which the transport does not read. One the project
-// requires stays, since a client is refused without it.
+// no TLS setting, which the transport does not read. One the project requires
+// stays, since a client is refused without it.
 function leanOptionDocs(model: any, target: any): any[] {
   const kit = model.main[KIT]
-  const unread = ['extend', 'limit.buffer', 'system', 'tls', 'utility',
+  const unread = ['extend', 'system', 'tls', 'utility',
     ...(0 === fact(kit, 'server').length ? ['server'] : [])]
   const required: string[] = kit.fact.required ?? []
   const omit = Object.values(fact(kit, 'optdoc')).map((row: any): string => row.id ?? row.name)
@@ -326,12 +326,22 @@ function leanCredentialOptions(model: any, target: any, indent: string): string 
 }
 
 
+// Words of the language, which can name no namespace.
+const LEAN_SORTS = ['Prop', 'Sort', 'Type']
+
+function leanNamespace(entity: any): string {
+  const own = entity.name.charAt(0).toUpperCase() + entity.name.slice(1)
+  return LEAN_SORTS.includes(own) ? own + '_' : own
+}
+
+
 export {
   clean,
   leanClientOptions,
   leanCredentialOptions,
   leanDottedNote,
   leanLit,
+  leanNamespace,
   leanOptionRows,
   leanOptions,
   leanCommands,

@@ -1,3 +1,4 @@
+import 'ResultBodyUtility.dart' show eventRecord;
 import 'voxgig_struct.dart' as vs;
 
 /* Convert data from response into a structure suitable for use as entity
@@ -34,8 +35,11 @@ dynamic transformResponse(dynamic ctx) {
       'resmatch': result.resmatch,
     };
 
-    final resdata =
-        vs.isfunc(resform) ? resform(ctx) : vs.transform(store, resform);
+    final resdata = eventRecord(ctx)
+        ? result.body
+        : vs.isfunc(resform)
+            ? resform(ctx)
+            : vs.transform(store, resform);
     result.resdata = resdata;
     return resdata;
   } catch (err) {

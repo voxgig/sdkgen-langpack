@@ -14,11 +14,12 @@
    B. The same calls, each in a scope of the test's own that returns a
       scalar, leave all four arrays at their warmed-up sizes.
    C. Each feature that keeps records, alone, grows the heap by a stated
-      count per operation. -/
+      count per operation, or per retry. -/
 
 import Std.Data.HashSet
 import VoxgigStruct
 import SdkJson
+import SdkOption
 import SdkUtility
 import SdkFeature
 import SdkFeatures
@@ -282,16 +283,20 @@ def numAt (v : Value) (k : String) : SIO Float := do
   | .num n => pure n
   | _ => pure 0.0
 
-/-- The features that keep no records, with the options the loop needs:
-    retry waits a millisecond, and the cache holds its responses as Lean
-    data. clienttrack keeps none either, but it is measured in part C alone:
-    its request id header is new on every request and is part of the cache
-    key, so with it on the cache never hits. -/
+/-- Retry waits a millisecond, or the loop would wait for it. -/
+def atOnce : SIO (Array (String × Value)) := do
+  pure #[("delay", ← newMap #[("min", .num 1.0), ("max", .num 1.0)])]
+
+/-- The features that keep no records, with the options the loop needs: retry
+    is told to keep none, so an SDK without that option leaves it out, and
+    the cache holds its responses as Lean data. -/
 def quietFeatures : SIO (Array (String × Value)) := do
-  pure #[("retry", ← onOpts #[("delay", ← newMap #[("min", .num 1.0), ("max", .num 1.0)])]),
+  let retry ← onOpts ((← atOnce).push ("max", .num 0.0))
+  let told := (SdkOption.featureEntry "retry" "max").isSome
+  pure ((if told then #[("retry", retry)] else #[]) ++ #[
     ("cache", ← onOpts #[]), ("timeout", ← onOpts #[]), ("idempotency", ← onOpts #[]),
-    ("metrics", ← onOpts #[]), ("ratelimit", ← onOpts #[]),
-    ("proxy", ← onOpts #[]), ("streaming", ← onOpts #[])]
+    ("metrics", ← onOpts #[]), ("ratelimit", ← onOpts #[]), ("clienttrack", ← onOpts #[]),
+    ("proxy", ← onOpts #[]), ("streaming", ← onOpts #[])])
 
 def present (names : Array String) (feats : Array (String × Value)) : Array (String × Value) :=
   feats.filter (names.contains ·.1)
@@ -313,7 +318,7 @@ def partA : SIO Unit := do
   check (t.failed ≥ 1) s!"memory: A makes a failing call ({t.failed})"
   check ((← numAt cache "hit") ≥ 1.0 || !names.contains "cache")
     "memory: A makes a cache hit"
-  check ((← numAt retry "attempts") ≥ 1.0 || !names.contains "retry")
+  check ((← numAt retry "attempts") ≥ 1.0 || !feats.any (·.1 == "retry"))
     "memory: A makes a retried call"
   check (after.funcs == warm.funcs && after.mods == warm.mods && after.injs == warm.injs)
     s!"memory: A leaves the function, modify and injection arrays at their warmed-up sizes ({warm} -> {after})"
@@ -350,7 +355,8 @@ def partB : SIO Unit := do
 
 /-- The options each recording feature is measured under, and what it
     keeps per operation in node slots: `some k`, exactly k for every
-    operation (or every list, for paging); `none`, a bound instead. -/
+    operation (every list for paging, every retry for retry); `none`, a
+    bound instead. -/
 def recorders : SIO (Array (String × Value × Option Nat)) := do
   let rules ← newMap (#["list", "load", "create", "update", "patch", "remove"].map
     fun op => (op, Value.str "item:use"))
@@ -359,10 +365,11 @@ def recorders : SIO (Array (String × Value × Option Nat)) := do
     ("rbac", ← onOpts #[("rules", rules), ("permissions", ← newList #[.str "*"])], some 1),
     ("paging", ← onOpts #[], some 1),
     ("cost", ← onOpts #[], some 1),
-    ("debug", ← onOpts #[], some 3),
-    ("audit", ← onOpts #[], some 2),
-    ("telemetry", ← onOpts #[], some 2),
-    ("netsim", ← onOpts #[], some 2)]
+    ("debug", ← onOpts #[], some 2),
+    ("audit", ← onOpts #[], some 1),
+    ("telemetry", ← onOpts #[], some 1),
+    ("netsim", ← onOpts #[], some 1),
+    ("retry", ← onOpts (← atOnce), some 1)]
 
 /-- A log record holds the request spec and a summary of the context, so
     its size follows the call; this bounds it per operation. -/
@@ -388,8 +395,12 @@ def partC : SIO Unit := do
   for (name, o, per) in ← recorders do
     if !names.contains name then continue
     let (t, warm, after) ← loop #[(name, o)]
-    let kept := t.grown - base.grown
-    let ops := if name == "paging" then lists else t.calls
+    -- A retried call ends otherwise than in the run without a feature.
+    let kept := t.grown - (if name == "retry" then t.byResult + t.ctrl + t.args else base.grown)
+    let ops := match name with
+      | "paging" => lists
+      | "retry" => 3 * ROUNDS
+      | _ => t.calls
     let want := match per with
       | some k => s!"exactly {k * ops}"
       | none => s!"at most {LOG_BOUND * ops}"

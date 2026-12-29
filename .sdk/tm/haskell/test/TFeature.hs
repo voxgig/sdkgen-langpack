@@ -10,15 +10,19 @@
 
 module TFeature (tests) where
 
-import Control.Monad (forM_, when)
+import Control.Exception (IOException, throwIO, try)
+import Control.Monad (forM, forM_, replicateM, replicateM_, when)
 import Data.IORef
+import Data.Maybe (fromMaybe)
+import qualified Data.Text as T
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 
-import VoxgigStruct (Value (..), pattern Str, emptyMap, emptyList, isNoval, keysof)
+import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, emptyMap, emptyList, isNoval, keysof, mapEntries, vint)
+import SdkJson (jsonRead)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (cleanUtil)
-import SdkFeatures (direct, siphash24, hex64)
+import SdkFeatures (CacheHeld (..), cacheFeatureOver, direct, siphash24, hex64)
 import Harness
 import Testutil
 
@@ -79,6 +83,291 @@ vfnStr f = VFunc (\_ v _ _ -> pure (Str (f (vstring v))))
 
 listVals :: Value -> IO [Value]
 listVals v = case v of VList r -> readIORef r; _ -> pure []
+
+-- Whether a feature counts each record and holds the last of them: `made`
+-- gives the count and the list after so many records, and `second` knows the
+-- second one, the oldest left. A thousand stay by default.
+keepsLast :: (Int -> [(String, Value)] -> IO (Int, Value)) -> (Value -> IO Bool) -> IO Bool
+keepsLast made second = and <$> forM cases (\(records, kept, more) -> do
+  (count, list) <- made records more
+  held <- listVals list
+  oldest <- case held of r : _ -> second r; [] -> pure True
+  pure (count == records && length held == kept && oldest))
+  where cases = [(3, 2, [("max", VNum 2)]), (3, 0, [("max", VNum 0)]), (3, 0, [("max", VNum (-1))]), (1001, 1000, [])]
+
+-- Whether a feature whose max is zero or below keeps nothing, and still tells
+-- its callback of each record.
+keepsNothing :: String -> String -> String -> IO Bool
+keepsNothing name callback list = and <$> forM [0, -1] (\most -> do
+  told <- newIORef (0 :: Int)
+  opts <- jo [("max", VNum most), (callback, vfunc0 (VNoval <$ modifyIORef' told (+ 1)))]
+  h <- makeClientH [(name, opts)] Nothing []
+  _ <- runOpH h defaultOpArgs
+  _ <- runOpH h (defaultOpArgs { oaOp = "list" })
+  held <- flip blen list =<< trackGet (hClient h) name
+  (== (2, 0)) . flip (,) held <$> readIORef told)
+
+-- An answer whose json reads its text.
+texted :: String -> IO Value
+texted text = do
+  headers <- emptyMap
+  jo [ ("status", VNum 200), ("statusText", Str "OK"), ("headers", headers), ("body", Str text)
+     , ("json", vfunc0 (jsonRead (T.pack text))) ]
+
+-- A client with the cache, and what the cache holds.
+cached :: [(String, Value)] -> Server -> IO (Harness, IORef CacheHeld)
+cached opts srv = do
+  h <- makeClientH [] (Just srv) []
+  held <- newIORef (CacheHeld [] 0)
+  ftr <- cacheFeatureOver held
+  fInit ftr (hRootctx h) =<< jo (("active", VBool True) : opts)
+  pure (h, held)
+
+-- What the config says of a list's paging, the answer the list gets, the
+-- requests it sends and the record it leaves. One with 'answers' gets them in
+-- turn, and its record is that of the last one. JSON, quoted with '.
+pagingCases :: String
+pagingCases =
+  "[\
+  \  {'name': 'a cursor at another path', 'page': {'cursor': 'body.meta.after'},\
+  \    'res': {'cursor': 'c1', 'meta': {'after': 'c2'}},\
+  \    'urls': ['/w', '/w?cursor=c2'], 'paging': {'cursor': 'c2', 'hasMore': true}},\
+  \  {'name': 'no cursor at its path', 'page': {'cursor': 'body.meta.after'},\
+  \    'res': {'cursor': 'c1', 'meta': {'after': ''}},\
+  \    'urls': ['/w'], 'paging': {'cursor': null, 'hasMore': false}},\
+  \  {'name': 'a cursor in the body', 'fields': ['about', 'cursor', 'limit'],\
+  \    'options': {'limit': 5}, 'body': {'about': 'x'}, 'res': {'next_cursor': 'c2'},\
+  \    'urls': ['/w', '/w'], 'paging': {'cursor': 'c2', 'hasMore': true},\
+  \    'bodies': [{'about': 'x', 'limit': 5}, {'about': 'x', 'cursor': 'c2', 'limit': 5}]},\
+  \  {'name': 'a page number in the body', 'fields': ['page'], 'res': {'next_page': 2},\
+  \    'urls': ['/w', '/w'], 'paging': {'nextPage': 2, 'hasMore': true},\
+  \    'bodies': [{'page': 1}, {'page': 2}]},\
+  \  {'name': 'a more flag that wins over a cursor',\
+  \    'page': {'cursor': 'body.page.end', 'more': 'body.page.more'},\
+  \    'res': {'has_more': true, 'page': {'end': 'c9', 'more': false}},\
+  \    'urls': ['/w'], 'paging': {'cursor': 'c9', 'hasMore': false}},\
+  \  {'name': 'a total', 'page': {'total': 'body.meta.count'},\
+  \    'res': {'meta': {'count': 240}},\
+  \    'urls': ['/w?page=1'], 'paging': {'totalCount': 240, 'hasMore': false}},\
+  \  {'name': 'a total the header states', 'page': {'total': 'body.meta.count'},\
+  \    'headers': {'x-total-count': '5'}, 'res': {'meta': {'count': 240}},\
+  \    'urls': ['/w?page=1'], 'paging': {'totalCount': 5, 'hasMore': false}},\
+  \  {'name': 'a relative next link at another path', 'page': {'next': 'body.links.next'},\
+  \    'options': {'next': 'url'}, 'res': {'links': {'next': '?after=2'}},\
+  \    'urls': ['/w?page=1', '/w?after=2'], 'paging': {'next': '/w?after=2', 'hasMore': true}},\
+  \  {'name': 'a route that takes a cursor', 'query': ['cursor'],\
+  \    'res': {}, 'urls': ['/w'], 'paging': {'hasMore': false}},\
+  \  {'name': 'a route that takes a cursor and a page number', 'query': ['cursor', 'page'],\
+  \    'res': {}, 'urls': ['/w?page=1'], 'paging': {'hasMore': false}},\
+  \  {'name': 'a blank cursor',\
+  \    'answers': [{'res': {'next_cursor': 'c2'}}, {'res': {'next_cursor': ' '}}],\
+  \    'urls': ['/w?page=1', '/w?cursor=c2'],\
+  \    'paging': {'cursor': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a blank header',\
+  \    'answers': [{'res': {}, 'headers': {'x-next-page': '2'}},\
+  \      {'res': {}, 'headers': {'x-next-page': '', 'x-total-count': ''}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'],\
+  \    'paging': {'nextPage': null, 'totalCount': null, 'hasMore': false}},\
+  \  {'name': 'a cursor of 0', 'query': ['cursor'],\
+  \    'answers': [{'res': {'next_cursor': 7}}, {'res': {'next_cursor': 0}}],\
+  \    'urls': ['/w', '/w?cursor=7'], 'paging': {'cursor': null, 'hasMore': false}},\
+  \  {'name': 'a next page of 0',\
+  \    'answers': [{'res': {}, 'headers': {'x-next-page': '2'}},\
+  \      {'res': {}, 'headers': {'x-next-page': '0'}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'], 'paging': {'nextPage': null, 'hasMore': false}},\
+  \  {'name': 'a next page of false',\
+  \    'answers': [{'res': {'next_page': 2}}, {'res': {'next_page': false}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'], 'paging': {'nextPage': null, 'hasMore': false}},\
+  \  {'name': 'more pages by their number', 'query': ['page'],\
+  \    'answers': [{'res': {'has_more': true}}, {'res': {'has_more': true}},\
+  \      {'res': {'has_more': false}}],\
+  \    'urls': ['/w?page=1', '/w?page=2', '/w?page=3'],\
+  \    'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'more pages by their number in the body', 'fields': ['page'],\
+  \    'answers': [{'res': {'has_more': true}}, {'res': {'has_more': false}}],\
+  \    'urls': ['/w', '/w'], 'paging': {'nextPage': null, 'hasMore': false},\
+  \    'bodies': [{'page': 1}, {'page': 2}]},\
+  \  {'name': 'more pages and nothing to ask with',\
+  \    'answers': [{'res': {'has_more': true}}],\
+  \    'urls': ['/w?page=1'],\
+  \    'paging': {'nextPage': null, 'hasMore': false, 'unreachable': true}},\
+  \  {'name': 'a link to the page just asked for', 'options': {'limit': 5},\
+  \    'answers': [{'res': {'next': '/w?page=1'}}],\
+  \    'urls': ['/w?limit=5&page=1'],\
+  \    'paging': {'next': '/w?page=1', 'hasMore': false, 'unreachable': true}},\
+  \  {'name': 'the page number just asked for',\
+  \    'answers': [{'res': {'next_page': 2}}, {'res': {'next_page': 2}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'],\
+  \    'paging': {'nextPage': 2, 'hasMore': false, 'unreachable': true}},\
+  \  {'name': 'a cursor that comes back',\
+  \    'answers': [{'res': {'next_cursor': 'c2'}}, {'res': {'next_cursor': 'c2'}}],\
+  \    'urls': ['/w?page=1', '/w?cursor=c2'],\
+  \    'paging': {'cursor': 'c2', 'hasMore': false, 'unreachable': true}},\
+  \  {'name': 'a scroll until a page is empty', 'query': ['cursor'],\
+  \    'page': {'cursor': 'headers.x-cursor'},\
+  \    'answers': [{'res': [1], 'headers': {'x-cursor': 's1'}},\
+  \      {'res': [2], 'headers': {'x-cursor': 's1'}},\
+  \      {'res': [], 'headers': {'x-cursor': 's1'}}],\
+  \    'urls': ['/w', '/w?cursor=s1', '/w?cursor=s1'],\
+  \    'paging': {'cursor': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'an empty page with a new cursor', 'query': ['cursor'],\
+  \    'page': {'cursor': 'headers.x-cursor'},\
+  \    'answers': [{'res': [], 'headers': {'x-cursor': 'c2'}}, {'res': [1], 'headers': {}}],\
+  \    'urls': ['/w', '/w?cursor=c2'], 'paging': {'cursor': null, 'hasMore': false}},\
+  \  {'name': 'a link beside the cursor just asked for', 'query': ['cursor'],\
+  \    'answers': [{'res': {'next_cursor': 'c2'}},\
+  \      {'res': {'cursor': 'c2', 'next': '/w?cursor=c3'}}, {'res': {'cursor': 'c3'}}],\
+  \    'urls': ['/w', '/w?cursor=c2', '/w?cursor=c3'],\
+  \    'paging': {'cursor': null, 'hasMore': false}},\
+  \  {'name': 'a page number beside a cursor the route does not declare', 'query': ['page'],\
+  \    'answers': [{'res': {'next_cursor': 'c2', 'next_page': 2}}, {'res': {}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'], 'paging': {'hasMore': false}},\
+  \  {'name': 'a cursor beside an empty next cursor',\
+  \    'answers': [{'res': {'cursor': 'c1', 'next_cursor': null}}],\
+  \    'urls': ['/w?page=1'], 'paging': {'cursor': null, 'hasMore': false}},\
+  \  {'name': 'a link to another origin',\
+  \    'answers': [{'res': {'next': 'https://other.test/w?page=2'}}],\
+  \    'urls': ['/w?page=1'],\
+  \    'paging': {'next': null, 'foreign': 'https://other.test/w?page=2',\
+  \      'hasMore': false, 'unreachable': true}},\
+  \  {'name': 'a URL for the next page',\
+  \    'answers': [{'res': {'next_page': 'http://api.test/w?page=2'}}, {'res': {'next_page': null}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'], 'paging': {'next': null, 'nextPage': null, 'hasMore': false}},\
+  \  {'name': 'a path for the next page',\
+  \    'answers': [{'res': {'nextPage': '/w?after=2'}}, {'res': {'nextPage': ''}}],\
+  \    'urls': ['/w?page=1', '/w?after=2'], 'paging': {'next': null, 'nextPage': null, 'hasMore': false}},\
+  \  {'name': 'a page number where a next is a link', 'options': {'next': 'url'},\
+  \    'answers': [{'res': {'next_page': '2'}}, {'res': {}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'], 'paging': {'next': null, 'hasMore': false}},\
+  \  {'name': 'a next that is a page number', 'query': ['page'],\
+  \    'answers': [{'res': {'next': 2}}, {'res': {'next': '3'}}, {'res': {'next': null}}],\
+  \    'urls': ['/w?page=1', '/w?page=2', '/w?page=3'],\
+  \    'paging': {'cursor': null, 'nextPage': null, 'hasMore': false}},\
+  \  {'name': 'a page number at another path', 'page': {'next': 'body.meta.next'}, 'query': ['page'],\
+  \    'answers': [{'res': {'meta': {'next': 2}}}, {'res': {'meta': {'next': null}}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'], 'paging': {'cursor': null, 'hasMore': false}},\
+  \  {'name': 'a number on a route that takes a cursor', 'query': ['cursor', 'page'],\
+  \    'answers': [{'res': {'next': 2}}, {'res': {'next': null}}],\
+  \    'urls': ['/w?page=1', '/w?cursor=2'], 'paging': {'cursor': null, 'hasMore': false}},\
+  \  {'name': 'a number the option reads as a cursor', 'options': {'next': 'cursor'}, 'query': ['page'],\
+  \    'answers': [{'res': {'next': 2}}, {'res': {'next': null}}],\
+  \    'urls': ['/w?page=1', '/w?cursor=2'], 'paging': {'cursor': null, 'hasMore': false}},\
+  \  {'name': 'a link inside a next',\
+  \    'answers': [{'res': {'next': {'href': '?after=2'}}}, {'res': {'next': {'url': '/w?after=3'}}},\
+  \      {'res': {'next': {'page': 4}}}],\
+  \    'urls': ['/w?page=1', '/w?after=2', '/w?after=3'],\
+  \    'paging': {'next': null, 'cursor': null, 'hasMore': false}},\
+  \  {'name': 'a link inside an object at another path', 'page': {'next': 'body._links.next'},\
+  \    'answers': [{'res': {'_links': {'next': {'href': '?page=2'}}}}, {'res': {'_links': {}}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'], 'paging': {'next': null, 'cursor': null, 'hasMore': false}},\
+  \  {'name': 'a next that is a flag', 'query': ['page'],\
+  \    'answers': [{'res': {'next': true}}, {'res': {'next': false}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'], 'paging': {'cursor': null, 'nextPage': null, 'hasMore': false}},\
+  \  {'name': 'a flag where the cursor belongs', 'page': {'cursor': 'body.meta.after'},\
+  \    'answers': [{'res': {'meta': {'after': true}}}],\
+  \    'urls': ['/w'], 'paging': {'cursor': null, 'hasMore': false}},\
+  \  {'name': 'an object where a cursor goes in the query', 'query': ['cursor'],\
+  \    'answers': [{'res': {'next_cursor': {'id': 5}}}],\
+  \    'urls': ['/w'], 'paging': {'cursor': null, 'hasMore': false}},\
+  \  {'name': 'an object where a cursor goes in the body', 'fields': ['about', 'cursor'],\
+  \    'body': {'about': 'x'},\
+  \    'answers': [{'res': {'next_cursor': {'id': 5}}}, {'res': {'next_cursor': [6]}},\
+  \      {'res': {'next_cursor': {}}}],\
+  \    'urls': ['/w', '/w', '/w'], 'paging': {'cursor': null, 'hasMore': false},\
+  \    'bodies': [{'about': 'x'}, {'about': 'x', 'cursor': {'id': 5}}, {'about': 'x', 'cursor': [6]}]},\
+  \  {'name': 'a page count', 'query': ['page'],\
+  \    'answers': [{'res': {'totalPages': 3}}, {'res': {'totalPages': 3}}, {'res': {'totalPages': 3}}],\
+  \    'urls': ['/w?page=1', '/w?page=2', '/w?page=3'],\
+  \    'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a page count at another path', 'page': {'pages': 'body.meta.of'}, 'fields': ['page'],\
+  \    'answers': [{'res': {'total_pages': 1, 'meta': {'of': '3'}}}, {'res': {'total_pages': 9, 'meta': {}}}],\
+  \    'urls': ['/w', '/w'], 'paging': {'nextPage': null, 'hasMore': false},\
+  \    'bodies': [{'page': 1}, {'page': 2}]},\
+  \  {'name': 'a page size and a total', 'page': {'total': 'body.total'}, 'query': ['page'],\
+  \    'options': {'startPage': 5}, 'answers': [{'res': {'pages': [3], 'limit': 2, 'total': 4}},\
+  \      {'res': {'pages': [3], 'limit': 2, 'total': 4}}],\
+  \    'urls': ['/w?page=5', '/w?page=6'], 'paging': {'totalCount': 4, 'nextPage': null, 'hasMore': false}},\
+  \  {'name': 'a page size at another path', 'page': {'size': 'body.meta.size'}, 'query': ['page'],\
+  \    'answers': [{'res': {'meta': {'size': 2}}, 'headers': {'x-total-count': '3'}},\
+  \      {'res': {'meta': {'size': 2}}, 'headers': {'x-total-count': '3'}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'], 'paging': {'totalCount': 3, 'nextPage': null, 'hasMore': false}},\
+  \  {'name': 'a page size that only the request states', 'options': {'limit': 2}, 'query': ['page'],\
+  \    'answers': [{'res': {'size': 2}, 'headers': {'x-total-count': '3'}}],\
+  \    'urls': ['/w?limit=2&page=1'], 'paging': {'totalCount': 3, 'nextPage': null, 'hasMore': false}},\
+  \  {'name': 'a page size of 0', 'query': ['page'],\
+  \    'answers': [{'res': {'pageSize': 0}, 'headers': {'x-total-count': '3'}}],\
+  \    'urls': ['/w?page=1'], 'paging': {'totalCount': 3, 'nextPage': null, 'hasMore': false}},\
+  \  {'name': 'an empty page before the last', 'page': {'pages': 'headers.x-pages'}, 'query': ['page'],\
+  \    'answers': [{'res': [1], 'headers': {'x-pages': '3'}}, {'res': [], 'headers': {'x-pages': '3'}}],\
+  \    'urls': ['/w?page=1', '/w?page=2'],\
+  \    'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a next link whose URL holds a comma', 'query': ['page'],\
+  \    'answers': [{'res': {'id': 3}, 'headers': {'link': '</w,x?page=2>; rel=next'}}, {'res': {'id': 3}}],\
+  \    'urls': ['/w?page=1', '/w,x?page=2'], 'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a next page given as an object', 'query': ['page'],\
+  \    'answers': [{'res': {'next_page': {'offset': 'b', 'path': '/w?offset=b', 'uri': 'http://api.test/w?offset=b'}}},\
+  \      {'res': {'nextPage': {'href': '/w?offset=c'}}}, {'res': {'next_page': null}}],\
+  \    'urls': ['/w?page=1', '/w?offset=b', '/w?offset=c'],\
+  \    'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a next object that holds a uri, and one without a link', 'query': ['page'],\
+  \    'answers': [{'res': {'next': {'uri': '/w?after=2'}}}, {'res': {'next_page': {'offset': 'c'}}}],\
+  \    'urls': ['/w?page=1', '/w?after=2'], 'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a page count beside a link that is not next', 'query': ['page'],\
+  \    'answers': [{'res': {'last_page': 3}, 'headers': {'link': '</w?page=1>; rel=prev'}}],\
+  \    'urls': ['/w?page=1'], 'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a page count beside an empty header', 'query': ['page'],\
+  \    'answers': [{'res': {'pageCount': 3}, 'headers': {'x-next-page': ''}}],\
+  \    'urls': ['/w?page=1'], 'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a page count beside a next of null', 'query': ['page'],\
+  \    'answers': [{'res': {'totalPages': 3, 'next': null}}],\
+  \    'urls': ['/w?page=1'], 'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a page count beside a flag the model names', 'page': {'more': 'body.meta.more'},\
+  \    'query': ['page'], 'answers': [{'res': {'totalPages': 3}}],\
+  \    'urls': ['/w?page=1'], 'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a page count on a route that takes no page',\
+  \    'answers': [{'res': {'totalPages': 3}}],\
+  \    'urls': ['/w?page=1'], 'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a page count from page 0', 'page': {'pages': 'headers.x-pages'}, 'query': ['page'],\
+  \    'options': {'startPage': 0}, 'answers': [{'res': [1, 2], 'headers': {'x-pages': '3'}},\
+  \      {'res': [3, 4], 'headers': {'x-pages': '3'}}, {'res': [5], 'headers': {'x-pages': '3'}}],\
+  \    'urls': ['/w?page=0', '/w?page=1', '/w?page=2'],\
+  \    'paging': {'nextPage': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'the next page by its header from page 0', 'query': ['page'], 'options': {'startPage': 0},\
+  \    'answers': [{'res': [1, 2], 'headers': {'x-next-page': '1'}},\
+  \      {'res': [3, 4], 'headers': {'x-next-page': '2'}}, {'res': [5], 'headers': {'x-next-page': ''}}],\
+  \    'urls': ['/w?page=0', '/w?page=1', '/w?page=2'], 'paging': {'nextPage': null, 'hasMore': false}},\
+  \  {'name': 'GraphQL cursors', 'vars': ['after'], 'body': {'query': 'q'},\
+  \    'answers': [{'res': {'data': {'w': {'pageInfo': {'endCursor': 'c2', 'hasNextPage': true}}}}},\
+  \      {'res': {'data': {'w': {'pageInfo': {'endCursor': 'c3', 'hasNextPage': false}}}}}],\
+  \    'urls': ['/w', '/w'], 'paging': {'cursor': 'c3', 'hasMore': false, 'unreachable': null},\
+  \    'bodies': [{'query': 'q', 'variables': {}}, {'query': 'q', 'variables': {'after': 'c2'}}]},\
+  \  {'name': 'a null GraphQL cursor', 'vars': ['after'], 'body': {'query': 'q'},\
+  \    'answers': [{'res': {'data': {'w': {'pageInfo': {'endCursor': null}}}}}],\
+  \    'urls': ['/w'], 'paging': {'cursor': null, 'hasMore': false, 'unreachable': null}},\
+  \  {'name': 'a GraphQL cursor without its variable', 'vars': [], 'body': {'query': 'q'},\
+  \    'answers': [{'res': {'data': {'w': {'pageInfo': {'endCursor': 'c2', 'hasNextPage': true}}}}}],\
+  \    'urls': ['/w'], 'paging': {'cursor': 'c2', 'hasMore': false, 'unreachable': true}}\
+  \]"
+
+-- A point as the generated config writes it.
+pagingPoint :: Value -> IO Value
+pagingPoint cs = getp cs "vars" >>= \vars -> case vars of
+  VList _ -> do
+    declared <- ja =<< mapM (\name -> jo [("name", name)]) =<< listVals vars
+    page <- jo [ ("connpath", Str "data.w"), ("cursor", Str "pageInfo.endCursor")
+               , ("more", Str "pageInfo.hasNextPage") ]
+    graphql <- jo [("vars", declared), ("page", page)]
+    jo [("kind", Str "graphql"), ("method", Str "POST"), ("graphql", graphql)]
+  _ -> do
+    names <- getp cs "query" >>= listVals
+    query <- ja =<< mapM (\name -> jo [("name", name), ("orig", name), ("kind", Str "query")]) names
+    args <- jo [("query", query)]
+    fields <- getp cs "fields"
+    parts <- getp cs "page" >>= mapEntries
+    page <- jo [(part, Str ("`" ++ vstring path ++ "`")) | (part, path) <- parts]
+    transform <- jo [("res", Str "`body.items`"), ("page", page)]
+    jo [ ("kind", Str "http"), ("method", Str (if isNoval fields then "GET" else "POST"))
+       , ("args", args), ("fields", fields), ("transform", transform) ]
 
 tests :: Counters -> IO ()
 tests c = do
@@ -164,7 +453,54 @@ tests c = do
     bucket <- trackGet (hClient h) "netsim"
     pure (orOk res && isNoval bucket)
 
+  runWith c ["netsim"] "feature.netsim_keeps_the_last_max_records" $ keepsLast
+    (\records more -> do
+      nopts <- jo (("errorTimes", VNum 1) : ("failTimes", VNum 2) : more)
+      h <- makeClientH [("netsim", nopts)] Nothing []
+      replicateM_ records (runOpH h defaultOpArgs)
+      bucket <- trackGet (hClient h) "netsim"
+      (,) . truncate <$> bnum bucket "calls" <*> getp bucket "applied")
+    (\r -> (== 503) <$> bnum r "failStatus")
+
   ---------------------------------------------------------------- retry
+  runWith c ["retry"] "feature.retry_keeps_the_last_max_records" $ keepsLast
+    (\records more -> do
+      clk <- makeClock
+      (srv, _) <- recordingServer (Just (\n _ -> do
+        r <- makeResponse (if n <= records then 503 else 200) VNoval []
+        pure (r, Nothing)))
+      ropts <- jo ([ ("retries", vint records), ("minDelay", VNum 1), ("factor", VNum 1)
+                   , ("jitter", VBool False), ("sleep", clockSleepFn clk) ] ++ more)
+      h <- makeClientH [("retry", ropts)] (Just srv) []
+      res <- runOpH h defaultOpArgs
+      bucket <- trackGet (hClient h) "retry"
+      attempts <- truncate <$> bnum bucket "attempts"
+      (,) (if orOk res then attempts else -1) <$> getp bucket "retries")
+    (\r -> (== 2) <$> bnum r "attempt")
+
+  runWith c ["retry"] "feature.retry_repeats_a_failure_and_no_refusal_of_the_sdks_own" $ do
+    -- The code that came out, the requests, the attempts told, and the wait.
+    let sent thrown code = do
+          clk <- makeClock
+          n <- newIORef (0 :: Int)
+          ropts <- jo [("retries", VNum 2), ("minDelay", VNum 1), ("jitter", VBool False), ("sleep", clockSleepFn clk)]
+          let srv _ _ _ = do
+                modifyIORef' n (+ 1)
+                e <- mkErr code "no answer"
+                if thrown then throwIO (SdkException e) else pure (VNoval, Just e)
+          h <- makeClientH [("retry", ropts)] (Just srv) []
+          out <- try (runOpH h defaultOpArgs)
+          came <- case out of
+            Left (SdkException e) -> errCode e
+            Right res -> maybe (pure "") errCode (orErr res)
+          bucket <- trackGet (hClient h) "retry"
+          (,,,) came <$> readIORef n <*> bnum bucket "attempts" <*> clockNow clk
+        refused = [ "fetch_getonly_block", "fetch_invalid", "fetch_mode_block"
+                  , "fetch_no_transport", "fetch_test_block", "request_aborted" ]
+        cases = [(code, (code, 1, -999, 0)) | code <- refused]
+          ++ [(code, (code, 3, 2, 3)) | code <- ["timeout", "netsim_conn", ""]]
+    and <$> sequence [(== want) <$> sent thrown code | thrown <- [True, False], (code, want) <- cases]
+
   runWith c ["retry", "netsim"] "feature.retry_retries_transient_then_succeeds" $ do
     clk <- makeClock
     nopts <- jo [("failTimes", VNum 2), ("failStatus", VNum 503)]
@@ -251,6 +587,80 @@ tests c = do
     h <- makeClientH [("timeout", topts)] Nothing []
     res <- runOpH h defaultOpArgs
     pure (orOk res)
+
+  runWith c ["timeout"] "feature.timeout_tells_the_transport_its_milliseconds" $ do
+    (srv, calls) <- recordingServer Nothing
+    topts <- jo [("ms", VNum 1500)]
+    h <- makeClientH [("timeout", topts)] (Just srv) []
+    _ <- runOpH h defaultOpArgs
+    (== 1500) <$> (flip bnum "timeout" =<< recFetchdef calls 0)
+
+  runWith c ["timeout"] "feature.timeout_covers_the_body_of_an_answer" $ do
+    clk <- makeClock
+    topts <- jo [("ms", VNum 10), ("now", clockNowFn clk)]
+    -- The first body comes late, and the others in time.
+    let slow status = do
+          n <- newIORef (0 :: Int)
+          pure $ \_ _ _ -> do
+            modifyIORef' n (+ 1)
+            sent <- readIORef n
+            dat <- jo [("id", Str "w1")]
+            r <- makeResponse status dat []
+            setp r "json" (vfunc0 (dat <$ when (sent == 1) (clockAdvance clk 100)))
+            pure (r, Nothing)
+        codeOf res = maybe (pure "") errCode (orErr res)
+    oks <- forM [(200, ""), (500, "request_status")] $ \(status, code) -> do
+      srv <- slow status
+      h <- makeClientH [("timeout", topts)] (Just srv) []
+      late <- codeOf =<< runOpH h defaultOpArgs
+      count <- flip bnum "count" =<< trackGet (hClient h) "timeout"
+      again <- codeOf =<< runOpH h defaultOpArgs
+      pure (late == "timeout" && count == 1 && again == code)
+    pure (and oks)
+
+  runWith c ["timeout"] "feature.timeout_covers_the_body_of_a_raw_request" $ do
+    clk <- makeClock
+    topts <- jo [("active", VBool True), ("ms", VNum 10), ("now", clockNowFn clk)]
+    fm <- jo [("timeout", topts)]
+    off <- jo [("active", VBool False)]
+    oks <- forM [100, 1] $ \wait -> do
+      sys <- jo [("fetch", vfunc0 (jo [("status", VNum 200), ("json", vfunc0 (VBool True <$ clockAdvance clk wait))]))]
+      sdk <- newSdkAt =<< jo [("base", Str "http://h"), ("auth", off), ("feature", fm), ("system", sys)]
+      res <- direct sdk =<< jo [("path", Str "/a")]
+      code <- errCode =<< getp res "err"
+      served <- isTrueV <$> getp res "ok"
+      pure (if wait > 10 then code == "timeout" && not served else served)
+    pure (and oks)
+
+  runWith c ["timeout"] "feature.timeout_a_body_that_breaks_off_keeps_its_failure_and_is_read_once" $ do
+    n <- newIORef (0 :: Int)
+    topts <- jo [("ms", VNum 5000)]
+    let cut = vfunc0 (modifyIORef' n (+ 1) >> ioError (userError "cut"))
+    h <- makeClientH [("timeout", topts)] (Just (\_ _ _ -> do
+      r <- makeResponse 200 VNoval []
+      setp r "json" cut
+      pure (r, Nothing))) []
+    fetcher <- readIORef (uFetcher (hUtility h))
+    (res, _) <- fetcher (hRootctx h) "http://api.test/w" =<< emptyMap
+    again <- getp res "json"
+    failed <- replicateM 2 (try (callJson again)) :: IO [Either IOException Value]
+    called <- readIORef n
+    pure (called == 1 && [show e | Left e <- failed] == replicate 2 "user error (cut)")
+
+  runWith c ["timeout", "retry"] "feature.timeout_inside_retry_sends_a_late_one_again" $ do
+    clk <- makeClock
+    n <- newIORef (0 :: Int)
+    topts <- jo [("ms", VNum 10), ("now", clockNowFn clk)]
+    ropts <- jo [("retries", VNum 1), ("minDelay", VNum 0)]
+    h <- makeClientH [("timeout", topts), ("retry", ropts)] (Just (\_ _ _ -> do
+      modifyIORef' n (+ 1)
+      sent <- readIORef n
+      r <- makeResponse 200 VNoval []
+      setp r "json" (vfunc0 (Str "w1" <$ when (sent == 1) (clockAdvance clk 100)))
+      pure (r, Nothing))) []
+    res <- runOpH h defaultOpArgs
+    sent <- readIORef n
+    pure (orOk res && vstring (orData res) == "w1" && sent == 2)
 
   runWith c ["timeout"] "feature.timeout_ms_zero_disables" $ do
     clk <- makeClock
@@ -349,6 +759,113 @@ tests c = do
     _ <- runOpH h (defaultOpArgs { oaPath = Just "/a" })
     cs <- readIORef calls
     pure (length cs == 3)
+
+  runWith c ["cache"] "feature.cache_each_answer_has_a_body_of_its_own" $ do
+    let text = "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"part\":1.5,\"none\":null}"
+        item = jsonRead (T.pack text)
+        change v = do
+          setp v "id" (Str "changed")
+          parts <- listVals =<< getp v "list"
+          forM_ (drop 1 parts) $ \part -> setp part "deep" (Str "changed")
+    long <- length <$> (jsonifyCompact =<< item)
+    -- Each answer, and the size of its entry.
+    oks <- forM [ (texted text, length text), (texted ('\xFEFF' : text), length text + 1)
+                , (flip (makeResponse 200) [] =<< item, length "not-used" + long) ] $ \(answer, size) -> do
+      given <- answer
+      (srv, calls) <- recordingServer (Just (\_ _ -> pure (given, Nothing)))
+      (h, held) <- cached [("ttl", VNum 10000)] srv
+      right <- replicateM 3 $ do
+        res <- runOpH h (defaultOpArgs { oaPath = Just "/w/1" })
+        same <- (`deepEqual` orData res) =<< item
+        change (orData res)
+        change =<< callJson =<< getp given "json"
+        response <- readIORef (cResponse (orCtx res))
+        again <- callJson =<< getp response "json"
+        one <- deepEqual again (orData res)
+        pure (same && one)
+      sent <- length <$> readIORef calls
+      total <- chSize <$> readIORef held
+      pure (and right && sent == 1 && total == size)
+    pure (and oks)
+
+  runWith c ["cache"] "feature.cache_a_max_of_zero_or_below_stores_nothing" $ do
+    oks <- forM [0, -1] $ \most -> do
+      (srv, _) <- recordingServer (Just (\n _ -> do r <- texted (show (show n)); pure (r, Nothing)))
+      (h, held) <- cached [("max", VNum most)] srv
+      answers <- replicateM 2 (vstring . orData <$> runOpH h defaultOpArgs)
+      counts <- trackGet (hClient h) "cache"
+      told <- mapM (bnum counts) ["hit", "miss", "bypass"]
+      total <- chSize <$> readIORef held
+      pure (answers == ["1", "2"] && told == [0, 0, 2] && total == 0)
+    pure (and oks)
+
+  runWith c ["cache"] "feature.cache_size_max_bounds_the_text_of_the_store" $ do
+    n <- newIORef (0 :: Int)
+    let sizes = [("/a", 40), ("/b", 40), ("/c", 40), ("/large", 90), ("/over", 101)]
+        lengthOf path = fromMaybe 0 (lookup path sizes) - 2
+        srv _ url _ = do
+          modifyIORef' n (+ 1)
+          let path = '/' : reverse (takeWhile (/= '/') (reverse url))
+          r <- texted (show (replicate (lengthOf path) 'x'))
+          pure (r, Nothing)
+        -- The path, the requests so far, and the total held. The oldest goes;
+        -- a text longer than the bound by itself is handed on, and nothing goes.
+        steps = [ ("/a", 1, 40), ("/b", 2, 80), ("/c", 3, 80), ("/b", 3, 80), ("/c", 3, 80)
+                , ("/over", 4, 80), ("/b", 4, 80), ("/large", 5, 90), ("/large", 5, 90), ("/b", 6, 40) ]
+    most <- jo [("max", VNum 100)]
+    (h, held) <- cached [("ttl", VNum 10000), ("size", most)] srv
+    seen <- forM steps $ \(path, _, _) -> do
+      res <- runOpH h (defaultOpArgs { oaPath = Just path })
+      let whole = length (vstring (orData res)) == lengthOf path
+      (,,) (if whole then path else "cut short") <$> readIORef n <*> (chSize <$> readIORef held)
+    bypass <- flip bnum "bypass" =<< trackGet (hClient h) "cache"
+    pure (seen == steps && bypass == 1)
+
+  runWith c ["cache"] "feature.cache_an_entry_gives_its_text_back" $ do
+    clk <- makeClock
+    (srv, _) <- recordingServer (Just (\n _ -> do
+      r <- if n == 9 then makeResponse 500 VNoval [] else texted (show (show n))
+      pure (r, Nothing)))
+    (h, held) <- cached [("ttl", VNum 10000), ("max", VNum 2), ("now", clockNowFn clk)] srv
+    -- Expired and read again, evicted, written to, and expired where the read
+    -- then fails.
+    let steps = [ ("load", "/a", 0, 3), ("load", "/a", 20000, 3), ("load", "/b", 0, 6), ("load", "/c", 0, 6)
+                , ("update", "/b", 0, 3), ("update", "/c", 0, 0), ("load", "/d", 0, 3)
+                , ("load", "/e", 20000, 6), ("load", "/d", 0, 3) ]
+    totals <- forM steps $ \(op, path, wait, _) -> do
+      clockAdvance clk wait
+      _ <- runOpH h (defaultOpArgs { oaOp = op, oaPath = Just path })
+      chSize <$> readIORef held
+    pure (totals == [total | (_, _, _, total) <- steps])
+
+  -- What a feature names its headers, a header of the caller's own, and the
+  -- requests that five loads send: two without it, one with a, two with b.
+  let ownHeader name named own = do
+        headers <- jo [(k, Str v) | (k, v) <- named]
+        copts <- jo [("ttl", VNum 10000)]
+        fopts <- jo [("headers", headers)]
+        (srv, calls) <- recordingServer Nothing
+        h <- makeClientH [("cache", copts), (name, fopts)] (Just srv) []
+        sent <- forM ["", "", "a", "b", "b"] $ \mine -> do
+          _ <- runOpH h (defaultOpArgs { oaPath = Just "/w/1", oaHeaders = [(own, Str mine) | not (null mine)] })
+          length <$> readIORef calls
+        pure (sent == [1, 1, 2, 3, 3])
+
+  runWith c ["cache", "clienttrack"] "feature.cache_a_request_id_stays_out_of_the_key" $
+    (&&) <$> ownHeader "clienttrack" [] "X-Client-Id"
+         <*> ownHeader "clienttrack" [("request", "X-Call")] "X-Request-Id"
+
+  runWith c ["cache", "telemetry"] "feature.cache_a_trace_stays_out_of_the_key" $
+    (&&) <$> ownHeader "telemetry" [] "X-Mine"
+         <*> ownHeader "telemetry" [("trace", "X-A"), ("span", "X-B"), ("parent", "X-C")] "traceparent"
+
+  runWith c ["cache", "idempotency"] "feature.cache_idempotency_keys_keep_two_equal_writes_apart" $ do
+    (srv, calls) <- recordingServer Nothing
+    methods <- ja [Str "GET", Str "POST"]
+    copts <- jo [("methods", methods)]
+    h <- makeClientH [("cache", copts), ("idempotency", VNoval)] (Just srv) []
+    replicateM_ 2 (runOpH h (defaultOpArgs { oaOp = "create", oaPath = Just "/w" }))
+    (== 2) . length <$> readIORef calls
 
   runWith c ["cache"] "feature.cache_inactive_does_not_wrap" $ do
     (srv, calls) <- recordingServer Nothing
@@ -523,6 +1040,18 @@ tests c = do
     tid <- getp span0 "traceId"; dur <- bnum span0 "durationMs"
     pure (vstring tid == "trace-X" && dur == 0)
 
+  runWith c ["telemetry"] "feature.telemetry_keeps_the_last_max_spans" $ keepsLast
+    (\records more -> do
+      exported <- newIORef (0 :: Int)
+      topts <- jo (("exporter", vfunc0 (VNoval <$ modifyIORef' exported (+ 1))) : more)
+      h <- makeClientH [("telemetry", topts)] Nothing []
+      forM_ [1 .. records] $ \i -> runOpH h (defaultOpArgs { oaEntity = 'w' : show i })
+      bucket <- trackGet (hClient h) "telemetry"
+      active <- bnum bucket "active"
+      count <- readIORef exported
+      (,) (if active == 0 then count else -1) <$> getp bucket "spans")
+    (\r -> (== "w2.load") <$> getStrD r "name" "")
+
   runWith c ["telemetry"] "feature.telemetry_inactive_records_nothing" $ do
     topts <- jo [("active", VBool False)]
     h <- makeClientH [("telemetry", topts)] Nothing []
@@ -567,6 +1096,9 @@ tests c = do
     e0 <- case es of (s : _) -> pure s; [] -> pure VNoval
     hdrs <- getp e0 "headers"; sec <- getp hdrs "x-secret"; okh <- getp hdrs "x-ok"
     pure (vstring sec == "[redacted]" && vstring okh == "show")
+
+  runWith c ["debug"] "feature.debug_a_max_of_zero_or_below_keeps_nothing" $
+    keepsNothing "debug" "onEntry" "entries"
 
   runWith c ["debug"] "feature.debug_inactive_records_nothing" $ do
     dopts <- jo [("active", VBool False)]
@@ -613,6 +1145,9 @@ tests c = do
     r0 <- case rs of (x : _) -> pure x; [] -> pure VNoval
     ts <- bnum r0 "ts"
     pure (ts == 42)
+
+  runWith c ["audit"] "feature.audit_a_max_of_zero_or_below_keeps_nothing" $
+    keepsNothing "audit" "sink" "records"
 
   runWith c ["audit"] "feature.audit_inactive_records_nothing" $ do
     aopts <- jo [("active", VBool False)]
@@ -995,6 +1530,51 @@ tests c = do
     q <- second "?page=2"; p <- second "things?page=2"
     pure (q == "http://api.test/v1/items?page=2" && p == "http://api.test/v1/things?page=2")
 
+  walked <- newIORef (0 :: Int)
+  table <- listVals =<< jsonRead (T.pack (map (\ch -> if ch == '\'' then '"' else ch) pagingCases))
+  forM_ table $ \cs -> do
+    title <- getStrD cs "name" ""
+    runWith c ["paging"] ("feature.paging " ++ title) $ do
+      turns <- getp cs "answers" >>= listVals
+      urls <- getp cs "urls" >>= listVals
+      bodies <- getp cs "bodies" >>= listVals
+      record <- getp cs "paging"
+      opts <- getp cs "options"
+      point <- pagingPoint cs
+      method <- getStr point "method"
+      let answers = if null turns then [cs] else turns
+          reply n _ = do
+            let answer = answers !! (min n (length answers) - 1)
+            res <- getp answer "res"
+            sent <- getp answer "headers" >>= mapEntries
+            r <- makeResponse 200 res sent
+            pure (r, Nothing)
+      (srv, calls) <- recordingServer (Just reply)
+      h <- makeClientH [("paging", opts)] (Just srv) []
+      held <- emptyMap
+      ctrl <- jo [("paging", held)]
+      forM_ [1 .. length urls] $ \n -> do
+        body <- getp cs "body" >>= clone
+        _ <- runOpH h (defaultOpArgs { oaOp = "list", oaPath = Just "/w", oaMethod = method
+                                     , oaPoint = point, oaBody = body, oaCtrl = ctrl })
+        more <- getp held "hasMore"
+        when (n < length answers) (ensure (isTrueV more) ("no more after request " ++ show n))
+        when (n == length answers) $ do
+          parts <- keysof record
+          forM_ parts $ \part -> do want <- getp record part; got <- getp held part; sameAs part want got
+      total <- length <$> readIORef calls
+      asked <- mapM (recUrl calls) [0 .. total - 1]
+      ensure (asked == ["http://api.test" ++ vstring url | url <- urls]) ("urls: " ++ unwords asked)
+      forM_ (zip [0 ..] bodies) $ \(i, want) -> do
+        got <- recFetchdef calls i >>= flip getp "body"
+        sameAs ("body " ++ show i) want got
+      modifyIORef walked (+ 1)
+      pure True
+  runWith c ["paging"] "feature.paging every case is walked" $ do
+    count <- readIORef walked
+    putStrLn ("paging: " ++ show count ++ " case(s) walked")
+    pure (count == length table)
+
   ---------------------------------------------------------------- streaming, sinks, ids
   runWith c ["streaming"] "feature.streaming_failed_result_keeps_no_stream" $ do
     let srv _ _ _ = do d <- emptyList; r <- makeResponse 500 d []; pure (r, Nothing)
@@ -1107,6 +1687,22 @@ tests c = do
     lo2 <- flip opBucket "widget.load" =<< costOf h2
     src <- lastSource cost
     pure (lo == (1, 0.25) && li == (1, 0.01) && lo2 == (1, 0.5) && src == "table")
+
+  runWith c ["cost"] "feature.cost_reads_a_price_from_an_answer_of_the_apis_own_origin" $ do
+    oks <- forM [ (VNoval, "header", 5), (Str "", "header", 5), (Str "/w", "header", 5)
+                , (Str "http://api.test/moved", "header", 5)
+                , (Str "http://other.test/w", "unit", 2), (Str "https://api.test/w", "unit", 2) ] $ \(url, source, amount) -> do
+      (srv, _) <- recordingServer (Just (\_ _ -> do
+        r <- makeResponse 200 VNoval [("x-cost", Str "5")]
+        setp r "url" url
+        pure (r, Nothing)))
+      copts <- jo [("header", Str "x-cost"), ("perUnit", VNum 1), ("unit", VNum 2)]
+      h <- makeClientH [("cost", copts)] (Just srv) []
+      _ <- runOpH h defaultOpArgs
+      cost <- costOf h
+      paid <- flip bnum "amount" =<< getp cost "last"
+      (== (source, amount)) . flip (,) paid <$> lastSource cost
+    pure (and oks)
 
   runWith c ["cost"] "feature.cost_body_figure_replaces_the_estimate" $ do
     let srv _ _ _ = do

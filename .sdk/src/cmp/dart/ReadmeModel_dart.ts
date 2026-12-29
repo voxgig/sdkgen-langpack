@@ -8,6 +8,7 @@ import {
 
 import { dartPackageName } from './Package_dart'
 import { unreadOptions } from './utility_dart'
+import { dartAccessor } from './Language_dart'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -68,7 +69,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`null\`.
 
   each(entityList, (ent: any) => {
     const article = /^[aeiou]/i.test(ent.Name) ? 'an' : 'a'
-    Content(`| \`${ent.Name}\` | \`([entopts]) -> ${entityClassName(ent, entityCollection(model))}\` | Create ${article} ${ent.Name} entity instance. |
+    Content(`| \`${dartAccessor(ent.Name)}\` | \`([entopts]) -> ${entityClassName(ent, entityCollection(model))}\` | Create ${article} ${ent.Name} entity instance. |
 `)
   })
 

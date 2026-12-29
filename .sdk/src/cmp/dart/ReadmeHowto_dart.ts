@@ -10,7 +10,7 @@ import {
   DART_FETCH_EXAMPLE, clientPairs, credentialPairs, dartEntries, dartString, dartTestCall,
 } from './utility_dart'
 
-import { LANG } from './Language_dart'
+import { LANG, dartAccessor } from './Language_dart'
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -37,14 +37,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const testModeExample = 'list' === primaryOp
     ? `// list returns one entity per record and throws on error;
 // data() reads each mock record.
-final ${entityListVar(eVar, LANG)} = await client.${eName}().list(${testArg});
+final ${entityListVar(eVar, LANG)} = await client.${dartAccessor(eName)}().list(${testArg});
 for (final item in ${entityListVar(eVar, LANG)}) {
   print(item.data());
 }`
     : primaryOp
     ? `// Entity ops return the entity and throw on error;
 // data() reads its mock record.
-final ${eVar} = await client.${eName}().${primaryOp}(${testArg});
+final ${eVar} = await client.${dartAccessor(eName)}().${primaryOp}(${testArg});
 print(${eVar}.data());`
     : `final result = await client.direct({'path': ${dartString(dx.path)}, 'method': ${dartString(dx.method)}});
 print(result);`
@@ -112,8 +112,9 @@ ${testModeExample}
 
 Replace the HTTP transport with your own function. It returns the
 response as a map: its \`status\`, \`statusText\` and \`headers\`, its text
-as \`body\`, and a \`json\` function that returns the parsed body. An
-entity operation reads \`json\` only when \`body\` is set.
+as \`body\`, and a \`json\` function that returns the parsed body. A
+\`body\` of \`null\` says that there is nothing to read; without the key, the
+answer is read by its \`json\`.
 
 \`\`\`dart
 ${DART_FETCH_EXAMPLE}

@@ -5,7 +5,7 @@ import 'dart:convert';
 
 import 'harness.dart';
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show config;
 
 String _snapshot() => jsonEncode(config.toMap());
 

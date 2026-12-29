@@ -153,7 +153,7 @@ class NetsimFeature extends BaseFeature {
       track['netsim'] = <String, dynamic>{'calls': 0, 'applied': <dynamic>[]};
     }
     track['netsim']['calls']++;
-    track['netsim']['applied'].add(applied);
+    keepLast(track['netsim']['applied'], applied, options['max'] ?? 1000);
     if (ctx.ctrl is Map && null != ctx.ctrl['explain']) {
       ctx.ctrl['explain']['netsim'] = track['netsim'];
     }

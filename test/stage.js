@@ -365,8 +365,115 @@ main: kit: flow: BasicStarFlow: {
 `
 
 
+// An entity that is updated and never created, whose routes name its id after
+// it: the update of its flow has to give that parameter, as the load does.
+const OWNID = `
+main: kit: entity: nova: {
+  alias: field: {}
+  name: "nova"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "nova_id", or: "nova_id", r: true, t: "\`$STRING\`" }
+        ] }
+        m: "GET", o: "/nova/{nova_id}", s: [{ lit: "nova" }, { var: "nova_id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "nova_id", or: "nova_id", r: true, t: "\`$STRING\`" }
+        ] }
+        m: "PUT", o: "/nova/{nova_id}", s: [{ lit: "nova" }, { var: "nova_id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicNovaFlow: {
+  entity: "nova", kind: "basic", name: "BasicNovaFlow"
+  step: [
+    { o: "update", m: { nova_id: "nova01" }, i: { ref: "nova_ref01",
+        srcdatavar: "nova_ref01_data", suffix: "_up0", textfield: "title" }
+        s: [{ apply: "TextFieldMark", def: { mark: "Mark01-nova_ref01" } }] }
+    { o: "load", m: { nova_id: "nova01" }, i: { ref: "nova_ref01",
+        srcdatavar: "nova_ref01_data", suffix: "_dt0" }
+        v: [{ apply: "TextFieldMark", def: { mark: "Mark01-nova_ref01" } }] }
+  ]
+}
+`
+
+
+// An entity of that name, which is listed and loaded.
+function named(name) {
+  const Name = name.split('_').map((word) => word[0].toUpperCase() + word.slice(1)).join('')
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/${name}", s: [{ lit: "${name}" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }
+        ] }
+        m: "GET", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+main: kit: flow: Basic${Name}Flow: {
+  entity: "${name}", kind: "basic", name: "Basic${Name}Flow"
+  step: [
+    { o: "list" }
+    { o: "load", i: { ref: "${name}_ref01", srcdatavar: "${name}_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`
+}
+
+
+// Entities named like a part of a client, or like a type or a word of a
+// language here, whose SDK did not compile.
+const TAKEN = ['config', 'direct', 'exception', 'function', 'future', 'graphql', 'list', 'map',
+  'prepare', 'prop', 'result', 'sort', 'spec', 'string', 'type', 'utility'].map(named).join('')
+
+
 // An update whose second route sends a raw body the model marks binary, so
-// a clean sweep has an operation to send bytes through.
+// a clean sweep has an operation to send bytes through. A call reaches it only
+// by giving the header it requires, as it stands beside a plain route.
 const BINARY = `
 main: kit: entity: scan: {
   alias: field: {}
@@ -402,11 +509,12 @@ main: kit: entity: scan: {
           t: { req: "\`reqdata\`", res: "\`body\`" }
         }
         {
-          g: { params: [
-            { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }
-          ] }
+          g: {
+            params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ]
+            header: [ { k: "header", n: "if_match", or: "If-Match", r: true, t: "\`$STRING\`" } ]
+          }
           m: "PUT", o: "/scan/{id}/image", s: [{ lit: "scan" }, { var: "id" }, { lit: "image" }]
-          q: { "$action": "image", exist: ["id"] }
+          q: { "$action": "image", exist: ["id", "if_match"] }
           rb: { kind: 'raw', media: 'image/png', binary: true }
           t: { req: "\`reqdata\`", res: "\`body\`" }
         }
@@ -581,6 +689,6 @@ function docsRoot() {
 
 
 module.exports = {
-  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, BINARY, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS,
-  compile, consumerModel, docsRoot, only,
+  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, OWNID, TAKEN, BINARY, NUMBERED, PLANET_PARENT,
+  REQUIRED_OPTIONS, compile, consumerModel, docsRoot, named, only,
 }

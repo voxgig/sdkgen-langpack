@@ -3,6 +3,8 @@
 import 'dart:async';
 import 'dart:math';
 
+import '../../utility/MediaUtility.dart' show RAW_BODY;
+import '../../utility/ParamUtility.dart' show argList, paramValue, pointProp;
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
@@ -52,17 +54,6 @@ String? declaredIdField(dynamic config, String entname) {
 
 String ownIdField(dynamic config, String entname) =>
     declaredIdField(config, entname) ?? routeIdField(config, entname);
-
-// Whether a route takes this parameter beside `{id}`. The key then stands for
-// `id` alone, and the seed says what the parameter holds.
-bool _besideId(dynamic config, String entname, String field) =>
-    field != declaredIdField(config, entname) &&
-    ['load', 'remove', 'update', 'patch'].any((opname) {
-      final points = vs.getpath(config, ['entity', entname, 'op', opname, 'points']);
-      return points is List &&
-          points.map((pt) => vs.getprop(pt, 'parts')).any((parts) =>
-              parts is List && parts.contains('{id}') && parts.contains('{$field}'));
-    });
 
 // The keys besides `id` a record is found by: declared field, then route param.
 List<String> ownIdFields(dynamic config, String entname) {
@@ -134,6 +125,25 @@ String routeIdField(dynamic config, String entname) {
   return '' != fallback ? fallback : 'id';
 }
 
+// An id is compared as text: the call or the record may hold it as a number.
+List<dynamic> _idForms(dynamic val) {
+  final text = vs.stringify(val);
+  if (RegExp(r'^[0-9]+$').hasMatch(text)) {
+    return [
+      <String, dynamic>{r'`$LIKE`': '^' + text + r'$'}
+    ];
+  }
+  return val is num ? [val, text] : [val];
+}
+
+// The record the mock keeps: what the call sends less its raw body, which only
+// the wire carries.
+Map<String, dynamic> _recordOf(dynamic reqdata) => <String, dynamic>{
+      if (reqdata is Map)
+        for (final entry in reqdata.entries)
+          if (RAW_BODY != entry.key) '${entry.key}': entry.value
+    };
+
 class TestFeature extends BaseFeature {
   dynamic _client;
   int _netcalls = 0;
@@ -157,8 +167,11 @@ class TestFeature extends BaseFeature {
     vs.walk(entity, before: (k, v, parent, path) {
       if (2 == vs.size(path)) {
         vs.setprop(v, 'id', k);
-        for (final field in ownIdFields(ctx.config, '${path[0]}')) {
-          if (null == vs.getprop(v, field) || !_besideId(ctx.config, '${path[0]}', field)) {
+        final entname = '${path[0]}';
+        final declared = declaredIdField(ctx.config, entname);
+        for (final field in ownIdFields(ctx.config, entname)) {
+          // A seed that says what its route's parameter holds keeps it.
+          if (declared == field || null == vs.getprop(v, field)) {
             vs.setprop(v, field, k);
           }
         }
@@ -210,8 +223,7 @@ class TestFeature extends BaseFeature {
       final entmap = vs.getprop(entity, op.entity, {});
 
       if ('load' == op.name) {
-        final args = self.buildArgs(fctx, op, fctx.reqmatch);
-        final found = vs.select(entmap, args);
+        final found = self.matching(fctx, op, entmap, fctx.reqmatch);
         final ent = vs.getelem(found, 0);
         if (null == ent) {
           return respond(fctx, 404, null, {'statusText': S_NOT_FOUND});
@@ -221,42 +233,28 @@ class TestFeature extends BaseFeature {
           return respond(fctx, 200, out);
         }
       } else if ('list' == op.name) {
-        final args = self.buildArgs(fctx, op, fctx.reqmatch);
-        final found = vs.select(entmap, args);
-        if (null == found) {
-          return respond(fctx, 404, null, {'statusText': S_NOT_FOUND});
-        } else {
-          for (final ent in found) {
-            vs.delprop(ent, r'$KEY');
-          }
-          final out = vs.clone(found);
-          return respond(fctx, 200, out);
+        final found = self.matching(fctx, op, entmap, fctx.reqmatch);
+        for (final ent in found) {
+          vs.delprop(ent, r'$KEY');
         }
+        return respond(fctx, 200, vs.clone(found));
       } else if ('update' == op.name || 'patch' == op.name) {
-        final args = self.buildArgs(fctx, op, fctx.reqdata);
-        final found = vs.select(entmap, args);
+        final record = _recordOf(fctx.reqdata);
+        final found = self.matching(fctx, op, entmap, record);
         final ent = vs.getelem(found, 0);
         if (null == ent) {
           return respond(fctx, 404, null, {'statusText': S_NOT_FOUND});
         } else {
           // Dart's single null stands in for the donor's undefined: merge
           // must not overwrite stored values with absent ones.
-          final upddata = <String, dynamic>{};
-          if (fctx.reqdata is Map) {
-            (fctx.reqdata as Map).forEach((k, v) {
-              if (null != v) {
-                upddata[k.toString()] = v;
-              }
-            });
-          }
-          vs.merge([ent, upddata]);
+          record.removeWhere((key, val) => null == val);
+          vs.merge([ent, record]);
           vs.delprop(ent, r'$KEY');
           final out = vs.clone(ent);
           return respond(fctx, 200, out);
         }
       } else if ('remove' == op.name) {
-        final args = self.buildArgs(fctx, op, fctx.reqmatch);
-        final found = vs.select(entmap, args);
+        final found = self.matching(fctx, op, entmap, fctx.reqmatch);
         final ent = vs.getelem(found, 0);
         // Remove only the first matched entity. If nothing matches,
         // succeed as a no-op rather than erroring.
@@ -265,7 +263,8 @@ class TestFeature extends BaseFeature {
         }
         return respond(fctx, 200);
       } else if ('create' == op.name) {
-        self.buildArgs(fctx, op, fctx.reqdata);
+        final record = _recordOf(fctx.reqdata);
+        self.buildArgs(fctx, op, record);
         dynamic id = param(fctx, 'id');
         if (null == id) {
           final rng = Random();
@@ -273,7 +272,7 @@ class TestFeature extends BaseFeature {
           id = (h() + h() + h() + h()).padRight(16, '0');
         }
 
-        final ent = vs.clone(fctx.reqdata);
+        final ent = vs.clone(record);
         vs.setprop(ent, 'id', id);
 
         // A record created during the run is found by the same keys as seed
@@ -356,6 +355,45 @@ class TestFeature extends BaseFeature {
       await sleep(fetchdef);
       return inner(fctx, url, fetchdef);
     };
+  }
+
+  // The stored records a call means. The route it took may ask for more than
+  // the one buildArgs reads, or take it from the entity. Most seeds name no
+  // parent, so that rules out only a record that holds another value.
+  List<dynamic> matching(
+      dynamic ctx, dynamic op, dynamic entmap, dynamic args) {
+    final point = ctx.point;
+    final List<dynamic> found = vs.select(entmap, buildArgs(ctx, op, args));
+    if (null == point ||
+        null != vs.getprop(pointProp(point, 'select'), r'$action')) {
+      return found;
+    }
+
+    final needs = <dynamic, String>{};
+    for (final kind in ['params', 'query']) {
+      for (final arg in argList(point, kind)) {
+        final name = vs.getprop(arg, 'name');
+        final val = 'query' == kind
+            ? vs.getprop(args, name)
+            : paramValue(ctx, point, name);
+        if (true == vs.getprop(arg, 'reqd') && 'id' != name && null != val) {
+          needs[name] = vs.stringify(val);
+        }
+      }
+    }
+
+    final idfrom = vs.getpath(ctx.config, ['entity', op.entity, 'id', 'from']);
+    return found
+        .where((ent) => needs.entries.every((need) {
+              final held = [
+                vs.getprop(ent, need.key),
+                vs.getpath(ent, vs.getprop(idfrom, need.key)),
+              ]
+                  .where((one) => null != one && !vs.isnode(one))
+                  .map((one) => vs.stringify(one));
+              return held.isEmpty || held.contains(need.value);
+            }))
+        .toList();
   }
 
   dynamic buildArgs(dynamic ctx, dynamic op, dynamic args) {
@@ -453,8 +491,7 @@ class TestFeature extends BaseFeature {
         // so no alias alternates are generated here.
         final kf = vs.getprop(idfrom, k);
         final qor = <dynamic>[];
-        // A record's id is its map key, so a number is also tried as its text.
-        for (final form in v is num ? [v, vs.numToString(v)] : [v]) {
+        for (final form in _idForms(v)) {
           qor.add({k: form});
           // An ALTERNATIVE, never a replacement: a seed may keep the part flat
           // or where `id.from` locates it.

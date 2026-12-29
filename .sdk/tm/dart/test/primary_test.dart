@@ -28,7 +28,7 @@ import 'utility.dart'
         renamedText,
         translated;
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show ProjectNameSDK, config;
 import '../lib/Point.dart';
 import '../lib/ProjectNameError.dart';
 import '../lib/Result.dart';

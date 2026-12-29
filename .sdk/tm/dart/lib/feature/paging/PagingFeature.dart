@@ -1,14 +1,35 @@
 // ignore_for_file: non_constant_identifier_names
 
 import '../../utility/OptionUtility.dart' show OPTION, option;
+import '../../utility/ParamUtility.dart' show argList, pointProp;
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
 
+// What the next page can be asked for with, best first.
+const _parts = ['cursor', 'next', 'nextPage'];
+
+// The places of a next page in a body. A body with one of them, even an empty
+// one, says there whether a page follows, and its counts are not read.
+const _places = [
+  'next', 'cursor', 'nextCursor', 'next_cursor', 'nextPage', 'next_page',
+  'hasMore', 'has_more',
+];
+
+const _pages = [
+  'totalPages', 'total_pages', 'pageCount', 'page_count', 'lastPage',
+  'last_page', 'numPages', 'num_pages', 'pages',
+];
+
+const _sizes = [
+  'pageSize', 'page_size', 'perPage', 'per_page', 'itemsPerPage',
+  'items_per_page', 'limit',
+];
+
 // Pagination support for list operations. On the way out (PreRequest) it
-// stamps page/limit or a cursor into the request query, or follows a next
-// link on the SDK's own origin; on the way back (PreResult) it reads the
-// server's pagination signals and records them on `ctx.result.paging` and
+// stamps page/limit or a cursor into the request, or follows a next link on
+// the SDK's own origin; on the way back (PreResult) it reads the server's
+// pagination signals and records them on `ctx.result.paging` and
 // `ctrl.paging`, so passing the same ctrl again continues the walk. The
 // features reference states the signals and their precedence.
 class PagingFeature extends BaseFeature {
@@ -37,47 +58,53 @@ class PagingFeature extends BaseFeature {
     if (null == spec) {
       return null;
     }
-    spec.query ??= {};
+    spec.query ??= <String, dynamic>{};
 
-    final pageParam = options['pageParam'] ?? 'page';
-    final limitParam = options['limitParam'] ?? 'limit';
-    final cursorParam = options['cursorParam'] ?? 'cursor';
+    final pageParam = _named('pageParam', 'page');
+    final cursorParam = _named('cursorParam', 'cursor');
 
     // A per-call cursor/page from ctrl takes priority (used by auto-iteration).
-    final paging = (ctx.ctrl is Map ? ctx.ctrl['paging'] : null) ?? {};
+    final given = ctx.ctrl is Map ? ctx.ctrl['paging'] : null;
+    final paging = given is Map ? given : const {};
 
     // GraphQL paginates through operation VARIABLES, not the query string.
     // This hook runs after makeSpec, so spec.body already holds the
     // { query, variables } envelope, and before makeFetchDef serialises it.
-    if ('graphql' == ctx.point?.kind) {
+    final point = ctx.point;
+    if (_graphql(point)) {
       _graphqlPreRequest(ctx, paging);
       return null;
     }
 
-    if (null != paging['cursor']) {
-      spec.query[cursorParam] = paging['cursor'];
-    } else if (paging['next'] is String &&
-        !_foreign(paging['next'], spec.base)) {
-      _follow(spec, paging['next']);
-    } else if (null == spec.query[pageParam]) {
+    final next = paging['next'];
+    final linked = next is String && !_foreign(next, spec.base);
+    final part = _firstOf(_order(point),
+        (part) => 'next' == part ? linked : null != paging[part]);
+
+    if ('cursor' == part) {
+      _place(ctx, cursorParam)[cursorParam] = paging['cursor'];
+    } else if ('next' == part) {
+      _follow(spec, next);
+    } else {
       // A record written back by PreResult holds the page just fetched as
       // `page` and the one to fetch as `nextPage`, so nextPage wins.
-      spec.query[pageParam] = null != paging['nextPage']
-          ? paging['nextPage']
-          : null != paging['page']
-              ? paging['page']
-              : (options['startPage'] ?? 1);
+      _fill(
+          ctx,
+          pageParam,
+          paging['nextPage'] ??
+              paging['page'] ??
+              (_byCursor(point, cursorParam, pageParam)
+                  ? null
+                  : options['startPage'] ?? 1));
     }
 
-    if (null != options['limit'] && null == spec.query[limitParam]) {
-      spec.query[limitParam] = options['limit'];
-    }
+    _fill(ctx, _named('limitParam', 'limit'), options['limit']);
     return null;
   }
 
   // Relay pagination: the cursor is the `after` variable (or whatever the
   // model named it), and the page size is `first`.
-  void _graphqlPreRequest(dynamic ctx, dynamic paging) {
+  void _graphqlPreRequest(dynamic ctx, Map paging) {
     final body = ctx.spec.body;
     if (body is! Map) {
       return;
@@ -89,49 +116,71 @@ class PagingFeature extends BaseFeature {
       body['variables'] = variables;
     }
 
-    final afterVar = options['afterVar'] ?? 'after';
-    final firstVar = options['firstVar'] ?? 'first';
+    final afterVar = _named('afterVar', 'after');
+    final firstVar = _named('firstVar', 'first');
 
     // Only bind variables the operation actually declares, or the server
     // rejects the document.
-    final declared = <String>{};
-    final varlist = vs.getprop(ctx.point?.graphql, 'vars');
-    if (varlist is List) {
-      for (final v in varlist) {
-        final name = vs.getprop(v, 'name');
-        if (null != name) {
-          declared.add(name.toString());
-        }
-      }
-    }
-
-    if (null != paging['cursor'] && declared.contains(afterVar)) {
+    if (null != paging['cursor'] && _declares(ctx.point, afterVar)) {
       variables[afterVar] = paging['cursor'];
     }
 
-    if (null != options['limit'] && null == variables[firstVar] &&
-        declared.contains(firstVar)) {
+    if (null != options['limit'] &&
+        null == variables[firstVar] &&
+        _declares(ctx.point, firstVar)) {
       variables[firstVar] = options['limit'];
     }
   }
 
   @override
   dynamic PreResult(dynamic ctx) {
+    _read(ctx, false);
+    return null;
+  }
+
+  // Only now are the records of a page unwrapped. One without any ends a scroll.
+  @override
+  dynamic PreDone(dynamic ctx) {
+    final result = ctx.result;
+    if (null != result?.paging) {
+      final records = result.resdata;
+      if (records is List && records.isEmpty) {
+        _read(ctx, true);
+      }
+    }
+    return null;
+  }
+
+  void _read(dynamic ctx, bool empty) {
     if (!_isList(ctx)) {
-      return null;
+      return;
     }
     final result = ctx.result;
     if (null == result) {
-      return null;
+      return;
     }
 
     final headers = result.headers ?? {};
     final body = result.body;
+    final point = ctx.point;
+    final spec = ctx.spec;
+
+    // A part of a page the model finds in the answer is read at its path alone.
+    final form = _form(point);
+
+    // Whether another page follows, where the answer states it.
+    bool? stated;
+    void flag(dynamic val) {
+      if (val is bool) {
+        stated = val;
+      }
+    }
 
     final paging = <String, dynamic>{
       'page': _num(_header(headers, 'x-page')),
-      'totalCount': _num(_header(headers, 'x-total-count')),
-      'nextPage': _num(_header(headers, 'x-next-page')),
+      'totalCount': _num(_header(headers, 'x-total-count')) ??
+          _num(_mark(_at(ctx, form['total']))),
+      'nextPage': _next(_num(_header(headers, 'x-next-page'))),
       'next': null,
       'cursor': null,
       'foreign': null,
@@ -144,109 +193,96 @@ class PagingFeature extends BaseFeature {
       final m = RegExp(r'<([^>]+)>\s*;\s*rel="?next"?', caseSensitive: false)
           .firstMatch(link.toString());
       if (null != m) {
-        paging['next'] = m.group(1);
+        paging['next'] = _mark(m.group(1));
       }
     }
-
-    // Set when the response states hasMore outright, rather than leaving it
-    // to be inferred from the presence of a cursor.
-    var explicitMore = false;
 
     // Relay connections carry the cursor in pageInfo, at the path the model
     // recorded for this op.
-    final page = vs.getprop(ctx.point?.graphql, 'page');
+    final page = vs.getprop(pointProp(point, 'graphql'), 'page');
     if (page is Map && body is Map) {
       // `connpath` locates the connection object inside the response
       // envelope (data.<field>); the cursor/more paths are relative to it.
-      var conn = body;
       final connpath = page['connpath'];
-      if (connpath is String && '' != connpath) {
-        final sub = vs.getpath(body, connpath);
-        if (sub is Map) {
-          conn = sub;
-        }
-      }
-
-      final cursorpath = page['cursor'];
-      if (cursorpath is String && '' != cursorpath) {
-        final cursor = vs.getpath(conn, cursorpath);
-        if (null != cursor) {
-          paging['cursor'] = cursor;
-        }
-      }
-
-      final morepath = page['more'];
-      if (morepath is String && '' != morepath) {
-        final more = vs.getpath(conn, morepath);
-        if (more is bool) {
-          paging['hasMore'] = more;
-          explicitMore = true;
-        }
-      }
+      final conn = connpath is String && '' != connpath
+          ? vs.getpath(body, connpath) ?? body
+          : body;
+      paging['cursor'] = _mark(vs.getpath(conn, page['cursor']));
+      flag(vs.getpath(conn, page['more']));
     }
+
+    // A `next` is a link, the number of a page, a cursor, or whether one
+    // follows.
+    final held = null != form['next']
+        ? _at(ctx, form['next'])
+        : body is Map
+            ? body['next']
+            : null;
+    final next = _cursor(point, held);
+    final href = _link(held);
+    if (null != href) {
+      paging['next'] = null == form['next'] ? paging['next'] ?? href : href;
+    } else if (_byNumber(point, next)) {
+      paging['nextPage'] = paging['nextPage'] ?? _num(next);
+    } else {
+      paging['cursor'] = next ?? paging['cursor'];
+    }
+    if (null != form['cursor']) {
+      paging['cursor'] = _cursor(point, _at(ctx, form['cursor']));
+    }
+    flag(null == form['more'] ? held : _at(ctx, form['more']));
 
     if (body is Map) {
-      if (null != body['next']) {
-        if (_isLink(body['next'])) {
-          paging['next'] = paging['next'] ?? body['next'];
-        } else {
-          paging['cursor'] = body['next'];
-        }
+      if (null == form['cursor']) {
+        // Beside a next cursor, even an empty one, `cursor` names the page at
+        // hand.
+        final names =
+            body.containsKey('nextCursor') || body.containsKey('next_cursor')
+                ? const ['nextCursor', 'next_cursor']
+                : const ['cursor'];
+        paging['cursor'] =
+            _firstVal(names.map((name) => _cursor(point, body[name]))) ??
+                paging['cursor'];
       }
-      if (null != body['next_cursor']) {
-        paging['cursor'] = body['next_cursor'];
+      final onward = [body['nextPage'], body['next_page']];
+      final page = _firstVal(onward.map(_next));
+      final href = _whole(page) ? null : _firstVal(onward.map(_link));
+      if (null == href) {
+        paging['nextPage'] = paging['nextPage'] ?? page;
+      } else if (null == form['next']) {
+        paging['next'] = paging['next'] ?? href;
       }
-      if (null != body['cursor']) {
-        paging['cursor'] = body['cursor'];
-      }
-      if (null != body['nextCursor']) {
-        paging['cursor'] = body['nextCursor'];
-      }
-      if (null == paging['nextPage']) {
-        final np = body['nextPage'] ?? body['next_page'];
-        if (np is num || np is String) {
-          paging['nextPage'] = np;
-        }
-      }
-      if (body['has_more'] is bool) {
-        paging['hasMore'] = body['has_more'];
-        explicitMore = true;
-      }
-      if (body['hasMore'] is bool) {
-        paging['hasMore'] = body['hasMore'];
-        explicitMore = true;
+      if (null == form['more']) {
+        [body['has_more'], body['hasMore']].forEach(flag);
       }
     }
 
-    // A link to another origin is recorded, never followed, and ends the walk.
-    final base = null == ctx.spec
-        ? option(ctx, OPTION['base'])
-        : ctx.spec.base;
+    // A link to another origin is recorded, never followed.
     if (null != paging['next']) {
-      paging['next'] = _resolve(
-          paging['next'].toString(), null == ctx.spec ? null : ctx.spec.url);
-    }
-    if (null != paging['next'] && _foreign(paging['next'], base)) {
-      paging['foreign'] = paging['next'];
-      paging['next'] = null;
-    }
-
-    // Cursor presence only INFERS another page. When the server stated the
-    // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
-    // that wins: a final page normally carries both an end cursor and
-    // hasNextPage false, and inferring from the cursor there would send the
-    // caller back for a page that does not exist, forever.
-    if (!explicitMore) {
-      paging['hasMore'] = true == paging['hasMore'] ||
-          null != paging['next'] ||
-          null != paging['cursor'] ||
-          null != paging['nextPage'];
+      paging['next'] = _resolve(paging['next'].toString(), spec?.url);
+      if (_foreign(paging['next'],
+          null == spec ? option(ctx, OPTION['base']) : spec.base)) {
+        paging['foreign'] = paging['next'];
+        paging['next'] = null;
+      }
     }
 
-    if (null != paging['foreign'] &&
-        null == paging['cursor'] &&
-        null == paging['nextPage']) {
-      paging['hasMore'] = false;
+    // An unchanged cursor is no next one where no record came with it, or
+    // where the link that was followed held it.
+    if ((empty || true == spec?.followed) &&
+        _same(ctx, 'cursor', paging['cursor'])) {
+      paging['cursor'] = null;
+    }
+
+    // What the server states wins over what a cursor implies: a last page
+    // normally carries both an end cursor and `hasNextPage: false`.
+    final given =
+        [..._parts, 'foreign'].any((part) => null != paging[part]);
+    if (stated ?? (given || (!empty && _counts(ctx, paging)))) {
+      if (!given) {
+        paging['nextPage'] = _pageAfter(ctx);
+      }
+      _advance(ctx, paging);
     }
 
     result.paging = paging;
@@ -262,8 +298,251 @@ class PagingFeature extends BaseFeature {
 
     final track = _client.track;
     track['paging'] = <String, dynamic>{'last': paging};
-    return null;
   }
+
+  // An empty name reads as the default.
+  String _named(String key, String dflt) {
+    final name = options[key];
+    return null == name || '' == name ? dflt : name.toString();
+  }
+
+  bool _graphql(dynamic point) => 'graphql' == pointProp(point, 'kind');
+
+  // Where the model says a list on this point puts the parts of a page.
+  Map _form(dynamic point) {
+    final form = vs.getprop(pointProp(point, 'transform'), 'page');
+    return form is Map ? form : const {};
+  }
+
+  // What the answer holds at a path the model writes between backticks.
+  dynamic _at(dynamic ctx, dynamic path) {
+    final result = ctx.result;
+    return path is! String
+        ? null
+        : vs.getpath({
+            'status': result.status,
+            'headers': result.headers,
+            'body': result.body,
+            'resdata': result.resdata,
+          }, path.replaceAll('`', ''));
+  }
+
+  // A last page often holds blank text where the others hold a cursor.
+  bool _none(dynamic val) => null == val || (val is String && '' == val.trim());
+
+  // A link, a page number or a count is text or a number.
+  dynamic _mark(dynamic val) =>
+      (val is num || val is String) && !_none(val) ? val : null;
+
+  // What stands for a next page. A scan that is over holds 0 there.
+  dynamic _next(dynamic val) {
+    final mark = _mark(val);
+    return 0 == mark || '0' == mark ? null : mark;
+  }
+
+  bool _whole(dynamic val) =>
+      RegExp(r'^[0-9]+$').hasMatch(vs.jsString(_mark(val)));
+
+  // Whether a `next` is the number of a page: the route takes one, and no
+  // cursor.
+  bool _byNumber(dynamic point, dynamic next) =>
+      _whole(next) &&
+      'cursor' != options['next'] &&
+      _declares(point, _nameOf(point, 'nextPage')) &&
+      !_declares(point, _nameOf(point, 'cursor'));
+
+  // The link a value holds. HAL writes one as an object.
+  String? _link(dynamic val) {
+    if (vs.isnode(val)) {
+      for (final key in const ['href', 'url', 'uri']) {
+        final text = vs.getprop(val, key);
+        if (text is String && !_none(text)) {
+          return text;
+        }
+      }
+      return null;
+    }
+    final next = _next(val);
+    return _isLink(next) ? next : null;
+  }
+
+  // Text or a number, and a map or a list too where the body carries it.
+  dynamic _cursor(dynamic point, dynamic val) => vs.isnode(val) &&
+          !vs.isempty(val) &&
+          _inBody(point, _nameOf(point, 'cursor'))
+      ? val
+      : _next(val);
+
+  // The walk goes on with the first part that asks for something new, else
+  // with the cursor of a scroll. A part that comes before it leaves the record.
+  void _advance(dynamic ctx, Map<String, dynamic> paging) {
+    final point = ctx.point;
+    final order = _order(point);
+    final given = order.where((part) => null != paging[part]).toList();
+    final part =
+        _firstOf(given, (part) => !_same(ctx, part, paging[part])) ??
+            _firstOf(
+                given,
+                (part) =>
+                    'cursor' == part &&
+                    _declares(point, _nameOf(point, part)));
+    paging['hasMore'] = null != part;
+    if (null == part) {
+      paging['unreachable'] = true;
+      return;
+    }
+    for (final before in order.take(order.indexOf(part))) {
+      paging[before] = null;
+    }
+  }
+
+  // The parts a route can be asked with, best first. A link holds its own
+  // request, and a server may ignore a name that its route does not declare.
+  List<String> _order(dynamic point) {
+    bool loose(String part) =>
+        'next' != part && !_declares(point, _nameOf(point, part));
+    if (_graphql(point)) {
+      return loose('cursor') ? const [] : const ['cursor'];
+    }
+    return [..._parts.where((part) => !loose(part)), ..._parts.where(loose)];
+  }
+
+  String _nameOf(dynamic point, String part) => 'nextPage' == part
+      ? _named('pageParam', 'page')
+      : _graphql(point)
+          ? _named('afterVar', 'after')
+          : _named('cursorParam', 'cursor');
+
+  // Whether a part holds what the request just answered was asked for with.
+  bool _same(dynamic ctx, String part, dynamic val) {
+    if (null == val) {
+      return false;
+    }
+    if ('next' == part) {
+      return _repeats(ctx, val.toString());
+    }
+    final asked = _asked(ctx, part);
+    return null != asked && vs.stringify(asked) == vs.stringify(val);
+  }
+
+  dynamic _asked(dynamic ctx, String part) {
+    final spec = ctx.spec;
+    final point = ctx.point;
+    final name = _nameOf(point, part);
+    if (_graphql(point)) {
+      return vs.getprop(vs.getprop(spec?.body, 'variables'), name);
+    }
+    return vs.getprop(
+        _inBody(point, name) && vs.isnode(spec?.body) ? spec.body : spec?.query,
+        name);
+  }
+
+  num? _pageAfter(dynamic ctx) {
+    final point = ctx.point;
+    if (_graphql(point) || !_declares(point, _nameOf(point, 'nextPage'))) {
+      return null;
+    }
+    final page = _num(_asked(ctx, 'nextPage'));
+    return null == page ? null : page + 1;
+  }
+
+  // Whether the counts in an answer leave a page after this one: the number of
+  // pages, else a page's size and the total.
+  bool _counts(dynamic ctx, Map<String, dynamic> paging) {
+    final result = ctx.result;
+    final form = _form(ctx.point);
+    final Map held = result.body is Map ? result.body : const {};
+    final after = _pageAfter(ctx);
+    if (null == after ||
+        ['cursor', 'next', 'more'].any((part) => null != form[part]) ||
+        _places.any(held.containsKey) ||
+        ['link', 'x-next-page']
+            .any((name) => null != _header(result.headers, name))) {
+      return false;
+    }
+
+    num? count(String part, List<String> names) {
+      final vals = null == form[part]
+          ? names.map((name) => held[name])
+          : [_at(ctx, form[part])];
+      return _num(_firstVal(vals.where(_whole)));
+    }
+
+    final num asked = after - (options['startPage'] ?? 1);
+    final pages = count('pages', _pages);
+    final size = count('size', _sizes) ?? 0;
+    return null == pages
+        ? 0 < size && asked * size < (paging['totalCount'] ?? 0)
+        : asked < pages;
+  }
+
+  // Whether following a link would send the request just answered once more. One
+  // that names no origin is on the base's own.
+  bool _repeats(dynamic ctx, String link) {
+    final spec = ctx.spec;
+    final url = spec?.url;
+    if (url is! String || '' == url) {
+      return false;
+    }
+    final limit = options['limit'];
+    final limitParam = _named('limitParam', 'limit');
+    final authquery =
+        spec.authquery is List ? spec.authquery as List : const [];
+    String asked(String text) {
+      final (:path, :query) = _split(text);
+      if (null != limit && !query.any((pair) => limitParam == pair[0])) {
+        query.add([limitParam, vs.jsString(limit)]);
+      }
+      final own = [
+        for (final pair in query)
+          if (!authquery.contains(pair[0])) pair.join('=')
+      ]..sort();
+      final origin = _origin(text);
+      return vs.jsonify([
+        '' == origin ? _origin(url) : origin,
+        path.replaceFirst(RegExp(r'^/+'), ''),
+        ...own,
+      ]);
+    }
+
+    return asked(url) == asked(link);
+  }
+
+  // A name travels in the body where the route's body declares it.
+  dynamic _place(dynamic ctx, String name) {
+    final spec = ctx.spec;
+    if (!_inBody(ctx.point, name)) {
+      return spec.query;
+    }
+    spec.body ??= <String, dynamic>{};
+    return spec.body is Map ? spec.body : spec.query;
+  }
+
+  void _fill(dynamic ctx, String name, dynamic val) {
+    final place = _place(ctx, name);
+    if (null != val && null == place[name]) {
+      place[name] = val;
+    }
+  }
+
+  bool _inBody(dynamic point, String name) {
+    final fields = pointProp(point, 'fields');
+    return fields is List && fields.contains(name);
+  }
+
+  bool _declares(dynamic point, String name) {
+    final vars = vs.getprop(pointProp(point, 'graphql'), 'vars');
+    return _inBody(point, name) ||
+        (vars is List && vars.any((v) => name == vs.getprop(v, 'name'))) ||
+        argList(point, 'query').any((arg) =>
+            name == vs.getprop(arg, 'name') || name == vs.getprop(arg, 'orig'));
+  }
+
+  // A route that takes or answers a cursor and declares no page number starts
+  // without one, since its server may refuse a parameter it does not declare.
+  bool _byCursor(dynamic point, String cursorParam, String pageParam) =>
+      !_declares(point, pageParam) &&
+      (null != _form(point)['cursor'] || _declares(point, cursorParam));
 
   // Under the `next` option's default, a URL or an absolute path is a link
   // and anything else a cursor; `cursor` and `url` pin the reading.
@@ -314,22 +593,13 @@ class PagingFeature extends BaseFeature {
 
   // The request goes to the link's path and query, on the SDK's own origin.
   void _follow(dynamic spec, String next) {
-    final link = RegExp(r'^(?:[a-z][a-z0-9+.-]*://[^/?#]*)?([^?#]*)(?:\?([^#]*))?',
-            caseSensitive: false)
-        .firstMatch(next)!;
+    final link = _split(next);
     final origin = RegExp(r'^[a-z][a-z0-9+.-]*://[^/?#]*', caseSensitive: false)
         .firstMatch((spec.base ?? '').toString());
 
-    final query = <String, dynamic>{};
-    for (final pair in (link.group(2) ?? '').split('&')) {
-      if ('' == pair) {
-        continue;
-      }
-      final at = pair.indexOf('=');
-      final key = at < 0 ? pair : pair.substring(0, at);
-      final val = at < 0 ? '' : pair.substring(at + 1);
-      query[_unescape(key)] = _unescape(val);
-    }
+    final query = <String, dynamic>{
+      for (final pair in link.query) pair[0]: pair[1],
+    };
     final authquery = spec.authquery;
     if (authquery is List) {
       for (final key in authquery) {
@@ -339,10 +609,30 @@ class PagingFeature extends BaseFeature {
 
     spec.base = null == origin ? '' : origin.group(0);
     spec.prefix = '';
-    spec.path = link.group(1);
+    spec.path = link.path;
     spec.suffix = '';
     spec.followed = true;
     spec.query = query;
+  }
+
+  // A URL's path as it is written, and the pairs of its query decoded.
+  ({String path, List<List<String>> query}) _split(String url) {
+    final m = RegExp(
+            r'^(?:[a-z][a-z0-9+.-]*://[^/?#]*)?([^?#]*)(?:\?([^#]*))?',
+            caseSensitive: false)
+        .firstMatch(url)!;
+    return (
+      path: m.group(1)!,
+      query: [
+        for (final pair in (m.group(2) ?? '').split('&'))
+          if ('' != pair)
+            [
+              _unescape(pair.split('=').first),
+              _unescape(
+                  pair.contains('=') ? pair.substring(pair.indexOf('=') + 1) : ''),
+            ],
+      ],
+    );
   }
 
   String _unescape(String text) {
@@ -353,28 +643,35 @@ class PagingFeature extends BaseFeature {
     }
   }
 
+  String? _firstOf(Iterable<String> parts, bool Function(String part) wanted) {
+    for (final part in parts) {
+      if (wanted(part)) {
+        return part;
+      }
+    }
+    return null;
+  }
+
+  dynamic _firstVal(Iterable vals) =>
+      vals.firstWhere((val) => null != val, orElse: () => null);
+
   bool _isList(dynamic ctx) {
     final ops = options['ops'] ?? ['list'];
     return (ops as List).contains(null == ctx.op ? null : ctx.op.name);
   }
 
   dynamic _header(dynamic headers, String name) {
-    final lower = name.toLowerCase();
     if (headers is! Map) {
       return null;
     }
     for (final k in headers.keys) {
-      if (k.toString().toLowerCase() == lower) {
+      if (k.toString().toLowerCase() == name) {
         return headers[k];
       }
     }
     return null;
   }
 
-  num? _num(dynamic v) {
-    if (null == v) {
-      return null;
-    }
-    return v is num ? v : num.tryParse(v.toString());
-  }
+  num? _num(dynamic v) =>
+      v is num ? v : _none(v) ? null : num.tryParse(v.toString());
 }

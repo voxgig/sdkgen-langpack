@@ -17,7 +17,7 @@ import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, nub, sort, sor
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing)
 
-import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, emptyMap, isNoval, keysof, listItems, mkList, stringify, vint)
+import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, emptyMap, isNoval, isNullish, keysof, listItems, mkList, stringify, vint)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (base64Encode, cleanUtil, options, makeContextImpl, makeOptionsUtil)
@@ -41,9 +41,6 @@ strNames :: Value -> IO [String]
 strNames v = case v of
   VList _ -> do xs <- listItems v; pure [s | Str s <- xs]
   _ -> pure []
-
-ensure :: Bool -> String -> IO ()
-ensure ok msg = unless ok (ioError (userError msg))
 
 -- Options holding a value at each of these paths.
 holding :: [String] -> Value -> IO Value
@@ -367,6 +364,7 @@ tests c = do
   runAction c "construction.invalid_option" invalidOption
   runAction c "construction.beside_unset" besideUnset
   runAction c "construction.feature_unknown" featureUnknown
+  runAction c "construction.feature_settings" featureSettings
   keylessly "construction.keyless" (keyless placing required)
   if configured
     then skipTest c "construction.keyless_auth_off" keyedWhy
@@ -541,6 +539,34 @@ besideUnset = do
     \(at, wording) -> do
       r <- outcome at (Str "x")
       ensure (maybe False (\(code, msg) -> "options_invalid" == code && all (`isInfixOf` msg) wording) r) (show r)
+
+-- A feature that starts has the settings the model gives it, whether its
+-- switch alone is given or the model starts it, and wherever this SDK sets the
+-- switch.
+featureSettings :: IO ()
+featureSettings = do
+  cfgfeature <- flip getp "feature" =<< makeConfig
+  names <- keysof cfgfeature
+  held <- newIORef (0 :: Int)
+  let switch name = pathOf ("feature." ++ name ++ ".active")
+  forM_ (Nothing : map Just names) $ \on -> do
+    given <- offWith =<< atPath =<< jo [("base", Str keylessBase)]
+    forM_ on $ \name -> place given (switch name) (VBool True) False
+    opts <- filled [] given
+    out <- madeUnder makeConfig =<< clone opts
+    started <- filterM (fmap isTrueV . walkKeys out . splitPath . switch) names
+    forM_ started $ \name -> do
+      settings <- flip getp "options" =<< getp cfgfeature name
+      keys <- filter (/= "active") <$> keysof settings
+      forM_ keys $ \key -> do
+        let path = splitPath (pathOf "feature") ++ [name, key]
+        mine <- walkKeys opts path
+        when (isNullish mine) $ do
+          want <- getp settings key
+          sameAs (intercalate "." path) want =<< walkKeys out path
+          modifyIORef' held (+ 1)
+  count <- readIORef held
+  putStrLn ("features: a client held " ++ show count ++ " setting(s) of the model")
 
 featureUnknown :: IO ()
 featureUnknown = do
