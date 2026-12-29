@@ -1192,6 +1192,37 @@ directDefault ctx name = modelNames ctx name >>= go
       v <- paramDefault ctx model ""
       if isNullish v then go rest else pure v
 
+withQuery :: String -> String -> String
+withQuery path given
+  | null text = path
+  | otherwise = route ++ query ++ sep ++ text ++ fragment
+  where
+    text = case given of { (lead : rest) | lead `elem` "?&" -> rest; _ -> given }
+    (route, query, fragment) = partUrl path
+    sep | null query = "?"
+        | last query `elem` "?&" = ""
+        | otherwise = "&"
+
+-- A raw request's arguments as the pipeline reads them: its path takes a query
+-- given as text. One that holds no names is refused.
+directArgs :: Value -> IO Value
+directArgs fetchargs = do
+  let refused why = throwIO . SdkException =<< mkErr "request_args_invalid" ("raw request: " ++ why)
+      named v = case v of { VMap _ -> True; _ -> isNullish v }
+  unless (named fetchargs) $ refused ("takes a map of arguments, got " ++ kindOf fetchargs)
+  args <- copyMap fetchargs
+  asked <- getp args "query"
+  case asked of
+    Str text -> do
+      path <- getStrD args "path" ""
+      setp args "path" (Str (withQuery path text))
+      setp args "query" VNull
+    _ -> pure ()
+  forM_ ["headers", "query", "params"] $ \name -> do
+    v <- getp args name
+    unless (named v) $ refused (show name ++ " takes names with their values, got " ++ kindOf v)
+  pure args
+
 -- A direct call's path parameters: the call's own, and the client's params
 -- option for each other placeholder its path names.
 directParams :: Context -> String -> Value -> IO Value

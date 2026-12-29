@@ -324,6 +324,10 @@ they can ask you for an edit. Each entry names its targets:
   now be a map with keys of any type or a list of pairs, and the query a text as
   well, such as `a=1&b=2`. Anything else fails with the code
   `request_args_invalid`.
+- **`haskell`: a raw request no longer drops an argument that is no map.** A
+  `query`, `params` or `headers` of another type was dropped, and no error said so.
+  A query given as text now goes out, after the one in the path. Anything else but
+  a map fails with the code `request_args_invalid`.
 - **`dart`, `haskell` and `lean`: a list in a path or a header goes out as its
   items**, with commas between them, such as `a,b`. A map goes out as its names and
   values in turn. In a path, `dart` sent the printed text of a list, `lean` encoded

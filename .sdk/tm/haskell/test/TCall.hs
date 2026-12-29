@@ -399,6 +399,24 @@ trailingSlash c = do
     reqs <- readIORef sent
     pure (map fst reqs == map (host ++) paths)
 
+  runTest c "call.a_query_given_to_direct_as_text_follows_the_one_in_its_path" $ do
+    (ent, sent) <- (\p -> calls "list" p []) =<< point slashed
+    forM_ ["q=1", "?q=1", ""] $ \text ->
+      F.direct (eClient ent) =<< jo [("path", Str "/a?z=0"), ("query", Str text)]
+    reqs <- readIORef sent
+    pure (map fst reqs == map (host ++) ["/a?z=0&q=1", "/a?z=0&q=1", "/a?z=0"])
+
+  runTest c "call.direct_refuses_an_argument_that_holds_no_names" $ do
+    (ent, sent) <- (\p -> calls "list" p []) =<< point slashed
+    listed <- ja [Str "a"]
+    named <- mapM (\(name, v) -> jo [("path", Str "/a"), (name, v)])
+      [(name, v) | name <- ["headers", "query", "params"], v <- [listed, VNum 5]]
+    codes <- forM (Str "/a" : named) $ \args -> do
+      res <- F.direct (eClient ent) args
+      errCode =<< getp res "err"
+    reqs <- readIORef sent
+    pure (all (== "request_args_invalid") codes && null reqs)
+
   runWith c ["paging"] "call.a_followed_link_keeps_the_ending_the_server_gave_it" $ do
     let links = ["/c1/page?cursor=n2", "/c2/page/?cursor=n3"]
     lines' <- forM links $ \link -> do

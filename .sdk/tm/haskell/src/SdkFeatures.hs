@@ -2230,7 +2230,7 @@ makeClientBase config makeFeature options = do
 prepare :: Client -> Value -> IO Value
 prepare client fetchargs = do
   let u = clUtility client
-  fa <- case fetchargs of VNoval -> emptyMap; _ -> pure fetchargs
+  fa <- directArgs fetchargs
   ctrl <- directCtrl fa
   root <- readIORef (clRootctx client)
   ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "prepare", csCtrl = Just ctrl }) root
@@ -2340,11 +2340,13 @@ graphql client query variables ctrl = do
 rawRequest :: Client -> Value -> IO Value
 rawRequest client fetchargs = do
   let u = clUtility client
-  fa <- case fetchargs of VNoval -> emptyMap; _ -> pure fetchargs
-  res <- try (prepare client fa) :: IO (Either SdkException Value)
+  res <- try $ do
+    args <- directArgs fetchargs
+    def <- prepare client args
+    pure (args, def)
   case res of
     Left (SdkException e) -> do ev <- errToValue e; jo [("ok", VBool False), ("err", ev)]
-    Right fetchdef -> do
+    Right (fa, fetchdef) -> do
       ctrl <- directCtrl fa
       root <- readIORef (clRootctx client)
       ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "direct", csCtrl = Just ctrl }) root
