@@ -59,7 +59,9 @@ class ClienttrackFeature extends BaseFeature {
 
     _set(spec.headers, (h['agent'] ?? 'User-Agent').toString(), _name());
     _set(spec.headers, (h['client'] ?? 'X-Client-Id').toString(), _session);
-    spec.headers[h['request'] ?? 'X-Request-Id'] = requestId;
+    final request = (h['request'] ?? 'X-Request-Id').toString();
+    spec.headers[request] = requestId;
+    ctx.out['percall'] = [...?ctx.out['percall'], request];
 
     final track = _client.track;
     if (null == track['clienttrack']) {

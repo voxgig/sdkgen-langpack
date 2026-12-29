@@ -83,12 +83,8 @@ class AuditFeature extends BaseFeature {
     }
     final record = ctx.utility.clean(ctx, entry);
 
-    final List recs = _client.track['audit']['records'];
-    recs.add(record);
-    final max = null == options['max'] ? 1000 : (options['max'] as num).toInt();
-    while (recs.length > max) {
-      recs.removeAt(0);
-    }
+    keepLast(
+        _client.track['audit']['records'], record, options['max'] ?? 1000);
 
     callQuietly(options['sink'], record);
   }

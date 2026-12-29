@@ -63,13 +63,19 @@ class TelemetryFeature extends BaseFeature {
     }
     spec.headers ??= {};
     final h = options['headers'] ?? {};
-    spec.headers[h['trace'] ?? 'X-Trace-Id'] = span['traceId'];
-    spec.headers[h['span'] ?? 'X-Span-Id'] = span['spanId'];
-    spec.headers[h['parent'] ?? 'traceparent'] = '00-' +
+    final names = [
+      (h['trace'] ?? 'X-Trace-Id').toString(),
+      (h['span'] ?? 'X-Span-Id').toString(),
+      (h['parent'] ?? 'traceparent').toString(),
+    ];
+    spec.headers[names[0]] = span['traceId'];
+    spec.headers[names[1]] = span['spanId'];
+    spec.headers[names[2]] = '00-' +
         span['traceId'].toString() +
         '-' +
         span['spanId'].toString() +
         '-01';
+    ctx.out['percall'] = [...?ctx.out['percall'], ...names];
     return null;
   }
 
@@ -105,7 +111,7 @@ class TelemetryFeature extends BaseFeature {
 
     final telemetry = _client.track['telemetry'];
     telemetry['active']--;
-    telemetry['spans'].add(out);
+    keepLast(telemetry['spans'], out, options['max'] ?? 1000);
 
     callQuietly(options['exporter'], out);
   }

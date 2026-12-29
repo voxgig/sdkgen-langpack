@@ -35,6 +35,15 @@ Recording recordingServer([dynamic Function(int n, dynamic fetchdef)? reply]) {
 dynamic _hdr(Recording rec, int i, String name) =>
     rec.calls[i]['fetchdef']['headers'][name];
 
+// What a feature that lists its records on the client keeps of them. The
+// default keeps a thousand.
+const _maxCases = <(int, int, Map<String, dynamic>)>[
+  (3, 2, {'max': 2}),
+  (3, 0, {'max': 0}),
+  (3, 0, {'max': -1}),
+  (1001, 1000, {}),
+];
+
 // What the config says of a list's paging, the answer the list gets, the
 // requests it sends and the record it leaves. One with "answers" gets them in
 // turn, and its record is that of the last one.
@@ -387,6 +396,26 @@ void tests() {
           equal('netsim_offline', errcode((await h.op({'op': 'load'}))['error']));
         });
 
+        test('keeps the last max records', (t) async {
+          for (final (records, kept, options) in _maxCases) {
+            final h = makeClient(features: [
+              {
+                'name': 'netsim',
+                'options': {'errorTimes': 1, 'failTimes': 2, ...options}
+              }
+            ]);
+            for (var i = 0; i < records; i++) {
+              await h.op({'op': 'load'});
+            }
+            final track = h.client.track['netsim'];
+            final List applied = track['applied'];
+            deepEqual([records, kept], [track['calls'], applied.length]);
+            equal(0 < kept ? 503 : null,
+                applied.isEmpty ? null : applied[0]['failStatus'],
+                'the oldest record went first');
+          }
+        });
+
         test('rateLimitTimes returns 429 + Retry-After', (t) async {
           final h = makeClient(features: [
             {'name': 'netsim', 'options': {'rateLimitTimes': 1, 'retryAfter': 3}}
@@ -505,6 +534,75 @@ void tests() {
           ]);
           equal(true, (await h.op({'op': 'load'}))['ok']);
           equal(2000, clock.time);
+        });
+
+        test('keeps the last max records', (t) async {
+          for (final (records, kept, options) in _maxCases) {
+            final clock = makeClock();
+            final rec = recordingServer(
+                (n, f) => makeResponse(n <= records ? 503 : 200, {}));
+            final h = makeClient(features: [
+              {
+                'name': 'retry',
+                'options': {
+                  'retries': records,
+                  'minDelay': 1,
+                  'factor': 1,
+                  'jitter': false,
+                  'sleep': clock.sleep,
+                  ...options
+                }
+              }
+            ], server: rec.server);
+            equal(true, (await h.op({'op': 'load'}))['ok']);
+            final track = h.client.track['retry'];
+            final List retries = track['retries'];
+            deepEqual([records, kept], [track['attempts'], retries.length]);
+            equal(0 < kept ? 2 : null,
+                retries.isEmpty ? null : retries[0]['attempt'],
+                'the oldest record went first');
+          }
+        });
+
+        test('a refusal of the SDK\'s own is not repeated, a failure is', (t) async {
+          Future<List<dynamic>> sent(String code, bool threw) async {
+            final clock = makeClock();
+            var calls = 0;
+            final h = makeClient(features: [
+              {
+                'name': 'retry',
+                'options': {
+                  'retries': 2,
+                  'minDelay': 1,
+                  'jitter': false,
+                  'sleep': clock.sleep
+                }
+              }
+            ], server: (ctx, _url, _fetchdef) {
+              calls++;
+              final err = ctx.error(code, 'no answer');
+              if (threw) {
+                throw err;
+              }
+              return err;
+            });
+            equal(code, errcode((await h.op({'op': 'load'}))['error']));
+            return [calls, h.client.track['retry']?['attempts'], clock.time];
+          }
+
+          for (final threw in [true, false]) {
+            for (final code in [
+              'fetch_getonly_block',
+              'fetch_mode_block',
+              'fetch_test_block',
+              'request_aborted'
+            ]) {
+              deepEqual([1, null, 0], await sent(code, threw), '$code $threw');
+            }
+            for (final code in ['timeout', 'netsim_conn', '']) {
+              deepEqual([3, 2, 3], await sent(code, threw), '$code $threw');
+            }
+          }
         });
 
         test('default jitter path still succeeds', (t) async {
@@ -656,6 +754,170 @@ void tests() {
           await h.op({'op': 'load', 'path': '/b'}); // evicts /a
           await h.op({'op': 'load', 'path': '/a'}); // miss again
           equal(3, rec.calls.length);
+        });
+
+        test('each answer has a body of its own', (t) async {
+          final texts = <dynamic>[
+            makeTexted('{"id":"w1","list":[1,{"deep":true}],"part":1.5,"none":null}'),
+            makeTexted('\uFEFF{"id":"w1","list":[1,{"deep":true}],"part":1.5,"none":null}'),
+            makeResponse(200, {
+              'id': 'w1',
+              'list': [1, {'deep': true}],
+              'part': 1.5,
+              'none': null
+            }),
+          ];
+          for (final answer in texts) {
+            final want = {
+              'id': 'w1',
+              'list': [1, {'deep': true}],
+              'part': 1.5,
+              'none': null
+            };
+            final rec = recordingServer((n, f) => answer);
+            final h = makeClient(features: [
+              {'name': 'cache', 'options': {'ttl': 10000}}
+            ], server: rec.server);
+            for (final which in ['the miss', 'a hit', 'a later hit']) {
+              final res = await h.op({'op': 'load', 'path': '/w/1'});
+              final data = res['data'];
+              deepEqual(want, data, which + ' has a change made to an answer before it');
+              ok(identical(data, await res['ctx'].response.json()),
+                  which + ' gives another body at each read');
+              data['list'][1]['deep'] = 'changed';
+              data['id'] = 'changed';
+            }
+            equal(1, rec.calls.length);
+          }
+        });
+
+        test('a max of zero or below stores nothing', (t) async {
+          for (final max in [0, -1]) {
+            final rec = recordingServer((n, f) => makeTexted('"$n"'));
+            final h = makeClient(features: [
+              {'name': 'cache', 'options': {'max': max}}
+            ], server: rec.server);
+            for (final read in ['1', '2']) {
+              equal(read, (await h.op({'op': 'load'}))['data']);
+            }
+            deepEqual({'hit': 0, 'miss': 0, 'bypass': 2}, h.client.track['cache'],
+                'max $max');
+            equal(0, (h.feature('cache') as dynamic).held);
+          }
+        });
+
+        test('size.max bounds the text of the whole store', (t) async {
+          const sizes = {'/a': 40, '/b': 40, '/c': 40, '/large': 90, '/over': 101};
+          var calls = 0;
+          final h = makeClient(features: [
+            {
+              'name': 'cache',
+              'options': {
+                'ttl': 10000,
+                'size': {'max': 100}
+              }
+            }
+          ], server: (_ctx, url, _fetchdef) {
+            calls++;
+            final path = url.toString().substring(url.toString().lastIndexOf('/'));
+            return makeTexted('"' + 'x' * (sizes[path]! - 2) + '"');
+          });
+          const steps = [
+            ('/a', 1, 40), ('/b', 2, 80),
+            // The oldest goes, and the two newest stay.
+            ('/c', 3, 80), ('/b', 3, 80), ('/c', 3, 80),
+            // Longer than the bound by itself: handed on whole, and nothing goes.
+            ('/over', 4, 80), ('/b', 4, 80),
+            ('/large', 5, 90), ('/large', 5, 90), ('/b', 6, 40),
+          ];
+          for (final (path, count, total) in steps) {
+            final res = await h.op({'op': 'load', 'path': path});
+            equal(sizes[path]! - 2, res['data'].length);
+            deepEqual([path, count, total],
+                [path, calls, (h.feature('cache') as dynamic).held]);
+          }
+          equal(1, h.client.track['cache']['bypass']);
+        });
+
+        test('an entry gives its text back', (t) async {
+          final clock = makeClock();
+          final rec = recordingServer(
+              (n, f) => 9 == n ? makeResponse(500) : makeTexted('"$n"'));
+          final h = makeClient(features: [
+            {
+              'name': 'cache',
+              'options': {'ttl': 10000, 'max': 2, 'now': clock.now}
+            }
+          ], server: rec.server);
+          const steps = [
+            ('load', '/a', 0, 3),
+            ('load', '/a', 20000, 3), // replaces the expired one
+            ('load', '/b', 0, 6),
+            ('load', '/c', 0, 6), // evicts /a
+            ('update', '/b', 0, 3),
+            ('update', '/c', 0, 0),
+            ('load', '/d', 0, 3),
+            ('load', '/e', 20000, 6),
+            ('load', '/d', 0, 3), // expired, and the read then failed
+          ];
+          for (final (op, path, wait, total) in steps) {
+            clock.advance(wait);
+            await h.op({'op': op, 'path': path});
+            deepEqual([op, path, total],
+                [op, path, (h.feature('cache') as dynamic).held]);
+          }
+        });
+
+        test('a header written anew for each call stays out of the key', (t) async {
+          // A feature, the names it gives its headers, and a header of the caller's.
+          final cases = <(String, Map<String, dynamic>, String)>[
+            ('clienttrack', {}, 'X-Client-Id'),
+            ('clienttrack', {'request': 'X-Call'}, 'X-Request-Id'),
+            ('telemetry', {}, 'X-Mine'),
+            ('telemetry', {'trace': 'X-A', 'span': 'X-B', 'parent': 'X-C'}, 'traceparent'),
+          ].where((c) => hasFeature(c.$1)).toList();
+          if (cases.isEmpty) {
+            t.skip('this SDK was generated without clienttrack and telemetry');
+            return;
+          }
+          for (final (name, headers, own) in cases) {
+            final rec = recordingServer();
+            final h = makeClient(features: [
+              {'name': 'cache', 'options': {'ttl': 10000}},
+              {'name': name, 'options': {'headers': headers}},
+            ], server: rec.server);
+            await h.ready();
+            final sent = <int>[];
+            for (final mine in [null, null, 'a', 'b', 'b']) {
+              await h.op({
+                'op': 'load',
+                'path': '/w/1',
+                'headers': {if (null != mine) own: mine}
+              });
+              sent.add(rec.calls.length);
+            }
+            deepEqual([1, 1, 2, 3, 3], sent, '$name $own');
+          }
+        });
+
+        test('idempotency keys keep two equal writes apart', (t) async {
+          if (!hasFeature('idempotency')) {
+            t.skip('this SDK was generated without the idempotency feature');
+            return;
+          }
+          final rec = recordingServer();
+          final h = makeClient(features: [
+            {
+              'name': 'cache',
+              'options': {
+                'methods': ['GET', 'POST']
+              }
+            },
+            {'name': 'idempotency'},
+          ], server: rec.server);
+          await h.op({'op': 'create', 'path': '/w'});
+          await h.op({'op': 'create', 'path': '/w'});
+          equal(2, rec.calls.length);
         });
 
         test('a body that declares another type than JSON passes by, unread',
@@ -833,6 +1095,26 @@ void tests() {
               .hasMatch(_hdr(rec, 0, 'traceparent').toString()));
         });
 
+        test('keeps the last max spans', (t) async {
+          for (final (records, kept, options) in _maxCases) {
+            var exported = 0;
+            final h = makeClient(features: [
+              {
+                'name': 'telemetry',
+                'options': {'exporter': (_span) => exported++, ...options}
+              }
+            ]);
+            for (var i = 1; i <= records; i++) {
+              await h.op({'op': 'load', 'entity': 'w$i'});
+            }
+            final track = h.client.track['telemetry'];
+            final List spans = track['spans'];
+            deepEqual([records, kept, 0], [exported, spans.length, track['active']]);
+            equal(0 < kept ? 'w2.load' : null, spans.isEmpty ? null : spans[0]['name'],
+                'the oldest span went first');
+          }
+        });
+
         test('records a failed span on error', (t) async {
           // Drives netsim as the simulated network: runnable only when this
           // SDK was generated with it (the harness skips absent features).
@@ -872,6 +1154,22 @@ void tests() {
           equal('[redacted]', seen[0]['headers']['authorization']);
         });
 
+        test('a max of zero or below keeps nothing', (t) async {
+          for (final max in [0, -1]) {
+            var seen = 0;
+            final h = makeClient(features: [
+              {
+                'name': 'debug',
+                'options': {'max': max, 'onEntry': (_e) => seen++}
+              }
+            ]);
+            await h.op({'op': 'load'});
+            await h.op({'op': 'list'});
+            deepEqual([0, 2], [h.client.track['debug']['entries'].length, seen],
+                'max $max');
+          }
+        });
+
         test('captures failures', (t) async {
           // Drives netsim as the simulated network: runnable only when this
           // SDK was generated with it (the harness skips absent features).
@@ -892,6 +1190,22 @@ void tests() {
     // --- audit --------------------------------------------------------------
     if (hasFeature('audit')) {
       describe('audit', () {
+        test('a max of zero or below keeps nothing', (t) async {
+          for (final max in [0, -1]) {
+            var seen = 0;
+            final h = makeClient(features: [
+              {
+                'name': 'audit',
+                'options': {'max': max, 'sink': (_r) => seen++}
+              }
+            ]);
+            await h.op({'op': 'load'});
+            await h.op({'op': 'list'});
+            deepEqual([0, 2], [h.client.track['audit']['records'].length, seen],
+                'max $max');
+          }
+        });
+
         test('one record per op with sink + actor', (t) async {
           // Drives netsim as the simulated network: runnable only when this
           // SDK was generated with it (the harness skips absent features).
@@ -1981,6 +2295,31 @@ void tests() {
           equal(1, actors[actor]['calls'], actor);
         }
         equal(3, actors.length);
+      });
+
+      test('cost: a price is read from an answer of the API\'s own origin',
+          (t) async {
+        for (final (url, source, amount) in const [
+          (null, 'header', 5),
+          ('', 'header', 5),
+          ('/w', 'header', 5),
+          ('http://api.test/moved', 'header', 5),
+          ('http://other.test/w', 'unit', 2),
+          ('https://api.test/w', 'unit', 2),
+        ]) {
+          final h = makeClient(features: [
+            {
+              'name': 'cost',
+              'options': {'header': 'x-cost', 'perUnit': 1, 'unit': 2}
+            }
+          ], server: (_ctx, _url, _fetchdef) => {
+                ...makeResponse(200, {}, {'x-cost': '5'}),
+                if (null != url) 'url': url,
+              });
+          await h.op({'op': 'load'});
+          final last = h.client.track['cost']['last'];
+          deepEqual([source, amount], [last['source'], last['amount']], '$url');
+        }
       });
     }
 

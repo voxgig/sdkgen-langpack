@@ -3,6 +3,7 @@
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
+import '../../utility/FetcherUtility.dart' show originOf;
 import '../../utility/OpKeyUtility.dart' show opAction, opFileKey, opKeys;
 
 const PENDING_KEY = 'cost_pending';
@@ -159,7 +160,7 @@ class CostFeature extends BaseFeature {
     // An attempt still open when its operation ended was charged then.
     if (true != pending['closed']) {
       pending['open'] = pending['open'] - 1;
-      _tally(ctx, pending, threw ? null : res);
+      _tally(ctx, pending, threw || _foreign(res, url) ? null : res);
     }
     if (!identical(pending, op)) {
       _commit(
@@ -336,6 +337,13 @@ class CostFeature extends BaseFeature {
     cost['last'] = record;
 
     callQuietly(options['sink'], record);
+  }
+
+  // A redirect can leave the answer with another origin, whose figure is not
+  // the API's.
+  bool _foreign(dynamic res, dynamic url) {
+    final answered = originOf((vs.getprop(res, 'url') ?? '').toString());
+    return '' != answered && answered != originOf(url.toString());
   }
 
   // Price one attempt: a reported header figure, else the rate table, else

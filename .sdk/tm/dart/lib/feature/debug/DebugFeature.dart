@@ -108,12 +108,7 @@ class DebugFeature extends BaseFeature {
     // above never saw.
     entry = ctx.utility.clean(ctx, entry);
 
-    final List buf = _client.track['debug']['entries'];
-    buf.add(entry);
-    final max = null == options['max'] ? 100 : (options['max'] as num).toInt();
-    while (buf.length > max) {
-      buf.removeAt(0);
-    }
+    keepLast(_client.track['debug']['entries'], entry, options['max'] ?? 100);
 
     callQuietly(options['onEntry'], entry);
   }
