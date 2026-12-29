@@ -12,9 +12,10 @@
 module SdkRuntime where
 
 import Control.Exception
-  ( SomeAsyncException (..), SomeException (..), displayException, fromException, throwIO, try )
-import Control.Monad (filterM, foldM, forM, forM_, unless, when, (<=<))
-import Data.Bits ((.&.), (.|.), shiftL, shiftR)
+  ( IOException, SomeAsyncException (..), SomeException (..), displayException, fromException
+  , throwIO, try )
+import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, when, (<=<))
+import Data.Bits ((.&.), (.|.), shiftL, shiftR, xor)
 import Data.Char (chr, isAlphaNum, isAsciiLower, isAsciiUpper, isDigit, isHexDigit, isSpace, digitToInt, ord, toLower, toUpper)
 import Data.IORef
 import Data.List (dropWhileEnd, elemIndex, intercalate, isInfixOf, isPrefixOf, isSuffixOf, nub, sort, sortBy)
@@ -22,10 +23,13 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Ord (Down (..), comparing)
 import qualified Data.Text as T
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Typeable (tyConModule, tyConName, typeOf, typeRepTyCon)
+import Data.Word (Word64)
+import GHC.Clock (getMonotonicTimeNSec)
 import System.Environment (lookupEnv)
+import System.IO (BufferMode (NoBuffering), IOMode (ReadMode), hGetChar, hSetBuffering, withBinaryFile)
 import System.IO.Unsafe (unsafePerformIO)
-import Text.Printf (printf)
 import Text.Read (readMaybe)
 
 import VoxgigStruct
@@ -41,27 +45,56 @@ import SdkOption hiding (secretsActive)
 import qualified SdkOption
 
 -- ------------------------------------------------------------------
--- random ids (no external dep; LCG)
+-- random values
 -- ------------------------------------------------------------------
 
-{-# NOINLINE randSeed #-}
-randSeed :: IORef Int
-randSeed = unsafePerformIO (newIORef 123456789)
+-- The system's random source: a seed of the SDK's own would start every
+-- program with the same values.
+randomBytes :: Int -> IO [Int]
+randomBytes = randomBytesFrom "/dev/urandom"
+
+-- A system without the device, such as Windows, draws from its clocks and a
+-- count.
+randomBytesFrom :: FilePath -> Int -> IO [Int]
+randomBytesFrom device n = do
+  got <- try (withBinaryFile device ReadMode (\h -> do
+    hSetBuffering h NoBuffering
+    replicateM n (fromEnum <$> hGetChar h)))
+  case got of
+    Right bytes -> pure bytes
+    Left e -> const (clockBytes n) (e :: IOException)
+
+{-# NOINLINE clockDraws #-}
+clockDraws :: IORef Word64
+clockDraws = unsafePerformIO (newIORef 0)
+
+clockBytes :: Int -> IO [Int]
+clockBytes n = do
+  count <- atomicModifyIORef' clockDraws (\c -> (c + 1, c + 1))
+  wall <- getPOSIXTime
+  tick <- getMonotonicTimeNSec
+  let seed = splitmix (splitmix (splitmix (round (wall * 1000000000)) + tick) + count)
+      at i = splitmix (seed + fromIntegral i * 0x9e3779b97f4a7c15)
+  pure [fromIntegral (at i .&. 0xff) | i <- [1 .. n]]
+
+splitmix :: Word64 -> Word64
+splitmix z = c `xor` (c `shiftR` 31)
+  where
+    a = z `xor` (z `shiftR` 30)
+    b = a * 0xbf58476d1ce4e5b9
+    c = (b `xor` (b `shiftR` 27)) * 0x94d049bb133111eb
+
+-- Lowercase hex digits, never all zeros.
+randomHex :: Int -> IO String
+randomHex digits = do
+  bytes <- randomBytes digits
+  let hex = map (\b -> "0123456789abcdef" !! (b `mod` 16)) bytes
+  if all (== '0') hex then randomHex digits else pure hex
 
 randInt :: Int -> IO Int
 randInt n
   | n <= 0 = pure 0
-  | otherwise = do
-      s <- readIORef randSeed
-      let s' = (s * 1103515245 + 12345) .&. 0x7fffffff
-      writeIORef randSeed s'
-      pure (s' `mod` n)
-
-randHex4 :: IO String
-randHex4 = printf "%04x" <$> randInt 0x10000
-
-randId16 :: IO String
-randId16 = concat <$> sequence [randHex4, randHex4, randHex4, randHex4]
+  | otherwise = (`mod` n) . foldl (\v b -> v * 256 + b) 0 <$> randomBytes 6
 
 nextCtxId :: IO String
 nextCtxId = do n <- randInt 90000000; pure ("C" ++ show (10000000 + n))

@@ -43,6 +43,10 @@ def numAt (v : Value) (k : String) : SIO Float := do
   | .num n => pure n
   | _ => pure 0.0
 
+/-- `n` lowercase hex digits and nothing else. -/
+def hexDigits (n : Nat) (digits : List Char) : Bool :=
+  digits.length == n && digits.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+
 /-- A test-mode client with the named features activated. -/
 def clientWith (seed : Value) (feats : Array (String × Value)) : SIO Value := do
   let fmap ← emptyMap
@@ -2575,7 +2579,11 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
       let _ ← SdkRuntime.opCreate c ent d (← emptyMap)
       let b ← bucketOf c "idempotency"
       check ((← numAt b "issued") == 1.0) "idempotency: issues a key for create"
-      check ((← gpS b "last") != "") "idempotency: records the issued key")
+      check ((← gpS b "last") != "") "idempotency: records the issued key"
+      let other ← clientWith seed #[("idempotency", ← onOpts #[])]
+      let _ ← SdkRuntime.opCreate other ent (← newMap #[("name", .str "idem")]) (← emptyMap)
+      let keys := #[← gpS b "last", ← gpS (← bucketOf other "idempotency") "last"]
+      check (keys[0]! != keys[1]! && keys.all fun k => hexDigits 24 k.toList) s!"idempotency: draws {keys}")
 
   -- clienttrack: request/session headers and a request count
   TestUtility.whenGenerated #["clienttrack"] "clienttrack: request/session headers and a request count" (do
@@ -2583,8 +2591,9 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
     let _ ← listAll c ent
     let b ← bucketOf c "clienttrack"
     check ((← numAt b "requests") == 1.0) "clienttrack: counts the request"
-    check ((← gpS b "session") != "") "clienttrack: assigns a session id"
-    check ((← gpS b "lastRequestId") != "") "clienttrack: assigns a request id")
+    for (field, mark) in #[("session", "s-"), ("lastRequestId", "r-")] do
+      let id ← gpS b field
+      check (id.startsWith mark && hexDigits 18 (id.toList.drop 2)) s!"clienttrack: {field} is {id}")
 
   -- rbac: denies when the required permission is absent, allows when granted
   TestUtility.whenGenerated #["rbac"] "rbac: denies an operation without the permission" (do

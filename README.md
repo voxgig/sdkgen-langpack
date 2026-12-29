@@ -274,6 +274,28 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
+## Moving a project from 0.19.0 to 0.19.1
+
+If your SDK uses the `idempotency` feature in `haskell` or `lean`, generate it
+again, then update the programs that use it. No program needs an edit.
+
+With that feature on, an SDK sends an `Idempotency-Key` with each write. A server
+that knows such keys answers a second write under a known key with the first
+one's answer. In these two targets two runs of a program sent the same keys:
+`haskell` drew them from a generator that every program started from the same
+number, and `lean` counted them, `k1`, `k2` and so on. A `create` then returned a
+record of an earlier run: nothing was created, and no error said so.
+
+Each key now comes from the system's random source and has 24 hex digits, as in
+every other target. So do the ids that `clienttrack` sends, which repeated in the
+same way: `s-` or `r-`, then 18 hex digits. `dart`, whose keys the system already
+seeded anew in each run, reads that source too. A `keygen` or an `idgen` of your
+own is called as before.
+
+If you ran such a `haskell` or `lean` program more than once, check the records it
+was to create. A server keeps a key for some time, often a day, and the first
+writes of a program that started again within that time may be missing.
+
 ## Moving a project from 0.18 to 0.19
 
 0.19.0 gives the three targets what sdkgen's own targets do from 5.7.0 and

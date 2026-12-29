@@ -15,7 +15,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception
   ( SomeAsyncException, SomeException, displayException, fromException, throwIO
   , toException, try )
-import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, when, zipWithM, (<=<))
+import Control.Monad (filterM, foldM, forM, forM_, unless, when, zipWithM, (<=<))
 import Data.Bits ((.&.), (.|.), rotateL, shiftL, xor)
 import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, toLower)
 import Data.IORef
@@ -26,7 +26,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Numeric (showHex)
 import System.Environment (lookupEnv)
-import System.IO (IOMode (ReadMode), hGetChar, hPutStrLn, stderr, withBinaryFile)
+import System.IO (hPutStrLn, stderr)
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), emptyList, emptyMap, mkList
@@ -124,22 +124,6 @@ addPercall :: Context -> [String] -> IO ()
 addPercall ctx names = do
   held <- percall ctx
   scratchSet ctx "percall" =<< ja (map Str (held ++ names))
-
--- The platform's random source where it has one; the SDK's own generator
--- otherwise, which is not a cryptographic one.
-randomBytes :: Int -> IO [Int]
-randomBytes n = do
-  r <- try (withBinaryFile "/dev/urandom" ReadMode (\h -> replicateM n (fromEnum <$> hGetChar h)))
-  case r of
-    Right bs -> pure bs
-    Left e -> const (replicateM n (randInt 256)) (e :: SomeException)
-
--- W3C trace context: lowercase hex, never all zeros.
-w3cId :: Int -> IO String
-w3cId digits = do
-  bs <- randomBytes digits
-  let hex = map (\b -> "0123456789abcdef" !! (b `mod` 16)) bs
-  if all (== '0') hex then w3cId digits else pure hex
 
 -- ------------------------------------------------------------------
 -- base / log
@@ -635,7 +619,7 @@ idempotencyFeature :: IO Feature
 idempotencyFeature = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
-  let genkey = do opts <- readIORef options; v <- getp opts "keygen"; case v of VFunc _ -> vstring <$> callVfn v VNoval; _ -> randId16
+  let genkey = do opts <- readIORef options; v <- getp opts "keygen"; case v of VFunc _ -> vstring <$> callVfn v VNoval; _ -> randomHex 24
       mutating ctx = do
         opts <- readIORef options
         methods <- map upper <$> optStrList opts "methods" ["POST", "PUT", "PATCH", "DELETE"]
@@ -763,7 +747,7 @@ telemetryFeature = do
         opts <- readIORef options; v <- getp opts "idgen"
         case v of
           VFunc _ -> vstring <$> callVfn v (Str kind)
-          _ -> w3cId (if kind == "trace" then 32 else 16)
+          _ -> randomHex (if kind == "trace" then 32 else 16)
       close ctx ok = do
         spanV <- scratchGet ctx "telemetry_span"
         case spanV of
@@ -961,7 +945,7 @@ clienttrackFeature = do
   let nameOf = do opts <- readIORef options; nm <- optStr opts "clientName" "ProjectName-SDK"; ver <- optStr opts "clientVersion" "0.0.1"; pure (nm ++ "/" ++ ver)
       genId kind = do
         opts <- readIORef options; v <- getp opts "idgen"
-        case v of VFunc _ -> vstring <$> callVfn v (Str kind); _ -> do { r <- randId16; let { s = take 1 kind ++ "-" ++ r }; pure (take 20 s) }
+        case v of VFunc _ -> vstring <$> callVfn v (Str kind); _ -> ((take 1 kind ++ "-") ++) <$> randomHex 18
       setNC headers hname val = do e <- headerCI headers hname; when (isNoval e) (setp headers hname (Str val))
       hookFn name ctx = do
         a <- readIORef active
@@ -2153,7 +2137,7 @@ testFeature = do
             ent <- clone =<< recordOf fctx
             _ <- buildArgs fctx op ent
             u <- cu fctx; pfn <- readIORef (uParam u); eidV <- pfn fctx (Str "id")
-            eid <- if isNullish eidV then Str <$> randId16 else pure eidV
+            eid <- if isNullish eidV then Str <$> randomHex 16 else pure eidV
             setp ent "id" eid
             -- A record created during the run is found by the same keys the
             -- seeded ones are.

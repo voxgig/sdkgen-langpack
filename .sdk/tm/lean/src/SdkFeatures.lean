@@ -469,7 +469,7 @@ def idempotencyFeature : SIO Feature := do
                  let header ← optStr o "header" "Idempotency-Key"
                  let hdrs ← SdkUtility.gpMap specV "headers"
                  if isNov (← headerCI hdrs header) then do
-                   let key ← genId
+                   let key ← randomHex 12
                    sp hdrs header (.str key)
                    let b ← trackCtx ctx "idempotency"
                      (newMap #[("issued", .num 0.0), ("last", .noval)])
@@ -574,7 +574,7 @@ def telemetryFeature : SIO Feature := do
              let t ← trackCtx ctx "telemetry" mk
              let opname ← SdkUtility.opnameOf ctx
              let entity ← gpS (← gp ctx "op") "entity"
-             let s ← newMap #[("traceId", .str (← w3cId 16)), ("spanId", .str (← w3cId 8)),
+             let s ← newMap #[("traceId", .str (← randomHex 16)), ("spanId", .str (← randomHex 8)),
                               ("name", .str ((if entity == "" then "_" else entity) ++ "." ++
                                 (if opname == "" then "_" else opname))),
                               ("start", .num (← nowMs)), ("ok", .bool false)]
@@ -696,13 +696,13 @@ def clienttrackFeature : SIO Feature := do
   pure { name := "clienttrack"
        , init := fun _ opts => do
            optsR.set (← toOptsMap opts)
-           if (← sessionR.get) == "" then sessionR.set ("s-" ++ (← genId))
+           if (← sessionR.get) == "" then sessionR.set ("s-" ++ (← randomHex 9))
        , hook := fun stage ctx => do
            if stage == "PreRequest" then do
              let o ← optsR.get
              let nm ← optStr o "clientName" "ProjectName-SDK"
              let ver ← optStr o "clientVersion" "0.0.1"
-             let rid := "r-" ++ (← genId)
+             let rid := "r-" ++ (← randomHex 9)
              let session ← sessionR.get
              let specV ← gp ctx "spec"
              let hdrs ← SdkUtility.gpMap specV "headers"
