@@ -696,7 +696,8 @@ filled left opts
       given <- case opts of VMap _ -> pure opts; _ -> emptyMap
       changed given (fill left)
 
--- The same for a live client. One still unset, since the options switch off
+-- The same for a live client, with each variable that the address of this
+-- SDK's own server leaves open. One still unset, since the options switch off
 -- the map that holds it as `auth: null` does, puts the client in test mode,
 -- which no requirement binds.
 withRequired :: Value -> IO Value
@@ -704,8 +705,14 @@ withRequired opts = do
   given <- case opts of VMap _ -> pure opts; _ -> emptyMap
   held <- flip getp "options" =<< makeConfig
   let blank v = case v of VNoval -> True; VNull -> True; Str "" -> True; _ -> False
+      slot = oeKeys (optionEntry "server.variable")
+  variables <- walkKeys held slot
+  names <- case variables of VMap _ -> keysof variables; _ -> pure []
   changed given $ \out -> do
     fill [] out
+    forM_ names $ \name -> do
+      vals <- mapM (`walkKeys` (slot ++ [name])) [out, held]
+      when (all blank vals) (placeAt out (slot ++ [name]) (Str "v1"))
     unset <- filterM' (\e -> do
         vals <- mapM (`walkKeys` oeKeys e) [out, held]
         on <- maybe (pure True) (turnedOn out) (oeFeature e)

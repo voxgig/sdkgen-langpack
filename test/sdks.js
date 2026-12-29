@@ -106,9 +106,11 @@ main: kit: option: {
 }
 `
 
-// What sdkgen's moved-options lanes require as well: the choice of a scheme, and
-// an option of four features, one of which the model starts.
+// What sdkgen's moved-options lanes require as well: the choice of a scheme, an
+// option of four features, one of which the model starts, and the variable in
+// the server's address, where a client names no base.
 const MOVED_REQUIRED = REQUIRED_OPTIONS + `
+main: kit: info: servers: [ { url: 'https://api.example.test/{tenant}', variables: { tenant: { default: '' } } } ]
 main: kit: option: {
   'auth.scheme': required: true
   'feature.clienttrack.headers': required: true

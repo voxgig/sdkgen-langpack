@@ -582,7 +582,8 @@ def filled (opts : Value) (left : Array String := #[]) : SIO Value := do
     | _ => emptyMap
   changed given (fill · left)
 
-/-- A live client's options, filled. Where one that is required still reads
+/-- A live client's options, filled, with each variable that the address of
+    this SDK's own server leaves open. Where one that is required still reads
     blank, here and in the model, the client is in test mode, which asks for
     none. -/
 def withRequired (opts : Value) : SIO Value := do
@@ -591,16 +592,18 @@ def withRequired (opts : Value) : SIO Value := do
     | _ => emptyMap
   changed given fun out => do
     fill out #[]
-    if asked.isEmpty then return
     let own ← getpropRaw (← SdkJson.jsonRead SdkConfig.configJson) "options"
+    let blank (keys : Array String) : SIO Bool := #[out, own].allM fun node => do
+      let v ← SdkOption.walkKeys node keys
+      pure (isNullish v || v == .str "")
+    let slot := (SdkOption.entry "server.variable").keys
+    for name in (← keysof (← SdkOption.walkKeys own slot)) do
+      if (← blank (slot.push name)) then SdkOption.place out (slot.push name) (.str "v1")
     for e in asked do
       let on ← match e.feature with
         | some name => turnedOn out name
         | none => pure true
-      let blank ← #[out, own].allM fun node => do
-        let v ← SdkOption.walkKeys node e.keys
-        pure (isNullish v || v == .str "")
-      if on && blank then
+      if on && (← blank e.keys) then
         SdkOption.place out (SdkOption.entry "test.active").keys (.bool true)
 
 -- ---- a corpus case's options, in today's names and forms ----
