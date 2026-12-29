@@ -39,6 +39,10 @@ dynamic _plainIn(dynamic val, _Walk walk) {
   if (_settled(val)) {
     return val;
   }
+  final text = _textOf(val);
+  if (null != text) {
+    return text;
+  }
   final forms = walk.forms;
   if (forms.containsKey(val)) {
     final met = forms[val];
@@ -78,10 +82,6 @@ bool _isScalar(dynamic val) =>
 dynamic _formOf(dynamic val, _Walk walk) {
   if (val is BigInt) {
     return val.isValidInt ? val.toInt() : walk.leave(val);
-  }
-  final text = _textOf(val);
-  if (null != text) {
-    return text;
   }
   final own = _toJson(val);
   if (null != own) {
@@ -125,7 +125,10 @@ String _nameOf(dynamic key) => key is String ? key : '${plain(key)}';
 // Null where the value has no text form of its own.
 String? _textOf(dynamic val) {
   if (val is DateTime) {
-    return val.toIso8601String().replaceFirst(RegExp(r'\.000(?!\d)'), '');
+    final text = val.toIso8601String();
+    return 0 == val.millisecond && 0 == val.microsecond
+        ? text.replaceFirst('.000', '')
+        : text;
   }
   if (val is Duration) {
     return _durationText(val);
