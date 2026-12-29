@@ -2799,7 +2799,7 @@ makeOptionsUtil ctx = do
       setExchange config cfgopts1 set
     _ -> pure (config, cfgopts0)
   givenFeature <- walkKeys opts0 fkeys
-  fdefaults <- flip featureDefaults givenFeature =<< getp config1 "feature"
+  fdefaults <- (\cfg -> featureDefaults cfg [opts0, cfgopts] givenFeature) =<< getp config1 "feature"
   case fdefaults of
     VMap _ -> placeAt opts0 fkeys fdefaults
     _ -> pure ()
@@ -3141,9 +3141,16 @@ givenOptspec inner opts = do
             _ -> open slot value
       _ -> pure ()
 
+-- Whether a feature starts: its switch may sit outside the feature map.
+starts :: String -> Value -> [Value] -> IO Bool
+starts name dflt layers = do
+  switches <- mapM (`walkKeys` splitPath (featurePath name "active")) layers
+  own <- getp dflt "active"
+  pure (case filter (not . isNullish) (switches ++ [own]) of on : _ -> isTrueB on; [] -> False)
+
 -- The model's options for a feature sit beneath the caller's.
-featureDefaults :: Value -> Value -> IO Value
-featureDefaults cfgfeature feature = case feature of
+featureDefaults :: Value -> [Value] -> Value -> IO Value
+featureDefaults cfgfeature layers feature = case feature of
   VMap _ -> do out <- copyMap feature; fill out; pure out
   VNoval -> fromNothing
   VNull -> fromNothing
@@ -3159,13 +3166,8 @@ featureDefaults cfgfeature feature = case feature of
       forM_ names $ \name -> do
         dflt <- flip getpathS "options" =<< getp cfgfeature name
         given <- getpropRaw out name
-        dflton <- case dflt of VMap _ -> isTrueB <$> getp dflt "active"; _ -> pure False
-        let usable = case (dflt, given) of
-              (VMap _, VNoval) -> dflton
-              (VMap _, VNull) -> dflton
-              (VMap _, VMap _) -> True
-              _ -> False
-        when usable $ do
+        usable <- if isNullish given then starts name dflt layers else pure (ismap given)
+        when (ismap dflt && usable) $ do
           beneath <- clone dflt
           setp out name =<< overlay beneath given
 

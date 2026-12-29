@@ -109,7 +109,6 @@ function hsVarName(name: string): string {
   if (s.length === 0) {
     s = 'x'
   }
-  // Identifiers must start with a lowercase letter.
   s = s.charAt(0).toLowerCase() + s.slice(1)
   if (!/^[a-z_]/.test(s)) {
     s = 'e_' + s
@@ -329,19 +328,21 @@ function hsBind(pairs: [string, HsValue][], name: string): string[] {
     const items = Array.isArray(value) ?
       value.map(([key, val]) => '(' + hsString(key) + ', ' + held(val, [...keys, key]) + ')') :
       value.list.map((val, i) => held(val, [...keys, String(i + 1)]))
-    lines.push(as + ' <- ' + (Array.isArray(value) ? 'jo' : 'ja') + ' [' + items.join(', ') + ']')
+    const line = as + ' <- ' + (Array.isArray(value) ? 'jo' : 'ja') + ' ['
+    lines.push(100 > line.length + items.join(', ').length ? line + items.join(', ') + ']' :
+      line.replace(/ \[$/, '\n    [ ') + items.join('\n    , ') + '\n    ]')
   }
   bind(pairs, [], name)
   return lines
 }
 
 
-// The do-block lines that bind `opts` to `given` and an example of each other
-// option the project requires. `helpers` is what a page then imports for them.
-function hsOptions(model: any, target: any, given: [string, HsValue][]): {
+// The do-block lines that bind `opts` to `given` and each other option that the
+// project, or a feature in `on`, requires; `helpers` is what they import.
+function hsOptions(model: any, target: any, given: [string, HsValue][], on: string[] = []): {
   helpers: string, lines: string[],
 } {
-  const required: [string, any][] = (Sdkgen as any).requiredOptions?.(model, target) ?? []
+  const required: [string, any][] = (Sdkgen as any).requiredOptions?.(model, target, on) ?? []
   const pairs = optionPairs(model, [...given, ...required
     .filter(([id]) => !given.some(([have]) => id === have))
     .map(([id, val]): [string, HsValue] => [id, hsValue(val)])])
@@ -354,17 +355,24 @@ function hsOptions(model: any, target: any, given: [string, HsValue][]): {
 // The do-block lines that construct `sdk` with what the API needs from its
 // caller, and the imports they need.
 function hsClient(model: any, target: any): { imports: string, helpers: string, lines: string } {
+  const auth = fact(model.main[KIT], 'auth')
+  return hsClientWith(model, target, auth.apikey, auth.secret)
+}
+
+
+// The same, with the credential where shown and options of the example's `own`.
+function hsClientWith(model: any, target: any, showKey: boolean, showSecret: boolean,
+  own: [string, HsValue][] = [], on: string[] = []): { imports: string, helpers: string, lines: string } {
   const kit = model.main[KIT]
-  const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
   const [credId, secretId] = credentialIds(model)
   const lines: string[] = []
   const values: [string, HsValue][] = []
-  if (auth.apikey && null != credId) {
+  if (showKey && null != credId) {
     lines.push('mkey <- lookupEnv ' + hsString(env.apikey))
     values.push([credId, 'maybe VNoval Str mkey'])
   }
-  if (auth.secret && null != secretId) {
+  if (showSecret && null != secretId) {
     lines.push('msecret <- lookupEnv ' + hsString(env.secret))
     values.push([secretId, 'maybe VNoval Str msecret'])
   }
@@ -373,7 +381,7 @@ function hsClient(model: any, target: any): { imports: string, helpers: string, 
     values.push([serverVariableOption(model),
       svars.map((v: any) => [v.name, 'Str ' + hsString('<' + v.name + '>')])])
   }
-  const opts = hsOptions(model, target, values)
+  const opts = hsOptions(model, target, [...values, ...own], on)
   return {
     imports: 0 < lines.length ? 'import System.Environment (lookupEnv)\n' : '',
     helpers: opts.helpers,
@@ -478,6 +486,7 @@ export {
   formatHsValue,
   hasParamAncestors,
   hsClient,
+  hsClientWith,
   hsCredential,
   hsDottedNote,
   hsOpArg,

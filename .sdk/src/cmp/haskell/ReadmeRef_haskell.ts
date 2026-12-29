@@ -9,7 +9,7 @@ import {
 
 import { selectablePoints } from './mockExample_haskell'
 import {
-  bodyless, hsCredential, hsDottedNote, hsLit, hsOpArg, hsOptionRows, hsString, hsVarName,
+  bodyless, hsClientWith, hsCredential, hsDottedNote, hsLit, hsOpArg, hsOptionRows, hsString, hsVarName,
 } from './utility_haskell'
 
 
@@ -394,17 +394,16 @@ The entity name.
 
       const off = activeFeatures.filter((f: any) => !f.on)
       if (0 < off.length) {
+        const auth = fact(model.main[KIT], 'auth')
+        const client = hsClientWith(model, target, auth.refuses, auth.refuses && auth.secret,
+          off.map((f: any): [string, string] => [`feature.${f.name}.active`, 'VBool True']),
+          off.map((f: any) => f.name))
         Content(`
 
-Features are activated via the \`feature\` option:
+${(Sdkgen as any).activationNote?.(off) ?? 'Features are activated via the `feature` option:'}
 
 \`\`\`haskell
-  active <- jo [("active", VBool True)]
-  featureCfg <- jo
-    [ ${off.map((f: any) => `("${f.name}", active)\n`).join('    , ')}    ]
-  opts <- jo [("feature", featureCfg)]
-  client <- Sdk.newSdk opts
-\`\`\`
+${client.lines}\`\`\`
 
 `)
       }
