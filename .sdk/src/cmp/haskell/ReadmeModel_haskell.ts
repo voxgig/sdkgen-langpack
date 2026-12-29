@@ -84,8 +84,8 @@ mock transport (\`testSdk0 :: IO Client\` for the no-argument form). Pass
 ${0 === entityList.length ? '' : (sameOps ? 'All entities share the same record interface (fields of the `Entity` type).' :
   'Each entity has only the operations its model declares; see its section below.') + '\n\n'}| Field | Signature | Description |
 | --- | --- | --- |
-${opRows}| \`eDataGet\` | \`IO Value\` | Get entity data. |
-| \`eDataSet\` | \`Value -> IO ()\` | Set entity data. |
+${opRows}| \`eDataGet\` | \`IO Value\` | Get a copy of the entity data. |
+| \`eDataSet\` | \`Value -> IO ()\` | Set the entity data to a copy of the value. |
 | \`eStream\` | \`String -> Value -> Value -> IO [Value]\` | Run an op as a lazy stream of items. |
 | \`eMake\` | \`IO Entity\` | Create a new instance with the same options. |
 | \`eName\` | \`String\` | The entity name. |
@@ -95,7 +95,7 @@ ${opRows}| \`eDataGet\` | \`IO Value\` | Get entity data. |
 Entity operations resolve to the ENTITY, not the raw record${opUnion.has('list') ?
   ` \u2014 \`eList\` to
 one entity per record \u2014` : ''} and raise on error. The record is reached through
-\`eDataGet\`, which returns the entity's data container.${opUnion.has('remove') ? ` \`eRemove\` resolves to
+\`eDataGet\`, which returns a copy of the entity's data.${opUnion.has('remove') ? ` \`eRemove\` resolves to
 the entity marked as deleted (\`eDeleted\`); it keeps the data it held.` : ''} Wrap calls
 in \`Control.Exception.try\` to handle failures.
 

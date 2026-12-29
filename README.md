@@ -357,7 +357,7 @@ they can ask you for an edit. Each entry names its targets:
 - **`haskell` and `lean`: the generated README says what becomes of a large whole
   number**, which this version does not change. [Whole numbers past
   2^53](#whole-numbers-past-253) has the numbers that go out. In test mode,
-  `haskell` now finds a record whose id is a number of 17 digits or more.
+  `haskell` now finds a record by an id given as a number of 17 digits or more.
 
 ## Moving a project from 0.19.0 to 0.19.1
 
