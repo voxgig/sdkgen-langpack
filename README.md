@@ -333,9 +333,9 @@ targets it names:
 - **`dart`: gzip data that breaks off is an error.** Where a connection dropped
   inside a compressed answer, the part that had come was read as all of it. The
   call now fails, as it did for an answer shorter than its stated length.
-- **`dart`, `haskell` and `lean`: JSON after a byte-order mark is read.** Some
-  servers begin a JSON body with one, and the call failed with the code
-  `response_json_invalid`.
+- **`haskell` and `lean`: JSON after a byte-order mark is read.** Some servers
+  begin a JSON body with one, and the call failed with the code
+  `response_json_invalid`. `dart` read it already.
 - **`dart`, `haskell` and `lean`: a write without a body states no
   `Content-Type`.** 0.18.0 did this for a `DELETE`. A `POST`, a `PUT` or a `PATCH`
   without a body now does the same, since some servers refuse an empty body that
@@ -383,13 +383,15 @@ targets it names:
 - **`lean`: a client can be made inside a `scope`.** Where the first client of a
   context was, the next one failed with `a node handle was used after the scope
   that made it ended`.
-- **The generated tests pass on more APIs.** Three of them failed on an SDK with
-  nothing wrong in it: `dart`'s test of an entity that is updated and never
-  created, where its route names the id after the entity; in all three targets,
-  the sweep that sends a file, where the file's endpoint requires a header or a
-  query argument; and a test that makes a live client, where the address of the
-  API's server names a variable without a default. If your project changed its
-  copy of such a test to get past this, take the change out.
+- **The generated tests pass on more projects.** Four of them failed on an SDK
+  with nothing wrong in it: `dart`'s test of an entity that is updated and never
+  created, where its route names the id after the entity; `haskell`'s test that a
+  client refuses an option its SDK does not declare, where `test` is the
+  project's only feature; and in all three targets, the sweep that sends a file,
+  where the file's endpoint requires a header or a query argument, and a test
+  that makes a live client, where the address of the API's server names a
+  variable without a default. If your project changed its copy of such a test to
+  get past this, take the change out.
 
 ## Moving a project from 0.17 to 0.18
 
@@ -971,23 +973,24 @@ requiring neither, whose construction test reads a `401` with only `password`
 set; `query` and `cookie`, an API key the scheme places in the query or in a
 cookie, where each secrets suite re-places a bought token; `moved`, `open` with
 every option a caller sets moved to a path of the model's own, and a variable
-without a default in the address of its server; or `few`, `open` with only
-`debug`, `idempotency`, `metrics`, `paging`, `ratelimit`, `retry`, `secrets` and
-`timeout` on, and `secrets` started for every client. A client that switches on
-a feature its SDK does not generate is refused, so under `few` each test that
-would do so skips, naming the feature. Seven more are sdkgen's set models, each
-generating the `secrets` feature alone: `two-required`, a token, a pair of keys
-sent together and a key of its own, each a set, that the project requires;
-`two-served`, the same API without the requirement and with servers naming two
-of its sets; `signing` and `signing-required`, a signer beside HTTP Basic,
-without and with the requirement; `client` and `refresh`, a key beside an OAuth
-scheme that buys its token with the client's credentials or with a refresh
-token; and `bound`, two keys bound to records whose names meet as environment
-names, two client schemes that each declare a scope, a key beside each kind of
-scheme that buys its token, and a scheme whose name is another's with a `+`
-after it. Under these, a secrets case whose set the model lacks skips by name,
-and any other secrets skip fails the run. The workflow runs all but `pair` and
-`basic`.
+without a default in the address of its server; `few`, `open` with only `debug`,
+`idempotency`, `metrics`, `paging`, `ratelimit`, `retry`, `secrets` and
+`timeout` on, and `secrets` started for every client; or `bare`, `open` with no
+feature beside `test`. A client that switches on a feature its SDK does not
+generate is refused, so under `few` and `bare` each test that would do so skips,
+naming the feature. Seven more are sdkgen's set models, each generating the
+`secrets` feature alone: `two-required`, a token, a pair of keys sent together
+and a key of its own, each a set, that the project requires; `two-served`, the
+same API without the requirement and with servers naming two of its sets;
+`signing` and `signing-required`, a signer beside HTTP Basic, without and with
+the requirement; `client` and `refresh`, a key beside an OAuth scheme that buys
+its token with the client's credentials or with a refresh token; and `bound`,
+two keys bound to records whose names meet as environment names, two client
+schemes that each declare a scope, a key beside each kind of scheme that buys
+its token, and a scheme whose name is another's with a `+` after it. Under
+these, a secrets case whose set the model lacks skips by name, and any other
+secrets skip fails the run. The workflow runs all but `pair`, `basic` and
+`bare`.
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`

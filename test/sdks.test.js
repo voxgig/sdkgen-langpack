@@ -481,7 +481,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
 
   test('only the models that require the credential refuse a keyless client', () => {
     deepStrictEqual(Object.keys(MODELS),
-      ['open', 'required', 'public', 'pair', 'basic', 'query', 'cookie', 'moved', 'few',
+      ['open', 'required', 'public', 'pair', 'basic', 'query', 'cookie', 'moved', 'few', 'bare',
         ...SET_MODELS])
     ok(!MODELS.open.auth.includes('required'))
     ok(MODELS.moved.auth.startsWith(MODELS.open.auth))
@@ -515,7 +515,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('a model names where its secrets suite re-places a bought token', () => {
     const placed = (name) => /\bin: '(query|cookie)'/.exec(MODELS[name].auth)?.[1] ?? 'header'
     deepStrictEqual(['query', 'cookie'].map(placed), ['query', 'cookie'])
-    for (const name of Object.keys(MODELS).filter((n) => !MODELS[n].sets)) {
+    for (const name of Object.keys(MODELS).filter((n) => !MODELS[n].sets && 'bare' !== n)) {
       const line = 'secrets: re-placed 1 bought token(s) in the ' + placed(name) +
         ' as prepareAuth places one'
       strictEqual(MODELS[name].keyless.includes(line), '' !== MODELS[name].auth, name)
@@ -544,8 +544,22 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     ok(MODELS.few.features.length < FEATURES.length)
     for (const name of ['proxy', 'cost', 'audit', 'cache']) ok(!MODELS.few.features.includes(name), name)
     ok(MODELS.few.features.includes('secrets'))
-    for (const name of Object.keys(MODELS).filter((n) => 'few' !== n && !SET_MODELS.includes(n))) {
+    for (const name of Object.keys(MODELS).filter((n) => !['few', 'bare', ...SET_MODELS].includes(n))) {
       strictEqual(MODELS[name].features, undefined, name)
+    }
+  })
+
+  test('bare is open with no feature beside test', () => {
+    strictEqual(MODELS.bare.auth, MODELS.open.auth)
+    deepStrictEqual(MODELS.bare.features, [])
+    deepStrictEqual(MODELS.bare.keyless, MODELS.open.keyless.filter((line) => !line.startsWith('secrets: ')))
+  })
+
+  test('moved moves the switch of a feature that has a required option, and of one that has none', () => {
+    const { auth, option } = MODELS.moved
+    for (const [name, asks] of [['retry', true], ['audit', false]]) {
+      match(auth, new RegExp("'feature\\." + name + "\\.active': \\{ path: '(?!feature\\.)"), name)
+      strictEqual(option.includes("'feature." + name + '.'), asks, name)
     }
   })
 
@@ -624,7 +638,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('generate refuses a model it does not know, before writing anything', async () => {
     const out = Path.join(tmp, 'unknown-model')
     await rejects(generate(out, env(), 'closed'),
-      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, two-required, two-served, signing, signing-required, client, refresh, bound\)/)
+      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, bare, two-required, two-served, signing, signing-required, client, refresh, bound\)/)
     ok(!Fs.existsSync(out))
   })
 })
@@ -801,6 +815,14 @@ describe('sdks.js requires the lines of what sdkgen 5.7.0 and 5.8.0 changed', ()
     Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
     Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: ['secrets'] }))
     strictEqual((await run('dart', out, env())).tallies.length, 1)
+  })
+
+  test('a record of no feature asks for no setting of one', async () => {
+    const lines = COVERED_LINES.haskell.filter((line) => !/^(paging|features)/.test(line))
+    const out = suiteSdk('covered-nofeature', 'haskell', PRIMARY_LINES, undefined, undefined, undefined, lines)
+    Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: [] }))
+    strictEqual((await run('haskell', out, env())).tallies.length, 1)
   })
 })
 

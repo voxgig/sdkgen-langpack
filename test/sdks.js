@@ -67,7 +67,9 @@ const KEYLESS_RESOLVED = 'keyless: skipped, the secrets feature resolves the cre
 const SWEPT = ['content', 'response']
 
 // sdkgen's moved-options model: every option a caller sets moved to a path
-// of its own, each earlier path refused, and one option retired.
+// of its own, each earlier path refused, and one option retired. The switch of
+// audit is this pack's: MOVED_REQUIRED asks for an option of retry, which puts
+// retry in the feature map wherever its switch is.
 const MOVED_OPTIONS = `
 main: kit: option: {
   apikey: { path: 'login.value', was: ['apikey'] }
@@ -100,6 +102,7 @@ main: kit: option: {
   'clean.min': { path: 'redact.min', was: ['clean.min'] }
   'clean.values': { path: 'redact.values', was: ['clean.values'] }
   extend: { active: false, reason: 'not in this SDK' }
+  'feature.audit.active': { path: 'turn.audit', was: ['feature.audit.active'] }
   'feature.retry.active': { path: 'repeat', was: ['feature.retry.active'] }
   'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries'] }
   'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
@@ -294,9 +297,10 @@ const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) 
 // option a caller sets moved and `option` added to it, options its project
 // requires, as sdkgen's whole-suite moved-options lane moves and requires them.
 // `cookie` requires one of a feature alone. `few` is `open` generating only the
-// features in FEW, where every other model generates all. `started` names a
-// feature the model starts every client with: where it is secrets, the suites,
-// the clean sweep among them, run with it and their keyless cases skip.
+// features in FEW, and `bare` is `open` with none beside the test feature that
+// every model generates. `started` names a feature the model starts every
+// client with: where it is secrets, the suites, the clean sweep among them, run
+// with it and their keyless cases skip.
 // The seven set models are sdkgen's, one to one, each generating the secrets
 // feature alone, and `keyless` holds the lines their construction and secrets
 // suites print once every set case has run. This pack carries no hmac
@@ -449,6 +453,21 @@ const MODELS = {
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
+  bare: {
+    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
+    features: [],
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: token set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 names token',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
+      "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
+      'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
+    ],
+  },
   'two-required': {
     auth: SET_TWO + SET_REQUIRED,
     features: ['secrets'],
@@ -596,9 +615,14 @@ function dartDeadline(rec) {
 // changed: the paging table, the settings of a feature that starts, an event
 // stream past its bound, the methods of a direct request, and cut answers.
 const COVERED = [
-  { line: /^paging: 60 case\(s\) walked$/, feature: 'paging', targets: ['dart', 'haskell', 'lean'] },
+  {
+    line: /^paging: 60 case\(s\) walked$/,
+    where: (features) => features.includes('paging'),
+    targets: ['dart', 'haskell', 'lean']
+  },
   {
     line: /^features: a client held [1-9]\d* setting\(s\) of the model$/,
+    where: (features) => 0 < features.length,
     targets: ['dart', 'haskell', 'lean']
   },
   { line: /^event stream: let go past 64 byte\(s\), at chunk \d+ of 2000$/, targets: ['dart', 'lean'] },
@@ -610,8 +634,8 @@ const COVERED = [
 ]
 
 function covered(target, rec) {
-  return COVERED.filter(({ feature, targets }) => targets.includes(target) &&
-    (null == feature || (rec.features || FEATURES).includes(feature))).map(({ line }) => line)
+  return COVERED.filter(({ where, targets }) => targets.includes(target) &&
+    (null == where || where(rec.features || FEATURES))).map(({ line }) => line)
 }
 
 // What every suite prints once its construction and secrets tests have
@@ -695,7 +719,7 @@ async function generate(out, env = process.env, name = 'open') {
 
     const model = (plugins) => consumerModel(consumer.sdk,
       CHILD + SHAPES + OWNID + BINARY + (spec.entity || '') + active(features) + spec.auth + (spec.option || '') +
-      (plugins ? PLUGINS : ''))
+      (plugins && features.includes('secrets') ? PLUGINS : ''))
 
     const files = await sdkFiles(consumer, model(true))
     if (0 < Object.keys(without).length) {
