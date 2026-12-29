@@ -197,8 +197,8 @@ fromText = jsonRead . T.pack
 moonRecord :: IO Value
 moonRecord = flip getp "items" =<< fromText moonText
 
-changed :: Value -> IO ()
-changed v = do
+spoil :: Value -> IO ()
+spoil v = do
   setp v "id" (Str "changed")
   mapM_ (\item -> setp item "n" (Str "changed")) =<< listItems =<< getp v "list"
 
@@ -728,13 +728,13 @@ onePath c = do
 
   forM_ [op | op@(action, _) <- ops, action `notElem` ["load", "remove"]] $ \(action, run) ->
     runAction c ("call.one_path_a_" ++ action ++ "_sends_a_body_of_its_own") $ do
-      (ent, sent, _, _) <- moonOf action [] changed
+      (ent, sent, _, _) <- moonOf action [] spoil
       given <- moonRecord
       _ <- run ent given =<< emptyMap
       bodies <- mapM fromText =<< readIORef sent
       want <- moonRecord
       sameAs "the data of the caller" want given
-      changed want
+      spoil want
       ensure (length bodies == 1) (show (length bodies) ++ " requests")
       mapM_ (sameAs "the body" want) bodies
 
@@ -743,9 +743,9 @@ onePath c = do
     given <- moonRecord
     want <- moonRecord
     eDataSet ent given
-    changed given
+    spoil given
     sameAs "the data, once what it was given is changed" want =<< eDataGet ent
-    changed =<< eDataGet ent
+    spoil =<< eDataGet ent
     sameAs "the data, once what it gave is changed" want =<< eDataGet ent
 
   forM_ [True, False] $ \on ->
@@ -760,5 +760,5 @@ onePath c = do
       forM_ [flip getp "items" =<< getp result "body", getp result "resdata"] $ \part -> do
         shown <- part
         sameAs "the explain record" want shown
-        changed shown
+        spoil shown
       sameAs "the data of the entity" want =<< eDataGet ent
