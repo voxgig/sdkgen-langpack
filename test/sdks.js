@@ -594,7 +594,7 @@ function dartDeadline(rec) {
 // changed: the paging table, the settings of a feature that starts, an event
 // stream past its bound, the methods of a direct request, and cut answers.
 const COVERED = [
-  { line: /^paging: 60 case\(s\) walked$/, feature: 'paging', targets: ['dart', 'haskell'] },
+  { line: /^paging: 60 case\(s\) walked$/, feature: 'paging', targets: ['dart', 'haskell', 'lean'] },
   { line: /^features: a client held [1-9]\d* setting\(s\) of the model$/, targets: ['dart', 'haskell'] },
   { line: /^event stream: let go past 64 byte\(s\), at chunk \d+ of 2000$/, targets: ['dart'] },
   {

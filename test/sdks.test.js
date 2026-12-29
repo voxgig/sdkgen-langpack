@@ -108,7 +108,9 @@ const COVERED_LINES = {
     'features: a client held 31 setting(s) of the model',
     'methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused',
   ],
-  lean: [],
+  lean: [
+    'paging: 60 case(s) walked',
+  ],
 }
 
 function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LINES]) {
@@ -778,7 +780,7 @@ describe('sdks.js requires the lines the map refusal and an unnamed exchange pri
 
 describe('sdks.js requires the lines of what sdkgen 5.7.0 and 5.8.0 changed', () => {
 
-  for (const target of ['dart', 'haskell']) {
+  for (const target of ['dart', 'haskell', 'lean']) {
     test(target + ' fails without any one of them, unless it is a base branch\'s', async () => {
       const all = COVERED_LINES[target]
       for (const [i, line] of all.entries()) {
