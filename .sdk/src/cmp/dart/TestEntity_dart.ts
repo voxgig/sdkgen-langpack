@@ -541,7 +541,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
 `)
     }
   })
-
+  Content(parentMatch(step, updvar, entity, hasEntIdU ? srcdatavar : undefined))
 
   for (let sI = 0; sI < step.s.length; sI++) {
     const spec = step.s[sI]

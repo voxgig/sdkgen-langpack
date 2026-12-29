@@ -15,7 +15,8 @@ const { cmp, Project } = require('@voxgig/sdkgen')
 
 const { OFFLINE, offlineExamples, runExamples } = require('./examples')
 const {
-  PKG, TARGETS, CHILD, SHAPES, BINARY, NUMBERED, REQUIRED_OPTIONS, compile, consumerModel, docsRoot, only,
+  PKG, TARGETS, CHILD, SHAPES, OWNID, BINARY, NUMBERED, REQUIRED_OPTIONS, compile, consumerModel, docsRoot,
+  only,
 } = require('./stage')
 
 
@@ -667,7 +668,7 @@ async function generate(out, env = process.env, name = 'open') {
     compile(consumer)
 
     const model = (plugins) => consumerModel(consumer.sdk,
-      CHILD + SHAPES + BINARY + (spec.entity || '') + active(features) + spec.auth + (spec.option || '') +
+      CHILD + SHAPES + OWNID + BINARY + (spec.entity || '') + active(features) + spec.auth + (spec.option || '') +
       (plugins ? PLUGINS : ''))
 
     const files = await sdkFiles(consumer, model(true))

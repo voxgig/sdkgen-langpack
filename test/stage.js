@@ -365,6 +365,59 @@ main: kit: flow: BasicStarFlow: {
 `
 
 
+// An entity that is updated and never created, whose routes name its id after
+// it: the update of its flow has to give that parameter, as the load does.
+const OWNID = `
+main: kit: entity: nova: {
+  alias: field: {}
+  name: "nova"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "nova_id", or: "nova_id", r: true, t: "\`$STRING\`" }
+        ] }
+        m: "GET", o: "/nova/{nova_id}", s: [{ lit: "nova" }, { var: "nova_id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "nova_id", or: "nova_id", r: true, t: "\`$STRING\`" }
+        ] }
+        m: "PUT", o: "/nova/{nova_id}", s: [{ lit: "nova" }, { var: "nova_id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicNovaFlow: {
+  entity: "nova", kind: "basic", name: "BasicNovaFlow"
+  step: [
+    { o: "update", m: { nova_id: "nova01" }, i: { ref: "nova_ref01",
+        srcdatavar: "nova_ref01_data", suffix: "_up0", textfield: "title" }
+        s: [{ apply: "TextFieldMark", def: { mark: "Mark01-nova_ref01" } }] }
+    { o: "load", m: { nova_id: "nova01" }, i: { ref: "nova_ref01",
+        srcdatavar: "nova_ref01_data", suffix: "_dt0" }
+        v: [{ apply: "TextFieldMark", def: { mark: "Mark01-nova_ref01" } }] }
+  ]
+}
+`
+
+
 // An update whose second route sends a raw body the model marks binary, so
 // a clean sweep has an operation to send bytes through.
 const BINARY = `
@@ -581,6 +634,6 @@ function docsRoot() {
 
 
 module.exports = {
-  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, BINARY, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS,
+  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, OWNID, BINARY, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS,
   compile, consumerModel, docsRoot, only,
 }
