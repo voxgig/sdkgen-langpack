@@ -55,7 +55,7 @@ def memConfig : String := r#"{
         "args": {}, "select": {}}]},
       "load": {"name": "load", "points": [{"kind": "http", "method": "GET",
         "parts": ["item", "{id}"], "params": ["id"],
-        "transform": {"req": "`reqdata`", "res": "`body`"},
+        "transform": {"req": "`reqdata`", "res": {"id": "`body.id`", "title": "`body.title`"}},
         "args": {"params": [{"name": "id"}]}, "select": {}}]},
       "create": {"name": "create", "points": [{"kind": "http", "method": "POST",
         "parts": ["item"], "transform": {"req": "`reqdata`", "res": "`body`"},
@@ -76,7 +76,9 @@ def memConfig : String := r#"{
   }
 }"#
 
-/-- The memory model with this SDK's features, which these clients switch on. -/
+/-- The memory model with this SDK's features, which these clients switch on.
+    Its load shapes a record, which takes functions and injections; a transform
+    of one path takes none. -/
 def memFeatured : SIO String := do
   let config ← SdkJson.jsonRead memConfig
   SdkUtility.sp config "feature" (← SdkUtility.gp (← SdkJson.jsonRead SdkConfig.configJson) "feature")
