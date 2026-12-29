@@ -104,6 +104,21 @@ the hmac feature is not active`. The pack carries no hmac feature, so a
 signing set's message always ends that way. Each target's generated README
 describes the ending for `secrets` where the target carries that feature.
 
+## An answer that breaks off
+
+A connection can drop before the whole of an answer has come. In `dart`, and in
+`lean`, where `curl` is the transport, such a call fails as one that got no
+answer: where fewer bytes came than the answer's `Content-Length` states, or
+where its last chunk did not come. `dart` fails too where gzip data stops before
+its end. In `haskell` the transport is your `system.fetch`, so it, or the `json`
+that it gives, has to raise where an answer breaks off.
+
+An answer that states no length and comes in no chunks ends with its connection,
+and nothing tells the whole of it from a part. JSON that ends early is no JSON,
+and fails with the code `response_json_invalid`. A text, such as an event stream
+that answers a call for JSON, ends early without an error. `dart` still finds
+the end of gzip data there, unless the data has several gzip members.
+
 ## Each target states its own language
 
 sdkgen reads what it needs to know of a language from the target, so each
@@ -332,7 +347,9 @@ targets it names:
   such a call fails once the body is there.
 - **`dart`: gzip data that breaks off is an error.** Where a connection dropped
   inside a compressed answer, the part that had come was read as all of it. The
-  call now fails, as it did for an answer shorter than its stated length.
+  call now fails, as it did for an answer shorter than its stated length. [An
+  answer that breaks off](#an-answer-that-breaks-off) says which breaks go
+  unreported.
 - **`haskell` and `lean`: JSON after a byte-order mark is read.** Some servers
   begin a JSON body with one, and the call failed with the code
   `response_json_invalid`. `dart` read it already.

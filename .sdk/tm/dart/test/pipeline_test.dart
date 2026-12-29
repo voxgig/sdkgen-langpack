@@ -4774,6 +4774,7 @@ void tests() {
           all.sublist(0, all.length - count);
       return [
         ('at its end', length(data), data, true),
+        ('at the end of its connection', 'X-Cut: 0', data, true),
         ('short of its length', length(data), half(data), false),
         ('between two chunks', chunked, chunk(half(data)), false),
         ('inside a chunk', chunked, half(chunk(data)), false),
