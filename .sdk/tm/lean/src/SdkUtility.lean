@@ -547,15 +547,24 @@ partial def overlay (base over : Value) : SIO Value := do
   | _, .noval => pure base
   | _, _ => pure over
 
+/-- Whether a feature starts: its switch may sit outside the feature map. -/
+def starts (name : String) (dflt : Value) (layers : Array Value) : SIO Bool := do
+  let keys := ((SdkOption.featurePath name "active").splitOn ".").toArray
+  for layer in layers do
+    let on ← SdkOption.walkKeys layer keys
+    if !(isNullish on) then return on == .bool true
+  pure ((← gp dflt "active") == .bool true)
+
 /-- The model's options for a feature sit beneath the caller's, for a feature
     the caller names or its model switches on. -/
-def featureDefaults (cfgfeature feature : Value) : SIO Value := do
+def featureDefaults (cfgfeature : Value) (layers : Array Value) (feature : Value) : SIO Value := do
   if !(isNullish feature) && !(isMapV feature) then return feature
   let out ← SdkOption.copyMap feature
   for name in (← keysof cfgfeature) do
     let dflt ← getpropRaw (← gp cfgfeature name) "options"
     let given ← getpropRaw out name
-    if isMapV dflt && (isMapV given || (isNullish given && (← gp dflt "active") == .bool true)) then
+    let usable ← if isNullish given then starts name dflt layers else pure (isMapV given)
+    if isMapV dflt && usable then
       sp out name (← overlay (← clone dflt) given)
   if isNullish feature && (← keysof out).isEmpty then return feature
   pure out
@@ -886,7 +895,8 @@ def resolveOptions (config options : Value) (mode : String := "live") : SIO Reso
     let (c, o) ← setExchange config cfgopts set
     config1 := c
     cfgopts := o
-  let fdefaults ← featureDefaults (← gp config1 "feature") (← SdkOption.walkKeys opts fkeys)
+  let fdefaults ← featureDefaults (← gp config1 "feature") #[opts, cfgopts]
+    (← SdkOption.walkKeys opts fkeys)
   if isMapV fdefaults then SdkOption.place opts fkeys fdefaults
   opts ← overlay cfgopts opts
   for e in SdkOption.entries do

@@ -688,6 +688,32 @@ def requiredTest : SIO Unit := do
   let (refusals, built) ← counts.get
   IO.println s!"required: refused {refusals} client(s), created {built} with its feature off"
 
+/-- A feature that starts has the settings the model gives it, whether its
+    switch alone is given or the model starts it, and wherever this SDK sets
+    the switch. -/
+def featureSettings : SIO Unit := do
+  let config ← SdkJson.jsonRead SdkConfig.configJson
+  let cfgfeature ← gp config "feature"
+  let features ← keysof cfgfeature
+  let switch (name : String) : String := TestUtility.pathOf ("feature." ++ name ++ ".active")
+  let mut held := 0
+  for on in #[""] ++ features do
+    let given ← offWith (← TestUtility.atPath (← TestUtility.nested #[("base", .str keylessBase)]))
+    if on != "" then TestUtility.placeAt given (switch on) (.bool true)
+    let opts ← TestUtility.filled given
+    let out := (← SdkUtility.resolveOptions config opts).opts
+    for name in features do
+      if !(SdkUtility.truthy (← SdkOption.walkKeys out (TestUtility.keysOf (switch name)))) then continue
+      let settings ← gp (← gp cfgfeature name) "options"
+      for key in (← keysof settings) do
+        let keys := TestUtility.keysOf (TestUtility.pathOf "feature") ++ #[name, key]
+        if key == "active" || !(isNullish (← SdkOption.walkKeys opts keys)) then continue
+        let want ← stringify (← gp settings key)
+        let got ← stringify (← SdkOption.walkKeys out keys)
+        ensure (got == want) s!"{on}: {".".intercalate keys.toList} is {got}, not the model's {want}"
+        held := held + 1
+  IO.println s!"features: a client held {held} setting(s) of the model"
+
 /-- `test.active` is kept, and switches on the test feature where the model
     has one, in what resolving gives and in the client's copy. -/
 def testActiveTest : SIO Unit := do
@@ -1362,6 +1388,7 @@ def main : IO UInt32 := do
     if TestUtility.asked.isEmpty then
       skipped "construction.required" "this SDK requires no option"
     else run "construction.required" requiredTest
+    run "construction.feature_settings" featureSettings
     run "construction.test_active" testActiveTest
     run "construction.test_client" testClientTest
     run "construction.list_replaces" listTest
