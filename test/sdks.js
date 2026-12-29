@@ -611,9 +611,10 @@ function dartDeadline(rec) {
   ]
 }
 
-// What a suite prints once it has run its tests of what sdkgen 5.7.0 and 5.8.0
+// What a suite prints once it has run its tests of what sdkgen 5.7.0 to 5.9.0
 // changed: the paging table, the settings of a feature that starts, an event
-// stream past its bound, the methods of a direct request, and cut answers.
+// stream past its bound, the methods of a direct request, cut answers, large
+// whole numbers sent back, and values of a program's own types.
 const COVERED = [
   {
     line: /^paging: 60 case\(s\) walked$/,
@@ -631,6 +632,8 @@ const COVERED = [
     targets: ['dart', 'haskell']
   },
   { line: /^answers: [1-9]\d* whole and 22 cut short, 0 misread$/, targets: ['dart'] },
+  { line: /^numbers: 4 sent back in [1-9]\d* place\(s\)$/, targets: ['dart', 'haskell', 'lean'] },
+  { line: /^plain: read [1-9]\d* value\(s\)$/, targets: ['dart'] },
 ]
 
 function covered(target, rec) {

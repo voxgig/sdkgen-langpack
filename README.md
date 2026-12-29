@@ -119,6 +119,27 @@ and fails with the code `response_json_invalid`. A text, such as an event stream
 that answers a call for JSON, ends early without an error. `dart` still finds
 the end of gzip data there, unless the data has several gzip members.
 
+## Whole numbers past 2^53
+
+In `dart` a whole number is an `int` of 64 bits, so an id or a time that a program
+passes back goes out in the digits it came in, up to 9223372036854775807. A longer
+one is a `BigInt` where a program gives it, and is rounded where an answer holds
+it.
+
+In `haskell` and `lean` every number is a double, as in JavaScript. A double holds
+each whole number up to 9007199254740992, which is 2^53, and rounds the larger
+ones, whether an answer or a program gives them. No error says so:
+
+| the number | goes out from `haskell` | goes out from `lean` |
+|---|---|---|
+| 1234567890123456 | as it is | as it is |
+| 9007199254740993 | 9007199254740992 | 9007199254740992 |
+| 9223372036854775807 | 9223372036854775808, or 9.223372036854776e18 in a JSON body | 9223372036854776000 |
+
+A call with such an id can reach another record. An id given as text goes out as it
+is, so give it as text where your program knows it. Where it comes from an answer, a
+transport of your own can hand it on as text.
+
 ## Each target states its own language
 
 sdkgen reads what it needs to know of a language from the target, so each

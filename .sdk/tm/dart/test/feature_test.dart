@@ -595,7 +595,8 @@ void tests() {
               'fetch_getonly_block',
               'fetch_mode_block',
               'fetch_test_block',
-              'request_aborted', 'request_body_encode'
+              'request_aborted',
+              'request_body_encode'
             ]) {
               deepEqual([1, null, 0], await sent(code, threw), '$code $threw');
             }

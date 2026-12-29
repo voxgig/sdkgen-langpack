@@ -23,6 +23,11 @@ constructors, and \`VNoval\` stands for an absent property. A \`VStr\` holds
 examples here write \`Str "..."\` under \`PatternSynonyms\`, and
 \`VStr "..."\` works as well under \`OverloadedStrings\`.
 
+A \`VNum\` holds a \`Double\`, which rounds a whole number past 9007199254740992,
+whether an answer or your program gives it. An id of 9007199254740993 goes out as
+9007199254740992, which can name another record. Give such an id as a \`Str\`, and
+have the \`json\` of your \`system.fetch\` give it as one.
+
 ### Module structure
 
 \`\`\`

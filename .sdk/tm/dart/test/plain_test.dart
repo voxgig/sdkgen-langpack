@@ -1,6 +1,5 @@
 // What a program passes, as the values JSON has: in a match and a body, in a
-// raw request's arguments, and in the client's options. Port of ts
-// test/plain.test.ts.
+// raw request's arguments, and in the client's options.
 
 import 'dart:io' show File;
 import 'dart:typed_data';
@@ -159,6 +158,7 @@ void tests() {
         ({5}, '[5]'),
         (_Home('s', _day), '{"street":"s","since":"$_dayText"}'),
         ({'n': BigInt.parse('18446744073709551615')}, '{"n":18446744073709551615}'),
+        ({'n': 1e15}, '{"n":1000000000000000}'),
         (5, '5'),
         (false, 'false'),
         ('a=1', 'a=1'),
@@ -242,6 +242,26 @@ void tests() {
               ...args,
               'ctrl': {'headers': headers}
             }));
+      }
+    });
+
+    test('sends a large whole number in digits', (t) async {
+      for (final (given, text) in <(dynamic, String)>[
+        (9007199254740993, '9007199254740993'),
+        (BigInt.parse('18446744073709551615'), '18446744073709551615'),
+        (1e15, '1000000000000000'),
+        (1e19, '10000000000000000000'),
+      ]) {
+        final sent = await _asked({
+          'path': 'x/{id}',
+          'headers': {'x-a': given},
+          'query': {
+            'q': [given, 1]
+          },
+          'params': {'id': given},
+        });
+        ok('${sent[1]}'.contains('x/$text?q=$text&q=1'), '$sent');
+        equal(text, sent[2]);
       }
     });
 

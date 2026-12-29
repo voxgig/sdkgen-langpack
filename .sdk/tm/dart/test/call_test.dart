@@ -88,14 +88,15 @@ class _Volume extends ProjectNameEntityBase {
     name = 'zzvolume';
   }
 
-  static _Volume seeded() {
+  static _Volume seeded([Map<String, dynamic>? records]) {
     final client = ProjectNameSDK.test({
       'entity': {
-        'zzvolume': {
-          'v1': {'shelf_id': 'a'},
-          'v2': {'shelf_id': 'b'},
-          'v3': <String, dynamic>{},
-        }
+        'zzvolume': records ??
+            {
+              'v1': {'shelf_id': 'a'},
+              'v2': {'shelf_id': 'b'},
+              'v3': <String, dynamic>{},
+            }
       }
     }, atPath(<String, dynamic>{}));
 
@@ -177,7 +178,6 @@ class _Boom extends BaseFeature {
   }
 }
 
-// Streams its own items, whatever the result.
 // Writes into the request it is about to send, and keeps the call's context.
 class _Writes extends BaseFeature {
   dynamic ctx;
@@ -197,6 +197,7 @@ class _Writes extends BaseFeature {
   }
 }
 
+// Streams its own items, whatever the result.
 class _Streams extends BaseFeature {
   final List<dynamic> items;
 
@@ -696,6 +697,77 @@ void tests() {
           out.single['b'][0] = 'written';
           equal(1, kept['b'][0], '$say: the explain record holds the entity\'s data');
         }
+      }
+    });
+  });
+
+  // An int holds 64 bits, where a double tells whole numbers apart below 2^53.
+  describe('call:large-number', () {
+    const digits = [
+      '1234567890123456',
+      '9007199254740993',
+      '-9007199254740993',
+      '9223372036854775807',
+    ];
+
+    test('one read from an answer goes back in the digits it came in', (t) async {
+      var places = 0;
+      for (final text in digits) {
+        final calls = _Calls('update', {
+          'method': 'PUT',
+          'orig': '/moon/{id}',
+          'parts': ['moon', '{id}'],
+          'params': ['id'],
+          'args': {
+            'params': [
+              {'name': 'id', 'orig': 'id'}
+            ],
+            'path': [
+              {'name': 'id'}
+            ],
+            'query': [
+              {'name': 'after', 'orig': 'after'}
+            ],
+            'header': [
+              {'name': 'since', 'orig': 'X-Since'}
+            ],
+            'cookie': [
+              {'name': 'mark', 'orig': 'mark'}
+            ],
+          },
+        });
+        dynamic sent;
+        final utility = calls.client.utility();
+        final inner = utility.fetcher;
+        utility.fetcher = (dynamic ctx, dynamic url, dynamic fetchdef) {
+          final headers = fetchdef['headers'];
+          sent = ['$url', headers['x-since'], headers['cookie'], fetchdef['body']];
+          return inner(ctx, url, fetchdef);
+        };
+        await calls.call({
+          'reqdata': jsonDecode('{"id":$text,"after":[$text,1],"since":$text,'
+              '"mark":$text,"at":$text}')
+        });
+        deepEqual([
+          'http://api.test/moon/$text?after=$text&after=1',
+          text,
+          'mark=$text',
+          '{"at":$text}'
+        ], sent);
+        places += sent.length as int;
+      }
+      print('numbers: ${digits.length} sent back in $places place(s)');
+    });
+
+    test('two that a double takes for one are two ids in test mode', (t) async {
+      final ids = [9007199254740992, 9007199254740993];
+      final volume = _Volume.seeded({
+        for (final id in ids) '$id': {'id': id}
+      });
+      deepEqual(ids, await volume.ids('list', {}));
+      for (final id in ids) {
+        deepEqual([id], await volume.ids('load', {'id': id}));
+        deepEqual([id], await volume.ids('update', {'id': id, 'title': 'new'}));
       }
     });
   });

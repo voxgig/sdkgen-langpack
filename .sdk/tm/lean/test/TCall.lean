@@ -134,6 +134,38 @@ def urlValueCases : SIO Unit := do
   check (lines == #[line "true", line "false"])
     s!"a boolean goes out as true or false, and a fraction in digits ({lines})"
 
+/-- A number is a double, which tells whole ones apart up to 2^53. -/
+def largeNumberCases : SIO Unit := do
+  let sent : IO.Ref (Array String) ← IO.mkRef #[]
+  let arg (name orig : String) := "[{\"name\": \"" ++ name ++ "\", \"orig\": \"" ++ orig ++ "\"}]"
+  let client ← clientOver (action := "update") (options := #[]) (point :=
+      "{\"method\": \"PUT\", \"orig\": \"/moon/{id}\", \"parts\": [\"moon\", \"{id}\"], " ++
+      "\"params\": [\"id\"], \"args\": {\"params\": " ++ arg "id" "id" ++ ", \"path\": " ++ arg "id" "id" ++
+      ", \"query\": " ++ arg "after" "after" ++ ", \"header\": " ++ arg "since" "X-Since" ++
+      ", \"cookie\": " ++ arg "mark" "mark" ++ "}, " ++
+      "\"transform\": {\"req\": \"`reqdata`\", \"res\": \"`body`\"}}") fun ctx url fetchdef => do
+    let headers ← SdkUtility.gp fetchdef "headers"
+    let body ← SdkUtility.bodyText (← SdkUtility.gp ctx "point") (← SdkUtility.gp fetchdef "body")
+    sent.set #[url, ← SdkUtility.gpS headers "x-since", ← SdkUtility.gpS headers "cookie", body.getD ""]
+    emptyList200
+  let rows : List (String × Float × String) :=
+    [("1234567890123456", 1234567890123456.0, "1234567890123456"),
+     ("-9007199254740992", -9007199254740992.0, "-9007199254740992"),
+     ("9007199254740993", 9007199254740993.0, "9007199254740992"),
+     ("9223372036854775807", 9223372036854775807.0, "9223372036854776000")]
+  let mut places : Nat := 0
+  for (text, given, digits) in rows do
+    let held ← SdkUtility.gp (← SdkJson.jsonRead ("{\"id\":" ++ text ++ "}")) "id"
+    for (how, n) in [("read", held), ("given", Value.num given)] do
+      let record ← newMap #[("id", n), ("after", ← newList #[n, .num 1.0]), ("since", n), ("mark", n), ("at", n)]
+      discard <| SdkRuntime.opUpdate client "zzmoon" (← emptyMap) record (← emptyMap)
+      let got ← sent.get
+      check (got == #["http://api.test/moon/" ++ digits ++ "?after=" ++ digits ++ "&after=1", digits,
+          "mark=" ++ digits, "{\"at\":" ++ digits ++ "}"])
+        s!"a large whole number goes out as the double that holds it: {text}, {how} ({got})"
+      places := places + got.size
+  IO.println s!"numbers: {rows.length} sent back in {places} place(s)"
+
 /-- What a server streams where the model gives JSON. -/
 def streamed : String := "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
 
@@ -576,6 +608,7 @@ def main (args : List String) : IO UInt32 := do
   dotSegmentCases.run sctx
   contentTypeCases.run sctx
   urlValueCases.run sctx
+  largeNumberCases.run sctx
   eventStreamCases.run sctx
   eventBoundCases.run sctx
   onePathCases.run sctx

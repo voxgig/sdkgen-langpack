@@ -18,6 +18,10 @@ has one to use.
 No feature calls a function that an option holds. An option listed with the
 type \`function\`, such as a clock or a sink, has no effect in this SDK.
 
+A number is a \`Float\`, which rounds a whole number past 9007199254740992, whether
+an answer or your program gives it. An id of 9007199254740993 goes out as
+9007199254740992, which can name another record. Give such an id as a \`.str\`.
+
 **Memory.** Every \`Value\` map and list is a slot on a heap that the struct
 context (\`Ctx\`) owns, and function values, modify functions and injections
 are ids into arrays beside it. Each operation runs inside

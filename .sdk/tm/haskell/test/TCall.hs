@@ -220,7 +220,7 @@ tests :: Counters -> IO ()
 tests c = do
   pathArguments c >> dotSegments c >> contentTypes c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
-  failedStream c >> proxies c >> seededRecords c >> onePath c
+  failedStream c >> proxies c >> seededRecords c >> onePath c >> largeNumbers c
 
 pathArguments :: Counters -> IO ()
 pathArguments c = do
@@ -249,6 +249,45 @@ pathArguments c = do
   runTest c "call.a_config_naming_no_path_arguments_leaves_the_record_whole" $ do
     (reqs, _) <- update Nothing (Str "`reqdata`")
     pure (reqs == [(line, whole)])
+
+-- A number is a double, which tells whole ones apart up to 2^53.
+largeNumbers :: Counters -> IO ()
+largeNumbers c = runAction c "call.a_large_whole_number_goes_out_as_the_double_that_holds_it" $ do
+  parts <- ja [Str "moon", Str "{id}"]
+  params <- ja [Str "id"]
+  let named (kind, name, orig) = do
+        def <- jo [("name", Str name), ("orig", Str orig)]
+        (,) kind <$> ja [def]
+  args <- jo =<< mapM named
+    [ ("params", "id", "id"), ("path", "id", "id"), ("query", "after", "after")
+    , ("header", "since", "X-Since"), ("cookie", "mark", "mark") ]
+  sent <- newIORef []
+  made <- entityOf "update"
+    [ ("method", Str "PUT"), ("orig", Str "/moon/{id}"), ("parts", parts), ("params", params), ("args", args) ] [] $ \sdk ->
+    writeIORef (uFetcher (clUtility sdk)) $ \_ url fetchdef -> do
+      headers <- getp fetchdef "headers"
+      own <- mapM (fmap vstring . getp headers) ["x-since", "cookie"]
+      body <- getStrD fetchdef "body" ""
+      writeIORef sent (url : own ++ [body])
+      answer 200
+  let rows :: [(String, Double, String, String)]
+      rows =
+        [ ("1234567890123456", 1234567890123456, "1234567890123456", "1234567890123456")
+        , ("-9007199254740992", -9007199254740992, "-9007199254740992", "-9007199254740992")
+        , ("9007199254740993", 9007199254740993, "9007199254740992", "9007199254740992")
+        , ("9223372036854775807", 9223372036854775807, "9223372036854775808", "9.223372036854776e18") ]
+  places <- forM rows $ \(text, given, digits, inBody) -> do
+    held <- flip getp "id" =<< fromText ("{\"id\":" ++ text ++ "}")
+    forM [("read", held), ("given", VNum given)] $ \(how, n) -> do
+      ent <- F.makeEntity (eClient made) "zzmoon" VNoval
+      after <- ja [n, VNum 1]
+      record <- jo [("id", n), ("after", after), ("since", n), ("mark", n), ("at", n)]
+      _ <- eUpdate ent record =<< emptyMap
+      got <- readIORef sent
+      ensure (got == [ "http://api.test/moon/" ++ digits ++ "?after=" ++ digits ++ "&after=1", digits
+                     , "mark=" ++ digits, "{\"at\":" ++ inBody ++ "}" ]) (text ++ ", " ++ how ++ ": " ++ show got)
+      pure (length got)
+  putStrLn ("numbers: " ++ show (length rows) ++ " sent back in " ++ show (sum (concat places)) ++ " place(s)")
 
 dotSegments :: Counters -> IO ()
 dotSegments c = do
@@ -657,6 +696,12 @@ seededRecords c = do
     pure (found == ["eight", "eight", "missed"] && updated == "sept"
       && (case made of VNum 5 -> True; _ -> False)
       && created == ["five", "five"] && removed == ["missed", "missed"])
+
+  runTest c "call.test_mode_finds_a_record_by_a_large_number" $ do
+    sdk <- seeded ["id"] [ ("a", [("id", VNum 1e16), ("title", Str "number")])
+                         , ("30000000000000000", [("title", Str "text")]) ]
+    found <- mapM (\v -> title sdk [("id", v)]) [VNum 1e16, VNum 3e16, VNum 2e16]
+    pure (found == ["number", "text", "missed"])
 
   runTest c "call.test_mode_matches_a_number_and_its_text" $ do
     sdk <- seeded ["id"] [("a", [("size", VNum 2)]), ("b", [("size", Str "2")]), ("c", [("size", VNum 3)])]

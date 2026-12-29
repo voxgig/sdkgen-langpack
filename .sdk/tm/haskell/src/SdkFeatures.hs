@@ -1964,9 +1964,10 @@ seedKey cfg entname key record = do
     when (isNullish held || declared == field) (setp record field key)
 
 -- An id is compared as text: the call or the record may hold it as a number.
+-- A number is itself as well, since struct writes a large one with an exponent.
 idForms :: Value -> IO [Value]
 idForms v
-  | not (null text) && all isDigit text = (: []) <$> jo [("`$LIKE`", Str ("^" ++ text ++ "$"))]
+  | not (null text) && all isDigit text = (: [v | VNum _ <- [v]]) <$> jo [("`$LIKE`", Str ("^" ++ text ++ "$"))]
   | otherwise = pure (v : [Str text | VNum _ <- [v]])
   where text = vstring v
 
