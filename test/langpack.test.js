@@ -1425,7 +1425,7 @@ describe('sdkgen-langpack', () => {
     const TESTING = 'main: kit: feature: test: config: options: active: true\n'
     const SWITCH = {
       dart: ["final client = DemoSDK({\n  'feature': {\n    'test': {'active': true},\n  },\n});\n", /'ready': \{/],
-      haskell: ['  featureCfg <- jo\n    [ ("test", active)\n    ]\n', /\("ready", active\)/],
+      haskell: ['  featureTest <- jo [("active", VBool True)]\n  feature <- jo [("test", featureTest)]\n', /\("ready",/],
     }
     const some = await generateInto(consumer, {
       model: consumerModel(consumer.sdk, READY), root: docsRoot(),
