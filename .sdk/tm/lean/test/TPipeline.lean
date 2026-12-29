@@ -695,6 +695,25 @@ def headerQueryCases : SIO Unit := do
       "prepareHeaders: a header argument replaces a default of the same name, in any case")
 
   (do
+    let args ← newMap #[("header", ← defs #[("tags", "X-Tags"), ("none", "X-None")])]
+    let listed ← newList #[.str "a", .num 1.0]
+    let named ← newMap #[("a", .num 1.0), ("b", .null)]
+    let sent (call : Array (String × Value)) : SIO Value := do
+      let ctx ← argCtx #[("X-D", .num 7.0)] #[("args", args)] #[("tags", listed), ("none", .null)] #[]
+      SdkUtility.sp ctx "ctrl" (← newMap #[("headers", ← newMap call)])
+      SdkUtility.prepareHeaders ctx
+    let mut wrong : Array String := #[]
+    let given : Array (Value × String) := #[(.num 5.0, "5"), (.num 2.5, "2.5"), (.bool false, "false"),
+      (listed, "a,1"), (named, "a,1")]
+    for (val, text) in given do
+      let h ← sent #[("X-A", val)]
+      if (← gp h "X-A") != .str text || (← gp h "X-D") != .str "7" || (← gp h "x-tags") != .str "a,1"
+          || !isNov (← gp h "x-none") then wrong := wrong.push text
+    let h ← sent #[("Cookie", ← newList #[.str "a=1", .str "b=2"]), ("x-d", .null)]
+    check (wrong.isEmpty && (← gpS h "Cookie") == "a=1; b=2" && isNov (← gp h "X-D"))
+      s!"prepareHeaders: a header goes out as text, whatever the call gives ({wrong})")
+
+  (do
     let theme ← newList #[.str "dark", .str "x y"]
     let prefs ← newMap #[("lang", .str "en gb"), ("size", .str "2")]
     let ctx ← argCtx #[] #[("args", ← cookieArgs)] #[("session_id", .str "a b;c,d")]
@@ -817,7 +836,12 @@ def bodyCases : SIO Unit := do
         && (← gpS (← gp bare "headers") "user-agent") == SdkRuntime.defaultUserAgent
         && mine == #[("User-Agent", "Probe/1.0")]
         && isNov (← gp (← gp own "headers") "user-agent"))
-      "sentHeaders: the default agent, recorded, unless the request names one")
+      "sentHeaders: the default agent, recorded, unless the request names one"
+    let typed ← newMap #[("X-A", .bool true), ("X-B", .num 2.5), ("X-C", ← newList #[.str "a", .num 1.0]),
+      ("X-D", .null)]
+    let pairs ← SdkRuntime.headerPairs typed
+    check (pairs == #[("X-A", "true"), ("X-B", "2.5"), ("X-C", "a,1")])
+      s!"headerPairs: a header that is no text goes out as one ({pairs})")
 
   (do
     check (SdkRuntime.bodyUnreadable "<p>challenge</p>" && SdkRuntime.bodyUnreadable "{\"a\": "
@@ -955,6 +979,27 @@ def makeUrlCases : SIO Unit := do
     check (kept && m2 == "URL path has no value for {id}.")
       "makeUrl: a placeholder in the base is a server variable")
 
+def listedPathCases : SIO Unit := do
+  let filled (val : Value) : SIO String := do
+    let spec ← newMap #[("base", .str "http://h"), ("path", .str "/x/{id}"), ("params", ← newMap #[("id", val)])]
+    let (url, refused) ← SdkUtility.makeUrl (← newMap #[("spec", spec), ("result", ← emptyMap)])
+    match refused with
+    | some e => gpS e "code"
+    | none => pure (SdkUtility.vs url)
+  let given : Array (Value × String) := #[
+    (← newList #[.str "a", .str "b c"], "http://h/x/a,b%20c"),
+    (← newList #[.num 1.0, .null, .bool true], "http://h/x/1,true"),
+    (← newMap #[("r", .num 1.0), ("g", .bool true), ("n", .null)], "http://h/x/g,true,r,1"),
+    (.str "a,b", "http://h/x/a%2Cb"), (← newList #[], "url_param_missing"),
+    (← emptyMap, "url_param_missing"), (← newList #[.null], "url_param_missing"),
+    (← newList #[.str ".."], "url_param_invalid")]
+  let mut wrong : Array String := #[]
+  for (val, want) in given do
+    let got ← filled val
+    if got != want then wrong := wrong.push (want ++ ": " ++ got)
+  check wrong.isEmpty
+    s!"makeUrl: a list or a map goes out in the simple style, and an empty one fills nothing ({wrong})"
+
 def resolveOptionsCases : SIO Unit := do
   (do
     let config ← newMap #[("main", ← newMap #[("name", .str "Demo")]),
@@ -989,6 +1034,7 @@ def main : IO UInt32 := do
     bodyCases
     contentTypeCases
     makeUrlCases
+    listedPathCases
     pathQueryCases
     prepareAuthCases
     resolveOptionsCases

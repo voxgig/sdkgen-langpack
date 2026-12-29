@@ -281,17 +281,13 @@ def curlFetch (method url : String) (headers : Array (String × String))
         h.flush
         send (.file path.toString)
 
-/-- The fetchdef's header map as wire pairs (string and number values only). -/
+/-- The fetchdef's header map as wire pairs. A null sends nothing. -/
 def headerPairs (headersV : Value) : SIO (Array (String × String)) := do
   let mut headers : Array (String × String) := #[]
-  match headersV with
-  | .map _ =>
+  if SdkUtility.isMapV headersV then
     for k in (← keysof headersV) do
-      match (← gp headersV k) with
-      | .str s => headers := headers.push (k, s)
-      | .num n => headers := headers.push (k, numToString n)
-      | _ => pure ()
-  | _ => pure ()
+      let v ← gp headersV k
+      if !(isNullish v) then headers := headers.push (k, ← SdkUtility.headerValue k v)
   pure headers
 
 /-- Several CDNs refuse a library's own agent, so a request without one
