@@ -6,7 +6,7 @@ import {
 
 import { KIT } from '@voxgig/apidef'
 
-import { leanClientOptions, leanLit, leanOptions } from './utility_lean'
+import { leanClientOptions, leanLit, leanNamespace, leanOptions } from './utility_lean'
 
 
 // What an example call takes before its control map: a list's required
@@ -101,7 +101,7 @@ the error.
     return
   }
 
-  const ns = entity.name.charAt(0).toUpperCase() + entity.name.slice(1)
+  const ns = leanNamespace(entity)
   const args = leanOpArgs(entity, op)
 
   Content(`Entity operations throw an \`IO.userError\` on failure, so wrap them in

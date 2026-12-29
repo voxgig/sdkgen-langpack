@@ -13,7 +13,7 @@ import {
   Model,
 } from '@voxgig/apidef'
 
-import { leanString, pointParams } from './utility_lean'
+import { leanNamespace, leanString, pointParams } from './utility_lean'
 
 
 // An operation with a point that sends a raw body the model marks binary.
@@ -56,7 +56,7 @@ const TestClean = cmp(function TestClean(props: any) {
   const candidates: string[] = []
   const binary: string[] = []
   each(entity, (e: any) => {
-    const ns = e.name.charAt(0).toUpperCase() + e.name.slice(1)
+    const ns = leanNamespace(e)
     const ops = Object.keys(e.op || {})
       .filter((op) => ['list', 'load', 'create', 'update', 'patch', 'remove'].includes(op))
       .sort((a, b) => (rank[a] ?? 2) - (rank[b] ?? 2))

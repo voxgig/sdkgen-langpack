@@ -12,7 +12,7 @@ import {
   Model,
 } from '@voxgig/apidef'
 
-import { leanString, pointParams } from './utility_lean'
+import { leanNamespace, leanString, pointParams } from './utility_lean'
 import { TestClean } from './TestClean_lean'
 
 
@@ -110,7 +110,7 @@ const Test = cmp(async function Test(props: any) {
   const offline: string[] = []
   let offlineDefs = ''
   each(entity, (e: any) => {
-    const ns = e.name.charAt(0).toUpperCase() + e.name.slice(1)
+    const ns = leanNamespace(e)
     const Name = e.Name || (e.name.charAt(0).toUpperCase() + e.name.slice(1))
     const ops = e.op || {}
 
@@ -131,7 +131,7 @@ ${body}
 ${listed.length ? `  if ids.size > 0 then do
     let rec0 ← SdkUtility.gp existing ids[0]!
 ${fill(e, 'list', 'lm', 'rec0', '    ')}` : ''}  let items ← ${ns}.list tclient lm (← emptyMap)
-  let n ← (match items with | Value.list lid => do pure (← listItems lid).size | _ => pure 0)
+  let n ← (match items with | .list lid => do pure (← listItems lid).size | _ => pure 0)
   if n == ids.size then pass s!"${e.name}.list offline -> {n} seeded"
   else fail s!"${e.name}.list offline: got {n}, want {ids.size}"
 `)
@@ -211,14 +211,14 @@ ${checks.map((def) => `    ${def} tclient seed\n`).join('')}
   const live: string[] = []
   let liveDefs = ''
   each(entity, (e: any) => {
-    const ns = e.name.charAt(0).toUpperCase() + e.name.slice(1)
+    const ns = leanNamespace(e)
     let blocks = ''
 
     if (reaches(e, 'list', [])) {
       blocks += `  runTest "${e.name}.list" do
     let items ← ${ns}.list client (← emptyMap) (← emptyMap)
     match items with
-    | Value.list lid => pass s!"${e.name}.list -> {(← listItems lid).size} items"
+    | .list lid => pass s!"${e.name}.list -> {(← listItems lid).size} items"
     | _ => fail "${e.name}.list did not return a list"
 `
     }

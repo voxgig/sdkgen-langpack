@@ -17,7 +17,7 @@ import { Package } from './Package_lean'
 import { Config } from './Config_lean'
 import { Schema } from './Schema_lean'
 import { Gitignore } from './Gitignore_lean'
-import { leanSecrets } from './utility_lean'
+import { leanNamespace, leanSecrets } from './utility_lean'
 
 
 // Op name -> generated wrapper. list/load/remove take a match; create takes
@@ -115,8 +115,7 @@ const Main = cmp(async function Main(props: any) {
 
       let namespaces = ''
       each(entity, (e: any) => {
-        // Capitalise the entity name for its op namespace.
-        const ns = e.name.charAt(0).toUpperCase() + e.name.slice(1)
+        const ns = leanNamespace(e)
         let ops = ''
         each(e.op, (op: any) => { ops += opWrapper(e.name, op.name) })
         namespaces += `namespace ${ns}\n${ops}end ${ns}\n\n`

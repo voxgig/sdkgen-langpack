@@ -1,6 +1,6 @@
 import type { Language } from '@voxgig/sdkgen'
 
-import { leanString, leanVarName } from './utility_lean'
+import { leanNamespace, leanString, leanVarName } from './utility_lean'
 
 
 const LANG: Language = {
@@ -17,7 +17,7 @@ const LANG: Language = {
   // `factory` is the namespace of an entity's operations.
   call: {
     varName: leanVarName,
-    factory: ({ ent }) => ent.name.charAt(0).toUpperCase() + ent.name.slice(1),
+    factory: ({ ent }) => leanNamespace(ent),
     grammar: {
       str: (s) => `.str ${leanString(s)}`, int: '.num 1', float: '.num 1', bool: '.bool true',
       nul: '.null', arr: '← emptyList', obj: '← emptyMap',

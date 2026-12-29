@@ -3,6 +3,8 @@ import {
 } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
+import { leanNamespace } from './utility_lean'
+
 
 // Lean emitted no REFERENCE.md at all. Every other per-language ReadmeRef
 // opens the File itself; this one only called Content(), so its module table
@@ -23,7 +25,7 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
     .flatMap((e: any) => entityOps(e)
       .filter((op: string) => 'create' === op || 'update' === op || 'patch' === op)
       .map((op: string) => ({
-        call: e.name.charAt(0).toUpperCase() + e.name.slice(1) + '.' + op,
+        call: leanNamespace(e) + '.' + op,
         note: bodyNote(e.op[op], { tier: codecTier(target), feature, values: 'a `String`', binary: false }),
       })))
     .filter((n: any) => '' !== n.note)

@@ -326,12 +326,22 @@ function leanCredentialOptions(model: any, target: any, indent: string): string 
 }
 
 
+// Words of the language, which can name no namespace.
+const LEAN_SORTS = ['Prop', 'Sort', 'Type']
+
+function leanNamespace(entity: any): string {
+  const own = entity.name.charAt(0).toUpperCase() + entity.name.slice(1)
+  return LEAN_SORTS.includes(own) ? own + '_' : own
+}
+
+
 export {
   clean,
   leanClientOptions,
   leanCredentialOptions,
   leanDottedNote,
   leanLit,
+  leanNamespace,
   leanOptionRows,
   leanOptions,
   leanCommands,

@@ -26,11 +26,12 @@ const Path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
-const { isCallerArg, requiredOptions } = require('@voxgig/sdkgen')
+const { ReadmeRefEvents, isCallerArg, requiredOptions } = require('@voxgig/sdkgen')
 
 const { OFFLINE, codeBlocks, offlineExamples, runExamples } = require('./examples')
 const {
-  PKG, TARGETS, CHILD, SHAPES, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS, compile, consumerModel, docsRoot, only,
+  PKG, TARGETS, CHILD, SHAPES, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS, compile, consumerModel, docsRoot,
+  named, only,
 } = require('./stage')
 
 
@@ -653,6 +654,39 @@ describe('sdkgen-langpack', () => {
       'lean generated an entity source file — if that is deliberate, this ' +
       'target has grown an entity layer and the contract note in sdkgen\'s ' +
       'AGENTS.md needs revisiting')
+  })
+
+
+  // lean writes its own section: it has no entity to hold the text, and reads
+  // no `system.fetch` option.
+  test('each reference says how an event stream reaches the caller, where the generator can', async () => {
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, "main: kit: option: 'limit.buffer': path: 'bound.bytes'"), root: docsRoot(),
+    })
+    for (const target of null == ReadmeRefEvents ? ['lean'] : TARGETS) {
+      const section = /^(#+) Event streams\n([\s\S]*?)^\1 /m.exec(String(files[target + '/REFERENCE.md']))?.[2]
+      const said = ['`$body`', '`bound.bytes`', '`response_too_large`', '`response_content_type`'].filter((word) =>
+        !String(section).replace(/\s+/g, ' ').includes(word))
+      deepStrictEqual(said, [], target + ': the section on event streams leaves out ' + said + ':\n' + section)
+      strictEqual(/system\.fetch|direct\(/.test(section), 'lean' !== target, target + ':\n' + section)
+    }
+  })
+
+
+  // Prop, Sort and Type are words of the language, and name no namespace.
+  test('lean names the operations of each entity with an identifier', async () => {
+    const model = () => consumerModel(consumer.sdk, ['list', 'prop', 'sort', 'type'].map(named).join(''))
+    const { files } = await generateInto(consumer, { model: model() })
+    const pages = (await generateInto(consumer, { model: model(), root: docsRoot() })).files
+    const spaces = [...String(files['lean/src/SdkClient.lean']).matchAll(/^namespace (\w+)$/gm)].map((m) => m[1])
+    const called = [...new Set([files, pages].flatMap(Object.entries)
+      .filter(([path]) => /^lean\/|^\w+\.md$/.test(path)).flatMap(([, text]) => [...String(text).matchAll(
+        /\b([A-Z]\w*)\.(?:list|load|create|update|patch|remove) (?:c|client|sdk|tclient) /g)].map((m) => m[1])))]
+    for (const name of ['List', 'Prop_', 'Sort_', 'Type_']) {
+      ok(spaces.includes(name), 'lean: no namespace ' + name + ' in ' + spaces)
+      ok(called.includes(name), 'lean: the documents and tests call no ' + name + ': ' + called)
+    }
+    deepStrictEqual(called.filter((name) => !spaces.includes(name)), [])
   })
 
 
@@ -1352,7 +1386,7 @@ describe('sdkgen-langpack', () => {
     'lean: the how-to does not read the planet test data from the path back to .sdk')
     const off = await readme('main: kit: phase: build: active: false')
     ok(!off.includes('.sdk/test/entity'), 'lean: the how-to names test data the build did not write')
-    ok(off.includes('match (← Planet.load sdk m (← emptyMap)) with'),
+    ok(off.includes('let record ← Planet.load sdk m ctrl'),
       'lean: the missing-record how-to does not load a planet')
 
     const atRoot = String((await generateInto(consumer, {
