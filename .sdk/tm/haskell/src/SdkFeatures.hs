@@ -29,7 +29,7 @@ import System.IO (IOMode (ReadMode), hGetChar, hPutStrLn, stderr, withBinaryFile
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), emptyList, emptyMap, mkList
-  , getprop, setprop, delprop, getelem, keysof, listItems, mapEntries
+  , getprop, setprop, delprop, keysof, listItems, mapEntries
   , clone, merge, transform, select, size, isempty, ismap, isnode, isNoval, isNullish
   , stringify, vint, walk )
 import SdkTypes
@@ -1827,31 +1827,23 @@ ownIdFields cfg entname = do
   let own = case declared of Str f | f /= "" && f /= "id" -> f; _ -> route
   pure (filter (/= "id") (nub [own, route]))
 
--- Whether a route takes this parameter beside `{id}`. The key then stands for
--- `id` alone, and the seed says what the parameter holds.
-besideId :: Value -> String -> String -> IO Bool
-besideId cfg entname field = do
-  declared <- getpathS cfg ("entity." ++ entname ++ ".id.field")
-  if vstring declared == field then pure False
-    else or <$> mapM taken ["load", "remove", "update", "patch"]
-  where
-    taken opname = do
-      pv <- getpathS cfg ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
-      points <- case pv of VList _ -> filter ismap <$> listItems pv; _ -> pure []
-      or <$> mapM (\pt -> do
-        ps <- getp pt "parts"
-        parts <- case ps of VList _ -> map vstring <$> listItems ps; _ -> pure []
-        pure (all (`elem` parts) ["{id}", "{" ++ field ++ "}"])) points
-
--- A seeded record's key, under `id` and each other name it is found by.
+-- A seeded record's key, under `id` and each other name it is found by. A seed
+-- that says what its route's parameter holds keeps it.
 seedKey :: Value -> String -> Value -> Value -> IO ()
 seedKey cfg entname key record = do
   setp record "id" key
+  declared <- vstring <$> getpathS cfg ("entity." ++ entname ++ ".id.field")
   own <- ownIdFields cfg entname
   forM_ own $ \field -> do
     held <- getp record field
-    beside <- besideId cfg entname field
-    when (isNullish held || not beside) (setp record field key)
+    when (isNullish held || declared == field) (setp record field key)
+
+-- An id is compared as text: the call or the record may hold it as a number.
+idForms :: Value -> IO [Value]
+idForms v
+  | not (null text) && all isDigit text = (: []) <$> jo [("`$LIKE`", Str ("^" ++ text ++ "$"))]
+  | otherwise = pure (v : [Str text | VNum _ <- [v]])
+  where text = vstring v
 
 routeIdField :: Value -> String -> IO String
 routeIdField cfg entname = go ["load", "remove", "update", "patch"] ""
@@ -1896,6 +1888,7 @@ testFeature = do
         out <- jo [("status", vint status), ("statusText", Str "OK"), ("json", jsonThunk payload), ("body", Str "not-used")]
         case extra of { Just e@(VMap _) -> do { ks <- keysof e; forM_ ks $ \k -> do { v <- getp e k; setp out k v } }; _ -> pure () }
         pure (out, Nothing)
+      missed fctx = respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Not found")]
       buildArgs fctx op args = do
         let opname = opName op
         ment <- readIORef (cEntity fctx); let entname = maybe "_" eName ment
@@ -1943,9 +1936,8 @@ testFeature = do
             unless (isNullish v) $ do
               kaV <- case opAlias op of VMap _ -> getp (opAlias op) key; _ -> pure VNoval
               kfV <- case idfrom of VMap _ -> getp idfrom key; _ -> pure VNoval
-              -- A record's id is its map key, so a number is also tried as its
-              -- text.
-              orItems <- forM (v : [Str (vstring v) | VNum _ <- [v]]) $ \form -> do
+              forms <- idForms v
+              orItems <- forM forms $ \form -> do
                 plain <- jo [(key, form)]
                 alias <- case kaV of Str ka -> (: []) <$> jo [(ka, form)]; _ -> pure []
                 -- An ALTERNATIVE, never a replacement: a seed may keep the
@@ -1962,45 +1954,57 @@ testFeature = do
         ctrl <- readIORef (cCtrl fctx); explain <- getp ctrl "explain"
         case explain of { VMap _ -> do { tq <- jo [("query", q)]; setp explain "test" tq }; _ -> pure () }
         pure q
-      resolveMatch fctx explicit = do
-        sz <- case explicit of VMap _ -> size explicit; _ -> pure 0
-        let isMapNonEmpty = case explicit of { VMap _ -> sz > 0; _ -> False }
-        if isMapNonEmpty then pure explicit
-        else do
-          mv <- readIORef (cMatch fctx); r1 <- trySrc mv
-          case r1 of
-            Just v -> jo [("id", v)]
-            Nothing -> do dv <- readIORef (cData fctx); r2 <- trySrc dv; case r2 of Just v -> jo [("id", v)]; Nothing -> emptyMap
-      trySrc src = case src of
-        VMap _ -> do i <- getp src "id"; pure (case i of VNoval -> Nothing; Str "__UNDEFINED__" -> Nothing; v -> Just v)
-        _ -> pure Nothing
+      -- The stored records a call means. The route it took may ask for more than
+      -- the one buildArgs reads, or take it from the entity. Most seeds name no
+      -- parent, so that rules out only a record that holds another value.
+      matching fctx op entmap args = do
+        found <- buildArgs fctx op args >>= select entmap >>= listItems
+        point <- readIORef (cPoint fctx)
+        action <- getp point "select" >>= flip getp "$action"
+        if not (ismap point && isNullish action) then pure found else do
+          cfg <- readIORef (cConfig fctx)
+          idfrom <- getpathS cfg ("entity." ++ opEntity op ++ ".id.from")
+          needs <- fmap concat $ forM ["params", "query"] $ \kind -> do
+            defs <- argDefs point kind
+            fmap concat $ forM defs $ \arg -> do
+              name <- getStrD arg "name" ""
+              reqd <- isTrueV <$> getp arg "reqd"
+              val <- if kind == "query" then getp args name else paramValue fctx point name
+              pure [(name, vstring val) | reqd, name /= "id", not (isNullish val)]
+          let agrees ent (name, text) = do
+                place <- getp idfrom name
+                held <- sequence [getp ent name, case place of Str p -> getpathS ent p; _ -> pure VNoval]
+                let texts = [vstring v | v <- held, not (isNullish v), not (isnode v)]
+                pure (null texts || text `elem` texts)
+          filterM (\ent -> and <$> mapM (agrees ent) needs) found
       makeMock entity = \fctx _url _fd -> do
         op <- readIORef (cOp fctx)
         entmapV <- getp entity (opEntity op); entmap <- case entmapV of VMap _ -> pure entmapV; _ -> emptyMap
         case opName op of
           "load" -> do
-            rm <- readIORef (cReqmatch fctx); m <- resolveMatch fctx rm
-            args <- buildArgs fctx op m; found <- select entmap args; ent <- getelem found (VNum 0)
-            if isNullish ent then respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Not found")]
-            else do delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
+            found <- readIORef (cReqmatch fctx) >>= matching fctx op entmap
+            case found of
+              [] -> missed fctx
+              (ent : _) -> do delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
           "list" -> do
-            rm <- readIORef (cReqmatch fctx)
-            args <- buildArgs fctx op rm; found <- select entmap args
-            if isNullish found then respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Not found")]
-            else do { case found of { VList _ -> do { its <- listItems found; forM_ its (\i -> delp i "$KEY") }; _ -> pure () }; c <- clone found; respondM fctx 200 c Nothing }
+            found <- readIORef (cReqmatch fctx) >>= matching fctx op entmap
+            forM_ found $ \ent -> delp ent "$KEY"
+            c <- ja found >>= clone
+            respondM fctx 200 c Nothing
           opn | opn `elem` ["update", "patch"] -> do
             -- Found as a load finds its record, never another one.
             rd <- readIORef (cReqdata fctx)
             record <- case rd of VMap _ -> withoutKeys ["$body"] rd; _ -> emptyMap
-            args <- buildArgs fctx op record; found <- select entmap args; ent <- getelem found (VNum 0)
-            if isNullish ent then respondM fctx 404 VNoval . Just =<< jo [("statusText", Str "Not found")]
-            else do
-              case ent of { VMap _ -> case rd of { VMap _ -> do { ks <- keysof rd; forM_ ks (\k -> do { v <- getp rd k; setp ent k v }) }; _ -> pure () }; _ -> pure () }
-              delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
+            found <- matching fctx op entmap record
+            case found of
+              [] -> missed fctx
+              (ent : _) -> do
+                ks <- keysof record
+                forM_ ks $ \k -> getp record k >>= setp ent k
+                delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
           "remove" -> do
-            rm <- readIORef (cReqmatch fctx); m <- resolveMatch fctx rm
-            args <- buildArgs fctx op m; found <- select entmap args; ent <- getelem found (VNum 0)
-            case ent of VMap _ -> do { eid <- getp ent "id"; () <$ delprop entmap eid }; _ -> pure ()
+            found <- readIORef (cReqmatch fctx) >>= matching fctx op entmap
+            forM_ (take 1 found) $ \ent -> getp ent "id" >>= delprop entmap
             respondM fctx 200 VNoval Nothing
           "create" -> do
             rd <- readIORef (cReqdata fctx)
