@@ -2623,7 +2623,7 @@ void tests() {
 
     test('a written record keeps no raw body', (t) async {
       final call = mock({
-        'star': {
+        'star': <String, Map<String, dynamic>>{
           's1': {'title': 'one'}
         }
       });

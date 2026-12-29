@@ -99,8 +99,8 @@ pointAt parts query action = do
 
 -- A client in test mode, seeded with these records of one entity, whose
 -- operations have these points.
-mocked :: [(String, [Value])] -> [(String, [(String, Value)])] -> IO Client
-mocked actions records = do
+mockOf :: [(String, [Value])] -> [(String, [(String, Value)])] -> IO Client
+mockOf actions records = do
   cfg <- clone =<< makeConfig
   ops <- forM actions $ \(action, points) -> do
     listed <- ja points
@@ -118,7 +118,7 @@ seeded names records = do
   own <- forM ["load", "create", "update", "remove"] $ \action ->
     (,) action . (: []) <$> pointAt ("moon" : ["{" ++ n ++ "}" | n <- names]) [] Nothing
   list <- pointAt ["moon"] ["size"] Nothing
-  mocked (("list", [list]) : own) records
+  mockOf (("list", [list]) : own) records
 
 -- The same, with a route for each operation that takes no planet and one that
 -- takes it from the call or the entity. The last moon names none.
@@ -129,7 +129,7 @@ orbiting = do
     [pointAt ["moon"] [] Nothing, around, pointAt ["planet", "{planet_id}", "recent"] [] (Just "recent")]
   own <- forM ["load", "update", "remove"] $ \action ->
     (,) action <$> sequence [pointAt ["moon", "{id}"] [] Nothing, around]
-  mocked (("list", lists) : own)
+  mockOf (("list", lists) : own)
     [("m1", [("planet_id", Str "a")]), ("m2", [("planet_id", Str "b")]), ("m3", [])]
 
 -- An operation's error, as its code and message.
