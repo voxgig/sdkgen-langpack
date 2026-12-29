@@ -170,6 +170,7 @@ Harness makeClient({
       'config': pipeconfig ?? config.toMap(),
       'ctrl': over['ctrl'] ?? {},
       'entity': over['entity'],
+      'point': over['point'],
       'shared': rootShared,
       'cleancfg': cleancfg,
       'reqmatch': over['reqmatch'] ?? {},
@@ -274,6 +275,7 @@ Harness makeClient({
 
     final ctx = makeCtx({
       'op': {'name': opname, 'entity': entity, 'input': opInput(opname)},
+      'point': o['point'],
       'entity': {'name': entity},
       'ctrl': o['ctrl'] ?? {},
       'reqmatch': o['reqmatch'],
