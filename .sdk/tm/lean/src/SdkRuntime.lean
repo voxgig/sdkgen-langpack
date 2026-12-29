@@ -245,8 +245,8 @@ def curlRead (out : IO.FS.Handle) (most : Option Nat) : IO (CurlResponse × Bool
     response that is not read to its end stops it. -/
 def curlRun (config : String) (most : Option Nat := none) : IO CurlResponse := do
   let curl ← do
-    let (stdin, curl) ← (← IO.Process.spawn { cmd := "curl", args := curlArgs,
-      stdin := .piped, stdout := .piped, stderr := .piped }).takeStdin
+    let (stdin, curl) ← (← IO.Process.spawn
+      { cmd := "curl", args := curlArgs, stdin := .piped, stdout := .piped, stderr := .piped }).takeStdin
     stdin.putStr config
     stdin.flush
     pure curl
