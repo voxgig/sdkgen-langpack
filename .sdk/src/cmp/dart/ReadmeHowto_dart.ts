@@ -112,8 +112,9 @@ ${testModeExample}
 
 Replace the HTTP transport with your own function. It returns the
 response as a map: its \`status\`, \`statusText\` and \`headers\`, its text
-as \`body\`, and a \`json\` function that returns the parsed body. An
-entity operation reads \`json\` only when \`body\` is set.
+as \`body\`, and a \`json\` function that returns the parsed body. A
+\`body\` of \`null\` says that there is nothing to read; without the key, the
+answer is read by its \`json\`.
 
 \`\`\`dart
 ${DART_FETCH_EXAMPLE}
