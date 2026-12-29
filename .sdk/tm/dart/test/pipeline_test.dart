@@ -503,7 +503,8 @@ Future<HttpServer> _answers() async {
     } else if ('/blank' != path) {
       req.response.statusCode = '/missing' == path ? 404 : 200;
       req.response.headers.contentType = ContentType.json;
-      req.response.write('{"id": "t01", "n": [1, 2.5]}');
+      req.response.write(('/marked' == path ? '\uFEFF' : '') +
+          '{"id": "t01", "n": [1, 2.5]}');
     }
     req.response.close();
   });
@@ -4642,6 +4643,24 @@ void tests() {
         equal(null, blank['body']);
         equal(false, blank['parsed']);
         equal(false, blank['unreadable']);
+      } finally {
+        client.close();
+        await server.close(force: true);
+      }
+    });
+
+    test('JSON after a byte-order mark is read, with its text kept or not',
+        (t) async {
+      const want = {'id': 't01', 'n': [1, 2.5]};
+      final server = await _answers();
+      final url = 'http://127.0.0.1:${server.port}';
+      final client = _live(url);
+      try {
+        final fetched = await _fetchAsEntity(client, '$url/marked');
+        deepEqual([null, true, want],
+            [fetched['body'], fetched['parsed'], await fetched['json']()]);
+        final direct = await client.direct({'path': '/marked'});
+        deepEqual([true, want], [direct['ok'], direct['data']]);
       } finally {
         client.close();
         await server.close(force: true);

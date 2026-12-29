@@ -810,18 +810,24 @@ void tests() {
           equal(3, rec.calls.length);
         });
 
-        test('each answer has a body of its own', (t) async {
-          final texts = <dynamic>[
-            makeTexted('{"id":"w1","list":[1,{"deep":true}],"part":1.5,"none":null}'),
-            makeTexted('\uFEFF{"id":"w1","list":[1,{"deep":true}],"part":1.5,"none":null}'),
-            makeResponse(200, {
-              'id': 'w1',
-              'list': [1, <String, dynamic>{'deep': true}],
-              'part': 1.5,
-              'none': null
-            }),
+        test('each answer has a body of its own, and an entry holds one form of it',
+            (t) async {
+          const text =
+              '{"id":"w1","list":[1,{"deep":true}],"part":1.5,"none":null}';
+          final answers = <(dynamic, int)>[
+            (makeTexted(text), text.length),
+            (makeTexted('\uFEFF' + text), 1 + text.length),
+            (
+              makeResponse(200, {
+                'id': 'w1',
+                'list': [1, <String, dynamic>{'deep': true}],
+                'part': 1.5,
+                'none': null
+              }),
+              'not-used'.length + text.length
+            ),
           ];
-          for (final answer in texts) {
+          for (final (answer, size) in answers) {
             final want = {
               'id': 'w1',
               'list': [1, {'deep': true}],
@@ -841,7 +847,8 @@ void tests() {
               data['list'][1]['deep'] = 'changed';
               data['id'] = 'changed';
             }
-            equal(1, rec.calls.length);
+            deepEqual([1, size],
+                [rec.calls.length, (h.feature('cache') as dynamic).held]);
           }
         });
 

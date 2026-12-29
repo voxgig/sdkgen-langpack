@@ -6,7 +6,7 @@ import 'dart:typed_data';
 import 'voxgig_struct.dart' as vs;
 
 import 'CleanUtility.dart' show cleanSecret;
-import 'MediaUtility.dart' show headerValue, isEventStream, jsonText;
+import 'MediaUtility.dart' show headerValue, isEventStream;
 import 'OptionUtility.dart' show OPTION, featureOption, option;
 import 'ResultBodyUtility.dart' show eventBytes;
 
@@ -558,14 +558,6 @@ Future<dynamic> _send(HttpClient client, dynamic fullurl, dynamic fetchdef,
 // U+FFFD, so a redirect's page in another charset is still followed.
 String _text(List<int> bytes) => utf8.decode(bytes, allowMalformed: true);
 
-// The bytes of JSON as its parser takes them, without a byte-order mark.
-List<int> _unmarked(Uint8List bytes) => 2 < bytes.length &&
-        0xEF == bytes[0] &&
-        0xBB == bytes[1] &&
-        0xBF == bytes[2]
-    ? Uint8List.sublistView(bytes, 3)
-    : bytes;
-
 Future<Uint8List> _bodyOf(_Stop stop, HttpClientResponse res,
     Map<String, dynamic> headers, int? most) async {
   final coding = (headers['content-encoding'] ?? '').toString();
@@ -726,7 +718,7 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
   if (null != text) {
     if ('' != text.trim()) {
       try {
-        parsed = jsonDecode(jsonText(text));
+        parsed = jsonDecode(text);
         read = true;
       } catch (_e) {
         unreadable = true;
@@ -734,7 +726,7 @@ Future<dynamic> _sendTo(HttpClient client, dynamic fullurl, dynamic fetchdef,
     }
   } else {
     try {
-      parsed = _jsonBytes.convert(_unmarked(whole));
+      parsed = _jsonBytes.convert(whole);
       read = true;
     } on FormatException {
       text = _text(whole);
