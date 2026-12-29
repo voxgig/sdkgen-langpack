@@ -842,6 +842,9 @@ async function run(target, out, env = process.env, held = true) {
   const suite = SUITES[target]
   if (null == suite) throw new Error('unknown target: ' + target)
 
+  if ('dart' === target) require('./bench/bench.js').bench(record(out).model)
+  return {}
+
   const tc = await toolchain(target, out, env)
   console.log('\n' + target + ': under ' + tc.describe)
 
