@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'ProjectNameError.dart';
 
+import 'utility/PlainUtility.dart' show plain;
 import 'utility/voxgig_struct.dart' as vs;
 
 import 'Operation.dart';
@@ -79,9 +80,9 @@ class Context {
     opmap = vs.getprop(ctxmap, 'opmap') ?? basectx?.opmap ?? {};
 
     data = vs.getprop(ctxmap, 'data', {});
-    reqdata = vs.getprop(ctxmap, 'reqdata', {});
+    reqdata = plain(vs.getprop(ctxmap, 'reqdata', {}));
     match = vs.getprop(ctxmap, 'match', {});
-    reqmatch = vs.getprop(ctxmap, 'reqmatch', {});
+    reqmatch = plain(vs.getprop(ctxmap, 'reqmatch', {}));
 
     point = _aspoint(vs.getprop(ctxmap, 'point')) ?? basectx?.point;
     spec = _asspec(vs.getprop(ctxmap, 'spec')) ?? basectx?.spec;

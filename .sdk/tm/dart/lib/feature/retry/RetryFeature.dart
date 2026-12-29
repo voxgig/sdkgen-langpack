@@ -15,7 +15,7 @@ const REFUSED = [
   'fetch_getonly_block', 'fetch_invalid', 'fetch_mode_block',
   'fetch_no_client', 'fetch_no_transport', 'fetch_test_block', 'fetch_tls',
   'hmac_body', 'hmac_credential', 'hmac_digest', 'hmac_secret',
-  'request_aborted'
+  'request_aborted', 'request_body_encode'
 ];
 
 // Automatic retry of transient failures with exponential backoff and

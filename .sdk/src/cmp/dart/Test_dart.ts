@@ -48,6 +48,7 @@ import 'omni_smoke_test.dart' as omni_smoke_test;
 import 'struct_test.dart' as struct_test;
 import 'primary_test.dart' as primary_test;
 import 'pipeline_test.dart' as pipeline_test;
+import 'plain_test.dart' as plain_test;
 import 'call_test.dart' as call_test;
 import 'feature_test.dart' as feature_test;
 import 'netsim_test.dart' as netsim_test;
@@ -80,6 +81,7 @@ Future<void> main() async {
   struct_test.tests();
   primary_test.tests();
   pipeline_test.tests();
+  plain_test.tests();
   call_test.tests();
   feature_test.tests();
   netsim_test.tests();

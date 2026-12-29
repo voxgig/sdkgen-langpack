@@ -8,10 +8,14 @@ import 'ErrUtility.dart';
 import 'FetcherUtility.dart';
 import 'OptionUtility.dart' hide secretsActive;
 import 'OptionUtility.dart' as option_utility show secretsActive;
+import 'PlainUtility.dart' show nameMap;
 import 'PrepareHeadersUtility.dart' show dropHeaders;
 
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
 const List<String> _SCHEME_AUTH = ['prefix', 'name'];
+
+// The options that hold names with their values.
+const List<String> _NAMED = ['headers', 'params', 'server.variable'];
 
 // A credential is one by its record, wherever the model moves it.
 final List<OptionEntry> _SECRETS =
@@ -31,6 +35,12 @@ dynamic makeOptions(dynamic ctx) {
   final sdkname = (vs.getpath(config, 'main.name') ?? 'SDK').toString();
 
   dynamic opts = vs.clone(given);
+  for (final id in _NAMED) {
+    final names = nameMap(_read(given, id));
+    if (null != names) {
+      _place(opts, optionPath(id), vs.clone(names));
+    }
+  }
 
   // Registered BEFORE validation, so refusing a mistyped credential is clean too.
   final cleanopts = <String, dynamic>{...CLEAN_DEFAULTS};
@@ -232,7 +242,7 @@ dynamic makeOptions(dynamic ctx) {
       _place(opts, optionPath('base'), vs.getprop(found, 'url'));
     }
     variables = _overlay(vs.clone(vs.getprop(found, 'variables') ?? {}),
-        vs.clone(_read(given, 'server.variable')));
+        nameMap(_read(given, 'server.variable')));
     _place(opts, optionPath('server.variable'), variables);
   }
 

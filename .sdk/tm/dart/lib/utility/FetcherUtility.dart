@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../ProjectNameError.dart';
+
 import 'voxgig_struct.dart' as vs;
 
 import 'CleanUtility.dart' show cleanSecret;
 import 'MediaUtility.dart' show headerValue, isEventStream;
 import 'OptionUtility.dart' show OPTION, featureOption, option;
-import 'PlainUtility.dart' show headerText;
+import 'PlainUtility.dart' show formless, headerText;
 import 'ResultBodyUtility.dart' show eventBytes;
 
 // Several CDNs refuse a library's own agent, so a request without one
@@ -615,8 +617,11 @@ List<int>? _bodyBytes(dynamic body, String type) {
   if (body is List<int>) {
     return body;
   }
+  if (body is! String && body is! num && body is! bool) {
+    throw ProjectNameError('request_body_encode', formless(body));
+  }
   return (Encoding.getByName(ContentType.parse(type).charset) ?? utf8)
-      .encode(body.toString());
+      .encode('$body');
 }
 
 // A body is decoded straight from its bytes to JSON, and its text is kept only

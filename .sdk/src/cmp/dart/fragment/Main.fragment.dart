@@ -23,6 +23,7 @@ import 'utility/OptionUtility.dart'
         option,
         optionPath;
 import 'utility/ParamUtility.dart' show directParams;
+import 'utility/PlainUtility.dart' show directArgs;
 import 'utility/PrepareHeadersUtility.dart' show directCtrl;
 import 'utility/ResultBodyUtility.dart' show bodyError, unreadableBody;
 // PREFIXED, and deliberately not re-exported. The runtime helper class is
@@ -143,7 +144,7 @@ class ProjectNameSDK {
   }
 
 // #SecretsAccessor
-  Future<dynamic> prepare([dynamic fetchargs]) async {
+  Future<dynamic> prepare([dynamic args]) async {
     final utility = _utility;
 
     final makeContext = utility.makeContext;
@@ -151,18 +152,25 @@ class ProjectNameSDK {
     final prepareHeaders = utility.prepareHeaders;
     final prepareAuth = utility.prepareAuth;
 
-    fetchargs = fetchargs ?? {};
+    final Map<String, dynamic> fetchargs;
+    try {
+      fetchargs = directArgs(args);
+    } on FormatException catch (err) {
+      return makeContext({'opname': 'prepare'}, rootctx)
+          .error('request_args_invalid', err.message);
+    }
 
     final ctx = makeContext({
       'opname': 'prepare',
       'ctrl': directCtrl(fetchargs),
     }, rootctx);
-    final query = fetchargs['query'];
-    ctx.out['direct'] = {'query': query, 'path': fetchargs['path']};
+    ctx.out['direct'] = {
+      'query': fetchargs['query'],
+      'path': fetchargs['path'],
+    };
 
-    final given = fetchargs['method'];
-    final method =
-        (null == given || '' == given ? 'GET' : given.toString()).toUpperCase();
+    final given = fetchargs['method'] ?? '';
+    final method = ('' == given ? 'GET' : '$given').toUpperCase();
     if (!allows(option(ctx, DERIVED['allowmethod']), method)) {
       return ctx.error(
           'spec_method_allow',
@@ -177,10 +185,10 @@ class ProjectNameSDK {
       'base': option(ctx, OPTION['base']),
       'prefix': option(ctx, OPTION['path.prefix']),
       'suffix': option(ctx, OPTION['path.suffix']),
-      'path': fetchargs['path'] ?? '',
+      'path': fetchargs['path'],
       'method': method,
       'params': directParams(ctx, fetchargs['path'], fetchargs['params']),
-      'query': query is Map ? Map.of(query) : <String, dynamic>{},
+      'query': <String, dynamic>{...?fetchargs['query']},
       'body': fetchargs['body'],
       'step': 'start',
     });
@@ -227,23 +235,24 @@ class ProjectNameSDK {
   // its own allow.op token first. Private, rather than a flag on fetchargs:
   // a caller-supplied marker would let anyone opt straight back out of the
   // gate by passing it.
-  Future<dynamic> _rawRequest([dynamic fetchargs]) async {
+  Future<dynamic> _rawRequest([dynamic args]) async {
     final utility = _utility;
     final fetcher = utility.fetcher;
     final makeContext = utility.makeContext;
 
-    final fetchdef = await prepare(fetchargs);
+    final fetchdef = await prepare(args);
     if (iserr(fetchdef)) {
       return {'ok': false, 'err': fetchdef};
     }
 
+    final fetchargs = directArgs(args);
     final ctx = makeContext({
       'opname': 'direct',
       'ctrl': directCtrl(fetchargs),
     }, rootctx);
     ctx.out['direct'] = {
-      'query': fetchargs?['query'],
-      'path': fetchargs?['path'],
+      'query': fetchargs['query'],
+      'path': fetchargs['path'],
     };
 
     try {

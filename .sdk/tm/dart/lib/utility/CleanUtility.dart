@@ -10,7 +10,7 @@ import 'ErrUtility.dart' show iserr;
 import 'MediaUtility.dart';
 import 'OptionUtility.dart' show optionPath;
 import 'ParamUtility.dart';
-import 'PlainUtility.dart' show wireText;
+import 'PlainUtility.dart' show jsonBody, wireText;
 import 'voxgig_struct.dart' as vs;
 
 // Everything that leaves the pipeline passes through clean; inside it data
@@ -202,7 +202,11 @@ String? _sentForm(dynamic raw, dynamic point) {
   if (!vs.isnode(raw) || isBytes(raw, point)) {
     return null;
   }
-  return _sent[raw] ??= vs.jsonify(raw, {'indent': 0});
+  try {
+    return _sent[raw] ??= jsonBody(raw);
+  } on FormatException {
+    return null;
+  }
 }
 
 // The request body of a point the model marks binary, and a response body

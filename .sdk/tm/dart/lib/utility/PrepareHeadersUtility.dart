@@ -118,9 +118,7 @@ dynamic directCtrl(dynamic fetchargs) {
   if (ctrl is! Map || given is! Map) {
     return ctrl;
   }
-  final beneath = vs.getprop(ctrl, 'headers');
-  final headers =
-      Map<String, dynamic>.from(beneath is Map ? beneath : const {});
+  final headers = nameMap(vs.getprop(ctrl, 'headers')) ?? <String, dynamic>{};
   dropHeaders(headers, [for (final name in given.keys) '$name'.toLowerCase()]);
   headers.addAll(Map<String, dynamic>.from(given));
   return Map<String, dynamic>.from(ctrl)..['headers'] = headers;

@@ -19,7 +19,7 @@ import { LANG, dartTypeNames } from './Language_dart'
 
 // No field's name: Dart's reserved words, and the members every class here has.
 const DART_KEYWORDS = new Set([
-  'hashCode', 'noSuchMethod', 'runtimeType', 'toMap', 'toString',
+  'hashCode', 'noSuchMethod', 'runtimeType', 'toJson', 'toMap', 'toString',
   'assert', 'break', 'case', 'catch', 'class', 'const', 'continue',
   'default', 'do', 'else', 'enum', 'extends', 'false', 'final', 'finally',
   'for', 'if', 'in', 'is', 'new', 'null', 'rethrow', 'return', 'super',
@@ -115,7 +115,9 @@ function emitClass(typeName: string, items: any[]): void {
 `)
   }
 
-  Content(`}
+  Content(`
+  Map<String, dynamic> toJson() => toMap();
+}
 
 `)
 }
@@ -155,6 +157,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 //
 // The operation pipeline passes plain maps; these classes are the typed,
 // convertible view: \`fromMap(ent.data())\` makes one, and \`toMap()\` its map.
+// An operation takes one as its data or its match.
 
 `)
 
