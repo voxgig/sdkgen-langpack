@@ -4871,6 +4871,8 @@ void tests() {
       var gone = false;
       void leave() {
         gone = true;
+        // A socket left open keeps the program from exiting.
+        sock.destroy();
         if (!left.isCompleted) {
           left.complete();
         }

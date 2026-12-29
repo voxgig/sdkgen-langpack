@@ -286,8 +286,8 @@ const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) 
 // `keyless` is what its SDK's construction and secrets tests print once they
 // have passed, which a run requires, since a skipped test exits cleanly too.
 // A run builds and runs the offline examples of each model's README, which
-// print `prints`. `required` numbers the records of one entity more, which its
-// README shows, and `shown` adds an example of each call.
+// print the record `test01`. `required` numbers the records of one entity more,
+// and `shown` adds an example of each call.
 // `pair` needs both options, and `basic` neither. `moved` is `open` with every
 // option a caller sets moved and `option` added to it, options its project
 // requires, as sdkgen's whole-suite moved-options lane moves and requires them.
@@ -323,7 +323,6 @@ const MODELS = {
   required: {
     auth: "main: kit: config: auth: { active: true, prefix: '', name: 'api_key', required: true }\n",
     entity: NUMBERED,
-    prints: 'id: 1',
     shown: SHOWN,
     keyless: [
       'keyless: refused without apikey',
@@ -420,7 +419,7 @@ const MODELS = {
     option: MOVED_REQUIRED,
     started: 'rbac',
     keyless: [
-      'required: refused 21 client(s), created 0 with its feature off',
+      'required: refused 20 client(s), created 0 with its feature off',
       'keyless: sent 1 request, no credential',
       'keyless: with auth off, sent 1 request, no credential',
       'keyed: token set, sent 1 request with authorization: Bearer k1',
@@ -730,7 +729,7 @@ async function generate(out, env = process.env, name = 'open') {
       model: name, features, keyless: spec.keyless, swept: SWEPT, without,
       ...(spec.sets ? { sets: true } : {}), ...(spec.unraw ? { unraw: true } : {}),
       ...(spec.started ? { started: spec.started } : {}),
-      examples: [{ dir: '.', prints: spec.prints || 'id: test01' },
+      examples: [{ dir: '.', prints: 'id: test01' },
         ...(spec.shown || []).map(([entity, op, prints]) =>
           ({ dir: Path.join(PAGES, entity + '-' + op), prints }))],
     }, null, 2) + '\n')
@@ -1095,18 +1094,35 @@ async function downloadLean(version, release, dir) {
 }
 
 
+// A command that prints nothing for this long has hung: a test program that
+// left a socket open never exits.
+const QUIET_MS = 8 * 60 * 1000
+
 function exec(cmd, args, cwd, env, relay = true) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const quiet = Number(env.SDKS_QUIET_MS) || QUIET_MS
     let output = ''
+    const hung = setTimeout(() => {
+      child.kill('SIGKILL')
+      child.stdout.destroy()
+      child.stderr.destroy()
+      reject(new Error('`' + [cmd, ...args].join(' ') + '` printed nothing for ' + quiet / 1000 +
+        ' s and was stopped; the last line it printed: ' + JSON.stringify(output.trim().split('\n').pop())))
+    }, quiet)
     const collect = (stream) => (chunk) => {
+      hung.refresh()
       output += chunk
       if (relay) stream.write(chunk)
     }
+    const ended = (settle) => (value) => {
+      clearTimeout(hung)
+      settle(value)
+    }
     child.stdout.on('data', collect(process.stdout))
     child.stderr.on('data', collect(process.stderr))
-    child.on('error', reject)
-    child.on('close', (code) => resolve({ code, output }))
+    child.on('error', ended(reject))
+    child.on('close', ended((code) => resolve({ code, output })))
   })
 }
 

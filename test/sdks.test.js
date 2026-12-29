@@ -797,6 +797,26 @@ describe('sdks.js requires the lines of what sdkgen 5.7.0 and 5.8.0 changed', ()
 })
 
 
+describe('sdks.js stops a suite that never ends', () => {
+
+  test('one that goes silent fails, naming the last line it printed', async () => {
+    const out = suiteSdk('hung', 'haskell', PRIMARY_LINES)
+    Fs.appendFileSync(Path.join(out, 'haskell', 'suite.sh'), 'exec sleep 60\n')
+    const started = Date.now()
+    await rejects(run('haskell', out, env({ SDKS_QUIET_MS: '500' })),
+      /^Error: `make test` printed nothing for 0\.5 s and was stopped; the last line it printed: "PASS 3  FAIL 0"$/)
+    ok(Date.now() - started < 30000, 'the runner waited for the suite')
+  })
+
+  test('one that prints as it goes may take longer than that in all', async () => {
+    const out = suiteSdk('slow', 'haskell', PRIMARY_LINES)
+    const suite = Path.join(out, 'haskell', 'suite.sh')
+    Fs.writeFileSync(suite, 'for i in 1 2 3 4 5; do echo "$i"; sleep 0.3; done\n' + Fs.readFileSync(suite, 'utf8'))
+    strictEqual((await run('haskell', out, env({ SDKS_QUIET_MS: '1200' }))).tallies.length, 1)
+  })
+})
+
+
 describe('sdks.js requires the lines dart prints of what a deadline ends', () => {
   const [WAITS, COST] = DEADLINE_LINES
 
