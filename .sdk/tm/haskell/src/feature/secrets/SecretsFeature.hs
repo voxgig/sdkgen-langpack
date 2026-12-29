@@ -90,9 +90,10 @@ clientId = "client.id"
 clientSecret = "client.secret"
 notAProvider = "sekreto: not a provider or a provider spec: "
 
--- Seconds, as the timeout feature writes it: that wrapper is above this call.
+-- Milliseconds, as the timeout feature writes it: that wrapper is above this
+-- call.
 exchangeTimeout :: Double
-exchangeTimeout = 30
+exchangeTimeout = 30000
 
 redirectMax :: Int
 redirectMax = 5

@@ -318,19 +318,32 @@ timeoutFeature = do
         else do
           fdC <- clone fd
           fd2 <- case fdC of VMap _ -> pure fdC; _ -> emptyMap
-          setp fd2 "timeout" (VNum (ms / 1000))
+          setp fd2 "timeout" (VNum ms)
           start <- nowOf opts
           (res, err) <- inner ctx url fd2
+          whole <- if isJust err then pure res else readAhead res
           now <- nowOf opts
           let elapsed = now - start
           if elapsed > ms
             then do track ctx ms; e <- mkErr "timeout" ("Request exceeded timeout of " ++ show (truncate ms :: Int) ++ "ms"); pure (VNoval, Just e)
-            else pure (res, err)
+            else pure (whole, err)
       initFn ctx opts = do
         om <- toOptsMap opts; writeIORef options om
         a <- optActive opts; writeIORef active a
         when a $ do u <- cu ctx; inner <- readIORef (uFetcher u); writeIORef (uFetcher u) (\c ur f -> withTimeout c ur f inner)
   pure Feature { fName = "timeout", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = \_ _ -> pure () }
+
+-- An answer whose body has been read: its json gives, or raises, again what it
+-- did the once.
+readAhead :: Value -> IO Value
+readAhead res = do
+  json <- getp res "json"
+  held <- if isCallable json then hasBody res else pure False
+  if not held then pure res else do
+    out <- attempted (callJson json)
+    again <- copyMap res
+    setp again "json" (vfunc0 (either throwIO pure out))
+    pure again
 
 -- ------------------------------------------------------------------
 -- ratelimit

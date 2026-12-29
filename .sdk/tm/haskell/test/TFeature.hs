@@ -10,7 +10,7 @@
 
 module TFeature (tests) where
 
-import Control.Exception (throwIO, try)
+import Control.Exception (IOException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, when)
 import Data.IORef
 import Data.Maybe (fromMaybe)
@@ -587,6 +587,80 @@ tests c = do
     h <- makeClientH [("timeout", topts)] Nothing []
     res <- runOpH h defaultOpArgs
     pure (orOk res)
+
+  runWith c ["timeout"] "feature.timeout_tells_the_transport_its_milliseconds" $ do
+    (srv, calls) <- recordingServer Nothing
+    topts <- jo [("ms", VNum 1500)]
+    h <- makeClientH [("timeout", topts)] (Just srv) []
+    _ <- runOpH h defaultOpArgs
+    (== 1500) <$> (flip bnum "timeout" =<< recFetchdef calls 0)
+
+  runWith c ["timeout"] "feature.timeout_covers_the_body_of_an_answer" $ do
+    clk <- makeClock
+    topts <- jo [("ms", VNum 10), ("now", clockNowFn clk)]
+    -- The first body comes late, and the others in time.
+    let slow status = do
+          n <- newIORef (0 :: Int)
+          pure $ \_ _ _ -> do
+            modifyIORef' n (+ 1)
+            sent <- readIORef n
+            dat <- jo [("id", Str "w1")]
+            r <- makeResponse status dat []
+            setp r "json" (vfunc0 (dat <$ when (sent == 1) (clockAdvance clk 100)))
+            pure (r, Nothing)
+        codeOf res = maybe (pure "") errCode (orErr res)
+    oks <- forM [(200, ""), (500, "request_status")] $ \(status, code) -> do
+      srv <- slow status
+      h <- makeClientH [("timeout", topts)] (Just srv) []
+      late <- codeOf =<< runOpH h defaultOpArgs
+      count <- flip bnum "count" =<< trackGet (hClient h) "timeout"
+      again <- codeOf =<< runOpH h defaultOpArgs
+      pure (late == "timeout" && count == 1 && again == code)
+    pure (and oks)
+
+  runWith c ["timeout"] "feature.timeout_covers_the_body_of_a_raw_request" $ do
+    clk <- makeClock
+    topts <- jo [("active", VBool True), ("ms", VNum 10), ("now", clockNowFn clk)]
+    fm <- jo [("timeout", topts)]
+    off <- jo [("active", VBool False)]
+    oks <- forM [100, 1] $ \wait -> do
+      sys <- jo [("fetch", vfunc0 (jo [("status", VNum 200), ("json", vfunc0 (VBool True <$ clockAdvance clk wait))]))]
+      sdk <- newSdkAt =<< jo [("base", Str "http://h"), ("auth", off), ("feature", fm), ("system", sys)]
+      res <- direct sdk =<< jo [("path", Str "/a")]
+      code <- errCode =<< getp res "err"
+      served <- isTrueV <$> getp res "ok"
+      pure (if wait > 10 then code == "timeout" && not served else served)
+    pure (and oks)
+
+  runWith c ["timeout"] "feature.timeout_a_body_that_breaks_off_keeps_its_failure_and_is_read_once" $ do
+    n <- newIORef (0 :: Int)
+    topts <- jo [("ms", VNum 5000)]
+    let cut = vfunc0 (modifyIORef' n (+ 1) >> ioError (userError "cut"))
+    h <- makeClientH [("timeout", topts)] (Just (\_ _ _ -> do
+      r <- makeResponse 200 VNoval []
+      setp r "json" cut
+      pure (r, Nothing))) []
+    fetcher <- readIORef (uFetcher (hUtility h))
+    (res, _) <- fetcher (hRootctx h) "http://api.test/w" =<< emptyMap
+    again <- getp res "json"
+    failed <- replicateM 2 (try (callJson again)) :: IO [Either IOException Value]
+    called <- readIORef n
+    pure (called == 1 && [show e | Left e <- failed] == replicate 2 "user error (cut)")
+
+  runWith c ["timeout", "retry"] "feature.timeout_inside_retry_sends_a_late_one_again" $ do
+    clk <- makeClock
+    n <- newIORef (0 :: Int)
+    topts <- jo [("ms", VNum 10), ("now", clockNowFn clk)]
+    ropts <- jo [("retries", VNum 1), ("minDelay", VNum 0)]
+    h <- makeClientH [("timeout", topts), ("retry", ropts)] (Just (\_ _ _ -> do
+      modifyIORef' n (+ 1)
+      sent <- readIORef n
+      r <- makeResponse 200 VNoval []
+      setp r "json" (vfunc0 (Str "w1" <$ when (sent == 1) (clockAdvance clk 100)))
+      pure (r, Nothing))) []
+    res <- runOpH h defaultOpArgs
+    sent <- readIORef n
+    pure (orOk res && vstring (orData res) == "w1" && sent == 2)
 
   runWith c ["timeout"] "feature.timeout_ms_zero_disables" $ do
     clk <- makeClock
