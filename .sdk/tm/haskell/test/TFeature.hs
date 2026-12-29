@@ -10,17 +10,19 @@
 
 module TFeature (tests) where
 
-import Control.Monad (forM_, when)
+import Control.Exception (throwIO, try)
+import Control.Monad (forM, forM_, replicateM, replicateM_, when)
 import Data.IORef
+import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 
-import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, emptyList, isNoval, keysof, mapEntries)
+import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, emptyMap, emptyList, isNoval, keysof, mapEntries, vint)
 import SdkJson (jsonRead)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (cleanUtil)
-import SdkFeatures (direct, siphash24, hex64)
+import SdkFeatures (CacheHeld (..), cacheFeatureOver, direct, siphash24, hex64)
 import Harness
 import Testutil
 
@@ -81,6 +83,45 @@ vfnStr f = VFunc (\_ v _ _ -> pure (Str (f (vstring v))))
 
 listVals :: Value -> IO [Value]
 listVals v = case v of VList r -> readIORef r; _ -> pure []
+
+-- Whether a feature counts each record and holds the last of them: `made`
+-- gives the count and the list after so many records, and `second` knows the
+-- second one, the oldest left. A thousand stay by default.
+keepsLast :: (Int -> [(String, Value)] -> IO (Int, Value)) -> (Value -> IO Bool) -> IO Bool
+keepsLast made second = and <$> forM cases (\(records, kept, more) -> do
+  (count, list) <- made records more
+  held <- listVals list
+  oldest <- case held of r : _ -> second r; [] -> pure True
+  pure (count == records && length held == kept && oldest))
+  where cases = [(3, 2, [("max", VNum 2)]), (3, 0, [("max", VNum 0)]), (3, 0, [("max", VNum (-1))]), (1001, 1000, [])]
+
+-- Whether a feature whose max is zero or below keeps nothing, and still tells
+-- its callback of each record.
+keepsNothing :: String -> String -> String -> IO Bool
+keepsNothing name callback list = and <$> forM [0, -1] (\most -> do
+  told <- newIORef (0 :: Int)
+  opts <- jo [("max", VNum most), (callback, vfunc0 (VNoval <$ modifyIORef' told (+ 1)))]
+  h <- makeClientH [(name, opts)] Nothing []
+  _ <- runOpH h defaultOpArgs
+  _ <- runOpH h (defaultOpArgs { oaOp = "list" })
+  held <- flip blen list =<< trackGet (hClient h) name
+  (== (2, 0)) . flip (,) held <$> readIORef told)
+
+-- An answer whose json reads its text.
+texted :: String -> IO Value
+texted text = do
+  headers <- emptyMap
+  jo [ ("status", VNum 200), ("statusText", Str "OK"), ("headers", headers), ("body", Str text)
+     , ("json", vfunc0 (jsonRead (T.pack text))) ]
+
+-- A client with the cache, and what the cache holds.
+cached :: [(String, Value)] -> Server -> IO (Harness, IORef CacheHeld)
+cached opts srv = do
+  h <- makeClientH [] (Just srv) []
+  held <- newIORef (CacheHeld [] 0)
+  ftr <- cacheFeatureOver held
+  fInit ftr (hRootctx h) =<< jo (("active", VBool True) : opts)
+  pure (h, held)
 
 -- What the config says of a list's paging, the answer the list gets, the
 -- requests it sends and the record it leaves. One with 'answers' gets them in
@@ -412,7 +453,54 @@ tests c = do
     bucket <- trackGet (hClient h) "netsim"
     pure (orOk res && isNoval bucket)
 
+  runWith c ["netsim"] "feature.netsim_keeps_the_last_max_records" $ keepsLast
+    (\records more -> do
+      nopts <- jo (("errorTimes", VNum 1) : ("failTimes", VNum 2) : more)
+      h <- makeClientH [("netsim", nopts)] Nothing []
+      replicateM_ records (runOpH h defaultOpArgs)
+      bucket <- trackGet (hClient h) "netsim"
+      (,) . truncate <$> bnum bucket "calls" <*> getp bucket "applied")
+    (\r -> (== 503) <$> bnum r "failStatus")
+
   ---------------------------------------------------------------- retry
+  runWith c ["retry"] "feature.retry_keeps_the_last_max_records" $ keepsLast
+    (\records more -> do
+      clk <- makeClock
+      (srv, _) <- recordingServer (Just (\n _ -> do
+        r <- makeResponse (if n <= records then 503 else 200) VNoval []
+        pure (r, Nothing)))
+      ropts <- jo ([ ("retries", vint records), ("minDelay", VNum 1), ("factor", VNum 1)
+                   , ("jitter", VBool False), ("sleep", clockSleepFn clk) ] ++ more)
+      h <- makeClientH [("retry", ropts)] (Just srv) []
+      res <- runOpH h defaultOpArgs
+      bucket <- trackGet (hClient h) "retry"
+      attempts <- truncate <$> bnum bucket "attempts"
+      (,) (if orOk res then attempts else -1) <$> getp bucket "retries")
+    (\r -> (== 2) <$> bnum r "attempt")
+
+  runWith c ["retry"] "feature.retry_repeats_a_failure_and_no_refusal_of_the_sdks_own" $ do
+    -- The code that came out, the requests, the attempts told, and the wait.
+    let sent thrown code = do
+          clk <- makeClock
+          n <- newIORef (0 :: Int)
+          ropts <- jo [("retries", VNum 2), ("minDelay", VNum 1), ("jitter", VBool False), ("sleep", clockSleepFn clk)]
+          let srv _ _ _ = do
+                modifyIORef' n (+ 1)
+                e <- mkErr code "no answer"
+                if thrown then throwIO (SdkException e) else pure (VNoval, Just e)
+          h <- makeClientH [("retry", ropts)] (Just srv) []
+          out <- try (runOpH h defaultOpArgs)
+          came <- case out of
+            Left (SdkException e) -> errCode e
+            Right res -> maybe (pure "") errCode (orErr res)
+          bucket <- trackGet (hClient h) "retry"
+          (,,,) came <$> readIORef n <*> bnum bucket "attempts" <*> clockNow clk
+        refused = [ "fetch_getonly_block", "fetch_invalid", "fetch_mode_block"
+                  , "fetch_no_transport", "fetch_test_block", "request_aborted" ]
+        cases = [(code, (code, 1, -999, 0)) | code <- refused]
+          ++ [(code, (code, 3, 2, 3)) | code <- ["timeout", "netsim_conn", ""]]
+    and <$> sequence [(== want) <$> sent thrown code | thrown <- [True, False], (code, want) <- cases]
+
   runWith c ["retry", "netsim"] "feature.retry_retries_transient_then_succeeds" $ do
     clk <- makeClock
     nopts <- jo [("failTimes", VNum 2), ("failStatus", VNum 503)]
@@ -598,6 +686,113 @@ tests c = do
     cs <- readIORef calls
     pure (length cs == 3)
 
+  runWith c ["cache"] "feature.cache_each_answer_has_a_body_of_its_own" $ do
+    let text = "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"part\":1.5,\"none\":null}"
+        item = jsonRead (T.pack text)
+        change v = do
+          setp v "id" (Str "changed")
+          parts <- listVals =<< getp v "list"
+          forM_ (drop 1 parts) $ \part -> setp part "deep" (Str "changed")
+    long <- length <$> (jsonifyCompact =<< item)
+    -- Each answer, and the size of its entry.
+    oks <- forM [ (texted text, length text), (texted ('\xFEFF' : text), length text + 1)
+                , (flip (makeResponse 200) [] =<< item, length "not-used" + long) ] $ \(answer, size) -> do
+      given <- answer
+      (srv, calls) <- recordingServer (Just (\_ _ -> pure (given, Nothing)))
+      (h, held) <- cached [("ttl", VNum 10000)] srv
+      right <- replicateM 3 $ do
+        res <- runOpH h (defaultOpArgs { oaPath = Just "/w/1" })
+        same <- (`deepEqual` orData res) =<< item
+        change (orData res)
+        change =<< callJson =<< getp given "json"
+        response <- readIORef (cResponse (orCtx res))
+        again <- callJson =<< getp response "json"
+        one <- deepEqual again (orData res)
+        pure (same && one)
+      sent <- length <$> readIORef calls
+      total <- chSize <$> readIORef held
+      pure (and right && sent == 1 && total == size)
+    pure (and oks)
+
+  runWith c ["cache"] "feature.cache_a_max_of_zero_or_below_stores_nothing" $ do
+    oks <- forM [0, -1] $ \most -> do
+      (srv, _) <- recordingServer (Just (\n _ -> do r <- texted (show (show n)); pure (r, Nothing)))
+      (h, held) <- cached [("max", VNum most)] srv
+      answers <- replicateM 2 (vstring . orData <$> runOpH h defaultOpArgs)
+      counts <- trackGet (hClient h) "cache"
+      told <- mapM (bnum counts) ["hit", "miss", "bypass"]
+      total <- chSize <$> readIORef held
+      pure (answers == ["1", "2"] && told == [0, 0, 2] && total == 0)
+    pure (and oks)
+
+  runWith c ["cache"] "feature.cache_size_max_bounds_the_text_of_the_store" $ do
+    n <- newIORef (0 :: Int)
+    let sizes = [("/a", 40), ("/b", 40), ("/c", 40), ("/large", 90), ("/over", 101)]
+        lengthOf path = fromMaybe 0 (lookup path sizes) - 2
+        srv _ url _ = do
+          modifyIORef' n (+ 1)
+          let path = '/' : reverse (takeWhile (/= '/') (reverse url))
+          r <- texted (show (replicate (lengthOf path) 'x'))
+          pure (r, Nothing)
+        -- The path, the requests so far, and the total held. The oldest goes;
+        -- a text longer than the bound by itself is handed on, and nothing goes.
+        steps = [ ("/a", 1, 40), ("/b", 2, 80), ("/c", 3, 80), ("/b", 3, 80), ("/c", 3, 80)
+                , ("/over", 4, 80), ("/b", 4, 80), ("/large", 5, 90), ("/large", 5, 90), ("/b", 6, 40) ]
+    most <- jo [("max", VNum 100)]
+    (h, held) <- cached [("ttl", VNum 10000), ("size", most)] srv
+    seen <- forM steps $ \(path, _, _) -> do
+      res <- runOpH h (defaultOpArgs { oaPath = Just path })
+      let whole = length (vstring (orData res)) == lengthOf path
+      (,,) (if whole then path else "cut short") <$> readIORef n <*> (chSize <$> readIORef held)
+    bypass <- flip bnum "bypass" =<< trackGet (hClient h) "cache"
+    pure (seen == steps && bypass == 1)
+
+  runWith c ["cache"] "feature.cache_an_entry_gives_its_text_back" $ do
+    clk <- makeClock
+    (srv, _) <- recordingServer (Just (\n _ -> do
+      r <- if n == 9 then makeResponse 500 VNoval [] else texted (show (show n))
+      pure (r, Nothing)))
+    (h, held) <- cached [("ttl", VNum 10000), ("max", VNum 2), ("now", clockNowFn clk)] srv
+    -- Expired and read again, evicted, written to, and expired where the read
+    -- then fails.
+    let steps = [ ("load", "/a", 0, 3), ("load", "/a", 20000, 3), ("load", "/b", 0, 6), ("load", "/c", 0, 6)
+                , ("update", "/b", 0, 3), ("update", "/c", 0, 0), ("load", "/d", 0, 3)
+                , ("load", "/e", 20000, 6), ("load", "/d", 0, 3) ]
+    totals <- forM steps $ \(op, path, wait, _) -> do
+      clockAdvance clk wait
+      _ <- runOpH h (defaultOpArgs { oaOp = op, oaPath = Just path })
+      chSize <$> readIORef held
+    pure (totals == [total | (_, _, _, total) <- steps])
+
+  -- What a feature names its headers, a header of the caller's own, and the
+  -- requests that five loads send: two without it, one with a, two with b.
+  let ownHeader name named own = do
+        headers <- jo [(k, Str v) | (k, v) <- named]
+        copts <- jo [("ttl", VNum 10000)]
+        fopts <- jo [("headers", headers)]
+        (srv, calls) <- recordingServer Nothing
+        h <- makeClientH [("cache", copts), (name, fopts)] (Just srv) []
+        sent <- forM ["", "", "a", "b", "b"] $ \mine -> do
+          _ <- runOpH h (defaultOpArgs { oaPath = Just "/w/1", oaHeaders = [(own, Str mine) | not (null mine)] })
+          length <$> readIORef calls
+        pure (sent == [1, 1, 2, 3, 3])
+
+  runWith c ["cache", "clienttrack"] "feature.cache_a_request_id_stays_out_of_the_key" $
+    (&&) <$> ownHeader "clienttrack" [] "X-Client-Id"
+         <*> ownHeader "clienttrack" [("request", "X-Call")] "X-Request-Id"
+
+  runWith c ["cache", "telemetry"] "feature.cache_a_trace_stays_out_of_the_key" $
+    (&&) <$> ownHeader "telemetry" [] "X-Mine"
+         <*> ownHeader "telemetry" [("trace", "X-A"), ("span", "X-B"), ("parent", "X-C")] "traceparent"
+
+  runWith c ["cache", "idempotency"] "feature.cache_idempotency_keys_keep_two_equal_writes_apart" $ do
+    (srv, calls) <- recordingServer Nothing
+    methods <- ja [Str "GET", Str "POST"]
+    copts <- jo [("methods", methods)]
+    h <- makeClientH [("cache", copts), ("idempotency", VNoval)] (Just srv) []
+    replicateM_ 2 (runOpH h (defaultOpArgs { oaOp = "create", oaPath = Just "/w" }))
+    (== 2) . length <$> readIORef calls
+
   runWith c ["cache"] "feature.cache_inactive_does_not_wrap" $ do
     (srv, calls) <- recordingServer Nothing
     copts <- jo [("active", VBool False)]
@@ -771,6 +966,18 @@ tests c = do
     tid <- getp span0 "traceId"; dur <- bnum span0 "durationMs"
     pure (vstring tid == "trace-X" && dur == 0)
 
+  runWith c ["telemetry"] "feature.telemetry_keeps_the_last_max_spans" $ keepsLast
+    (\records more -> do
+      exported <- newIORef (0 :: Int)
+      topts <- jo (("exporter", vfunc0 (VNoval <$ modifyIORef' exported (+ 1))) : more)
+      h <- makeClientH [("telemetry", topts)] Nothing []
+      forM_ [1 .. records] $ \i -> runOpH h (defaultOpArgs { oaEntity = 'w' : show i })
+      bucket <- trackGet (hClient h) "telemetry"
+      active <- bnum bucket "active"
+      count <- readIORef exported
+      (,) (if active == 0 then count else -1) <$> getp bucket "spans")
+    (\r -> (== "w2.load") <$> getStrD r "name" "")
+
   runWith c ["telemetry"] "feature.telemetry_inactive_records_nothing" $ do
     topts <- jo [("active", VBool False)]
     h <- makeClientH [("telemetry", topts)] Nothing []
@@ -815,6 +1022,9 @@ tests c = do
     e0 <- case es of (s : _) -> pure s; [] -> pure VNoval
     hdrs <- getp e0 "headers"; sec <- getp hdrs "x-secret"; okh <- getp hdrs "x-ok"
     pure (vstring sec == "[redacted]" && vstring okh == "show")
+
+  runWith c ["debug"] "feature.debug_a_max_of_zero_or_below_keeps_nothing" $
+    keepsNothing "debug" "onEntry" "entries"
 
   runWith c ["debug"] "feature.debug_inactive_records_nothing" $ do
     dopts <- jo [("active", VBool False)]
@@ -861,6 +1071,9 @@ tests c = do
     r0 <- case rs of (x : _) -> pure x; [] -> pure VNoval
     ts <- bnum r0 "ts"
     pure (ts == 42)
+
+  runWith c ["audit"] "feature.audit_a_max_of_zero_or_below_keeps_nothing" $
+    keepsNothing "audit" "sink" "records"
 
   runWith c ["audit"] "feature.audit_inactive_records_nothing" $ do
     aopts <- jo [("active", VBool False)]
@@ -1400,6 +1613,22 @@ tests c = do
     lo2 <- flip opBucket "widget.load" =<< costOf h2
     src <- lastSource cost
     pure (lo == (1, 0.25) && li == (1, 0.01) && lo2 == (1, 0.5) && src == "table")
+
+  runWith c ["cost"] "feature.cost_reads_a_price_from_an_answer_of_the_apis_own_origin" $ do
+    oks <- forM [ (VNoval, "header", 5), (Str "", "header", 5), (Str "/w", "header", 5)
+                , (Str "http://api.test/moved", "header", 5)
+                , (Str "http://other.test/w", "unit", 2), (Str "https://api.test/w", "unit", 2) ] $ \(url, source, amount) -> do
+      (srv, _) <- recordingServer (Just (\_ _ -> do
+        r <- makeResponse 200 VNoval [("x-cost", Str "5")]
+        setp r "url" url
+        pure (r, Nothing)))
+      copts <- jo [("header", Str "x-cost"), ("perUnit", VNum 1), ("unit", VNum 2)]
+      h <- makeClientH [("cost", copts)] (Just srv) []
+      _ <- runOpH h defaultOpArgs
+      cost <- costOf h
+      paid <- flip bnum "amount" =<< getp cost "last"
+      (== (source, amount)) . flip (,) paid <$> lastSource cost
+    pure (and oks)
 
   runWith c ["cost"] "feature.cost_body_figure_replaces_the_estimate" $ do
     let srv _ _ _ = do

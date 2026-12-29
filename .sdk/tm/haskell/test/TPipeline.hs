@@ -61,9 +61,13 @@ shown v = case v of VNoval -> pure ""; _ -> jsonifyCompact v
 -- A live client over a transport of the test's own, given the URL and the fetch
 -- definition, with the features a project may start for every client off.
 answering :: [(String, Value)] -> (String -> Value -> IO Value) -> IO Client
-answering more answer = do
+answering = answeringWith []
+
+-- The same, with these of them on.
+answeringWith :: [String] -> [(String, Value)] -> (String -> Value -> IO Value) -> IO Client
+answeringWith started more answer = do
   names <- filterM generates ["retry", "cache", "timeout"]
-  quiet <- forM names $ \name -> (,) name <$> jo [("active", VBool False)]
+  quiet <- forM names $ \name -> (,) name <$> jo [("active", VBool (name `elem` started))]
   feature <- jo quiet
   off <- authOff
   sys <- jo . (: []) . (,) "fetch" $ VFunc (\_ args _ _ -> do
@@ -1530,9 +1534,9 @@ answers c = do
 
       -- What two operations and two raw requests make of an answer, and how
       -- often its json was called.
-      made more json = do
+      made started more json = do
         calls <- newIORef (0 :: Int)
-        cl <- answering [] $ \_ _ -> do
+        cl <- answeringWith started [] $ \_ _ -> do
           headers <- emptyMap
           let plain = [("status", VNum 200), ("statusText", Str "OK"), ("headers", headers)]
           jo ([(k, v) | (k, v) <- plain, k `notElem` map fst more]
@@ -1542,24 +1546,27 @@ answers c = do
         (,) (ops ++ raw) <$> readIORef calls
 
       -- Each answer, its json, what a request makes of it, and the calls of its
-      -- json.
+      -- json without the cache and with it.
       cases =
-        [ ("one_that_names_no_body_is_read_by_its_json", [], item, record, 4)
+        [ ("one_that_names_no_body_is_read_by_its_json", [], item, record, 4, 2)
         , ("its_own_text_is_read_past_a_byte_order_mark", [("body", Str "\xFEFF{\"id\":\"mock01\"}")]
-          , jsonRead (T.pack "\xFEFF{\"id\":\"mock01\"}"), record, 4)
-        , ("a_null_body_is_no_content", [("body", VNull)], item, none, 0)
-        , ("a_204_that_names_no_body_has_no_content", [("status", VNum 204)], item, none, 0)
-        , ("nor_has_an_answer_of_no_length", [("headers", short)], item, none, 0)
-        , ("a_json_that_finds_no_json_is_an_error", [], bad, failed "response_json_invalid", 4)
-        , ("so_is_one_of_another_library", [], throwIO NoJSON, failed "response_json_invalid", 4)
-        , ("a_json_that_fails_to_read_its_body", [], cut, failed "response_body_read", 4)
-        , ("an_http_failure_stays_the_error", [down], bad, failed "request_status", 4)
-        , ("an_http_failure_whose_body_is_cut_off", [down], cut, failed "request_status", 4)
-        , ("an_http_failure_that_names_a_body", [down, ("body", Str "x")], bad, failed "request_status", 4) ]
+          , jsonRead (T.pack "\xFEFF{\"id\":\"mock01\"}"), record, 4, 2)
+        , ("a_null_body_is_no_content", [("body", VNull)], item, none, 0, 0)
+        , ("a_204_that_names_no_body_has_no_content", [("status", VNum 204)], item, none, 0, 0)
+        , ("nor_has_an_answer_of_no_length", [("headers", short)], item, none, 0, 0)
+        , ("a_json_that_finds_no_json_is_an_error", [], bad, failed "response_json_invalid", 4, 4)
+        , ("so_is_one_of_another_library", [], throwIO NoJSON, failed "response_json_invalid", 4, 4)
+        , ("a_json_that_fails_to_read_its_body", [], cut, failed "response_body_read", 4, 4)
+        , ("an_http_failure_stays_the_error", [down], bad, failed "request_status", 4, 4)
+        , ("an_http_failure_whose_body_is_cut_off", [down], cut, failed "request_status", 4, 4)
+        , ("an_http_failure_that_names_a_body", [down, ("body", Str "x")], bad, failed "request_status", 4, 4) ]
 
-  forM_ cases $ \(name, more, json, want, calls) -> runAction c ("answer." ++ name) $ do
-    seen <- made more json
-    ensure ((replicate 4 want, calls) == seen) (show seen)
+  forM_ cases $ \(name, more, json, want, calls, stored) -> do
+    let sees started count = do
+          seen <- made started more json
+          ensure ((replicate 4 want, count) == seen) (show seen)
+    runAction c ("answer." ++ name) (sees [] calls)
+    runWith c ["cache"] ("answer." ++ name ++ "_through_the_cache") (True <$ sees ["cache"] stored)
 
   -- The error an operation and a raw request give where a json raises this.
   let errsOf raising = do

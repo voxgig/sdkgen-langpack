@@ -15,12 +15,13 @@ import Control.Concurrent (threadDelay)
 import Control.Exception
   ( SomeAsyncException, SomeException, displayException, fromException, throwIO
   , toException, try )
-import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, when, (<=<))
+import Control.Monad (filterM, foldM, forM, forM_, replicateM, unless, when, zipWithM, (<=<))
 import Data.Bits ((.&.), (.|.), rotateL, shiftL, xor)
 import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, toLower)
 import Data.IORef
-import Data.List (dropWhileEnd, find, isPrefixOf, nub, sort, sortBy)
-import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import Data.List (dropWhileEnd, find, isPrefixOf, nub, partition, sort, sortBy)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
+import qualified Data.Text as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Numeric (showHex)
@@ -34,6 +35,7 @@ import VoxgigStruct
   , stringify, vint, walk )
 import SdkTypes
 import SdkHelpers
+import SdkJson (jsonRead)
 import SdkOption hiding (secretsActive)
 import SdkRuntime
 
@@ -113,6 +115,15 @@ quietly act = do
     Right () -> pure ()
     Left e | isAsyncException e -> throwIO e
            | otherwise -> pure ()
+
+-- The names of the headers that features write anew for each call.
+percall :: Context -> IO [String]
+percall ctx = map vstring <$> (listItems =<< scratchGet ctx "percall")
+
+addPercall :: Context -> [String] -> IO ()
+addPercall ctx names = do
+  held <- percall ctx
+  scratchSet ctx "percall" =<< ja (map Str (held ++ names))
 
 -- The platform's random source where it has one; the SDK's own generator
 -- otherwise, which is not a cryptographic one.
@@ -204,10 +215,16 @@ retryFeature = do
                 _ -> retryAfterMs (vstring ra) <$> defaultNowMs
             _ -> pure Nothing
         _ -> pure Nothing
-      retryable resV merr =
-        if isJust merr then pure True
-        else if isNoval resV then pure True
-        else case resV of { VMap _ -> do { st <- getp resV "status"; sts <- statuses; pure (case st of { VNum n -> truncate n `elem` sts; _ -> False }) }; _ -> pure False }
+      -- The SDK's own refusals: another attempt would be refused the same way.
+      refused err = (`elem` [ "fetch_getonly_block", "fetch_invalid", "fetch_mode_block"
+                            , "fetch_no_transport", "fetch_test_block", "request_aborted" ]) <$> errCode err
+      retryable out = case out of
+        Left e | isAsyncException e -> pure False
+               | Just (SdkException err) <- fromException e -> not <$> refused err
+               | otherwise -> pure True
+        Right (_, Just err) -> not <$> refused err
+        Right (resV, _) | isNoval resV -> pure True
+                        | otherwise -> do st <- getp resV "status"; sts <- statuses; pure (case st of { VNum n -> truncate n `elem` sts; _ -> False })
       backoff resV attempt = do
         opts <- readIORef options
         minDelay <- optNum opts "minDelay" 50; maxDelay <- optNum opts "maxDelay" 2000; factor <- optNum opts "factor" 2
@@ -219,16 +236,26 @@ retryFeature = do
             jv <- getp opts "jitter"
             jitter <- case jv of VBool False -> pure 0; _ -> do j <- randInt (max 1 (round minDelay)); pure (fromIntegral j)
             pure (min maxDelay (base + jitter))
-      track ctx = do cl <- cc ctx; bucket <- trackBucket cl "retry" (do rs <- emptyList; jo [("attempts", VNum 0), ("retries", rs)]); bumpNum bucket "attempts" 1
+      track ctx attempt out wait = do
+        cl <- cc ctx; bucket <- trackBucket cl "retry" (do rs <- emptyList; jo [("attempts", VNum 0), ("retries", rs)])
+        bumpNum bucket "attempts" 1
+        status <- either (const (pure VNoval)) ((`getp` "status") . fst) out
+        failed <- either (fmap (: []) . thrownText) (mapM errMsg . maybeToList . snd) out
+        record <- cleanUtil ctx =<< jo ([("attempt", vint attempt)] ++ [("status", status) | VNum _ <- [status]]
+          ++ [("error", Str msg) | msg <- failed] ++ [("wait", VNum wait)])
+        opts <- readIORef options
+        retries <- getp bucket "retries"; appendList retries record
+        trimList retries =<< optInt opts "max" 1000
+      thrownText e = case fromException e of Just (SdkException err) -> errMsg err; Nothing -> pure (displayException e)
       withRetry ctx url fd inner = do
         opts <- readIORef options
         retries <- optInt opts "retries" 2
         let loop attempt = do
               out <- try (inner ctx url fd)
-              ret <- either (pure . not . isAsyncException) (uncurry retryable) out
+              ret <- retryable out
               -- What the last attempt threw is thrown on, as it came.
               if not ret || attempt >= retries then either throwIO pure out
-              else do w <- backoff (either (const VNoval) fst out) attempt; track ctx; sleepOf opts w; loop (attempt + 1)
+              else do w <- backoff (either (const VNoval) fst out) attempt; track ctx (attempt + 1) out w; sleepOf opts w; loop (attempt + 1)
         loop 0
       initFn ctx opts = do
         om <- toOptsMap opts; writeIORef options om
@@ -342,41 +369,82 @@ ratelimitFeature = do
 -- cache
 -- ------------------------------------------------------------------
 
+-- What an entry keeps of an answer: its text, and a copy of the values where
+-- reading the text does not give them.
+data CacheSnapshot = CacheSnapshot
+  { cnPlain :: [(String, Value)], cnHeaders :: Value, cnText :: Maybe T.Text
+  , cnEmpty :: Bool, cnValues :: Maybe Value }
+
+data CacheEntry = CacheEntry
+  { ceExpiry :: Double, ceScope :: String, ceSize :: Int, ceSnapshot :: CacheSnapshot }
+
+-- The entries by key, oldest first, and the total of their sizes.
+data CacheHeld = CacheHeld { chEntries :: ![(String, CacheEntry)], chSize :: !Int }
+
 cacheFeature :: IO Feature
-cacheFeature = do
+cacheFeature = cacheFeatureOver =<< newIORef (CacheHeld [] 0)
+
+cacheFeatureOver :: IORef CacheHeld -> IO Feature
+cacheFeatureOver store = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
-  -- key -> (expiry, scope, snapshot), oldest first.
-  store <- newIORef ([] :: [(String, (Double, String, Value))])
   secret <- newIORef ([] :: [Int])
   let track ctx kind = do cl <- cc ctx; bucket <- trackBucket cl "cache" (jo [("hit", VNum 0), ("miss", VNum 0), ("bypass", VNum 0)]); bumpNum bucket kind 1
-      cacheable res = case res of { VMap _ -> do { st <- getp res "status"; pure (case st of { VNum n -> n >= 200 && n < 300; _ -> False }) }; _ -> pure False }
+      change f = atomicModifyIORef' store (\held -> (f held, ()))
+      bounds = do
+        opts <- readIORef options
+        sizes <- getp opts "size"
+        (,) <$> optInt opts "max" 256 <*> optNum sizes "max" 33554432
+      -- Any text is over the bound where the store may hold no entry.
+      over size = do (most, bytes) <- bounds; pure (most < 1 || bytes < fromIntegral (size :: Int))
+      -- A body the transport could not read as JSON passes through, for the
+      -- operation to report. One that declares another type than JSON, or is
+      -- too long, passes by unread.
+      storable res = do
+        status <- getp res "status"
+        unread <- isTrueV <$> getp res "unreadable"
+        ctype <- (`headerText` "content-type") =<< getp res "headers"
+        body <- getp res "body"
+        long <- case body of VStr text -> over (T.length text); _ -> pure False
+        pure (not unread && not long && (null ctype || isJsonMedia ctype)
+          && case status of VNum n -> n >= 200 && n < 300; _ -> False)
       snapshot res = do
-        jv <- getp res "json"
-        d <- case jv of VFunc _ -> callJson jv; _ -> pure VNoval
+        plain <- forM ["status", "statusText", "url"] $ \k -> (,) k <$> getp res k
+        given <- getp res "headers"
         headers <- emptyMap
-        h <- getp res "headers"
-        case h of { VMap _ -> do { ks <- keysof h; forM_ ks $ \k -> do { vv <- getp h k; setp headers (lower k) vv } }; _ -> pure () }
-        st <- getp res "status"; stt <- getp res "statusText"
-        jo [("status", st), ("statusText", stt), ("data", d), ("headers", headers)]
-      replay snap = do
-        d <- getp snap "data"; st <- getp snap "status"; stt <- getp snap "statusText"
-        h <- getp snap "headers"; hC <- clone h; h2 <- case hC of VMap _ -> pure hC; _ -> emptyMap
-        jo [("status", st), ("statusText", stt), ("body", Str "not-used"), ("json", jsonThunk d), ("headers", h2)]
-      evict = do opts <- readIORef options; mx <- optInt opts "max" 256; let go = do s <- readIORef store; when (length s >= mx) (case s of (_ : tl) -> writeIORef store tl >> go; [] -> pure ()) in go
-      digest headers = do
-        ks <- case headers of VMap _ -> keysof headers; _ -> pure []
-        pairs <- fmap concat $ mapM (\k -> do
-          v <- getp headers k
-          pure (if isNullish v then [] else [(lower k, vstring v)])) ks
+        mapEntries given >>= mapM_ (\(k, v) -> setp headers (lower k) v)
+        body <- getp res "body"
+        full <- hasBody res
+        pure CacheSnapshot { cnPlain = plain, cnHeaders = headers, cnEmpty = not full, cnValues = Nothing
+                           , cnText = case body of VStr text -> Just text; _ -> Nothing }
+      -- The snapshot with its body, and the body of this answer. It keeps the
+      -- text alone where reading it gives what the answer's json gave.
+      hold snap given = do
+        body <- cacheBody snap
+        same <- cacheSame body given
+        if same then pure (snap, body) else do
+          values <- clone given
+          let kept = snap { cnValues = Just values }
+          (,) kept <$> cacheBody kept
+      -- A replay offers no text the original did not.
+      replay snap body = do
+        headers <- clone (cnHeaders snap)
+        out <- jo (cnPlain snap ++ [ ("headers", headers), ("json", jsonThunk body)
+          , ("body", if cnEmpty snap then VNull else maybe VNoval VStr (cnText snap)) ])
+        pure (out, Nothing)
+      -- A header that a feature writes anew for each call is no part of the
+      -- request.
+      digest ctx headers = do
+        anew <- percall ctx
+        pairs <- mapEntries headers
         key <- readIORef secret
-        let text = concatMap (\(k, v) -> k ++ ":" ++ v ++ "\n") (sortBy compare pairs)
-        pure (hex64 (siphash24 key (utf8Bytes text)))
+        let kept = sortBy compare [(lower k, vstring v) | (k, v) <- pairs, k `notElem` anew, not (isNullish v)]
+        pure (hex64 (siphash24 key (utf8Bytes (concatMap (\(k, v) -> k ++ ":" ++ v ++ "\n") kept))))
       -- A write drops its own path, what lies under it and its parent listing.
       invalidate url = do
         let path = urlScope url
             collection = urlParent path
-        modifyIORef store (filter (\(_, (_, scope, _)) -> not (scopeUnder scope path || scope == collection)))
+        change (cacheDrop (\_ entry -> scopeUnder (ceScope entry) path || ceScope entry == collection))
       through ctx url fd inner = do
         opts <- readIORef options
         meth <- (\v -> case v of Str s -> upper s; _ -> "GET") <$> getp fd "method"
@@ -387,37 +455,89 @@ cacheFeature = do
             invalidate url
             either (\e -> throwIO (e :: SomeException)) pure r
         else do
-          hd <- digest =<< getp fd "headers"
+          hd <- digest ctx =<< getp fd "headers"
           let key = meth ++ " " ++ url ++ " " ++ hd
           now <- nowOf opts
-          s <- readIORef store
-          case lookup key s of
-            Just (expiry, _, snp) | expiry > now -> do track ctx "hit"; rp <- replay snp; pure (rp, Nothing)
-            _ -> doMiss ctx url fd inner opts key now
+          hit <- atomicModifyIORef' store $ \held -> case lookup key (chEntries held) of
+            Just entry | ceExpiry entry > now -> (held, Just (ceSnapshot entry))
+            _ -> (cacheDrop (\k _ -> k == key) held, Nothing)
+          case hit of
+            Just snap -> do track ctx "hit"; replay snap =<< cacheBody snap
+            Nothing -> doMiss ctx url fd inner opts key now
       doMiss ctx url fd inner opts key now = do
         (res, err) <- inner ctx url fd
-        ok <- cacheable res
-        if isNothing err && ok
-          then do
-            snp <- snapshot res
-            ttl0 <- optNum opts "ttl" 5000
-            ttl <- flip cacheLifetime ttl0 =<< getp snp "headers"
-            if ttl <= 0 then do track ctx "bypass"; rp <- replay snp; pure (rp, Nothing)
-            else do
-              modifyIORef store (filter ((/= key) . fst))
-              evict
-              modifyIORef store (++ [(key, (now + ttl, urlScope url, snp))])
-              track ctx "miss"
-              rp <- replay snp; pure (rp, Nothing)
-          else do track ctx "bypass"; pure (res, err)
+        ok <- if isJust err then pure False else storable res
+        ttl0 <- optNum opts "ttl" 5000
+        ttl <- if ok then flip cacheLifetime ttl0 =<< getp res "headers" else pure 0
+        if ttl <= 0 then do track ctx "bypass"; pure (res, err) else do
+          json <- getp res "json"
+          full <- hasBody res
+          out <- attempted (if full && isCallable json then callJson json else pure VNoval)
+          case out of
+            -- Not stored: the operation meets the failure.
+            Left failed -> do
+              track ctx "bypass"
+              again <- copyMap res
+              setp again "json" (vfunc0 (throwIO failed))
+              pure (again, Nothing)
+            Right given -> do
+              (snap, body) <- flip hold given =<< snapshot res
+              size <- cacheSize snap
+              long <- over size
+              if long then track ctx "bypass" else do
+                (most, bytes) <- bounds
+                change (cachePut most bytes key (CacheEntry (now + ttl) (urlScope url) size snap))
+                track ctx "miss"
+              replay snap body
       initFn ctx opts = do
         om <- toOptsMap opts; writeIORef options om
         a <- optActive opts; writeIORef active a
         when a $ do
-          writeIORef store []
+          writeIORef store (CacheHeld [] 0)
           writeIORef secret =<< randomBytes 16
           u <- cu ctx; inner <- readIORef (uFetcher u); writeIORef (uFetcher u) (\c ur f -> through c ur f inner)
   pure Feature { fName = "cache", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = \_ _ -> pure () }
+
+-- A body of one answer's own. A blank text has no values.
+cacheBody :: CacheSnapshot -> IO Value
+cacheBody snap = case (cnValues snap, cnText snap) of
+  (Just values, _) -> clone values
+  (_, Just text) | not (T.null (T.strip text)) -> orNoval (jsonRead text)
+  _ -> pure VNoval
+
+-- Whether two bodies are the same in kind, in value and in order. What the
+-- reader never makes is not the same.
+cacheSame :: Value -> Value -> IO Bool
+cacheSame a b = case (a, b) of
+  (VNoval, VNoval) -> pure True
+  (VNull, VNull) -> pure True
+  (VBool x, VBool y) -> pure (x == y)
+  (VNum x, VNum y) -> pure (x == y && isNegativeZero x == isNegativeZero y)
+  (VStr x, VStr y) -> pure (x == y)
+  (VList _, VList _) -> do xs <- listItems a; ys <- listItems b; alike xs ys
+  (VMap _, VMap _) -> do
+    xs <- mapEntries a; ys <- mapEntries b
+    if map fst xs /= map fst ys then pure False else alike (map snd xs) (map snd ys)
+  _ -> pure False
+  where alike xs ys = if length xs /= length ys then pure False else and <$> zipWithM cacheSame xs ys
+
+cacheSize :: CacheSnapshot -> IO Int
+cacheSize snap = do
+  values <- maybe (pure 0) (fmap length . jsonifyCompact) (cnValues snap)
+  pure (maybe 0 T.length (cnText snap) + values)
+
+cacheDrop :: (String -> CacheEntry -> Bool) -> CacheHeld -> CacheHeld
+cacheDrop gone (CacheHeld entries size) = CacheHeld kept (size - sum (map (ceSize . snd) lost))
+  where (lost, kept) = partition (uncurry gone) entries
+
+-- An entry in place of the one under its key, once the oldest have made room.
+cachePut :: Int -> Double -> String -> CacheEntry -> CacheHeld -> CacheHeld
+cachePut most bytes key entry held = CacheHeld (chEntries roomy ++ [(key, entry)]) (chSize roomy + ceSize entry)
+  where
+    roomy = room (cacheDrop (\k _ -> k == key) held)
+    room (CacheHeld ((_, oldest) : rest) size)
+      | most <= length rest + 1 || bytes < fromIntegral (size + ceSize entry) = room (CacheHeld rest (size - ceSize oldest))
+    room full = full
 
 -- The configured ttl, capped by the response's Cache-Control; zero when the
 -- response may not be stored.
@@ -644,6 +764,7 @@ telemetryFeature = do
             out <- cleanUtil ctx spanV
             t <- telemetry ctx; bumpNum t "active" (-1)
             spans <- getp t "spans"; appendList spans out
+            trimList spans =<< optInt opts "max" 1000
             expv <- getp opts "exporter"; case expv of VFunc _ -> quietly (() <$ callVfn expv out); _ -> pure ()
           _ -> pure ()
       hookFn name ctx = do
@@ -666,6 +787,7 @@ telemetryFeature = do
                 th <- hget "trace" "X-Trace-Id"; tid <- getp spanV "traceId"; setp hdrs th tid
                 sh <- hget "span" "X-Span-Id"; sid <- getp spanV "spanId"; setp hdrs sh sid
                 ph <- hget "parent" "traceparent"; setp hdrs ph (Str ("00-" ++ vstring tid ++ "-" ++ vstring sid ++ "-01"))
+                addPercall ctx [th, sh, ph]
               _ -> pure ()
           "PreDone" -> do ok <- resultOk ctx; close ctx ok
           "PreUnexpected" -> close ctx False
@@ -849,6 +971,7 @@ clienttrackFeature = do
                 agentH <- hget "agent" "User-Agent"; setNC hdrs agentH nm
                 clientH <- hget "client" "X-Client-Id"; setNC hdrs clientH s
                 reqH <- hget "request" "X-Request-Id"; setp hdrs reqH (Str rid)
+                addPercall ctx [reqH]
                 cl <- cc ctx
                 bucket <- trackBucket cl "clienttrack" (jo [("session", Str s), ("requests", VNum 0), ("clientName", Str nm)])
                 setp bucket "requests" (vint reqCount); setp bucket "lastRequestId" (Str rid)
@@ -1531,7 +1654,10 @@ costFeature = do
       -- failures would otherwise be free and a deny budget could not stop it.
       charge ctx url fd inner = do
         r <- try (inner ctx url fd) :: IO (Either SomeException (Value, Maybe Value))
-        (amount, source) <- priceOf ctx (either (const VNoval) fst r)
+        let res = either (const VNoval) fst r
+        answered <- getStrD res "url" ""
+        -- Another server's answer states no price of this API's.
+        (amount, source) <- priceOf ctx (if linkForeign answered url then VNoval else res)
         pending <- pendingOf ctx
         bumpNum pending "attempts" 1
         bumpNum pending "amount" amount
@@ -1731,6 +1857,7 @@ netsimFeature = do
         cl <- cc ctx
         bucket <- trackBucket cl "netsim" (do ap <- emptyList; jo [("calls", VNum 0), ("applied", ap)])
         bumpNum bucket "calls" 1; ap <- getp bucket "applied"; appendList ap applied
+        opts <- readIORef options; trimList ap =<< optInt opts "max" 1000
         ctrl <- readIORef (cCtrl ctx); explain <- getp ctrl "explain"; case explain of VMap _ -> setp explain "netsim" bucket; _ -> pure ()
       respond status dat extra = do
         out <- jo [("status", vint status), ("statusText", Str "OK"), ("json", jsonThunk dat), ("body", Str "not-used")]
