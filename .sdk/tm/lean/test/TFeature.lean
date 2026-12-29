@@ -1296,7 +1296,9 @@ def pagingRow (row : Value) : SIO (Array String) := do
   let ent ← newMap #[("name", .str "w"), ("op", ← newMap #[("list", op)])]
   SdkUtility.sp config "entity" (← newMap #[("w", ent)])
   let w ← mkWire
-  let opts ← liveOpts #[("paging", ← onOpts (← mapEntriesOf (← gp row "options")))]
+  let options := (← mapEntriesOf (← gp row "options")).map fun (name, v) =>
+    (if name == "startPage" then "start" else name, v)
+  let opts ← liveOpts #[("paging", ← onOpts options)]
   let c ← TestUtility.mkClientWith opts (← jsonEncode config) (recording w (do
     let sent ← w.calls.get
     let given := answers[min sent answers.size - 1]!
@@ -2557,6 +2559,13 @@ def configCases : SIO Unit := do
     if shared != (← stringify (← SdkJson.jsonRead json)) then changed := changed.push (shared.take 120).toString
   check changed.isEmpty
     s!"config: every case above leaves the shared config as parsed{if changed.isEmpty then "" else s!" ({changed})"}"
+  let own := (← pipeFeatured) ++ "\n"
+  let mut said : Array String := #[]
+  for _ in [0:2] do
+    said := said.push (← thrown (scope (do
+      let c ← TestUtility.mkClientWith (← liveOpts #[]) own (recording (← mkWire) okReply)
+      SdkRuntime.opList c "widget" (← emptyMap) (← emptyMap))))
+  check (said == #["", ""]) s!"config: a client made in a scope leaves nothing to the next one ({said})"
 
 def main (args : List String) : IO UInt32 := do
   let sctx ← mkCtx

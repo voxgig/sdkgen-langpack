@@ -753,10 +753,17 @@ def opRemove (c : Value) (e : String) (m co : Value) : SIO Value := runOp c e "r
     write. The eight most recent pairs are kept. -/
 initialize sharedConfigs : IO.Ref (Array (IO.Ref Nat × String × Value)) ← IO.mkRef #[]
 
+/-- Whether a node can still be read: the scope that made it may have ended. -/
+def nodeLives (v : Value) : SIO Bool := do
+  try
+    let _ ← mapEntriesOf v
+    pure true
+  catch _ => pure false
+
 def sharedConfig (configJson : String) : SIO Value := do
   let key := (← read).injectHandlerFid
   for (cell, json, config) in (← sharedConfigs.get) do
-    if (← cell.ptrEq key) && json == configJson then return config
+    if (← cell.ptrEq key) && json == configJson && (← nodeLives config) then return config
   let config ← SdkJson.jsonRead configJson
   sharedConfigs.modify fun kept =>
     (kept.extract (kept.size + 1 - 8) kept.size).push (key, configJson, config)
