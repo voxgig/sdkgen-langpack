@@ -1433,7 +1433,7 @@ graphqlErrorCode gqlerr = do
 --
 -- Variables come from the op's own arguments: a named variable binds to the
 -- like-named argument (`from`), and the input-object variable (empty `from`)
--- takes the request data as a whole — which is what makes a generated
+-- takes the rest of the request data — which is what makes a generated
 -- create/update call look exactly like its REST equivalent.
 graphqlBodyUtil :: Context -> IO Value
 graphqlBodyUtil ctx = do
@@ -1455,6 +1455,7 @@ graphqlBodyUtil ctx = do
       variables <- emptyMap
       vl <- getp gql "vars"
       varlist <- case vl of VList _ -> listItems vl; _ -> pure []
+      froms <- mapM (\spec -> getStrD spec "from" "") varlist
       forM_ varlist $ \spec -> case spec of
         VMap _ -> do
           name <- getStrD spec "name" ""
@@ -1462,12 +1463,12 @@ graphqlBodyUtil ctx = do
           when (not (null name)) $
             if null from
               then do
-                -- The input object IS the request body. Strip the action
-                -- selector, which is an SDK-side point discriminator, not an
-                -- API field.
+                -- The input object IS the request body, less the action
+                -- selector, an SDK-side point discriminator, and each name
+                -- another variable takes.
                 body <- emptyMap
                 ks <- keysof reqsrc
-                forM_ ks $ \k -> when (k /= "$action") $ do
+                forM_ ks $ \k -> when (k `notElem` "$action" : froms) $ do
                   v <- getp reqsrc k
                   setp body k v
                 setp variables name body

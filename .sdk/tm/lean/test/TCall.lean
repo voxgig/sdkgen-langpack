@@ -80,6 +80,16 @@ def pathArgumentCases : SIO Unit := do
   let (unnamed, _) ← update "" "\"`reqdata`\""
   check (unnamed == #[(line, whole)]) s!"a config that names none leaves the record whole ({unnamed})"
 
+def graphqlCases : SIO Unit := do
+  let (client, sent) ← calls "update" ("{\"kind\": \"graphql\", \"method\": \"POST\", " ++
+    "\"orig\": \"moonUpdate\", \"parts\": [], \"args\": {}, \"graphql\": {\"doc\": \"q\", \"vars\": [" ++
+    "{\"name\": \"id\", \"from\": \"id\"}, {\"name\": \"input\", \"from\": \"\"}]}}")
+  let given ← newMap #[("id", .str "m1"), ("title", .str "T")]
+  let _ ← SdkRuntime.opUpdate client "zzmoon" (← emptyMap) given (← emptyMap)
+  let bodies := (← sent.get).map (·.2)
+  check (bodies == #["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
+    s!"a GraphQL input object leaves out what another variable takes ({bodies})"
+
 def dotSegmentCases : SIO Unit := do
   let (client, sent) ← calls "load" ("{\"method\": \"GET\", \"orig\": \"/moon/{id}\", " ++
     "\"parts\": [\"moon\", \"{id}\"], \"params\": [\"id\"], " ++
@@ -605,6 +615,7 @@ def main (args : List String) : IO UInt32 := do
     (proxyProbe options).run sctx
     return 0
   pathArgumentCases.run sctx
+  graphqlCases.run sctx
   dotSegmentCases.run sctx
   contentTypeCases.run sctx
   urlValueCases.run sctx

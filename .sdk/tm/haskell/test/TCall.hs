@@ -250,6 +250,18 @@ pathArguments c = do
     (reqs, _) <- update Nothing (Str "`reqdata`")
     pure (reqs == [(line, whole)])
 
+  runTest c "call.a_graphql_input_object_leaves_out_what_another_variable_takes" $ do
+    vars <- ja =<< mapM (\(name, from) -> jo [("name", Str name), ("from", Str from)]) [("id", "id"), ("input", "")]
+    gql <- jo [("doc", Str "q"), ("vars", vars)]
+    parts <- ja []
+    (ent, sent) <- calls "update" [ ("kind", Str "graphql"), ("method", Str "POST"), ("orig", Str "moonUpdate")
+                                  , ("parts", parts), ("graphql", gql) ] []
+    given <- jo [("id", Str "m1"), ("title", Str "T")]
+    ctrl <- emptyMap
+    _ <- eUpdate ent given ctrl
+    bodies <- map snd <$> readIORef sent
+    pure (bodies == ["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
+
 -- A number is a double, which tells whole ones apart up to 2^53.
 largeNumbers :: Counters -> IO ()
 largeNumbers c = runAction c "call.a_large_whole_number_goes_out_as_the_double_that_holds_it" $ do

@@ -1981,7 +1981,7 @@ def graphqlErrorCode (gqlerr : Value) : SIO String := do
 
 Variables come from the op's own arguments: a named variable binds to the
 like-named argument (`from`), and the input-object variable (empty `from`)
-takes the request data as a whole — which is what makes a generated
+takes the rest of the request data — which is what makes a generated
 create/update call look exactly like its REST equivalent. -/
 def graphqlBody (ctx : Value) : SIO Value := do
   let gql ← gp (← gp ctx "point") "graphql"
@@ -1999,6 +1999,8 @@ def graphqlBody (ctx : Value) : SIO Value := do
     let varlist ← match (← gp gql "vars") with
       | .list i => listItems i
       | _ => pure #[]
+    let mut taken := #["$action"]
+    for spec in varlist do taken := taken.push (← gpS spec "from")
     for spec in varlist do
       match spec with
       | .map _ => do
@@ -2008,12 +2010,12 @@ def graphqlBody (ctx : Value) : SIO Value := do
         let varFrom ← gpS spec "from"
         if name != "" then
           if varFrom == "" then do
-            -- The input object IS the request body. Strip the action
-            -- selector, which is an SDK-side point discriminator, not an API
-            -- field.
+            -- The input object IS the request body, less the action
+            -- selector, an SDK-side point discriminator, and each name
+            -- another variable takes.
             let body ← emptyMap
             for k in (← keysof reqsrc) do
-              if k != "$action" then sp body k (← gp reqsrc k)
+              if !taken.contains k then sp body k (← gp reqsrc k)
             sp variables name body
           else do
             -- Only send variables the caller actually supplied: sending an

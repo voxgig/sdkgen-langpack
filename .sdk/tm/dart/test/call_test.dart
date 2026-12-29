@@ -267,6 +267,33 @@ void tests() {
     });
   });
 
+  describe('call:graphql', () {
+    test('an input object leaves out what another variable takes', (t) async {
+      final req = await _Calls('update', <String, dynamic>{
+        'kind': 'graphql',
+        'method': 'POST',
+        'orig': 'moonUpdate',
+        'parts': <dynamic>[],
+        'graphql': {
+          'doc': 'q',
+          'vars': [
+            {'name': 'id', 'from': 'id'},
+            {'name': 'input', 'from': ''},
+          ],
+        },
+      }).call({
+        'reqdata': {'id': 'm1', 'title': 'T'}
+      });
+      deepEqual(req['body'], {
+        'query': 'q',
+        'variables': {
+          'id': 'm1',
+          'input': {'title': 'T'}
+        },
+      });
+    });
+  });
+
   describe('call:dot-segment', () {
     final load = <String, dynamic>{
       'orig': '/moon/{id}',
