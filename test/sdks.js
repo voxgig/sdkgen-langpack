@@ -601,7 +601,7 @@ const COVERED = [
     line: /^features: a client held [1-9]\d* setting\(s\) of the model$/,
     targets: ['dart', 'haskell', 'lean']
   },
-  { line: /^event stream: let go past 64 byte\(s\), at chunk \d+ of 2000$/, targets: ['dart'] },
+  { line: /^event stream: let go past 64 byte\(s\), at chunk \d+ of 2000$/, targets: ['dart', 'lean'] },
   {
     line: /^methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused$/,
     targets: ['dart', 'haskell']

@@ -798,6 +798,16 @@ def bodyCases : SIO Unit := do
       "jsonValid: one whole JSON value, nothing truncated, misspelt or trailing")
 
   (do
+    let doc := "\uFEFF {\"id\": \"x01\"}"
+    let typed ← newMap #[("content-type", .str "application/json")]
+    let ids := #[← gpS (← SdkJson.jsonRead doc) "id", ← gpS (← SdkRuntime.readBody typed doc) "id",
+      ← gpS (← SdkRuntime.readBody (← emptyMap) doc) "id"]
+    check (ids == #["x01", "x01", "x01"] && SdkJson.jsonValid doc && !(SdkRuntime.bodyUnreadable doc))
+      s!"readBody: one byte-order mark before a JSON value is no part of it ({ids})"
+    check (!(SdkJson.jsonValid ("\uFEFF" ++ doc)) && SdkRuntime.bodyUnreadable ("\uFEFF" ++ doc))
+      "jsonValid: a second byte-order mark is no JSON")
+
+  (do
     let bare ← newMap #[("method", .str "GET")]
     let sent ← SdkRuntime.sentHeaders bare
     let own ← newMap #[("headers", ← newMap #[("User-Agent", .str "Probe/1.0")])]
@@ -876,15 +886,18 @@ def contentTypeCases : SIO Unit := do
   let sent (method : String) (body : Value) (call : Option (Array (String × Value))) :
       SIO (Array (String × String)) := do
     fetchedHeaders (← argCtx #[] #[] #[] #[]) method body call
-  let gone ← sent "DELETE" .noval none
-  check gone.isEmpty s!"makeFetchDef: a DELETE without a body states no content type ({gone})"
-  let kept ← sent "DELETE" .noval (some ownType)
-  check (kept == #[("Content-Type", "text/plain")])
-    s!"makeFetchDef: a DELETE without a body keeps the content type its call passes ({kept})"
-  let given ← sent "DELETE" (← newMap #[("x", .num 1.0)]) none
-  let read ← sent "GET" .noval none
-  check (given == clientType && read == clientType)
-    s!"makeFetchDef: a DELETE with a body keeps the client's content type, as a GET without one does ({given}, {read})"
+  for method in ["POST", "PUT", "PATCH", "DELETE"] do
+    let gone ← sent method .noval none
+    check gone.isEmpty s!"makeFetchDef: a {method} without a body states no content type ({gone})"
+    let kept ← sent method .noval (some ownType)
+    check (kept == #[("Content-Type", "text/plain")])
+      s!"makeFetchDef: a {method} without a body keeps the content type its call passes ({kept})"
+    let given ← sent method (← newMap #[("x", .num 1.0)]) none
+    check (given == clientType) s!"makeFetchDef: a {method} with a body keeps the client's content type ({given})"
+  for method in ["GET", "HEAD"] do
+    let read ← sent method .noval none
+    check (read == clientType)
+      s!"makeFetchDef: a {method} without a body keeps the client's content type ({read})"
 
 /-- What makeUrl answers for a path beside these parameters: the URL or the
     refusal's code, unless what the entity matched holds the credential. -/

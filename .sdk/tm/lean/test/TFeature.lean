@@ -14,6 +14,7 @@ import SdkFeatures
 import SdkClient
 import TestUtility
 import Std.Async.TCP
+import Std.Async.Timer
 
 open VoxgigStruct
 
@@ -1558,7 +1559,7 @@ if [ -n "$f" ]; then
   printf '%s' "$f" > "$d/bodypath"
 fi
 if [ -n "$PROBE_FAIL" ]; then echo "curl: (7) Failed to connect" >&2; exit 7; fi
-printf 'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\r\n{"id":"w1"}\n201'
+printf 'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\r\n{"id":"w1"}'
 "#
 
 /-- The child's half: a live client over curl creates a record whose body
@@ -1752,6 +1753,152 @@ def sendFromCurlrcHome (s : Std.Async.TCP.Socket.Server) (url : String) : IO (St
     let (head, _) ← served.block
     pure (said, head)
 
+/-- Answers one request as `reply` writes it, and gives what `reply` gives. -/
+def serveReply (s : Std.Async.TCP.Socket.Server)
+    (reply : Std.Async.TCP.Socket.Client → Std.Async.Async Nat) : Std.Async.Async Nat := do
+  let c ← s.accept
+  let _ ← recvUntil c .empty (fun b => (headEnd b).isSome)
+  let out ← reply c
+  try c.shutdown catch _ => pure ()
+  return out
+
+/-- The head of an answer whose body comes in chunks. -/
+def chunkedHead (status kind : String) : String :=
+  s!"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+
+def chunk (s : String) : String :=
+  String.ofList (Nat.toDigits 16 s.utf8ByteSize) ++ "\r\n" ++ s ++ "\r\n"
+
+/-- Sends `part` up to `n` times, two milliseconds apart, until the peer is
+    gone, and counts them. -/
+partial def sendPaced (c : Std.Async.TCP.Socket.Client) (part : String) (n : Nat) (sent : Nat := 0) :
+    Std.Async.Async Nat := do
+  if sent >= n then return sent
+  let gone ← try (do c.send part.toUTF8; pure false) catch _ => pure true
+  if gone then return sent
+  Std.Async.sleep 2
+  sendPaced c part n (sent + 1)
+
+/-- An answer in chunks: `part` up to `n` times, paced, and then `last`. Gives
+    how many parts went out before the peer was gone. -/
+def paced (head part : String) (n : Nat) (last : String) (c : Std.Async.TCP.Socket.Client) :
+    Std.Async.Async Nat := do
+  c.send head.toUTF8
+  let sent ← sendPaced c (chunk part) n
+  if sent == n then
+    let ending := (if last == "" then "" else chunk last) ++ "0\r\n\r\n"
+    try c.send ending.toUTF8 catch _ => pure ()
+  return sent
+
+/-- A load over curl: its record, its error's code and message, the
+    milliseconds it took, and what the listener's reply gave. -/
+structure Loaded where
+  record : Value
+  code : String
+  message : String
+  took : Float
+  sent : Nat
+
+/-- Loads a widget from `s` through a client with these options, and with these
+    features set up as the constructor would from options under the keys their
+    source reads. -/
+def loadFrom (s : Std.Async.TCP.Socket.Server) (opts : Array (String × Value))
+    (features : Array (String × Array (String × Value)))
+    (reply : Std.Async.TCP.Socket.Client → Std.Async.Async Nat) : SIO Loaded := do
+  let base := s!"http://127.0.0.1:{(← s.getSockName).port}"
+  let client ← TestUtility.mkClientV (← TestUtility.nested (opts.push ("base", .str base))) pipeConfig
+  for (name, given) in features do
+    let feature ← SdkFeatures.makeFeature name
+    feature.init (← newMap #[("client", client)]) (← onOpts given)
+  let ctrl ← newMap #[("throw", .bool false)]
+  let served ← (serveReply s reply).toIO
+  let start ← SdkFeature.nowMs
+  let record ← SdkRuntime.opLoad client "widget" (← newMap #[("id", .str "w1")]) ctrl
+  let took := (← SdkFeature.nowMs) - start
+  let err ← gp ctrl "err"
+  let sent ← served.block
+  pure { record, code := ← gpS err "code", message := ← gpS err "message", took, sent }
+
+/-- A HEAD's answer states a length and has no body, so curl must not wait for
+    one. -/
+def headMethodCases (s : Std.Async.TCP.Socket.Server) : SIO Unit := do
+  let lines := (SdkRuntime.curlConfig "HEAD" probeUrl 1.0 #[] .none "").splitOn "\n"
+  check (lines.contains "head" && !(lines.any (·.startsWith "request")))
+    s!"transport: a HEAD is asked for as one ({lines})"
+  let served ← (serveReply s fun c => do
+    c.send "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n".toUTF8
+    let _ ← try c.recv? 1 catch _ => pure none
+    return 0).toIO
+  let start ← SdkFeature.nowMs
+  let r ← SdkRuntime.curlFetch "HEAD" s!"http://127.0.0.1:{(← s.getSockName).port}/w" #[] none 5.0 ""
+  let took := (← SdkFeature.nowMs) - start
+  let _ ← served.block
+  check (r.status == 200 && r.body == "" && took < 4000.0)
+    s!"transport: a HEAD does not wait for a body ({r.status}, {took} ms)"
+
+def widgetText : String := "{\"widget\": {\"id\": \"w1\"}}"
+
+/-- What breaks an answer's body off, and an answer that ends so. -/
+def brokenReplies : Array (String × (Std.Async.TCP.Socket.Client → Std.Async.Async Nat)) :=
+  let sends (text : String) : Std.Async.TCP.Socket.Client → Std.Async.Async Nat := fun c => do
+    c.send text.toUTF8
+    return 0
+  #[("a body short of its stated length", sends ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" ++
+      "Content-Length: 100\r\nConnection: close\r\n\r\n" ++ widgetText)),
+    ("a body without its last chunk", sends (chunkedHead "200 OK" "application/json" ++ chunk widgetText)),
+    ("an event stream without its last chunk", sends (chunkedHead "200 OK" "text/event-stream" ++
+      chunk "data: one\n\n"))]
+
+def brokenBodyCases (s : Std.Async.TCP.Socket.Server) : SIO Unit := do
+  for (what, reply) in brokenReplies do
+    let cut ← loadFrom s #[] #[] reply
+    check (cut.code == "request_transport" && hasSub cut.message "curl failed (18)")
+      s!"transport: {what} is an error, and no record ({cut.code} {cut.message})"
+
+/-- timeout: the deadline covers an answer's body, and the transport gets it in
+    milliseconds. -/
+def slowBodyCases (s : Std.Async.TCP.Socket.Server) : SIO Unit := do
+  let within (ms : Float) : Array (String × Array (String × Value)) := #[("timeout", #[("ms", .num ms)])]
+  for status in #["200 OK", "500 Down"] do
+    let late ← loadFrom s #[] (within 200.0) (paced (chunkedHead status "application/json") " " 1000 widgetText)
+    check (late.code == "timeout" && late.took < 1500.0 && late.sent < 1000)
+      s!"timeout: a late body under {status} ends the call at its deadline ({late.code}, {late.took} ms)"
+  let soon ← loadFrom s #[] (within 20000.0) (paced (chunkedHead "200 OK" "application/json") " " 20 widgetText)
+  check (soon.code == "" && (← gpS soon.record "id") == "w1")
+    s!"timeout: a body in time is read as ever ({soon.code} {soon.message})"
+  for (what, reply) in brokenReplies do
+    let cut ← loadFrom s #[] (within 20000.0) reply
+    check (cut.code == "request_transport") s!"timeout: {what} keeps its own error ({cut.code})"
+  let w ← mkWire
+  let (_, client) ← alone "timeout" #[("ms", .num 5000.0)] (recording w okReply)
+  let _ ← fetchAt client "/w"
+  let told ← gp (← w.fetchdef) "timeout"
+  check (told == .num 5000.0) s!"timeout: the transport is told its deadline in milliseconds ({← stringify told})"
+
+/-- An event stream is read as it comes, and no further than one byte past
+    `limit.buffer`. -/
+def eventStreamCases (s : Std.Async.TCP.Socket.Server) : SIO Unit := do
+  let part := "data: one\n\n"
+  let head := chunkedHead "200 OK" "text/event-stream"
+  let whole ← loadFrom s #[] #[] (paced head part 3 "data: [DONE]\n\n")
+  check (whole.code == "" && (← gpS whole.record "$body") == part ++ part ++ part ++ "data: [DONE]\n\n")
+    s!"event stream: one that ends is the record, as its text ({whole.code} {whole.message})"
+  let bound : Array (String × Value) := #[("limit.buffer", .num 64.0)]
+  let long ← loadFrom s bound #[] (paced head part 2000 "")
+  check (long.code == "response_too_large" && hasSub long.message "is longer than" && long.sent < 500)
+    s!"event stream: one past the bound is let go ({long.code} {long.message})"
+  IO.println s!"event stream: let go past 64 byte(s), at chunk {long.sent} of 2000"
+  let stated ← loadFrom s bound #[] fun c => do
+    c.send ("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 22000\r\n" ++
+      "Connection: close\r\n\r\n").toUTF8
+    sendPaced c part 2000
+  check (stated.code == "response_too_large" && hasSub stated.message "of 22000 bytes exceeds" &&
+      stated.sent < 500)
+    s!"event stream: one that states a length past it is not read ({stated.message}, {stated.sent})"
+  let cuts := #["aé".toUTF8, "aé".toUTF8.extract 0 2, "é!!!!".toUTF8.extract 1 6].map SdkRuntime.cutText
+  check (cuts == #[some "aé", some "a\uFFFD", none])
+    s!"event stream: a character that the bound cuts is a replacement character ({cuts})"
+
 def realCurlCases : SIO Unit := do
   let hasCurl ← try pure ((← IO.Process.output { cmd := "curl", args := #["--version"] }).exitCode == 0)
     catch _ => pure false
@@ -1788,6 +1935,8 @@ def realCurlCases : SIO Unit := do
     check (said == "curlrc-probe: 201" && rcHead.startsWith "POST " && !hasSub rcHead.toLower "x-curlrc")
       s!"transport: curl reads no .curlrc, so a header one names is not sent ({said})"
   catch e => fail s!"transport: curl sends a request from its config ({e})"
+  for cases in #[headMethodCases, brokenBodyCases, slowBodyCases, eventStreamCases] do
+    try cases s catch e => fail s!"transport: curl reads an answer's body ({e})"
 
 -- ---------------------------------------------------------------------------
 -- What reading a large response costs, measured in a child of this
@@ -1799,7 +1948,7 @@ def manyLinesOutput (lines : Nat) : String := Id.run do
   let mut s := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
   for _ in [0:lines] do
     s := s ++ "a\n"
-  return s ++ "\n200"
+  return s
 
 /-- The process's peak resident memory in KiB, where Linux reports it. -/
 def peakKiB : IO Nat := do
@@ -1813,7 +1962,7 @@ def peakKiB : IO Nat := do
 /-- The child's half: parse the output, print the status and the body's
     size, and only then the peak, so the parse cannot move past it. -/
 def parseProbe (lines : Nat) : IO Unit := do
-  let r := SdkRuntime.parseCurlStdout (manyLinesOutput lines)
+  let r := SdkRuntime.parseCurlOutput (manyLinesOutput lines)
   IO.println s!"parse: {r.status} {r.body.utf8ByteSize}"
   IO.println s!"peak: {← peakKiB}"
 
@@ -1866,8 +2015,7 @@ def transportCases : SIO Unit := do
   -- REGRESSION PIN: only 1xx blocks were skipped, so every https request
   -- through an HTTP proxy - including one configured by https_proxy alone -
   -- read the tunnel's reply as the response: no headers, and the origin's
-  -- own status line as the body. `-w %{http_code}` patched the status back,
-  -- so the result looked right and carried nothing.
+  -- own status line as the body.
   (do
     let r := SdkRuntime.parseCurlOutput
       "HTTP/1.1 200 Connection Established\r\n\r\nHTTP/2 404 \r\ncontent-type: application/json\r\n\r\n{\"error\":\"gone\"}"

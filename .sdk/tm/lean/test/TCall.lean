@@ -120,6 +120,104 @@ def contentTypeCases : SIO Unit := do
   check (reqs == #[(line, true, #[]), (line, true, #["text/plain"])])
     s!"a DELETE without a body states no content type but the one its call passes ({reqs})"
 
+def urlValueCases : SIO Unit := do
+  let (client, sent) ← calls "load" ("{\"method\": \"GET\", \"orig\": \"/moon/{id}\", " ++
+    "\"parts\": [\"moon\", \"{id}\"], \"params\": [\"id\"], " ++
+    "\"args\": {\"params\": [{\"name\": \"id\", \"orig\": \"id\"}]}}")
+  for on in [true, false] do
+    let given ← newMap #[("id", .bool on), ("archived", .bool on),
+      ("flags", ← newList #[.bool true, .bool false]), ("ratio", .num 0.05)]
+    discard <| SdkRuntime.opLoad client "zzmoon" given (← emptyMap)
+  let line (on : String) :=
+    s!"GET http://api.test/moon/{on}?archived={on}&flags=true&flags=false&ratio=0.05"
+  let lines := (← sent.get).map (·.1)
+  check (lines == #[line "true", line "false"])
+    s!"a boolean goes out as true or false, and a fraction in digits ({lines})"
+
+/-- What a server streams where the model gives JSON. -/
+def streamed : String := "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+/-- An answer as a transport hands it on: its body's text, and the mark of a
+    text that is no JSON. -/
+structure Answer where
+  kind : String := "text/event-stream"
+  status : Float := 200.0
+  body : Value := .str streamed
+  marked : Bool := true
+  length : String := ""
+
+/-- A client whose one operation gives JSON, and whose record is the `item` of
+    it, over a transport with this answer. -/
+def streamClient (action : String) (a : Answer) (options : Array (String × Value)) : SIO Value :=
+  clientOver (action := action) (options := options) (point :=
+      "{\"method\": \"POST\", \"orig\": \"/moon\", \"parts\": [\"moon\"], \"args\": {}, " ++
+      "\"response\": {\"kind\": \"json\", \"media\": \"application/json\"}, " ++
+      "\"transform\": {\"req\": \"`reqdata`\", \"res\": \"`body.item`\"}}") fun _ _ _ => do
+    let headers ← newMap #[("content-type", .str a.kind)]
+    if a.length != "" then SdkUtility.sp headers "content-length" (.str a.length)
+    let text := if a.status < 400.0 then "OK" else "ERR"
+    pure (← newMap #[("status", .num a.status), ("statusText", .str text), ("headers", headers),
+      ("body", a.body), ("unreadable", .bool a.marked)], none)
+
+/-- What the operation makes of that answer: its record as JSON, and its
+    error's code and message. -/
+def madeOf (action : String) (a : Answer) (options : Array (String × Value) := #[]) :
+    SIO (String × String × String) := do
+  let ctrl ← newMap #[("throw", .bool false)]
+  let out ← SdkRuntime.runOp (← streamClient action a options) "zzmoon" action (← emptyMap) (← emptyMap) ctrl
+  let err ← SdkUtility.gp ctrl "err"
+  let record ← if isNullish out then pure "" else jsonEncode out
+  pure (record, ← SdkUtility.gpS err "code", ← SdkUtility.gpS err "message")
+
+def heldText (text : String) : SIO (String × String × String) := do
+  pure (← jsonEncode (← newMap #[("$body", .str text)]), "", "")
+
+def eventStreamCases : SIO Unit := do
+  for action in ["load", "create", "update", "patch", "remove"] do
+    for marked in [false, true] do
+      let got ← madeOf action { marked := marked }
+      check (got == (← heldText streamed))
+        s!"an event stream that answers a {action} is its record, which no transform reads ({got})"
+  for kind in ["text/event-stream; charset=utf-8", "TEXT/Event-Stream", "text/event-stream;x=y"] do
+    let got ← madeOf "create" { kind := kind }
+    check (got == (← heldText streamed)) s!"and so is one of the type {kind} ({got})"
+  let blank ← madeOf "load" { body := .str "", marked := false }
+  let bare ← madeOf "load" { body := .noval, status := 204.0, marked := false }
+  check (blank == (← heldText "") && bare == ("", "", ""))
+    s!"an empty one is an empty text, and a 204 has none ({blank}, {bare})"
+  let item := "{\"item\": {\"id\": \"e1\"}}"
+  for body in #[Value.str item, ← SdkJson.jsonRead item] do
+    let got ← madeOf "load" { body, marked := false }
+    check (got == ("{\"id\":\"e1\"}", "", "")) s!"a body that is one JSON value is its record, not a text ({got})"
+  for (action, kind) in [("list", "text/event-stream"), ("load", "text/html"), ("load", "text/plain")] do
+    let (_, code, _) ← madeOf action { kind := kind }
+    check (code == "response_content_type") s!"a {action} answered with {kind} keeps its error ({code})"
+  let (_, code, message) ← madeOf "load" { status := 401.0 }
+  check (code == "request_status" && (message.splitOn "body: event: ping").length == 2)
+    s!"and so does a failed status ({code} {message})"
+
+def eventBoundCases : SIO Unit := do
+  let bound : Array (String × Value) := #[("limit.buffer", .num 64.0)]
+  let full := "".pushn 'x' 64
+  let most ← madeOf "load" { body := .str full } bound
+  check (most == (← heldText full)) s!"an event stream of limit.buffer bytes is taken ({most})"
+  let past : List (String × String × String) := [(full ++ "x", "", "is longer than"),
+    ("".pushn '€' 22, "", "is longer than"), ("data: one\n\n", "1000", "of 1000 bytes exceeds")]
+  for (body, length, how) in past do
+    let (_, code, message) ← madeOf "load" { body := .str body, length } bound
+    let want := s!"response: body {how} {SdkOption.path "limit.buffer"} (64 bytes)"
+    check (code == "response_too_large" && message.endsWith want)
+      s!"and one past it is refused: {want} ({code} {message})"
+  let key := "k0123456789abcdef"
+  let client ← streamClient "load" { body := .str s!"data: {key}\n\n" } #[("clean.values", ← newList #[.str key])]
+  let ctrl ← newMap #[("explain", ← emptyMap)]
+  let record ← SdkRuntime.opLoad client "zzmoon" (← emptyMap) ctrl
+  let mut told := ctrl
+  for name in ["explain", "result", "body"] do told ← SdkUtility.gp told name
+  let (raw, masked) := (← SdkUtility.gpS record "$body", ← SdkUtility.gpS told "$body")
+  check (raw == s!"data: {key}\n\n" && masked.startsWith "data: " && (masked.splitOn key).length == 1)
+    s!"a cleaned copy masks a secret in one ({masked})"
+
 def trailingSlashCases : SIO Unit := do
   let line (orig : String) (options : Array (String × Value)) (ctrl : Value) : SIO (Array String) := do
     let (client, sent) ← calls "list" ("{\"method\": \"GET\", \"orig\": \"" ++ orig ++
@@ -453,6 +551,9 @@ def main (args : List String) : IO UInt32 := do
   pathArgumentCases.run sctx
   dotSegmentCases.run sctx
   contentTypeCases.run sctx
+  urlValueCases.run sctx
+  eventStreamCases.run sctx
+  eventBoundCases.run sctx
   trailingSlashCases.run sctx
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx

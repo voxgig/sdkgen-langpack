@@ -111,6 +111,7 @@ const COVERED_LINES = {
   lean: [
     'paging: 60 case(s) walked',
     'features: a client held 31 setting(s) of the model',
+    'event stream: let go past 64 byte(s), at chunk 7 of 2000',
   ],
 }
 

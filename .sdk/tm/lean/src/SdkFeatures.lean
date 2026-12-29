@@ -183,7 +183,7 @@ def timeoutFeature : SIO Feature := do
                let ms ← optNum o "ms" 30000.0
                if ms <= 0.0 then inner c u f
                else do
-                 sp f "timeout" (.num (ms / 1000.0))
+                 sp f "timeout" (.num ms)
                  let start ← nowMs
                  let out ← inner c u f
                  let elapsed := (← nowMs) - start

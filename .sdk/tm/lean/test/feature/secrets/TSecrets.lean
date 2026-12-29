@@ -603,7 +603,7 @@ def exchangeTransportCases (ent : String) : SIO Unit := do
     let fds ← sentFetchdefs ep
     let f := fds.getD 0 .noval
     check (err.isNone && fds.size == 1 && (← gpS f "redirect") == "manual" &&
-        (← gp f "timeout") == .num 30.0 &&
+        (← gp f "timeout") == .num 30000.0 &&
         (← gpS (← gp f "headers") "content-type") == "application/json")
       "exchange: the purchase goes through the base transport, bounded at 30 seconds, following no redirect")
 

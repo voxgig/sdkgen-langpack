@@ -1,5 +1,5 @@
 import {
-  cmp, Content, File, ReadmeRefFeatures, bodyNote, codecTier, entityOps, featureDocs,
+  cmp, Content, File, ReadmeRefFeatures, bodyNote, codecTier, entityOps, featureDocs, optionPath,
 } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
@@ -15,8 +15,11 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
 
   // A Lean string holds UTF-8 text, so bytes are not sent yet.
   const feature = featureDocs(model, target).some((f: any) => 'binary' === f.name)
-  const notes = (Object.values(getModelPath(model, `main.${KIT}.entity`) || {}) as any[])
+  const entities = (Object.values(getModelPath(model, `main.${KIT}.entity`) || {}) as any[])
     .filter((e: any) => false !== e.active)
+  const ops = entities.flatMap((e: any) => entityOps(e))
+  const limit = optionPath(model, 'limit.buffer')
+  const notes = entities
     .flatMap((e: any) => entityOps(e)
       .filter((op: string) => 'create' === op || 'update' === op || 'patch' === op)
       .map((op: string) => ({
@@ -62,6 +65,26 @@ keep records.
       Content(`## Request bodies
 
 ${notes.map((n: any) => `### \`${n.call}\`\n\n${n.note}`).join('')}
+`)
+    }
+
+    if (ops.some((op: string) => 'list' !== op)) {
+      Content(`## Event streams
+
+A server can answer a call with an event stream, a body of the type
+\`text/event-stream\`, where the API declares JSON. The call returns when the
+server has ended the stream. Its result then holds the text under \`$body\`:
+read it with \`getprop result (.str "$body") .noval\`.
+${null == limit ? '' : `A text longer than the \`${limit}\` option fails the operation with the
+code \`response_too_large\`, and the SDK reads no more of it.
+`}${ops.includes('list') ? `\
+A \`list\` fails with the code \`response_content_type\`, because a stream is no
+list.
+` : ''}\
+A body that is one JSON value is read as JSON, whatever its type says.
+To read the events one by one, pass a transport of your own to
+\`SdkRuntime.mkClientWith\`.
+
 `)
     }
 
