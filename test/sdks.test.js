@@ -94,6 +94,19 @@ const CONTRACT_LINES = [
   'secrets: auth off with an unnamed exchange: 2 client(s) built',
 ]
 
+// What the suites print of sdkgen 5.7.0's and 5.8.0's changes, by target.
+const COVERED_LINES = {
+  dart: [
+    'paging: 60 case(s) walked',
+    'features: a client held 31 setting(s) of the model',
+    'event stream: let go past 64 byte(s), at chunk 3 of 2000',
+    'methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused',
+    'answers: 6 whole and 22 cut short, 0 misread',
+  ],
+  haskell: [],
+  lean: [],
+}
+
 function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LINES]) {
   const out = Path.join(tmp, name)
   for (const target of ['dart', 'haskell', 'lean']) {
@@ -102,7 +115,7 @@ function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LIN
   const lean = Path.join(out, 'lean')
   Fs.writeFileSync(Path.join(lean, 'lean-toolchain'), pin + '\n')
   Fs.writeFileSync(Path.join(lean, 'suite.sh'), 'lake --version\n' +
-    [...CONTRACT_LINES, ...memory].map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join('') +
+    [...CONTRACT_LINES, ...COVERED_LINES.lean, ...memory].map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join('') +
     (null == passUnder ?
     'echo "PASS 1  FAIL 0"\n' :
     'if [ "$(lake --version)" = "lake ' + passUnder + '" ]; then echo "PASS 1  FAIL 0"; ' +
@@ -115,14 +128,14 @@ function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LIN
 // requires of that target alone and the construction and secrets lines, then a
 // tally that passes.
 function suiteSdk(name, target, lines, contract = CONTRACT_LINES, alloc = ['SDK    ALLOC 20 MB a test'],
-  deadline = DEADLINE_LINES) {
+  deadline = DEADLINE_LINES, covered = COVERED_LINES[target]) {
   const out = Path.join(tmp, name + '-' + target)
   const dir = Path.join(out, target)
   Fs.mkdirSync(dir, { recursive: true })
   Fs.writeFileSync(Path.join(dir, 'lean-toolchain'), 'leanprover/lean4:v4.32.1\n')
   Fs.writeFileSync(Path.join(dir, 'suite.sh'),
     [...('lean' === target ? MEMORY_LINES : []), ...('haskell' === target ? alloc : []),
-      ...('dart' === target ? deadline : []), ...contract, ...lines, 'PASS 3  FAIL 0']
+      ...('dart' === target ? deadline : []), ...contract, ...covered, ...lines, 'PASS 3  FAIL 0']
       .map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join(''))
   Fs.writeFileSync(Path.join(dir, 'Makefile'), 'test:\n\t@sh suite.sh\n')
   return out
@@ -755,6 +768,31 @@ describe('sdks.js requires the lines the map refusal and an unnamed exchange pri
     Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: ['retry', 'secrets'] }))
     await rejects(run('haskell', out, env()),
       /no line matching \^secrets: auth off with an unnamed exchange/)
+  })
+})
+
+
+describe('sdks.js requires the lines of what sdkgen 5.7.0 and 5.8.0 changed', () => {
+
+  for (const target of ['dart']) {
+    test(target + ' fails without any one of them, unless it is a base branch\'s', async () => {
+      const all = COVERED_LINES[target]
+      for (const [i, line] of all.entries()) {
+        const out = suiteSdk('covered-' + i, target, PRIMARY_LINES, undefined, undefined, undefined,
+          all.filter((other) => line !== other))
+        await rejects(run(target, out, env()),
+          new RegExp('^Error: ' + target + ': the suite printed no line matching \\^' + line.slice(0, 8)))
+        strictEqual((await run(target, out, env(), false)).tallies.length, 1)
+      }
+    })
+  }
+
+  test('a record without paging asks for no table', async () => {
+    const lines = COVERED_LINES.dart.filter((line) => !line.startsWith('paging'))
+    const out = suiteSdk('covered-nopaging', 'dart', PRIMARY_LINES, undefined, undefined, undefined, lines)
+    Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ features: ['secrets'] }))
+    strictEqual((await run('dart', out, env())).tallies.length, 1)
   })
 })
 

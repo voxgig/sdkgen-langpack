@@ -1,6 +1,6 @@
 import 'harness.dart';
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show ProjectNameSDK;
 
 void tests() {
   describe('exists', () {

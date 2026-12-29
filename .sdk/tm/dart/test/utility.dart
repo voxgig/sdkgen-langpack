@@ -9,7 +9,7 @@ import 'dart:io';
 
 import 'harness.dart' show T;
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show BaseFeature, ProjectNameSDK, config;
 import '../lib/Schema.dart' show OPTSPEC;
 import '../lib/utility/OptionUtility.dart' show OPTION;
 import '../lib/utility/voxgig_struct.dart' as vs;

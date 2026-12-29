@@ -7,6 +7,8 @@ import {
   nom,
 } from '@voxgig/apidef'
 
+import { dartAccessor } from './Language_dart'
+
 
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
   const { target, ctx$: { model } } = props
@@ -27,7 +29,7 @@ const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
   const carrying = '' === opList ? '' : ` each
 carrying a small, uniform set of operations (${opList})`
 
-  Content(`The SDK exposes the API as capitalised, semantic **Entities** — for example \`client.${nom(exampleEntity, 'Name')}()\` —${carrying} instead of raw URL
+  Content(`The SDK exposes the API as capitalised, semantic **Entities** — for example \`client.${dartAccessor(nom(exampleEntity, 'Name'))}()\` —${carrying} instead of raw URL
 paths and query strings. You work with named resources and verbs, which
 keeps the cognitive load low.
 

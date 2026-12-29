@@ -26,7 +26,8 @@ import 'utility.dart'
         valuesOf,
         walk;
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart'
+    show BaseFeature, ProjectNameError, ProjectNameSDK, config;
 import '../lib/utility/ErrUtility.dart';
 import '../lib/utility/OptionUtility.dart' show OPTION, featurePath;
 import '../lib/utility/voxgig_struct.dart' as vs;

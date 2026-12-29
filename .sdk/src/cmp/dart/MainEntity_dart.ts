@@ -7,19 +7,19 @@ import {
   getModelPath
 } from '@voxgig/apidef'
 
+import { dartAccessor } from './Language_dart'
+
 
 const MainEntity = cmp(async function MainEntity(props: any) {
   const { entity } = props
   const { model } = props.ctx$
 
-  // Return the collision-free class TYPE (entityClassName); the accessor
-  // METHOD name (entity.Name) is unchanged so callers still write
-  // client.<Name>().
   const cls = entityClassName(entity, entityCollection(model))
+  const accessor = dartAccessor(entity.Name)
 
   Content(`
-  // Entity access: \`client.${entity.Name}().list()\` / \`client.${entity.Name}().load({'id': ...})\`.
-  ${cls} ${entity.Name}([dynamic entopts]) {
+  // Entity access: \`client.${accessor}().list()\` / \`client.${accessor}().load({'id': ...})\`.
+  ${cls} ${accessor}([dynamic entopts]) {
     return ${cls}(this, entopts);
   }
 

@@ -6,7 +6,7 @@ const { ok, strictEqual, deepStrictEqual } = require('node:assert')
 
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 
-const { PKG, CHILD, SHAPES, compile, consumerModel } = require('./stage')
+const { PKG, CHILD, SHAPES, compile, consumerModel, named } = require('./stage')
 
 
 // A list with two routes on different paths and no parameter both require:
@@ -54,6 +54,16 @@ function members(src, open, member) {
   const body = src.slice(start + open.length, src.indexOf('\n}', start))
   return [...body.matchAll(member)].map((m) => m[1])
 }
+
+
+// The capitalised names that Dart source uses bare, outside comments and strings.
+function bare(src) {
+  const code = src.replace(/\/\/[^\n]*/g, '').replace(/'(?:\\.|[^'\\\n])*'/g, "''")
+  return new Set([...code.matchAll(/(?<![.\w$])([A-Z]\w*[a-z]\w*)/g)].map((m) => m[1]))
+}
+
+
+const snake = (Name) => Name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
 
 
 describe('sdkgen-langpack: dart', () => {
@@ -114,6 +124,51 @@ describe('sdkgen-langpack: dart', () => {
       'dart: the moon remove does not take its parent from the record:\n' + step)
     strictEqual((step.match(/if \(!live\) \{/g) || []).length, 2,
       'dart: the moon remove checks outside the offline run:\n' + step)
+  })
+
+
+  test('an entity named like a part of the SDK takes the place of none', async () => {
+    const clientOf = (src) => src.slice(src.indexOf('\nclass DemoSDK {'))
+    const accessors = (src) => [...clientOf(src).matchAll(/^ {2}\w+Entity (\w+)\(\[dynamic entopts\]\) \{$/gm)]
+      .map((m) => m[1])
+    const declared = (src) => [...src.matchAll(/^class (\w+) \{$/gm)].map((m) => m[1])
+
+    const sdk = fileEnding(files, 'DemoSDK.dart')
+    const types = fileEnding(files, 'Types.dart')
+    const own = [...accessors(sdk), ...accessors(sdk).map((name) => name + 'Entity'), ...declared(types), 'DemoSDK']
+    const used = [...bare(clientOf(sdk))].filter((name) => !own.includes(name))
+    const exported = [...sdk.matchAll(/^export '[^']+' show ([^;]+);$/gm)]
+      .flatMap((m) => m[1].split(', ')).filter((name) => /^[A-Z]/.test(name))
+    const typed = [...bare(types)].filter((name) => !own.includes(name))
+    ok(['Future', 'Spec', 'String'].every((name) => used.includes(name)) && 2 < exported.length &&
+      ['Map', 'String'].every((name) => typed.includes(name)),
+      'dart: names used ' + used + '; exported ' + exported + '; typed ' + typed)
+
+    const names = [...new Set([...used, ...exported, ...typed, 'Error', 'File'])]
+    const taking = (await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, names.map((name) => named(snake(name))).join('')),
+    })).files
+    const client = fileEnding(taking, 'DemoSDK.dart')
+    const given = accessors(client)
+    const classes = declared(fileEnding(taking, 'Types.dart'))
+    deepStrictEqual(given.filter((name) => used.includes(name)), [])
+    deepStrictEqual(classes.filter((name) => [...exported, ...typed].includes(name)), [])
+    // A name that nothing uses stays, and a taken one is still to be found.
+    for (const name of ['Error', 'File']) {
+      ok(given.includes(name) && classes.includes(name), 'dart: ' + name + ' is not kept: ' + given + '; ' + classes)
+    }
+    for (const name of used) {
+      ok(given.includes(name + '_'), 'dart: no accessor ' + name + '_ in ' + given)
+    }
+    for (const name of [...exported, ...typed]) {
+      ok(classes.includes(name + 'Type'), 'dart: no type ' + name + 'Type in ' + classes)
+    }
+
+    // The documents and the tests call what the client has.
+    const calls = Object.entries(taking).filter(([path]) => path.startsWith('dart/') || !path.includes('/'))
+      .flatMap(([, text]) => [...String(text).matchAll(/\b(?:client|testsdk|plainsdk|sdk)\.([A-Z]\w*)\(/g)].map((m) => m[1]))
+    ok(names.length < new Set(calls).size + 1, 'dart: the documents and tests call ' + new Set(calls).size + ' accessors')
+    deepStrictEqual([...new Set(calls)].filter((name) => !given.includes(name)), [])
   })
 
 

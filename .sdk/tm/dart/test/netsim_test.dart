@@ -7,7 +7,7 @@
 import 'harness.dart';
 import 'utility.dart' show atPath;
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show ProjectNameSDK;
 
 // A project may start retry for every client, whose next attempt would succeed.
 dynamic _once() => atPath({

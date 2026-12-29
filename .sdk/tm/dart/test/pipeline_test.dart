@@ -39,7 +39,8 @@ import 'utility.dart'
         slotIds,
         unsigned;
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart'
+    show ProjectNameEntityBase, ProjectNameSDK, config, stdutil;
 import '../lib/ProjectNameError.dart';
 import '../lib/Operation.dart';
 import '../lib/Point.dart';

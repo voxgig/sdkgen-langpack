@@ -13,7 +13,6 @@ import 'dart:convert' show jsonDecode;
 
 import '../utility.dart' show atPath;
 
-import '../../lib/ProjectNameSDK.dart';
 import '../../lib/ProjectNameError.dart';
 import '../../lib/Config.dart';
 import '../../lib/Operation.dart';

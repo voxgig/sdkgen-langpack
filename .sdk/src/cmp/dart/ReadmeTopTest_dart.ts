@@ -10,7 +10,7 @@ import {
 import { dartPackageName } from './Package_dart'
 import { dartTestCall } from './utility_dart'
 
-import { LANG } from './Language_dart'
+import { LANG, dartAccessor } from './Language_dart'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -35,7 +35,7 @@ Future<void> main() async {
     const one = exampleVarName(eName.toLowerCase(), LANG)
     const eVar = 'list' === primaryOp ? entityListVar(one, LANG) : one
     Content(`${client}
-  final ${eVar} = await client.${eName}().${primaryOp}(${arg});
+  final ${eVar} = await client.${dartAccessor(eName)}().${primaryOp}(${arg});
 ${'list' === primaryOp
     ? `  for (final item in ${eVar}) {
     print(item.data());

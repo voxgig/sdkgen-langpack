@@ -11,7 +11,7 @@ import 'harness.dart';
 import 'utility.dart' show live;
 import 'feature/harness.dart';
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show ProjectNameSDK, config;
 import '../lib/utility/ErrUtility.dart';
 import '../lib/utility/voxgig_struct.dart' as vs;
 

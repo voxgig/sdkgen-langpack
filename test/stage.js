@@ -418,6 +418,59 @@ main: kit: flow: BasicNovaFlow: {
 `
 
 
+// An entity of that name, which is listed and loaded.
+function named(name) {
+  const Name = name.split('_').map((word) => word[0].toUpperCase() + word.slice(1)).join('')
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    list: {
+      name: "list"
+      points: [ {
+        g: {}, m: "GET", o: "/${name}", s: [{ lit: "${name}" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }
+        ] }
+        m: "GET", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+main: kit: flow: Basic${Name}Flow: {
+  entity: "${name}", kind: "basic", name: "Basic${Name}Flow"
+  step: [
+    { o: "list" }
+    { o: "load", i: { ref: "${name}_ref01", srcdatavar: "${name}_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`
+}
+
+
+// Entities named like a part of a client, or like a type or a word of a
+// language here, whose SDK did not compile.
+const TAKEN = ['config', 'direct', 'exception', 'function', 'future', 'graphql', 'list', 'map',
+  'prepare', 'prop', 'result', 'sort', 'spec', 'string', 'type', 'utility'].map(named).join('')
+
+
 // An update whose second route sends a raw body the model marks binary, so
 // a clean sweep has an operation to send bytes through.
 const BINARY = `
@@ -634,6 +687,6 @@ function docsRoot() {
 
 
 module.exports = {
-  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, OWNID, BINARY, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS,
-  compile, consumerModel, docsRoot, only,
+  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, OWNID, TAKEN, BINARY, NUMBERED, PLANET_PARENT,
+  REQUIRED_OPTIONS, compile, consumerModel, docsRoot, named, only,
 }

@@ -8,7 +8,7 @@ import {
 
 import { dartLit, dartOpArg, dartString } from './utility_dart'
 
-import { LANG } from './Language_dart'
+import { LANG, dartAccessor } from './Language_dart'
 
 
 const OP_DESC: Record<string, { method: string, desc: string }> = {
@@ -58,7 +58,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 `)
     }
 
-    Content(`Create an instance: \`final ${eVar} = client.${entity.Name}();\`
+    Content(`Create an instance: \`final ${eVar} = client.${dartAccessor(entity.Name)}();\`
 
 `)
 
@@ -112,7 +112,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
       Content(`#### Example: Load
 
 \`\`\`dart
-final ${eVar} = await client.${entity.Name}().load(${loadArg});
+final ${eVar} = await client.${dartAccessor(entity.Name)}().load(${loadArg});
 \`\`\`
 
 `)
@@ -122,7 +122,7 @@ final ${eVar} = await client.${entity.Name}().load(${loadArg});
       Content(`#### Example: List
 
 \`\`\`dart
-final ${entityListVar(eVar, LANG)} = await client.${entity.Name}().list(${dartOpArg(entity, 'list')});
+final ${entityListVar(eVar, LANG)} = await client.${dartAccessor(entity.Name)}().list(${dartOpArg(entity, 'list')});
 \`\`\`
 
 `)
@@ -136,7 +136,7 @@ final ${entityListVar(eVar, LANG)} = await client.${entity.Name}().list(${dartOp
       Content(`#### Example: Create
 
 \`\`\`dart
-final ${eVar} = await client.${entity.Name}().create({
+final ${eVar} = await client.${dartAccessor(entity.Name)}().create({
 `)
       createItems.map((it: any) => {
         Content(`  ${dartString(it.name)}: ${dartLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, LANG)}

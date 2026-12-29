@@ -5,7 +5,7 @@ import 'dart:convert';
 import '../../harness.dart';
 import '../../utility.dart';
 
-import '../../../lib/ProjectNameSDK.dart';
+import '../../../lib/ProjectNameSDK.dart' show ProjectNameSDK;
 
 void tests() {
   describe('EntityNameDirect', () {

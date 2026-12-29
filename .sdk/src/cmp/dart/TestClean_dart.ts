@@ -11,6 +11,7 @@ import {
 } from '@voxgig/sdkgen'
 
 import { dartStringLiteral } from './utility_dart'
+import { dartAccessor } from './Language_dart'
 
 
 // The canary sweep (port of the ts TestClean component): canaries in every
@@ -41,9 +42,9 @@ const TestClean = cmp(function TestClean(props: any) {
         const params = pointParams(ent.op[op]).map(dartStringLiteral).join(', ')
         candidates.push(
           `  _Candidate('${ent.name}.${op}', <String>[${params}],\n` +
-          `      (sdk, match, ctrl) => sdk.${nom(ent, 'Name')}().${op}(match, ctrl),\n` +
+          `      (sdk, match, ctrl) => sdk.${dartAccessor(nom(ent, 'Name'))}().${op}(match, ctrl),\n` +
           `      (sdk, match, callopts) =>\n` +
-          `          sdk.${nom(ent, 'Name')}().stream('${op}', {'reqmatch': match}, callopts)),`)
+          `          sdk.${dartAccessor(nom(ent, 'Name'))}().stream('${op}', {'reqmatch': match}, callopts)),`)
       }
     })
 
@@ -102,7 +103,7 @@ import 'utility.dart'
         settingPath,
         walk;
 
-import '../lib/${Name}SDK.dart';
+import '../lib/${Name}SDK.dart' show ${Name}SDK, config;
 import '../lib/${Name}Error.dart';
 import '../lib/feature/base/BaseFeature.dart';
 import '../lib/utility/ErrUtility.dart' show errmsg;

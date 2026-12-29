@@ -7,7 +7,8 @@ import 'dart:convert';
 import 'harness.dart';
 import 'utility.dart' show atPath, live;
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart'
+    show BaseFeature, ProjectNameEntityBase, ProjectNameSDK, config;
 import '../lib/Spec.dart';
 
 // A client whose config holds one entity with one operation, and whose

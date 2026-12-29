@@ -5,7 +5,7 @@
 
 import 'utility.dart' show live;
 
-import '../lib/ProjectNameSDK.dart';
+import '../lib/ProjectNameSDK.dart' show ProjectNameSDK;
 
 Future<void> main(List<String> args) async {
   final sdk = ProjectNameSDK(live(<String, dynamic>{'base': args[0], 'auth': {'active': false}}));

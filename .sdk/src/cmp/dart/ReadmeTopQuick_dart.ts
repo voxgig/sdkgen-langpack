@@ -10,7 +10,7 @@ import {
 import { dartPackageName } from './Package_dart'
 import { dartClient, dartLit, dartOpArg, dartString } from './utility_dart'
 
-import { LANG } from './Language_dart'
+import { LANG, dartAccessor } from './Language_dart'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -41,7 +41,7 @@ Future<void> main() async {
 
     if (opnames.includes('list')) {
       Content(`  // List all ${entityItemsPhrase(eName.toLowerCase())} (one entity per record, throws on error)
-  final ${entityListVar(eVar, LANG)} = await client.${eName}().list(${dartOpArg(exampleEntity, 'list')});
+  final ${entityListVar(eVar, LANG)} = await client.${dartAccessor(eName)}().list(${dartOpArg(exampleEntity, 'list')});
   for (final item in ${entityListVar(eVar, LANG)}) {
     print(item.data());
   }
@@ -63,7 +63,7 @@ Future<void> main() async {
         : ''
       Content(`
   // Load a specific ${eName.toLowerCase()} (returns the entity, throws on error)
-  final ${eVar} = await client.${eName}().load(${loadArg});
+  final ${eVar} = await client.${dartAccessor(eName)}().load(${loadArg});
   print(${eVar}.data());
 `)
     }

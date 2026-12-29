@@ -15,8 +15,8 @@ const { cmp, Project } = require('@voxgig/sdkgen')
 
 const { OFFLINE, offlineExamples, runExamples } = require('./examples')
 const {
-  PKG, TARGETS, CHILD, SHAPES, OWNID, BINARY, NUMBERED, REQUIRED_OPTIONS, compile, consumerModel, docsRoot,
-  only,
+  PKG, TARGETS, CHILD, SHAPES, OWNID, TAKEN, BINARY, NUMBERED, REQUIRED_OPTIONS, compile, consumerModel,
+  docsRoot, only,
 } = require('./stage')
 
 
@@ -276,11 +276,12 @@ const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) 
 
 
 // `public` declares no credential: PrepareAuth places nothing and the cases
-// that need one skip. Every other model declares one, so the suites place it:
-// `required` an `apikey` in an `api_key` header with no prefix, as petstore's
-// scheme does, `query` and `cookie` an `apikey` in the query or a cookie, and
-// the rest in `authorization`: `open` a bearer `token`, and `pair` and `basic`
-// a `username` and `password` as HTTP Basic. A cookie scheme's config names
+// that need one skip. It has the entities whose names are taken. Every other
+// model declares one, so the suites place it: `required` an `apikey` in an
+// `api_key` header with no prefix, as petstore's scheme does, `query` and
+// `cookie` an `apikey` in the query or a cookie, and the rest in
+// `authorization`: `open` a bearer `token`, and `pair` and `basic` a
+// `username` and `password` as HTTP Basic. A cookie scheme's config names
 // nothing in `needs`, so its 401 names no option.
 // `keyless` is what its SDK's construction and secrets tests print once they
 // have passed, which a run requires, since a skipped test exits cleanly too.
@@ -338,6 +339,7 @@ const MODELS = {
   },
   public: {
     auth: '',
+    entity: TAKEN,
     keyless: [
       'keyless: sent 1 request, no credential',
       'keyless: with auth off, sent 1 request, no credential',
@@ -589,6 +591,22 @@ function dartDeadline(rec) {
   ]
 }
 
+// What a suite prints once it has run its tests of what sdkgen 5.7.0 and 5.8.0
+// changed: the paging table, the settings of a feature that starts, an event
+// stream past its bound, the methods of a direct request, and cut answers.
+const COVERED = [
+  { line: /^paging: 60 case\(s\) walked$/, feature: 'paging', targets: ['dart'] },
+  { line: /^features: a client held [1-9]\d* setting\(s\) of the model$/, targets: ['dart'] },
+  { line: /^event stream: let go past 64 byte\(s\), at chunk \d+ of 2000$/, targets: ['dart'] },
+  { line: /^methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused$/, targets: ['dart'] },
+  { line: /^answers: [1-9]\d* whole and 22 cut short, 0 misread$/, targets: ['dart'] },
+]
+
+function covered(target, rec) {
+  return COVERED.filter(({ feature, targets }) => targets.includes(target) &&
+    (null == feature || (rec.features || FEATURES).includes(feature))).map(({ line }) => line)
+}
+
 // What every suite prints once its construction and secrets tests have
 // passed: the values construction refused where an option takes a map, where
 // the SDK generates the secrets feature, the clients an exchange with no name
@@ -831,7 +849,8 @@ async function run(target, out, env = process.env, held = true) {
     }
   }
 
-  const unmatched = (held ? [...contract(rec), ...(suite.printed ? suite.printed(rec) : [])] : [])
+  const unmatched = (!held ? [] :
+    [...contract(rec), ...covered(target, rec), ...(suite.printed ? suite.printed(rec) : [])])
     .filter((re) => !lines.some((l) => re.test(l)))
   if (0 < unmatched.length) {
     throw new Error(target + ': the suite printed no line matching ' +
