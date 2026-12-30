@@ -1,5 +1,6 @@
 import 'voxgig_struct.dart' as vs;
 import 'ParamUtility.dart';
+import 'PlainUtility.dart' show wireText;
 
 dynamic makeUrl(dynamic ctx) {
   final spec = ctx.spec;
@@ -48,19 +49,18 @@ dynamic makeUrl(dynamic ctx) {
 
   for (final item in vs.items(params)) {
     final key = item[0];
-    final val = item[1];
-    if (null != val) {
+    final sent = simpleItems(item[1]);
+    if (sent.isNotEmpty) {
       // A whole . or .. is a dot segment, which moves the request to another
       // route.
-      final text = val.toString();
+      final text = sent.map(_esc).join(',');
       if ('.' == text || '..' == text) {
         return ctx.error('url_param_invalid',
             'URL path parameter $key cannot be "$text".');
       }
-      final sent = vs.escurl(text);
-      url = url.replaceAll('{$key}', sent);
-      tail = tail.replaceAll('{$key}', sent);
-      resmatch[key] = val;
+      url = url.replaceAll('{$key}', text);
+      tail = tail.replaceAll('{$key}', text);
+      resmatch[key] = item[1];
     }
   }
 
@@ -128,7 +128,22 @@ const _queryDelimiter = {
   'tabDelimited': '%09',
 };
 
-String _esc(dynamic val) => vs.escurl(val is String ? val : val.toString());
+// The simple style of a path or a header: a list's items, or a map's names and
+// values in turn.
+List<dynamic> simpleItems(dynamic val) {
+  if (val is Map) {
+    return [
+      for (final item in vs.itemsPairs(val))
+        if (null != item[1]) ...item,
+    ];
+  }
+  return [
+    for (final item in val is List ? val : [val])
+      if (null != item) item,
+  ];
+}
+
+String _esc(dynamic val) => null == val ? '' : vs.escurl(wireText(val));
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing.

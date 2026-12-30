@@ -1335,6 +1335,38 @@ def setCookies (headers : Value) (cookies : Array String) : SIO Unit := do
   dropHeaders headers #["cookie"]
   if !cookies.isEmpty then sp headers "cookie" (.str ("; ".intercalate cookies.toList))
 
+/-- The simple style of a path or a header: a list's items, or a map's names
+    and values in turn. -/
+def simpleItems (val : Value) : SIO (Array String) := do
+  let mut out : Array String := #[]
+  match val with
+  | .list _ =>
+    for item in (← listItemsOf val) do
+      if !(isNullish item) then out := out.push (← stringify item)
+  | .map _ =>
+    for name in (← keysof val) do
+      let item ← getpropRaw val name
+      if !(isNullish item) then out := (out.push name).push (← stringify item)
+  | _ => if !(isNullish val) then out := out.push (← stringify val)
+  pure out
+
+def headerValue (name : String) (val : Value) : SIO String := do
+  pure ((if name.toLower == "cookie" then "; " else ",").intercalate (← simpleItems val).toList)
+
+/-- Headers as the text that goes out. A null stays, since it drops the
+    client's header of its name. -/
+def headerTexts (headers : Value) : SIO Value := do
+  let out ← emptyMap
+  for (name, val) in (← mapEntriesOf headers) do
+    if isNullish val then sp out name val
+    else sp out name (.str (← headerValue name val))
+  pure out
+
+/-- The headers a call passes itself. -/
+def callHeaders (ctx : Value) : SIO Value := do
+  let call ← gp (← gp ctx "ctrl") "headers"
+  if isMapV call then headerTexts call else pure .noval
+
 /-- A name after the place it is sent in. A header's has no case; a cookie's
     and a query parameter's have one. -/
 def placed (place name : String) : String × String :=
@@ -1372,7 +1404,7 @@ def ownNames (ctx : Value) : SIO (Array (String × String)) := do
   let mut cookies : Array String := #[]
   for (_, wire, val) in (← given "cookie") do
     cookies := cookies ++ cookieKeep (← cookiePair wire val) #[]
-  let call ← gp (← gp ctx "ctrl") "headers"
+  let call ← callHeaders ctx
   let path ← gpS (← gp ctx "point") "orig"
   pure ((← given "header").map (fun (_, wire, _) => placed "header" wire)
     ++ cookieNames cookies ++ (← namesIn call .noval path))
@@ -1383,11 +1415,11 @@ def sentNames (specV : Value) : SIO (Array (String × String)) := do
 
 def prepareHeaders (ctx : Value) : SIO Value := do
   let own ← match (← SdkOption.option ctx "headers") with
-    | .map i => clone (.map i)
+    | .map i => headerTexts (.map i)
     | _ => newMap #[("content-type", .str "application/json")]
   -- A call's own headers replace the client's of the same name, whatever its
   -- case; one given as null is removed from the call.
-  let call ← gp (← gp ctx "ctrl") "headers"
+  let call ← callHeaders ctx
   if isMapV call then
     cleanAddSensitive ctx (← newMap #[("headers", call)])
     for (name, val) in (← mapEntriesOf call) do
@@ -1398,14 +1430,14 @@ def prepareHeaders (ctx : Value) : SIO Value := do
 
   -- A header argument replaces a default of the same name, whatever its case.
   for (_, wire, val) in (← callArgs ctx "header") do
-    if !(isNov val) then
+    if !(isNullish val) then
       let key := wire.toLower
       dropHeaders out #[key]
-      sp out key (.str (← stringify val))
+      sp out key (.str (← headerValue key val))
 
   -- A cookie argument travels in the cookie header, form serialized and
   -- percent-encoded, replacing a same-named cookie the caller's headers send.
-  let sent := (← callArgs ctx "cookie").filter (fun (_, _, val) => !(isNov val))
+  let sent := (← callArgs ctx "cookie").filter (fun (_, _, val) => !(isNullish val))
   if 0 < sent.size then
     let mut names : Array String := #[]
     for (_, wire, val) in sent do
@@ -1729,6 +1761,17 @@ def routedArgNames (ctx : Value) : SIO (Array String) := do
       unless (← fieldArg ctx name) do names := names.push name
   pure names
 
+/-- The path of a transform that is one plain path: it reads a value and shapes
+    none, so its reader takes the value as it stands. -/
+def formPath (form : Value) : Option String :=
+  match form with
+  | .str s =>
+    let path := ((s.drop 1).dropEnd 1).toString
+    if s.length > 2 && s.startsWith "`" && s.endsWith "`"
+        && !path.any (fun c => c == '`' || c == '$') && !(path.splitOn ".").contains ""
+      then some path else none
+  | _ => none
+
 def transformRequest (ctx : Value) : SIO Value := do
   let specV ← gp ctx "spec"
   match specV with
@@ -1742,7 +1785,10 @@ def transformRequest (ctx : Value) : SIO Value := do
       if isNov reqform then pure reqdata
       else do
         let input ← newMap #[("reqdata", reqdata)]
-        transform input reqform
+        match formPath reqform with
+        -- A copy, since a step or a hook may write into the body.
+        | some path => clone (← getpath input (.str path))
+        | none => transform input reqform
     | _ => pure reqdata
   omitKeys out #["$action"]
 
@@ -1833,7 +1879,9 @@ def transformResponse (ctx : Value) : SIO Value := do
           let input ← newMap #[("ok", ok), ("status", status), ("statusText", stt),
                                ("headers", hdr), ("body", body),
                                ("resdata", resdata), ("resmatch", resmatch)]
-          let out ← transform input resform
+          let out ← match formPath resform with
+            | some path => getpath input (.str path)
+            | none => transform input resform
           sp resultV "resdata" out
           pure out
       | _ => pure .noval
@@ -1933,7 +1981,7 @@ def graphqlErrorCode (gqlerr : Value) : SIO String := do
 
 Variables come from the op's own arguments: a named variable binds to the
 like-named argument (`from`), and the input-object variable (empty `from`)
-takes the request data as a whole — which is what makes a generated
+takes the rest of the request data — which is what makes a generated
 create/update call look exactly like its REST equivalent. -/
 def graphqlBody (ctx : Value) : SIO Value := do
   let gql ← gp (← gp ctx "point") "graphql"
@@ -1951,6 +1999,8 @@ def graphqlBody (ctx : Value) : SIO Value := do
     let varlist ← match (← gp gql "vars") with
       | .list i => listItems i
       | _ => pure #[]
+    let mut taken := #["$action"]
+    for spec in varlist do taken := taken.push (← gpS spec "from")
     for spec in varlist do
       match spec with
       | .map _ => do
@@ -1960,12 +2010,12 @@ def graphqlBody (ctx : Value) : SIO Value := do
         let varFrom ← gpS spec "from"
         if name != "" then
           if varFrom == "" then do
-            -- The input object IS the request body. Strip the action
-            -- selector, which is an SDK-side point discriminator, not an API
-            -- field.
+            -- The input object IS the request body, less the action
+            -- selector, an SDK-side point discriminator, and each name
+            -- another variable takes.
             let body ← emptyMap
             for k in (← keysof reqsrc) do
-              if k != "$action" then sp body k (← gp reqsrc k)
+              if !taken.contains k then sp body k (← gp reqsrc k)
             sp variables name body
           else do
             -- Only send variables the caller actually supplied: sending an
@@ -2218,7 +2268,10 @@ def queryDelimiter : String → String
 /-- A query value as its parameter's style and explode send it, where OpenAPI's
     default is form and exploded. An empty list or map sends nothing. -/
 def queryPairs (point : Value) (key : String) (val : Value) : SIO (Array String) := do
-  let esc (v : Value) : SIO String := do escurlS (← jsString v)
+  let esc (v : Value) : SIO String := do
+    match v with
+    | .null | .noval => pure ""
+    | _ => escurlS (← jsString v)
   let entries : Option (Array (Option String × Value)) ← match val with
     | .list i => do
       let items ← listItems i
@@ -2295,17 +2348,17 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
     let params ← gp specV "params"
     for k in (← keysof params) do
       let v ← gp params k
-      if !(isNov v) then do
-        let text ← jsString v
+      let sent ← (← simpleItems v).mapM escurlS
+      if !sent.isEmpty then do
+        let text := ",".intercalate sent.toList
         -- A whole . or .. is a dot segment, which moves the request to another route.
         if text == "." || text == ".." then
           let e ← mkErr "url_param_invalid"
             ("URL path parameter " ++ k ++ " cannot be \"" ++ text ++ "\".")
           return (.str "", some e)
-        let enc ← escurl (.str text)
         sp resmatch k v
-        url := url.replace ("{" ++ k ++ "}") (vs enc)
-        tail := tail.replace ("{" ++ k ++ "}") (vs enc)
+        url := url.replace ("{" ++ k ++ "}") text
+        tail := tail.replace ("{" ++ k ++ "}") text
     -- A placeholder left in the route would send the request to the wrong route.
     -- The base's own placeholders are server variables, resolved with the options.
     let base' := (base.toList.reverse.dropWhile (· == '/')).reverse

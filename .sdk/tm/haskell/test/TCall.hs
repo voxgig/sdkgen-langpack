@@ -11,6 +11,7 @@ import Control.Monad (forM, forM_, when)
 import Data.IORef
 import Data.List (isInfixOf, isSuffixOf, sort, stripPrefix)
 import Data.Maybe (isNothing)
+import qualified Data.Text as T
 import Foreign.C (CInt (..), CString, withCString)
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
@@ -21,6 +22,7 @@ import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, isNullish, jsonif
 import SdkTypes
 import SdkHelpers
 import SdkConfig (makeConfig, makeFeature)
+import SdkJson (jsonRead)
 import qualified SdkFeatures as F
 import Testutil
 
@@ -155,6 +157,51 @@ updatePoint named req = do
   pure [ ("method", Str "PUT"), ("orig", Str "/planet/{planetId}/moon/{moonId}"), ("parts", parts)
        , ("params", params), ("args", args), ("transform", tr) ]
 
+-- An operation whose transforms are one plain path each: the entity, each body
+-- it sent, how often its answer was read, and the context of its last call.
+-- `write` is run on the body of a request that is about to go out.
+moonOf :: String -> [(String, Value)] -> (Value -> IO ()) -> IO (Entity, IORef [String], IORef Int, IORef (Maybe Context))
+moonOf action options write = do
+  sent <- newIORef []
+  asked <- newIORef 0
+  seen <- newIORef Nothing
+  active <- newIORef True
+  opts <- newIORef VNoval
+  parts <- ja [Str "moon"]
+  tr <- jo [("req", Str "`reqdata`"), ("res", Str "`body.items`")]
+  let probe = Feature { fName = "probe", fVersion = "0.0.1", fActive = active, fOptions = opts
+                      , fInit = \_ _ -> pure ()
+                      , fHook = \stage ctx -> do
+                          writeIORef seen (Just ctx)
+                          when (stage == "PreRequest") $ write =<< flip getp "body" =<< readIORef (cSpec ctx) }
+      method = if action `elem` ["load", "remove"] then "GET" else "POST"
+  ent <- entityOf action
+    [("method", Str method), ("orig", Str "/moon"), ("parts", parts), ("transform", tr)] options $ \sdk -> do
+      writeIORef (uFetcher (clUtility sdk)) $ \_ _ fetchdef -> do
+        body <- getStrD fetchdef "body" ""
+        modifyIORef' sent (++ [body])
+        headers <- emptyMap
+        res <- jo [ ("status", VNum 200), ("statusText", Str "OK"), ("headers", headers), ("body", Str moonText)
+                  , ("json", vfunc0 (modifyIORef' asked (+ 1) >> fromText moonText)) ]
+        pure (res, Nothing)
+      modifyIORef' (clFeatures sdk) (++ [probe])
+  pure (ent, sent, asked, seen)
+
+moonText :: String
+moonText = "{\"items\":{\"id\":\"item0\",\"list\":[{\"n\":1.5}],\"none\":null}}"
+
+fromText :: String -> IO Value
+fromText = jsonRead . T.pack
+
+-- A record as the answer holds it, and a change to one at both its levels.
+moonRecord :: IO Value
+moonRecord = flip getp "items" =<< fromText moonText
+
+spoil :: Value -> IO ()
+spoil v = do
+  setp v "id" (Str "changed")
+  mapM_ (\item -> setp item "n" (Str "changed")) =<< listItems =<< getp v "list"
+
 foreign import ccall unsafe "remove" removeFile :: CString -> IO CInt
 
 -- What an action writes to stderr, a line each.
@@ -173,7 +220,7 @@ tests :: Counters -> IO ()
 tests c = do
   pathArguments c >> dotSegments c >> contentTypes c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
-  failedStream c >> proxies c >> seededRecords c
+  failedStream c >> proxies c >> seededRecords c >> onePath c >> largeNumbers c
 
 pathArguments :: Counters -> IO ()
 pathArguments c = do
@@ -202,6 +249,57 @@ pathArguments c = do
   runTest c "call.a_config_naming_no_path_arguments_leaves_the_record_whole" $ do
     (reqs, _) <- update Nothing (Str "`reqdata`")
     pure (reqs == [(line, whole)])
+
+  runTest c "call.a_graphql_input_object_leaves_out_what_another_variable_takes" $ do
+    vars <- ja =<< mapM (\(name, from) -> jo [("name", Str name), ("from", Str from)]) [("id", "id"), ("input", "")]
+    gql <- jo [("doc", Str "q"), ("vars", vars)]
+    parts <- ja []
+    (ent, sent) <- calls "update" [ ("kind", Str "graphql"), ("method", Str "POST"), ("orig", Str "moonUpdate")
+                                  , ("parts", parts), ("graphql", gql) ] []
+    given <- jo [("id", Str "m1"), ("title", Str "T")]
+    ctrl <- emptyMap
+    _ <- eUpdate ent given ctrl
+    bodies <- map snd <$> readIORef sent
+    pure (bodies == ["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
+
+-- A number is a double, which tells whole ones apart up to 2^53.
+largeNumbers :: Counters -> IO ()
+largeNumbers c = runAction c "call.a_large_whole_number_goes_out_as_the_double_that_holds_it" $ do
+  parts <- ja [Str "moon", Str "{id}"]
+  params <- ja [Str "id"]
+  let named (kind, name, orig) = do
+        def <- jo [("name", Str name), ("orig", Str orig)]
+        (,) kind <$> ja [def]
+  args <- jo =<< mapM named
+    [ ("params", "id", "id"), ("path", "id", "id"), ("query", "after", "after")
+    , ("header", "since", "X-Since"), ("cookie", "mark", "mark") ]
+  sent <- newIORef []
+  made <- entityOf "update"
+    [ ("method", Str "PUT"), ("orig", Str "/moon/{id}"), ("parts", parts), ("params", params), ("args", args) ] [] $ \sdk ->
+    writeIORef (uFetcher (clUtility sdk)) $ \_ url fetchdef -> do
+      headers <- getp fetchdef "headers"
+      own <- mapM (fmap vstring . getp headers) ["x-since", "cookie"]
+      body <- getStrD fetchdef "body" ""
+      writeIORef sent (url : own ++ [body])
+      answer 200
+  let rows :: [(String, Double, String, String)]
+      rows =
+        [ ("1234567890123456", 1234567890123456, "1234567890123456", "1234567890123456")
+        , ("-9007199254740992", -9007199254740992, "-9007199254740992", "-9007199254740992")
+        , ("9007199254740993", 9007199254740993, "9007199254740992", "9007199254740992")
+        , ("9223372036854775807", 9223372036854775807, "9223372036854775808", "9.223372036854776e18") ]
+  places <- forM rows $ \(text, given, digits, inBody) -> do
+    held <- flip getp "id" =<< fromText ("{\"id\":" ++ text ++ "}")
+    forM [("read", held), ("given", VNum given)] $ \(how, n) -> do
+      ent <- F.makeEntity (eClient made) "zzmoon" VNoval
+      after <- ja [n, VNum 1]
+      record <- jo [("id", n), ("after", after), ("since", n), ("mark", n), ("at", n)]
+      _ <- eUpdate ent record =<< emptyMap
+      got <- readIORef sent
+      ensure (got == [ "http://api.test/moon/" ++ digits ++ "?after=" ++ digits ++ "&after=1", digits
+                     , "mark=" ++ digits, "{\"at\":" ++ inBody ++ "}" ]) (text ++ ", " ++ how ++ ": " ++ show got)
+      pure (length got)
+  putStrLn ("numbers: " ++ show (length rows) ++ " sent back in " ++ show (sum (concat places)) ++ " place(s)")
 
 dotSegments :: Counters -> IO ()
 dotSegments c = do
@@ -248,6 +346,13 @@ dotSegments c = do
     pure (map fst reqs ==
       [ "GET http://api.test/moon/" ++ on ++ "?archived=" ++ on ++ "&flags=true&flags=false&ratio=0.05"
       | on <- ["true", "false"] ])
+
+  runTest c "call.a_text_outside_ascii_goes_out_by_the_bytes_of_its_utf_8" $ do
+    (ent, sent) <- (\p -> calls "load" p []) =<< moon
+    match <- jo [("id", Str "\233\8364\128512"), ("near", Str "\26085\26412")]
+    _ <- eLoad ent match =<< emptyMap
+    reqs <- readIORef sent
+    pure (map fst reqs == ["GET http://api.test/moon/%C3%A9%E2%82%AC%F0%9F%98%80?near=%E6%97%A5%E6%9C%AC"])
 
 contentTypes :: Counters -> IO ()
 contentTypes c = runTest c "call.a_delete_without_a_body_states_no_content_type_but_the_one_its_call_passes" $ do
@@ -312,6 +417,24 @@ trailingSlash c = do
     forM_ paths $ \path -> F.direct (eClient ent) =<< jo [("path", Str path)]
     reqs <- readIORef sent
     pure (map fst reqs == map (host ++) paths)
+
+  runTest c "call.a_query_given_to_direct_as_text_follows_the_one_in_its_path" $ do
+    (ent, sent) <- (\p -> calls "list" p []) =<< point slashed
+    forM_ ["q=1", "?q=1", ""] $ \text ->
+      F.direct (eClient ent) =<< jo [("path", Str "/a?z=0"), ("query", Str text)]
+    reqs <- readIORef sent
+    pure (map fst reqs == map (host ++) ["/a?z=0&q=1", "/a?z=0&q=1", "/a?z=0"])
+
+  runTest c "call.direct_refuses_an_argument_that_holds_no_names" $ do
+    (ent, sent) <- (\p -> calls "list" p []) =<< point slashed
+    listed <- ja [Str "a"]
+    named <- mapM (\(name, v) -> jo [("path", Str "/a"), (name, v)])
+      [(name, v) | name <- ["headers", "query", "params"], v <- [listed, VNum 5]]
+    codes <- forM (Str "/a" : named) $ \args -> do
+      res <- F.direct (eClient ent) args
+      errCode =<< getp res "err"
+    reqs <- readIORef sent
+    pure (all (== "request_args_invalid") codes && null reqs)
 
   runWith c ["paging"] "call.a_followed_link_keeps_the_ending_the_server_gave_it" $ do
     let links = ["/c1/page?cursor=n2", "/c2/page/?cursor=n3"]
@@ -404,6 +527,24 @@ logLevels c = do
       ent <- logging []
       F.entityMatch ent . Just =<< jo [("id", Str "m1")]
     pure (hooks == ["PostConstruct", "PostConstructEntity", "SetMatch", "GetMatch"])
+
+  runWith c ["log"] "call.a_list_makes_the_entity_of_each_record_once" $ do
+    on <- jo [("active", VBool True)]
+    feature <- jo [("log", on)]
+    point <- moonPoint
+    items <- ja =<< mapM (\key -> jo [("id", Str key)]) ["m1", "m2"]
+    made <- newIORef (0 :: Int)
+    hooks <- written $ do
+      ent <- entityOf "list" point [("feature", feature)] $ \sdk ->
+        writeIORef (uFetcher (clUtility sdk)) $ \_ _ _ -> do
+          headers <- emptyMap
+          res <- jo [ ("status", VNum 200), ("statusText", Str "OK"), ("body", Str "[]")
+                    , ("headers", headers), ("json", jsonThunk items) ]
+          pure (res, Nothing)
+      writeIORef made . length =<< list ent
+    count <- readIORef made
+    -- One is the entity that the call is made on.
+    pure (count == 2 && length (filter (== "PostConstructEntity") hooks) == 3)
 
   runWith c ["log", "paging"] "call.log_masks_a_credential_in_its_line" $ do
     let key = "k0123456789abcdef"
@@ -611,6 +752,12 @@ seededRecords c = do
       && (case made of VNum 5 -> True; _ -> False)
       && created == ["five", "five"] && removed == ["missed", "missed"])
 
+  runTest c "call.test_mode_finds_a_record_by_a_large_number" $ do
+    sdk <- seeded ["id"] [("30000000000000000", [("title", Str "text")])]
+    _ <- call sdk eCreate [("id", VNum 1e16), ("title", Str "number")]
+    found <- mapM (\v -> title sdk [("id", v)]) [VNum 1e16, VNum 3e16, VNum 2e16]
+    pure (found == ["number", "text", "missed"])
+
   runTest c "call.test_mode_matches_a_number_and_its_text" $ do
     sdk <- seeded ["id"] [("a", [("size", VNum 2)]), ("b", [("size", Str "2")]), ("c", [("size", VNum 3)])]
     found <- forM [VNum 2, Str "2", VNum 4] $ \size -> mapM ident =<< call sdk eList [("size", size)]
@@ -660,3 +807,58 @@ seededRecords c = do
     sdk <- orbiting
     listed <- mapM ident =<< call sdk eList [("$action", Str "recent"), ("planet_id", Str "b")]
     pure (listed == ["m1", "m2", "m3"])
+
+onePath :: Counters -> IO ()
+onePath c = do
+  let ops = [("load", eLoad), ("create", eCreate), ("update", eUpdate), ("patch", ePatch), ("remove", eRemove)]
+      nothing = const (pure ())
+      sameNode a b = case (a, b) of (VMap x, VMap y) -> x == y; _ -> False
+
+  forM_ ops $ \(action, run) ->
+    runAction c ("call.one_path_a_" ++ action ++ "_reads_its_answer_once_and_holds_the_record_itself") $ do
+      (ent, _, asked, seen) <- moonOf action [] nothing
+      given <- moonRecord
+      _ <- run ent given =<< emptyMap
+      count <- readIORef asked
+      ensure (count == 1) ("the answer was read " ++ show count ++ " times")
+      result <- maybe (pure VNoval) (readIORef . cResult) =<< readIORef seen
+      told <- flip getp "items" =<< getp result "body"
+      held <- readIORef (eData ent)
+      ensure (sameNode told held) "the entity holds a copy"
+
+  forM_ [op | op@(action, _) <- ops, action `notElem` ["load", "remove"]] $ \(action, run) ->
+    runAction c ("call.one_path_a_" ++ action ++ "_sends_a_body_of_its_own") $ do
+      (ent, sent, _, _) <- moonOf action [] spoil
+      given <- moonRecord
+      _ <- run ent given =<< emptyMap
+      bodies <- mapM fromText =<< readIORef sent
+      want <- moonRecord
+      sameAs "the data of the caller" want given
+      spoil want
+      ensure (length bodies == 1) (show (length bodies) ++ " requests")
+      mapM_ (sameAs "the body" want) bodies
+
+  runAction c "call.one_path_an_entity_gives_and_takes_copies_of_its_data" $ do
+    (ent, _, _, _) <- moonOf "load" [] nothing
+    given <- moonRecord
+    want <- moonRecord
+    eDataSet ent given
+    spoil given
+    sameAs "the data, once what it was given is changed" want =<< eDataGet ent
+    spoil =<< eDataGet ent
+    sameAs "the data, once what it gave is changed" want =<< eDataGet ent
+
+  forM_ [True, False] $ \on ->
+    runAction c ("call.one_path_the_explain_record_holds_data_of_its_own_with_clean_" ++ (if on then "on" else "off")) $ do
+      clean <- jo [("active", VBool on)]
+      (ent, _, _, _) <- moonOf "load" [("clean", clean)] nothing
+      match <- emptyMap
+      explain <- emptyMap
+      _ <- eLoad ent match =<< jo [("explain", explain)]
+      result <- getp explain "result"
+      want <- moonRecord
+      forM_ [flip getp "items" =<< getp result "body", getp result "resdata"] $ \part -> do
+        shown <- part
+        sameAs "the explain record" want shown
+        spoil shown
+      sameAs "the data of the entity" want =<< eDataGet ent

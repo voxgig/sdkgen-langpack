@@ -1,6 +1,7 @@
 import 'voxgig_struct.dart' as vs;
 
 import 'ParamUtility.dart';
+import 'TransformResponseUtility.dart' show formPath;
 
 /* Convert entity data or match query into a structure suitable for use as
  * request data.
@@ -19,12 +20,16 @@ dynamic transformRequest(dynamic ctx) {
 
   try {
     final reqform = vs.getprop(pointProp(point, 'transform'), 'req');
-    final reqdata = vs.isfunc(reqform)
-        ? reqform(ctx)
-        : vs.transform(
-            {'reqdata': omit(ctx.reqdata, routedArgNames(ctx))}, reqform);
+    if (vs.isfunc(reqform)) {
+      return stripAction(reqform(ctx));
+    }
 
-    return stripAction(reqdata);
+    final store = {'reqdata': omit(ctx.reqdata, routedArgNames(ctx))};
+    final path = formPath(reqform);
+    // A copy, since a step or a hook may write into the body.
+    return stripAction(null == path
+        ? vs.transform(store, reqform)
+        : vs.clone(vs.getpath(store, path)));
   } catch (err) {
     return utility.makeError(ctx, err);
   }

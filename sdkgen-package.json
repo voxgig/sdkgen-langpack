@@ -3,9 +3,9 @@
     "package": 1
   },
   "name": "@voxgig/sdkgen-langpack",
-  "version": "0.19.1",
+  "version": "0.20.0",
   "engines": {
-    "sdkgen": ">=5.4.0"
+    "sdkgen": ">=5.9.0"
   },
   "provides": {
     "target": [

@@ -595,7 +595,8 @@ void tests() {
               'fetch_getonly_block',
               'fetch_mode_block',
               'fetch_test_block',
-              'request_aborted'
+              'request_aborted',
+              'request_body_encode'
             ]) {
               deepEqual([1, null, 0], await sent(code, threw), '$code $threw');
             }
@@ -1995,6 +1996,11 @@ void tests() {
           equal(2, rec.calls.length);
           await h.op({'op': 'load', 'path': '/w/1', 'headers': {'x-tenant': 'tenant-b'}});
           equal(2, rec.calls.length);
+
+          for (final tenant in [['a', 'b'], ['a', 'c'], 'a,b']) {
+            await h.op({'op': 'load', 'path': '/w/1', 'headers': {'x-tenant': tenant}});
+          }
+          equal(4, rec.calls.length, 'a list counts as the text that goes out');
         });
 
         test('a write drops its own path, what lies under it and its parent listing',

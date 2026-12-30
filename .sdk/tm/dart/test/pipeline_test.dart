@@ -1616,6 +1616,22 @@ void tests() {
       }
     });
 
+    test('only a failure at its JSON leaves the text', (t) async {
+      for (final (raised, code) in <(Object, String)>[
+        (FormatException('no json'), ''),
+        (HttpException('reset'), 'response_body_read'),
+        (ProjectNameError('own', 'its own'), 'own'),
+      ]) {
+        final res = {...reply(text), 'json': () => throw raised};
+        final raw = await _live('http://h', {
+          'system': {'fetch': (dynamic _url, dynamic _init) => res},
+          ..._bare(),
+        }).direct({'path': 'thing'});
+        deepEqual([code, code],
+            [errcode((await ran('load', res)).result.err), errcode(raw['err'])]);
+      }
+    });
+
     test('its type counts in any case, and with parameters', (t) async {
       for (final kind in [
         'text/event-stream; charset=utf-8',
@@ -1827,6 +1843,35 @@ void tests() {
         equal('url_param_missing', errcode(asked(path)), path);
       }
     });
+
+    test('a list or a map in a path goes out in the simple style, and an empty one fills nothing',
+        (t) {
+      for (final (id, route) in <(dynamic, String)>[
+        (['a', 'b c'], 'a,b%20c'),
+        ([1, null, true], '1,true'),
+        ({'r': 1, 'g': true, 'n': null}, 'g,true,r,1'),
+        ('a,b', 'a%2Cb'),
+        (5.0, '5'),
+      ]) {
+        equal('http://h/x/' + route, asked('/x/{id}', {}, {'params': {'id': id}}),
+            '$id');
+      }
+      for (final id in [[], {}, [null]]) {
+        equal('url_param_missing',
+            errcode(asked('/x/{id}', {}, {'params': {'id': id}})), '$id');
+      }
+      equal('url_param_invalid',
+          errcode(asked('/x/{id}', {}, {'params': {'id': ['..']}})));
+    });
+
+    test('a null in a list or a map of the query goes out empty, and a null alone is not sent',
+        (t) {
+      equal('http://h/x?a=1&b=&q=a&q=&q=b', asked('/x', {
+        'm': {'a': 1, 'b': null},
+        'q': ['a', null, 'b'],
+        'z': null,
+      }));
+    });
   });
 
   describe('pipeline:makeRequest', () {
@@ -1972,6 +2017,32 @@ void tests() {
       ok(identical(bytes, sent(bytes, raw)));
       ok(identical(numbers, sent(numbers, raw)));
       equal('[1,2]', sent(numbers));
+    });
+
+    test('a map that goes out for bytes is described in a copy, by the text sent',
+        (t) {
+      final body = <String, dynamic>{
+        'page': 'the text',
+        'count': BigInt.parse('18446744073709551615'),
+      };
+      const text = '{"page":"the text","count":18446744073709551615}';
+      final ctx = base({
+        'spec': {
+          'method': 'POST',
+          'headers': {},
+          'base': 'http://h',
+          'path': 'a',
+          'body': body,
+        },
+      });
+      ctx.reqdata = <String, dynamic>{r'$body': body};
+      ctx.point = <String, dynamic>{
+        'body': {'kind': 'raw', 'media': 'image/png', 'binary': true},
+      };
+      final fetchdef = stdutil.makeFetchDef(ctx);
+      equal(text, fetchdef['body']);
+      deepEqual({r'binary$': 'bytes', 'size': text.length, 'type': 'image/png'},
+          stdutil.clean(ctx, fetchdef)['body']);
     });
 
     // The headers a request goes out with: the call's own, or else the client's.
@@ -3258,6 +3329,66 @@ void tests() {
     });
   });
 
+  // A transform that is one plain path reads a value and shapes none.
+  describe('pipeline:a transform of one path', () {
+    const text = '{"items":{"id":"item0","b":[1,{"x":null}],"a":2.5}}';
+
+    dynamic read(dynamic body, dynamic form) {
+      final ctx = base({
+        'result': {'ok': true, 'status': 200, 'body': body},
+      });
+      ctx.point = Point({
+        'transform': {'res': form}
+      });
+      stdutil.transformResponse(ctx);
+      return ctx.result.resdata;
+    }
+
+    test('hands on the answer\'s own value', (t) {
+      final body = jsonDecode(text);
+      ok(identical(body, read(body, '`body`')), 'the whole answer is a copy');
+      ok(identical(body['items'], read(body, '`body.items`')), 'the record is a copy');
+      equal('item0', read(body, '`body.items.id`'));
+      equal(2.5, read(body, '`body.items.a`'));
+      equal(null, read(body, '`body.items.b.1.x`'));
+      equal(null, read(body, '`body.nope`'));
+      equal(null, read(null, '`body.items`'));
+      deepEqual({'id': 'item0'}, read(body, {'id': '`body.items.id`'}));
+      deepEqual(jsonDecode(text), body);
+    });
+
+    test('copies a value that no hook could write into', (t) {
+      final narrow = <String, Map<String, int>>{
+        'items': {'n': 1}
+      };
+      const fixed = <String, dynamic>{
+        'items': <String, dynamic>{'n': 1}
+      };
+      for (final body in <Map>[narrow, fixed]) {
+        read(body, '`body.items`')['n'] = 'written';
+        deepEqual({
+          'items': {'n': 1}
+        }, body);
+      }
+    });
+
+    test('gives a request a body of its own', (t) {
+      final given = jsonDecode('{"name":"n","list":[{"n":1.5}],"none":null}');
+      final ctx = stdutil.makeContext({
+        'point': {
+          'transform': {'req': '`reqdata`'}
+        },
+        'reqdata': given,
+      });
+      ctx.utility = stdutil;
+      final body = stdutil.transformRequest(ctx);
+      deepEqual(given, body);
+      body['name'] = 'written';
+      body['list'][0]['n'] = 'written';
+      deepEqual(jsonDecode('{"name":"n","list":[{"n":1.5}],"none":null}'), given);
+    });
+  });
+
   // A header, cookie or query argument travels where the definition declares
   // it. Port of the ts pathquery.test.ts cases.
   describe('pipeline:prepareHeaders + prepareQuery + transformRequest', () {
@@ -3303,6 +3434,27 @@ void tests() {
       deepEqual({'user-agent': 'sdk', 'idempotency-key': 'call'},
           stdutil.prepareHeaders(hctx(headerPoint, {'idempotency_key': 'call'}, {},
               {'Idempotency-Key': 'default', 'user-agent': 'sdk'})));
+    });
+
+    test('a header goes out as text, whatever the call gives', (t) {
+      dynamic sent(Map<String, dynamic> call) {
+        final ctx = hctx(headerPoint, {'x_trace': ['a', 1]}, {}, {'x-d': 'client'});
+        ctx.ctrl = {'headers': call};
+        return stdutil.prepareHeaders(ctx);
+      }
+
+      for (final (given, text) in <(dynamic, String)>[
+        (5, '5'),
+        (2.5, '2.5'),
+        (false, 'false'),
+        (['a', 1], 'a,1'),
+        ({'a': 1, 'b': null}, 'a,1'),
+      ]) {
+        deepEqual({'x-d': 'client', 'X-A': text, 'x-trace': 'a,1'},
+            sent({'X-A': given}), '$given');
+      }
+      deepEqual({'Cookie': 'a=1; b=2', 'x-trace': 'a,1'},
+          sent({'Cookie': ['a=1', 'b=2'], 'X-D': null}));
     });
 
     final cookiePoint = <String, dynamic>{
@@ -3648,6 +3800,29 @@ void tests() {
           deepEqual(
               {if (method.startsWith('P')) 'content-length': '0'}, seen[method], method);
         }
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
+    test('a header that is no text goes out as one', (t) async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final seen = <String, String?>{};
+      server.listen((req) {
+        for (final name in ['x-n', 'x-list', 'cookie', 'x-none']) {
+          seen[name] = req.headers.value(name);
+        }
+        req.response.close();
+      });
+      try {
+        await httpFetch('http://127.0.0.1:${server.port}/', <String, dynamic>{
+          'method': 'GET',
+          'headers': <String, dynamic>{
+            'x-n': 5, 'x-list': ['a', 1], 'cookie': ['a=1', 'b=2'], 'x-none': null
+          },
+        });
+        deepEqual({'x-n': '5', 'x-list': 'a,1', 'cookie': 'a=1; b=2', 'x-none': null},
+            seen);
       } finally {
         await server.close(force: true);
       }

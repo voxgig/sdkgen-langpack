@@ -88,14 +88,15 @@ class _Volume extends ProjectNameEntityBase {
     name = 'zzvolume';
   }
 
-  static _Volume seeded() {
+  static _Volume seeded([Map<String, dynamic>? records]) {
     final client = ProjectNameSDK.test({
       'entity': {
-        'zzvolume': {
-          'v1': {'shelf_id': 'a'},
-          'v2': {'shelf_id': 'b'},
-          'v3': <String, dynamic>{},
-        }
+        'zzvolume': records ??
+            {
+              'v1': {'shelf_id': 'a'},
+              'v2': {'shelf_id': 'b'},
+              'v3': <String, dynamic>{},
+            }
       }
     }, atPath(<String, dynamic>{}));
 
@@ -177,6 +178,25 @@ class _Boom extends BaseFeature {
   }
 }
 
+// Writes into the request it is about to send, and keeps the call's context.
+class _Writes extends BaseFeature {
+  dynamic ctx;
+
+  _Writes() {
+    name = 'writes';
+  }
+
+  @override
+  dynamic PreRequest(dynamic ctx) {
+    this.ctx = ctx;
+    if (null != ctx.spec.body) {
+      ctx.spec.body['name'] = 'hook';
+      ctx.spec.body['list'][0]['n'] = 'hook';
+    }
+    return null;
+  }
+}
+
 // Streams its own items, whatever the result.
 class _Streams extends BaseFeature {
   final List<dynamic> items;
@@ -247,6 +267,33 @@ void tests() {
     });
   });
 
+  describe('call:graphql', () {
+    test('an input object leaves out what another variable takes', (t) async {
+      final req = await _Calls('update', <String, dynamic>{
+        'kind': 'graphql',
+        'method': 'POST',
+        'orig': 'moonUpdate',
+        'parts': <dynamic>[],
+        'graphql': {
+          'doc': 'q',
+          'vars': [
+            {'name': 'id', 'from': 'id'},
+            {'name': 'input', 'from': ''},
+          ],
+        },
+      }).call({
+        'reqdata': {'id': 'm1', 'title': 'T'}
+      });
+      deepEqual(req['body'], {
+        'query': 'q',
+        'variables': {
+          'id': 'm1',
+          'input': {'title': 'T'}
+        },
+      });
+    });
+  });
+
   describe('call:dot-segment', () {
     final load = <String, dynamic>{
       'orig': '/moon/{id}',
@@ -258,6 +305,14 @@ void tests() {
         ]
       },
     };
+
+    test('a text outside ASCII goes out by the bytes of its UTF-8', (t) async {
+      final req = await _Calls('load', load).call({
+        'reqmatch': {'id': '\u00e9\u20ac\u{1f600}', 'near': '\u65e5\u672c'}
+      });
+      equal('GET http://api.test/moon/%C3%A9%E2%82%AC%F0%9F%98%80?near=%E6%97%A5%E6%9C%AC',
+          req['line']);
+    });
 
     test('a path parameter that is . or .. is refused before the transport', (t) async {
       final calls = _Calls('load', load);
@@ -613,6 +668,200 @@ void tests() {
           {...(await inner(ctx, url, fetchdef)) as Map, 'status': 500};
       utility.featureAdd(calls.client.rootctx, _Streams(['a', 'b']));
       deepEqual(await calls.entity.stream('list', {}).toList(), ['a', 'b']);
+    });
+  });
+
+  describe('call:one-path', () {
+    const text = '{"items":{"id":"item0","b":[1,{"x":null}],"a":2.5}}';
+
+    test('a call reads its answer once, and its record is the answer\'s own',
+        (t) async {
+      for (final op in ['load', 'create', 'update', 'patch', 'remove']) {
+        for (final active in [true, false]) {
+          var reads = 0;
+          final calls = _Calls(op, {
+            'method': 'load' == op || 'remove' == op ? 'GET' : 'POST',
+            'orig': '/moon',
+            'parts': ['moon'],
+            'transform': {'req': r'`reqdata`', 'res': r'`body.items`'},
+          }, {
+            'clean': {'active': active}
+          });
+          final utility = calls.client.utility();
+          final inner = utility.fetcher;
+          utility.fetcher = (dynamic ctx, dynamic url, dynamic fetchdef) async => {
+                ...(await inner(ctx, url, fetchdef)) as Map,
+                'body': text,
+                'json': () {
+                  reads++;
+                  return jsonDecode(text);
+                },
+              };
+          final hook = _Writes();
+          utility.featureAdd(calls.client.rootctx, hook);
+
+          final explain = <String, dynamic>{};
+          final data = jsonDecode('{"name":"n","list":[{"n":1.5}],"none":null}');
+          final out = await calls.entity.stream(op, {
+            'load' == op || 'remove' == op ? 'reqmatch' : 'reqdata': data
+          }, {
+            'ctrl': {'explain': explain}
+          }).toList();
+          final say = '$op, clean ${active ? 'on' : 'off'}';
+
+          equal(1, reads, '$say: the answer was read');
+          ok(identical(out.single, hook.ctx.result.resdata), '$say: the record is a copy');
+          ok(identical(out.single, hook.ctx.result.body['items']),
+              '$say: the record is not the answer\'s own');
+          deepEqual(jsonDecode(text)['items'], out.single, say);
+
+          deepEqual(jsonDecode('{"name":"n","list":[{"n":1.5}],"none":null}'), data,
+              '$say: the hook wrote into the data of the caller');
+          if ('load' != op && 'remove' != op) {
+            deepEqual({
+              'name': 'hook',
+              'list': [
+                {'n': 'hook'}
+              ],
+              'none': null
+            }, calls.sent.single['body'], say);
+          }
+
+          final told = explain['result'];
+          final kept = told is Map ? told['resdata'] : told.resdata;
+          out.single['b'][0] = 'written';
+          equal(1, kept['b'][0], '$say: the explain record holds the entity\'s data');
+        }
+      }
+    });
+  });
+
+  // Maps that each hold all of them, which a walk along every path never ends.
+  describe('call:linked-data', () {
+    Map<String, dynamic> linked(int count) {
+      final all = [
+        for (var i = 0; i < count; i++)
+          <String, dynamic>{'at': DateTime.utc(2026)}
+      ];
+      for (final one in all) {
+        one['near'] = [...all];
+      }
+      return all[0];
+    }
+
+    test('a call comes back at once, and refuses it as a body', (t) async {
+      final point = <String, dynamic>{
+        'method': 'POST',
+        'orig': '/moon',
+        'parts': ['moon'],
+      };
+      final watch = Stopwatch()..start();
+      var refused = 0;
+      var sent = 0;
+      for (final count in [6, 9, 12, 40]) {
+        for (final op in ['create', 'update', 'patch', 'direct']) {
+          final calls = _Calls(op, point);
+          dynamic raised;
+          if ('direct' == op) {
+            raised = (await calls.client.direct({
+              'path': '/moon',
+              'method': 'POST',
+              'body': linked(count)
+            }))['err'];
+          } else {
+            try {
+              await calls.call({'reqdata': linked(count)});
+            } catch (err) {
+              raised = err;
+            }
+          }
+          equal('request_body_encode', raised?.code, '$op of $count: $raised');
+          ok(
+              '${raised.message}'.contains(
+                  'the value of "near.0" has no JSON form (a circular reference)'),
+              '$op of $count: ${raised.message}');
+          deepEqual([], calls.sent, '$op of $count');
+          refused++;
+        }
+        final calls = _Calls('load', {...point, 'method': 'GET'});
+        await calls.call({'reqmatch': linked(count)});
+        sent += calls.sent.length;
+      }
+      ok(watch.elapsed < Duration(seconds: 5), '${watch.elapsed}');
+      print('linked: $refused call(s) refused, $sent sent');
+    });
+  });
+
+  // An int holds 64 bits, where a double tells whole numbers apart below 2^53.
+  describe('call:large-number', () {
+    const digits = [
+      '1234567890123456',
+      '9007199254740993',
+      '-9007199254740993',
+      '9223372036854775807',
+    ];
+
+    test('one read from an answer goes back in the digits it came in', (t) async {
+      var places = 0;
+      for (final text in digits) {
+        final calls = _Calls('update', {
+          'method': 'PUT',
+          'orig': '/moon/{id}',
+          'parts': ['moon', '{id}'],
+          'params': ['id'],
+          'args': {
+            'params': [
+              {'name': 'id', 'orig': 'id'}
+            ],
+            'path': [
+              {'name': 'id'}
+            ],
+            'query': <dynamic>[
+              {'name': 'after', 'orig': 'after'}
+            ],
+            'header': [
+              {'name': 'since', 'orig': 'X-Since'}
+            ],
+            'cookie': [
+              {'name': 'mark', 'orig': 'mark'}
+            ],
+          },
+        });
+        dynamic sent;
+        final utility = calls.client.utility();
+        final inner = utility.fetcher;
+        utility.fetcher = (dynamic ctx, dynamic url, dynamic fetchdef) {
+          final headers = fetchdef['headers'];
+          sent = ['$url', headers['x-since'], headers['cookie'], fetchdef['body']];
+          return inner(ctx, url, fetchdef);
+        };
+        await calls.call({
+          'reqdata': jsonDecode('{"id":$text,"after":[$text,1],"since":$text,'
+              '"mark":$text,"at":$text}')
+        });
+        deepEqual([
+          'http://api.test/moon/$text?after=$text&after=1',
+          text,
+          'mark=$text',
+          '{"at":$text}'
+        ], sent);
+        places += sent.length as int;
+      }
+      print('numbers: ${digits.length} sent back in $places place(s)');
+    });
+
+    test('two that a double takes for one are two ids in test mode', (t) async {
+      final ids = [9007199254740992, 9007199254740993];
+      final volume = _Volume.seeded({
+        for (final id in ids) '$id': <String, dynamic>{}
+      });
+      Future<String> found(String op, Map<String, dynamic> args) async =>
+          (await volume.ids(op, args)).join(' ');
+      for (final id in ids) {
+        equal(await found('load', {'id': id}), '$id');
+        equal(await found('update', {'id': id, 'title': 'new'}), '$id');
+      }
+      equal(await found('list', {}), ids.join(' '));
     });
   });
 

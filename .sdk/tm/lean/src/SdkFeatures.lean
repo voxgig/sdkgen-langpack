@@ -311,7 +311,8 @@ def headerDigest (key : ByteArray) (headers : Value) (anew : Array String := #[]
   if SdkUtility.isMapV headers then
     for k in (← keysof headers) do
       let v ← gp headers k
-      if !(isNullish v) && !anew.contains k then pairs := pairs.push (lower k, ← jsString v)
+      if !(isNullish v) && !anew.contains k then
+        pairs := pairs.push (lower k, ← SdkUtility.headerValue k v)
   let sorted := pairs.qsort (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))
   let text := String.join (sorted.toList.map (fun p => p.1 ++ ":" ++ p.2 ++ "\n"))
   pure (hex64 (siphash24 key text.toUTF8))

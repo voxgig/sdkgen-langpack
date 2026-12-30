@@ -353,11 +353,11 @@ ${desc}
 
 #### \`eDataGet :: IO Value\`
 
-Get the entity data.
+Get a copy of the entity data.
 
 #### \`eDataSet :: Value -> IO ()\`
 
-Set the entity data.
+Set the entity data to a copy of the value.
 
 #### \`eStream :: String -> Value -> Value -> IO [Value]\`
 

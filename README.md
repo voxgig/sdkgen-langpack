@@ -10,7 +10,7 @@ voxgig-sdkgen package add @voxgig/sdkgen-langpack
 npm run generate
 ```
 
-That installs all three targets. The pack needs `@voxgig/sdkgen` 5.4.0 or
+That installs all three targets. The pack needs `@voxgig/sdkgen` 5.9.0 or
 later, so a project updates sdkgen before it updates the pack. To take just
 one:
 
@@ -118,6 +118,27 @@ and nothing tells the whole of it from a part. JSON that ends early is no JSON,
 and fails with the code `response_json_invalid`. A text, such as an event stream
 that answers a call for JSON, ends early without an error. `dart` still finds
 the end of gzip data there, unless the data has several gzip members.
+
+## Whole numbers past 2^53
+
+In `dart` a whole number is an `int` of 64 bits, so an id or a time that a program
+passes back goes out in the digits it came in, up to 9223372036854775807. A longer
+one is a `BigInt` where a program gives it, and is rounded where an answer holds
+it.
+
+In `haskell` and `lean` every number is a double, as in JavaScript. A double holds
+each whole number up to 9007199254740992, which is 2^53, and rounds the larger
+ones, whether an answer or a program gives them. No error says so:
+
+| the number | goes out from `haskell` | goes out from `lean` |
+|---|---|---|
+| 1234567890123456 | as it is | as it is |
+| 9007199254740993 | 9007199254740992 | 9007199254740992 |
+| 9223372036854775807 | 9223372036854775808, or 9.223372036854776e18 in a JSON body | 9223372036854776000 |
+
+A call with such an id can reach another record. An id given as text goes out as it
+is, so give it as text where your program knows it. Where it comes from an answer, a
+transport of your own can hand it on as text.
 
 ## Each target states its own language
 
@@ -230,7 +251,7 @@ groups' files trimmed from the tree, the secrets suite registered, and a
 the `def: dart:`, `def: haskell:` and `def: lean:` maps; packs consume core
 feature models rather than copying them. The dart and lean entries ship from
 4.10.0 on and the haskell ones from 4.60.0; `engines.sdkgen` here requires
-`>=5.4.0`. Against an sdkgen without a target's entries the feature emits no
+`>=5.9.0`. Against an sdkgen without a target's entries the feature emits no
 plugin definitions for it, and that target's secrets test says so by name.
 
 **Haskell links OpenSSL for a group that needs it.** sekreto's haskell
@@ -273,6 +294,93 @@ vendor`, not a hand copy. `make vendor-audit` lists what upstream ships, in
 a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
+
+## Moving a project from 0.19 to 0.20
+
+0.20.0 needs `@voxgig/sdkgen` 5.9.0 or later, so update sdkgen first. It gives
+the three targets what sdkgen's own targets do from that version. Read the
+first four entries if a `dart` program passes dates, enums or other types of its
+own, and the later ones on hooks and on `system.fetch` if your project has either:
+they can ask you for an edit. Each entry names its targets:
+
+- **`dart`: a call sends each value in the form that JSON has for it.** A date, an
+  enum, a set or an object of a class of your own went out as its printed text,
+  such as `2026-01-02 03:04:05.000Z`, `Level.high` or `{1, 2}`, and no error said
+  so. A `DateTime` now goes out as ISO 8601 text, an enum as its name, a `Set` or
+  another `Iterable` as a list, an object with a `toJson` as what that gives, and
+  an entity of the SDK as its data. This holds in a body, a path, a query and a
+  header, and in the client's own `headers`, `params` and server variables. Check
+  the records that such a program wrote before. A `DateTime` in local time states
+  no offset, so call `toUtc()` where the API expects a moment in time. The SDK's
+  data types now have a `toJson`, so an operation takes one as its data. The
+  generated REFERENCE lists the types under "Values a call takes".
+- **`dart`: a hook finds those forms too.** `ctx.reqdata` and `ctx.reqmatch` hold
+  the text of a date and not the date. A hook or a feature of your own that reads
+  the type there needs an edit.
+- **`dart`: a body with a value that has no JSON form is refused.** The call fails
+  with the code `request_body_encode` before anything is sent, and the message
+  names the place, as in `the value of "items.0.v" has no JSON form`. `retry`
+  doesn't repeat it. A map that holds itself is refused so too.
+- **`dart`: `direct` and `prepare` read every kind of map.** They dropped a
+  `query`, `params` or `headers` that was no `Map`, and no error said so. Each can
+  now be a map with keys of any type or a list of pairs, and the query a text as
+  well, such as `a=1&b=2`. Anything else fails with the code
+  `request_args_invalid`.
+- **`haskell`: a raw request no longer drops an argument that is no map.** A
+  `query`, `params` or `headers` of another type was dropped, and no error said so.
+  A query given as text now goes out, after the one in the path. Anything else but
+  a map fails with the code `request_args_invalid`.
+- **`dart`, `haskell` and `lean`: a list in a path or a header goes out as its
+  items**, with commas between them, such as `a,b`. A map goes out as its names and
+  values in turn. In a path, `dart` sent the printed text of a list, `lean` encoded
+  the commas, and `haskell` left the place empty. In a header, `dart` sent the
+  printed text, `lean` left the header out, as it did one given as a boolean, and
+  `haskell` gave your `system.fetch` the list itself, as it did a number or a
+  boolean. An empty list fills nothing, so a call that gives one for a path
+  parameter fails with the code `url_param_missing`.
+- **`dart` and `lean`: a null inside a list or a map of a query goes out as an
+  empty value.** The items `a`, null and `b` under the name `q` go out as
+  `q=a&q=&q=b`. `dart` sent the text `null` in its place, and `lean` sent `null` in
+  a list and `undefined` in a map. To send nothing for such an item, leave it out
+  of the list.
+- **`dart`, `haskell` and `lean`: a GraphQL input object holds only the names that
+  are its own.** Where a mutation takes the id beside the input, an update of the
+  issue `i1` sent the id in both, `{"id":"i1","input":{"id":"i1","title":"T"}}`,
+  and a GraphQL server refuses an input with a name it does not declare. A name
+  that another variable takes now stays out of the input.
+- **`haskell`: text outside ASCII goes out in a URL as its UTF-8.** A `load` of the
+  id `café` asked for `/planet/caf%E9` and now asks for `/planet/caf%C3%A9`, which
+  is what a server reads as `café`. It is the same in a query and in a cookie.
+  Check the records that such a program changed or deleted.
+- **`haskell`: a `list` makes the entity of each record once.** It made each twice
+  and dropped one, so a hook of yours at `PostConstructEntity` ran twice for each
+  record. It now runs once.
+- **`haskell` and `lean`: the cache tells such headers apart.** Two calls that
+  differed only in a map in a header, or in `haskell` only in a list, shared one
+  answer.
+- **`haskell`: a body that is a list goes out as JSON.** Your `system.fetch` was
+  handed the list, and now gets its text, as it does for a map. One that wrote the
+  JSON of a list itself no longer needs to.
+- **`dart` and `haskell`: a text goes out in quotes where the endpoint declares a
+  JSON body**, since that is its JSON. Such a text went out as given. One for an
+  endpoint that declares another type still does.
+- **`haskell`: a failure while an event stream is read fails the call.** Where the
+  `json` of your `system.fetch` failed on an answer sent as an event stream, the
+  call returned the text as its record, and the failure was lost. It now fails with
+  the code `response_body_read`. Only a text that is no JSON still becomes the
+  record. In `dart` it was so already.
+- **`dart`, `haskell` and `lean`: a record is its answer's own value.** The SDK
+  copied each answer to read the record out of it, and no longer does. So a hook
+  that writes into the `resdata` of a result writes into the `body` of that result
+  as well. A transport that gives one value for several answers now shares it
+  between their records: have it give each answer a value of its own.
+- **`haskell`: `eDataGet` gives a copy of an entity's data, and `eDataSet` takes
+  one**, as in sdkgen's own targets. A program that wrote into the map from
+  `eDataGet` to change the entity now hands it to `eDataSet`.
+- **`haskell` and `lean`: the generated README says what becomes of a large whole
+  number**, which this version does not change. [Whole numbers past
+  2^53](#whole-numbers-past-253) has the numbers that go out. In test mode,
+  `haskell` now finds a record by an id given as a number of 17 digits or more.
 
 ## Moving a project from 0.19.0 to 0.19.1
 

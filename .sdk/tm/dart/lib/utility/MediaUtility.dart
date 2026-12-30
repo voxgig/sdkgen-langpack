@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'voxgig_struct.dart' as vs;
 
 import 'ParamUtility.dart';
+import 'PlainUtility.dart' show jsonBody;
 
 // The media types a point declares: `response` (the model's `rs`) for the
 // Accept header, and `body` (the model's `rb`) for the request body.
@@ -100,6 +101,13 @@ dynamic rawBody(dynamic reqdata) => reqdata is Map ? reqdata[RAW_BODY] : null;
 // raw request; anywhere else it is a JSON array.
 bool isBytes(dynamic body, dynamic point) =>
     body is TypedData || (body is List<int> && isRawRequest(point));
+
+// Bytes and a stream go as given, and every other body as JSON.
+dynamic requestBody(dynamic point, dynamic body) =>
+    null == body || body is Stream || isBytes(body, point)
+        ? body
+        : jsonBody(body,
+            declared: 'json' == vs.getprop(pointProp(point, 'body'), 'kind'));
 
 // A stream is read in full before the request goes out, so that a retry and a
 // redirect send the same bytes.

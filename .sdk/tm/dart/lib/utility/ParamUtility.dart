@@ -1,6 +1,7 @@
 import 'voxgig_struct.dart' as vs;
 
 import 'OptionUtility.dart' show OPTION, option;
+import 'PlainUtility.dart' show plain;
 
 /* Find value of a match parameter, possibly using an alias.
  *
@@ -41,7 +42,7 @@ dynamic paramValue(dynamic ctx, dynamic point, dynamic key) {
   dynamic val = vs.getprop(reqmatch, key);
 
   if (null == val) {
-    val = vs.getprop(match, key);
+    val = plain(vs.getprop(match, key));
   }
 
   if (null == val && null != akey) {
@@ -53,14 +54,14 @@ dynamic paramValue(dynamic ctx, dynamic point, dynamic key) {
   }
 
   if (null == val) {
-    val = vs.getprop(data, key);
+    val = plain(vs.getprop(data, key));
   }
 
   if (null == val && null != akey) {
     val = vs.getprop(reqdata, akey);
 
     if (null == val) {
-      val = vs.getprop(data, akey);
+      val = plain(vs.getprop(data, akey));
     }
   }
 

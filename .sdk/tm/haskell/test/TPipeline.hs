@@ -1265,6 +1265,23 @@ tests c = do
     codes <- mapM (\path -> asked "http://h" "" path []) ["/x?user={name}", "/x#{name}"]
     pure (codes == ["url_param_missing", "url_param_missing"])
 
+  runAction c "make_url.a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing" $ do
+    words' <- ja [Str "a", Str "b c"]; mixed <- ja [VNum 1, VNull, VBool True]
+    named <- jo [("r", VNum 1), ("g", VBool True), ("n", VNull)]
+    none <- emptyList; bare <- emptyMap; nulls <- ja [VNull]; up <- ja [Str ".."]
+    let filled at = do
+          cl <- client; ctx <- mkCtx cl "load"
+          params <- jo [("id", at)]
+          writeIORef (cSpec ctx) =<< newSpec =<< jo [("base", Str "http://h"), ("path", Str "/x/{id}"), ("params", params)]
+          writeIORef (cResult ctx) =<< newResult =<< emptyMap
+          (url, merr) <- makeUrlUtil ctx
+          maybe (pure (vstring url)) errCode merr
+    forM_ [ (words', "http://h/x/a,b%20c"), (mixed, "http://h/x/1,true"), (named, "http://h/x/g,true,r,1")
+          , (Str "a,b", "http://h/x/a%2Cb"), (none, "url_param_missing"), (bare, "url_param_missing")
+          , (nulls, "url_param_missing"), (up, "url_param_invalid") ] $ \(at, want) -> do
+      got <- filled at
+      ensure (got == want) ("expected " ++ want ++ ", got " ++ got)
+
   runTest c "make_request.guard_no_spec" $ do
     cl <- client; ctx <- mkCtx cl "load"
     writeIORef (cSpec ctx) VNoval
@@ -1305,6 +1322,34 @@ tests c = do
     bs <- getp fd "body"
     rv <- readIORef (cResult ctx)
     pure (isNothing merr && (case bs of Str s -> not (null s); _ -> False) && ismap rv)
+
+  runAction c "make_url.a_null_in_a_list_or_a_map_of_the_query_goes_out_empty_and_a_null_alone_is_not_sent" $ do
+    cl <- client; ctx <- mkCtx cl "load"
+    named <- jo [("a", VNum 1), ("b", VNull)]
+    listed <- ja [Str "a", VNull, Str "b"]
+    query <- jo [("m", named), ("q", listed), ("z", VNull)]
+    writeIORef (cSpec ctx) =<< newSpec =<< jo [("base", Str "http://h"), ("path", Str "/x"), ("query", query)]
+    writeIORef (cResult ctx) =<< newResult =<< emptyMap
+    (url, merr) <- makeUrlUtil ctx
+    ensure (isNothing merr && vstring url == "http://h/x?a=1&b=&q=a&q=&q=b") (vstring url)
+
+  runAction c "make_fetch_def.a_list_is_json_and_so_is_a_scalar_where_the_point_declares_it" $ do
+    cl <- client
+    listed <- ja [VNum 1, Str "a"]
+    let sent kind body = do
+          ctx <- mkCtx cl "load"
+          declared <- jo [("kind", Str kind)]
+          writeIORef (cPoint ctx) =<< jo [("body", declared)]
+          sp <- fullSpec
+          setp sp "method" (Str "POST")
+          setp sp "body" body
+          writeIORef (cSpec ctx) sp
+          (fd, merr) <- makeFetchDefUtil ctx
+          ensure (isNothing merr) kind
+          getp fd "body"
+    forM_ [ ("json", listed, "[1,\"a\"]"), ("raw", listed, "[1,\"a\"]"), ("json", Str "a b", "\"a b\"")
+          , ("json", VNum 2.5, "2.5"), ("json", VBool True, "true"), ("raw", Str "a b", "a b") ] $
+      \(kind, body, text) -> sameAs (kind ++ " " ++ text) (Str text) =<< sent kind body
 
   runTest c "done.returns_resdata_on_success" $ do
     cl <- client; ctx <- mkCtx cl "load"
@@ -1472,6 +1517,25 @@ tests c = do
     pure (rc == "fetch_getonly_block" && rm == "[GET-ONLY GUARD] blocked POST /planet/p1"
           && not ("GUARDKEY01" `isInfixOf` rm) && pc == "fetch_no_transport")
 
+  runAction c "transform_response.one_path_reads_the_answers_own_value_and_a_map_is_shaped" $ do
+    cl <- client
+    body <- jsonRead (T.pack "{\"items\":{\"id\":\"item0\",\"b\":[1,{\"x\":null}]}}")
+    record <- getp body "items"
+    shape <- jo [("name", Str "`body.items.id`")]
+    shaped <- jo [("name", Str "item0")]
+    let made form = do
+          ctx <- mkCtx cl "load"
+          tr <- jo [("res", form)]
+          writeIORef (cPoint ctx) =<< jo [("transform", tr)]
+          writeIORef (cResult ctx) =<< newResult =<< jo [("ok", VBool True), ("body", body)]
+          transformResponseUtil ctx
+    forM_ [ (Str "`body.items`", record), (Str "`body.items.b.0`", VNum 1), (Str "`body.items.b.1.x`", VNoval)
+          , (Str "`body.nope`", VNoval), (shape, shaped) ] $ \(form, want) -> do
+      name <- jsonEncode True Nothing form
+      sameAs name want =<< made form
+    got <- made (Str "`body.items`")
+    ensure (case (got, record) of (VMap x, VMap y) -> x == y; _ -> False) "the record is a copy"
+
   runTest c "test_feature.update_finds_its_record_as_load_does" $ do
     cfg0 <- clone =<< makeConfig
     let point = do
@@ -1634,6 +1698,19 @@ eventStreams c = do
     forM_ [(op, marks) | op <- ["load", "create", "update", "patch", "remove"], marks <- both] $ \(op, marks) -> do
       want <- held text
       gives (op ++ " " ++ show marks) want =<< ran op =<< reply marks streamed 200 [text]
+
+  runAction c "event_stream.only_a_failure_at_its_json_leaves_the_text" $ do
+    let raising what = do
+          headers <- jo [("content-type", Str streamed)]
+          jo [("status", VNum 200), ("statusText", Str "OK"), ("headers", headers), ("body", Str text), ("json", vfunc0 what)]
+        own = throwIO . SdkException =<< mkErr "own" "its own"
+    forM_ [ (jsonRead (T.pack "no json"), ""), (ioError (userError "reset"), "response_body_read"), (own, "own") ] $
+      \(what, want) -> do
+        result <- ran "load" =<< raising what
+        cl <- answering [] (\_ _ -> raising what)
+        res <- F.direct cl =<< jo [("path", Str "b")]
+        codes <- mapM (\v -> errCode =<< getp v "err") [result, res]
+        ensure (codes == [want, want]) (want ++ ": " ++ show codes)
 
   runAction c "event_stream.its_type_counts_in_any_case_and_with_parameters" $
     forM_ ["text/event-stream; charset=utf-8", "TEXT/Event-Stream", "text/event-stream;x=y"] $ \kind -> do

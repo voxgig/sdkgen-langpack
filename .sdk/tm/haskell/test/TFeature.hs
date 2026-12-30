@@ -1405,6 +1405,16 @@ tests c = do
     n2 <- length <$> readIORef calls
     pure (n1 == 2 && n2 == 2)
 
+  runWith c ["cache"] "feature.cache_a_list_or_a_map_in_a_header_keeps_two_requests_apart" $ do
+    (srv, calls) <- recordingServer Nothing
+    copts <- jo [("ttl", VNum 10000)]
+    h <- makeClientH [("cache", copts)] (Just srv) []
+    let load v = runOpH h (defaultOpArgs { oaPath = Just "/w/1", oaHeaders = [("x-tags", v)] })
+    asked <- sequence [ja [Str "a", Str "b"], ja [Str "a", Str "c"], jo [("a", VNum 1)], jo [("a", VNum 2)]]
+    mapM_ load (asked ++ [Str "a,b", Str "a,2"])
+    n <- length <$> readIORef calls
+    pure (n == 4)
+
   runWith c ["cache"] "feature.cache_write_drops_path_under_and_parent" $ do
     (srv, calls) <- recordingServer Nothing
     copts <- jo [("ttl", VNum 10000)]

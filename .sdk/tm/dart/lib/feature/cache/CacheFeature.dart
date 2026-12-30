@@ -8,6 +8,7 @@ import '../../utility/ErrUtility.dart';
 import '../../utility/FetcherUtility.dart' show showsText;
 import '../../utility/MediaUtility.dart'
     show hasBody, headerValue, isJsonMedia, jsonText;
+import '../../utility/PlainUtility.dart' show headerText;
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
@@ -141,7 +142,7 @@ class CacheFeature extends BaseFeature {
     if (headers is Map) {
       headers.forEach((k, v) {
         if (null != v && !percall.contains(k)) {
-          pairs.add([k.toString().toLowerCase(), v.toString()]);
+          pairs.add([k.toString().toLowerCase(), headerText(k.toString(), v)]);
         }
       });
     }

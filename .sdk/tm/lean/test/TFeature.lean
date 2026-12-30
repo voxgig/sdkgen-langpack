@@ -647,6 +647,11 @@ def cacheCases : SIO Unit := do
   check ((← d #[("Accept", .str "x"), ("B", .str "y")]) == (← d #[("b", .str "y"), ("accept", .str "x")])
       && (← d #[("accept", .str "x")]) != (← d #[("accept", .str "z")]))
     "cache: the key's header digest ignores name case and order, and tells values apart"
+  let tagged (v : Value) : SIO String := d #[("x-tags", v)]
+  check ((← tagged (← newMap #[("a", .num 1.0)])) != (← tagged (← newMap #[("a", .num 2.0)]))
+      && (← tagged (← newList #[.str "a", .str "b"])) != (← tagged (← newList #[.str "a", .str "c"]))
+      && (← tagged (← newList #[.str "a", .str "b"])) == (← tagged (.str "a,b")))
+    "cache: the key's header digest takes a list or a map as the text that goes out"
   let life (control : String) : SIO Float := do
     SdkFeatures.cacheLifetime (← newMap #[("Cache-Control", .str control)]) 5000.0
   check ((← life "public, max-age=1") == 1000.0 && (← life "max-age=\"9\"") == 5000.0

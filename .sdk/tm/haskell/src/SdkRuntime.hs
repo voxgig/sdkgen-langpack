@@ -99,8 +99,9 @@ randInt n
 nextCtxId :: IO String
 nextCtxId = do n <- randInt 90000000; pure ("C" ++ show (10000000 + n))
 
+-- By the bytes of the text's UTF-8: the library writes a character's code point.
 escurlS :: String -> IO String
-escurlS s = do r <- escurl (Str s); pure (case r of Str x -> x; _ -> s)
+escurlS s = do r <- escurl (Str (map toEnum (utf8Bytes s))); pure (case r of Str x -> x; _ -> s)
 
 escreS :: String -> IO String
 escreS s = do r <- escre (Str s); pure (case r of Str x -> x; _ -> s)
@@ -588,7 +589,7 @@ cleanAddSensitiveFrom under0 cfg v0 = do
         | depth >= cleanMaxDepth = pure ()
         | otherwise = case v of
             Str _ -> when under (cleanAddCfg cfg v)
-            VNum _ -> when under (do t <- stringify v; cleanAddCfg cfg (Str t))
+            VNum _ -> when under (cleanAddCfg cfg . Str =<< wireText v)
             VList ref | SeenL ref `notElem` seen -> do
               its <- readIORef ref
               mapM_ (go under (depth + 1) (SeenL ref : seen)) its
@@ -669,7 +670,15 @@ cleanExplain ctx = do
   ctrl <- readIORef (cCtrl ctx)
   explain <- getp ctrl "explain"
   case explain of
-    VMap _ -> do cleaned <- cleanUtil ctx explain; overwriteMap explain cleaned
+    VMap _ -> do
+      cleaned <- cleanUtil ctx explain
+      overwriteMap explain cleaned
+      active <- crActive <$> (cleanRule =<< cleanConfigOf ctx)
+      result <- getp explain "result"
+      case result of
+        -- With clean off it shares the data the entity holds.
+        VMap _ | not active -> setp explain "result" =<< clone result
+        _ -> pure ()
     _ -> pure ()
 
 -- The serialised context leaves the pipeline (a logger, an error dump), so
@@ -820,14 +829,10 @@ prepareMethodUtil ctx = do
 
 prepareHeadersUtil :: Context -> IO Value
 prepareHeadersUtil ctx = do
-  h <- option ctx (optionEntry "headers")
-  own <- case h of
-    VNoval -> emptyMap
-    _ -> do c <- clone h; case c of VMap _ -> pure c; _ -> emptyMap
+  own <- headerTexts =<< option ctx (optionEntry "headers")
 
   -- A call's own headers replace the client's of the same name, whatever its case.
-  ctrl <- readIORef (cCtrl ctx)
-  call <- case ctrl of VMap _ -> getp ctrl "headers"; _ -> pure VNoval
+  call <- callHeaders ctx
   case call of
     VMap _ -> do
       cleanAddSensitiveUtil ctx =<< jo [("headers", call)]
@@ -846,8 +851,7 @@ prepareHeadersUtil ctx = do
   forM_ hargs $ \(_, wire, val) -> when (not (isNullish val)) $ do
     let key = lowerS wire
     dropHeaders out [key]
-    s <- stringify val
-    setp out key (Str s)
+    setp out key . Str =<< headerValue key val
 
   -- A cookie argument travels in the cookie header, form serialized and
   -- percent-encoded, replacing a same-named cookie the caller's headers send.
@@ -866,6 +870,37 @@ prepareHeadersUtil ctx = do
   when (1 < length spelled) (setCookies out =<< sentCookies out [])
 
   pure out
+
+-- The headers a call passes itself, as the text that goes out.
+callHeaders :: Context -> IO Value
+callHeaders ctx = do
+  ctrl <- readIORef (cCtrl ctx)
+  call <- case ctrl of VMap _ -> getp ctrl "headers"; _ -> pure VNoval
+  case call of VMap _ -> headerTexts call; _ -> pure VNoval
+
+-- A null stays, since it drops the client's header of its name.
+headerTexts :: Value -> IO Value
+headerTexts headers = do
+  names <- case headers of VMap _ -> keysof headers; _ -> pure []
+  jo =<< mapM (\name -> do
+    val <- getpropRaw headers name
+    (,) name <$> (if isNullish val then pure val else Str <$> headerValue name val)) names
+
+headerValue :: String -> Value -> IO String
+headerValue name val =
+  intercalate (if "cookie" == lowerS name then "; " else ",") <$> simpleItems val
+
+-- The simple style of a path or a header: a list's items, or a map's names and
+-- values in turn.
+simpleItems :: Value -> IO [String]
+simpleItems val = case val of
+  VMap _ -> fmap concat . mapM (\(k, v) -> (\text -> [k, text]) <$> wireText v) =<< heldPairs val
+  VList _ -> mapM wireText . filter (not . isNullish) =<< listItems val
+  _ -> if isNullish val then pure [] else (: []) <$> wireText val
+
+-- The text that goes out. Struct's own gives a large number an exponent.
+wireText :: Value -> IO String
+wireText val = case val of VNum _ -> pure (vstring val); _ -> stringify val
 
 -- Removes the headers of these lower-case names, however each is spelled.
 dropHeaders :: Value -> [String] -> IO ()
@@ -939,7 +974,7 @@ ownNames ctx = do
       under key m = case m of VMap _ -> getp m key; _ -> pure VNoval
   hargs <- given "header"
   cookies <- mapM (\(_, wire, val) -> cookiePair wire val) =<< given "cookie"
-  call <- under "headers" =<< readIORef (cCtrl ctx)
+  call <- callHeaders ctx
   direct <- under "direct" =<< readIORef (cOut ctx)
   query <- under "query" direct
   asked <- under "path" direct
@@ -966,7 +1001,7 @@ lowerS = map toLower
 -- its own keys, and every value is percent-encoded.
 cookiePair :: String -> Value -> IO String
 cookiePair wire val = do
-  let esc v = stringify v >>= escurlS
+  let esc v = wireText v >>= escurlS
   pairs <- case val of
     VList _ -> do
       xs <- listItems val
@@ -1157,6 +1192,37 @@ directDefault ctx name = modelNames ctx name >>= go
     go (model : rest) = do
       v <- paramDefault ctx model ""
       if isNullish v then go rest else pure v
+
+withQuery :: String -> String -> String
+withQuery path given
+  | null text = path
+  | otherwise = route ++ query ++ sep ++ text ++ fragment
+  where
+    text = case given of { (lead : rest) | lead `elem` "?&" -> rest; _ -> given }
+    (route, query, fragment) = partUrl path
+    sep | null query = "?"
+        | last query `elem` "?&" = ""
+        | otherwise = "&"
+
+-- A raw request's arguments as the pipeline reads them: its path takes a query
+-- given as text. One that holds no names is refused.
+directArgs :: Value -> IO Value
+directArgs fetchargs = do
+  let refused why = throwIO . SdkException =<< mkErr "request_args_invalid" ("raw request: " ++ why)
+      named v = case v of { VMap _ -> True; _ -> isNullish v }
+  unless (named fetchargs) $ refused ("takes a map of arguments, got " ++ kindOf fetchargs)
+  args <- copyMap fetchargs
+  asked <- getp args "query"
+  case asked of
+    Str text -> do
+      path <- getStrD args "path" ""
+      setp args "path" (Str (withQuery path text))
+      setp args "query" VNull
+    _ -> pure ()
+  forM_ ["headers", "query", "params"] $ \name -> do
+    v <- getp args name
+    unless (named v) $ refused (show name ++ " takes names with their values, got " ++ kindOf v)
+  pure args
 
 -- A direct call's path parameters: the call's own, and the client's params
 -- option for each other placeholder its path names.
@@ -1368,7 +1434,7 @@ graphqlErrorCode gqlerr = do
 --
 -- Variables come from the op's own arguments: a named variable binds to the
 -- like-named argument (`from`), and the input-object variable (empty `from`)
--- takes the request data as a whole — which is what makes a generated
+-- takes the rest of the request data — which is what makes a generated
 -- create/update call look exactly like its REST equivalent.
 graphqlBodyUtil :: Context -> IO Value
 graphqlBodyUtil ctx = do
@@ -1390,6 +1456,7 @@ graphqlBodyUtil ctx = do
       variables <- emptyMap
       vl <- getp gql "vars"
       varlist <- case vl of VList _ -> listItems vl; _ -> pure []
+      froms <- mapM (\spec -> getStrD spec "from" "") varlist
       forM_ varlist $ \spec -> case spec of
         VMap _ -> do
           name <- getStrD spec "name" ""
@@ -1397,12 +1464,12 @@ graphqlBodyUtil ctx = do
           when (not (null name)) $
             if null from
               then do
-                -- The input object IS the request body. Strip the action
-                -- selector, which is an SDK-side point discriminator, not an
-                -- API field.
+                -- The input object IS the request body, less the action
+                -- selector, an SDK-side point discriminator, and each name
+                -- another variable takes.
                 body <- emptyMap
                 ks <- keysof reqsrc
-                forM_ ks $ \k -> when (k /= "$action") $ do
+                forM_ ks $ \k -> when (k `notElem` "$action" : froms) $ do
                   v <- getp reqsrc k
                   setp body k v
                 setp variables name body
@@ -1613,7 +1680,7 @@ dropCaller ctx headers own lacking = do
 
 registerNamed :: Context -> [(String, String)] -> (String, String) -> [Value] -> IO ()
 registerNamed ctx names name vals = when (name `elem` names) $
-  forM_ (filter (not . isNullish) vals) $ \v -> cleanAddUtil ctx . Str =<< stringify v
+  forM_ (filter (not . isNullish) vals) $ \v -> cleanAddUtil ctx . Str =<< wireText v
 
 -- A value the caller sends under a scheme's name is a credential: a redirect
 -- to another origin and a cleaned copy drop only what the registry knows. A
@@ -1701,6 +1768,14 @@ placeCredential specV at name val = do
 
 -- ----- transforms / result helpers -----
 
+-- The path of a transform that is one plain path: it reads a value and shapes
+-- none, so its reader takes the value as it stands.
+formPath :: Value -> Maybe String
+formPath form = case form of
+  Str ('`' : rest) | not (null rest), last rest == '`', plain (init rest) -> Just (init rest)
+  _ -> Nothing
+  where plain path = not (any (`elem` "`$") path) && not (any null (splitOnChar '.' path))
+
 transformRequestUtil :: Context -> IO Value
 transformRequestUtil ctx = do
   specV <- readIORef (cSpec ctx)
@@ -1714,7 +1789,10 @@ transformRequestUtil ctx = do
       reqform <- getp tr "req"
       case reqform of
         VNoval -> pure reqdata
-        _ -> do input <- jo [("reqdata", reqdata)]; transform INone input reqform
+        _ -> do
+          input <- jo [("reqdata", reqdata)]
+          -- A copy, since a step or a hook may write into the body.
+          maybe (transform INone input reqform) (\path -> clone =<< getpathS input path) (formPath reqform)
     _ -> pure reqdata
   omitKeys out ["$action"]
 
@@ -1783,7 +1861,7 @@ transformResponseUtil ctx = do
                 input <- jo [ ("ok", ok), ("status", status), ("statusText", st)
                             , ("headers", hdr), ("body", body), ("err", errOut)
                             , ("resdata", resdata), ("resmatch", resmatch) ]
-                rd <- transform INone input resform
+                rd <- maybe (transform INone input resform) (getpathS input) (formPath resform)
                 setp resultV "resdata" rd
                 pure rd
           _ -> pure VNoval
@@ -1891,7 +1969,10 @@ readEvents :: Context -> T.Text -> Value -> IO Value
 readEvents ctx whole responseV = do
   refuseLong ctx whole =<< getp responseV "headers"
   jsn <- getp responseV "json"
-  record <- either (const VNoval) id <$> attempted (if isCallable jsn then callJson jsn else pure VNoval)
+  out <- attempted (if isCallable jsn then callJson jsn else pure VNoval)
+  record <- case out of
+    Left raised | not (isJsonError raised) -> throwIO raised
+    _ -> pure (either (const VNoval) id out)
   if isNullish record then jo [("$body", VStr whole)] else pure record
 
 -- Whether the record is an event stream's text, which no response transform
@@ -1944,17 +2025,21 @@ attempted act = do
     Left e | Just (SomeAsyncException _) <- fromException e -> throwIO e
     _ -> pure out
 
--- What reading a body raised, as a call reports it. The exception of a JSON
--- library is of a type, or of a module, named for JSON.
+-- What reading a body raised, as a call reports it.
 bodyError :: Context -> Int -> Value -> Value -> Value -> Value -> SomeException -> IO Value
 bodyError ctx status headers text sent failed raised = do
-  let from = raisedType raised
-      named = lowerS (tyConModule from ++ "." ++ tyConName from)
   broken <- isErr failed
-  if any (`isInfixOf` named) ["json", "aeson"]
+  if isJsonError raised
     then unreadableBody ctx status headers text sent failed
     else if broken then pure failed else readError status headers raised
-  where raisedType (SomeException e) = typeRepTyCon (typeOf e)
+
+-- Whether a transport's json failed at its text. The exception of a JSON
+-- library is of a type, or of a module, named for JSON.
+isJsonError :: SomeException -> Bool
+isJsonError (SomeException e) = any (`isInfixOf` named) ["json", "aeson"]
+  where
+    from = typeRepTyCon (typeOf e)
+    named = lowerS (tyConModule from ++ "." ++ tyConName from)
 
 -- A body that stopped before its end, named by the failure's type alone: its
 -- message can carry a value. An error the SDK coded itself stands.
@@ -2354,15 +2439,14 @@ makeUrlUtil ctx = do
         resmatch <- emptyMap
         params <- getp specV "params"
         pks <- keysof params
-        -- A whole . or .. is a dot segment, which moves the request to another route.
-        dots <- filter ((`elem` [".", ".."]) . snd) <$> mapM (\k -> (,) k . vstring <$> getp params k) pks
-        (url1, tail1) <- foldMS (url0, tail0) pks $ \(u, t) k -> do
-          v <- getp params k
-          if isNoval v then pure (u, t)
-          else do
-            enc <- escurlS (vstring v); setp resmatch k v
-            let fill s = strReplaceAll s ("{" ++ k ++ "}") enc
-            pure (fill u, fill t)
+        sent <- filter (not . null . snd) <$> mapM (\k ->
+          (,) k <$> (mapM escurlS =<< simpleItems =<< getp params k)) pks
+        forM_ sent $ \(k, _) -> setp resmatch k =<< getp params k
+        let texts = [(k, intercalate "," parts) | (k, parts) <- sent]
+            fill text = foldl (\acc (k, enc) -> strReplaceAll acc ("{" ++ k ++ "}") enc) text texts
+            (url1, tail1) = (fill url0, fill tail0)
+            -- A whole . or .. is a dot segment, which moves the request to another route.
+            dots = filter ((`elem` [".", ".."]) . snd) texts
         -- A placeholder left in the route would send the request to the wrong route.
         -- The base's own placeholders are server variables, resolved with the options.
         let base' = dropWhileEnd (== '/') base
@@ -2419,7 +2503,7 @@ queryDelimiter _ = ","
 -- default is form and exploded. An empty list or map sends nothing.
 queryPairs :: Value -> String -> Value -> IO [String]
 queryPairs point key val = do
-  let esc v = escurlS (vstring v)
+  let esc v = if isNullish v then pure "" else escurlS =<< wireText v
       pair n v = do en <- escurlS n; ev <- esc v; pure (en ++ "=" ++ ev)
   entries <- case val of
     VList _ -> Just . map (\v -> (Nothing, v)) <$> listItems val
@@ -2478,9 +2562,6 @@ placeholders ('{' : rest) = case break (`elem` "{}/") rest of
 placeholders (_ : rest) = placeholders rest
 placeholders [] = []
 
-foldMS :: b -> [a] -> (b -> a -> IO b) -> IO b
-foldMS z xs f = go z xs where go acc [] = pure acc; go acc (y : ys) = do acc' <- f acc y; go acc' ys
-
 foldMS2 :: (b, c) -> [a] -> ((b, c) -> a -> IO (b, c)) -> IO (b, c)
 foldMS2 z xs f = go z xs where go acc [] = pure acc; go acc (y : ys) = do acc' <- f acc y; go acc' ys
 
@@ -2503,10 +2584,16 @@ makeFetchDefUtil ctx = do
           headers <- getp specV "headers"
           fetchdef <- jo [("url", Str url), ("method", Str method), ("headers", headers)]
           body <- getp specV "body"
+          declared <- flip getp "body" =<< readIORef (cPoint ctx)
+          kind <- getStrD declared "kind" ""
+          let scalar = case body of { VStr _ -> True; VNum _ -> True; VBool _ -> True; _ -> False }
+          -- A map or a list is JSON, and so is a scalar on a point that declares
+          -- a JSON body. Anything else goes as given.
           case body of
             VNoval -> pure ()
-            VMap _ -> do bs <- jsonifyCompact body; setp fetchdef "body" (Str bs)
-            _ -> setp fetchdef "body" body
+            _ | isnode body || scalar && kind == "json" ->
+                  setp fetchdef "body" . Str =<< jsonifyCompact body
+              | otherwise -> setp fetchdef "body" body
           pure (fetchdef, Nothing)
     _ -> do e <- mkErr "fetchdef_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)
 
@@ -2635,21 +2722,13 @@ makeResultUtil ctx = do
           VMap _ -> do
             setp specV "step" (Str "result")
             _ <- transformResponseUtil ctx
+            -- A Value has no slot for an entity, so the operation makes one of
+            -- each record that a list holds.
             when (opName op == "list") $ do
               resdata <- getp resultV "resdata"
-              el <- emptyList
-              setp resultV "resdata" el
-              ment <- readIORef (cEntity ctx)
-              case (resdata, ment) of
-                (VList _, Just entity) -> do
-                  items0 <- listItems resdata
-                  entries <- mapM (\entry -> do
-                    ent <- eMake entity
-                    case entry of VMap _ -> eDataSet ent entry; _ -> pure ()
-                    pure entry) items0
-                  el2 <- mkList entries
-                  setp resultV "resdata" el2
-                _ -> pure ()
+              case resdata of
+                VList _ -> pure ()
+                _ -> setp resultV "resdata" =<< emptyList
             ctrl <- readIORef (cCtrl ctx)
             explain <- getp ctrl "explain"
             case explain of { VMap _ -> do { snap <- resultToValue resultV; setp explain "result" snap }; _ -> pure () }

@@ -1,9 +1,7 @@
 import '../Result.dart';
 
-import 'voxgig_struct.dart' as vs;
-
 import 'ErrUtility.dart';
-import 'MediaUtility.dart' show isBytes;
+import 'MediaUtility.dart' show requestBody;
 import 'PrepareHeadersUtility.dart' show dropHeaders, ownNames, placed;
 
 dynamic makeFetchDef(dynamic ctx) {
@@ -37,9 +35,11 @@ dynamic makeFetchDef(dynamic ctx) {
   };
 
   if (null != spec.body) {
-    fetchdef['body'] = vs.isnode(spec.body) && !isBytes(spec.body, ctx.point)
-        ? vs.jsonify(spec.body, {'indent': 0})
-        : spec.body;
+    try {
+      fetchdef['body'] = requestBody(ctx.point, spec.body);
+    } on FormatException catch (err) {
+      return ctx.error('request_body_encode', err.message);
+    }
   }
 
   return fetchdef;

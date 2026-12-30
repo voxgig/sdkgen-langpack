@@ -80,6 +80,16 @@ def pathArgumentCases : SIO Unit := do
   let (unnamed, _) ← update "" "\"`reqdata`\""
   check (unnamed == #[(line, whole)]) s!"a config that names none leaves the record whole ({unnamed})"
 
+def graphqlCases : SIO Unit := do
+  let (client, sent) ← calls "update" ("{\"kind\": \"graphql\", \"method\": \"POST\", " ++
+    "\"orig\": \"moonUpdate\", \"parts\": [], \"args\": {}, \"graphql\": {\"doc\": \"q\", \"vars\": [" ++
+    "{\"name\": \"id\", \"from\": \"id\"}, {\"name\": \"input\", \"from\": \"\"}]}}")
+  let given ← newMap #[("id", .str "m1"), ("title", .str "T")]
+  let _ ← SdkRuntime.opUpdate client "zzmoon" (← emptyMap) given (← emptyMap)
+  let bodies := (← sent.get).map (·.2)
+  check (bodies == #["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
+    s!"a GraphQL input object leaves out what another variable takes ({bodies})"
+
 def dotSegmentCases : SIO Unit := do
   let (client, sent) ← calls "load" ("{\"method\": \"GET\", \"orig\": \"/moon/{id}\", " ++
     "\"parts\": [\"moon\", \"{id}\"], \"params\": [\"id\"], " ++
@@ -133,6 +143,43 @@ def urlValueCases : SIO Unit := do
   let lines := (← sent.get).map (·.1)
   check (lines == #[line "true", line "false"])
     s!"a boolean goes out as true or false, and a fraction in digits ({lines})"
+  let text ← newMap #[("id", .str "é€😀"), ("near", .str "日本")]
+  discard <| SdkRuntime.opLoad client "zzmoon" text (← emptyMap)
+  let last := (← sent.get).map (·.1) |>.back?
+  check (last == some "GET http://api.test/moon/%C3%A9%E2%82%AC%F0%9F%98%80?near=%E6%97%A5%E6%9C%AC")
+    s!"a text outside ASCII goes out by the bytes of its UTF-8 ({last})"
+
+/-- A number is a double, which tells whole ones apart up to 2^53. -/
+def largeNumberCases : SIO Unit := do
+  let sent : IO.Ref (Array String) ← IO.mkRef #[]
+  let arg (name orig : String) := "[{\"name\": \"" ++ name ++ "\", \"orig\": \"" ++ orig ++ "\"}]"
+  let client ← clientOver (action := "update") (options := #[]) (point :=
+      "{\"method\": \"PUT\", \"orig\": \"/moon/{id}\", \"parts\": [\"moon\", \"{id}\"], " ++
+      "\"params\": [\"id\"], \"args\": {\"params\": " ++ arg "id" "id" ++ ", \"path\": " ++ arg "id" "id" ++
+      ", \"query\": " ++ arg "after" "after" ++ ", \"header\": " ++ arg "since" "X-Since" ++
+      ", \"cookie\": " ++ arg "mark" "mark" ++ "}, " ++
+      "\"transform\": {\"req\": \"`reqdata`\", \"res\": \"`body`\"}}") fun ctx url fetchdef => do
+    let headers ← SdkUtility.gp fetchdef "headers"
+    let body ← SdkUtility.bodyText (← SdkUtility.gp ctx "point") (← SdkUtility.gp fetchdef "body")
+    sent.set #[url, ← SdkUtility.gpS headers "x-since", ← SdkUtility.gpS headers "cookie", body.getD ""]
+    emptyList200
+  let rows : List (String × Float × String) :=
+    [("1234567890123456", 1234567890123456.0, "1234567890123456"),
+     ("-9007199254740992", -9007199254740992.0, "-9007199254740992"),
+     ("9007199254740993", 9007199254740993.0, "9007199254740992"),
+     ("9223372036854775807", 9223372036854775807.0, "9223372036854776000")]
+  let mut places : Nat := 0
+  for (text, given, digits) in rows do
+    let held ← SdkUtility.gp (← SdkJson.jsonRead ("{\"id\":" ++ text ++ "}")) "id"
+    for (how, n) in [("read", held), ("given", Value.num given)] do
+      let record ← newMap #[("id", n), ("after", ← newList #[n, .num 1.0]), ("since", n), ("mark", n), ("at", n)]
+      discard <| SdkRuntime.opUpdate client "zzmoon" (← emptyMap) record (← emptyMap)
+      let got ← sent.get
+      check (got == #["http://api.test/moon/" ++ digits ++ "?after=" ++ digits ++ "&after=1", digits,
+          "mark=" ++ digits, "{\"at\":" ++ digits ++ "}"])
+        s!"a large whole number goes out as the double that holds it: {text}, {how} ({got})"
+      places := places + got.size
+  IO.println s!"numbers: {rows.length} sent back in {places} place(s)"
 
 /-- What a server streams where the model gives JSON. -/
 def streamed : String := "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
@@ -217,6 +264,30 @@ def eventBoundCases : SIO Unit := do
   let (raw, masked) := (← SdkUtility.gpS record "$body", ← SdkUtility.gpS told "$body")
   check (raw == s!"data: {key}\n\n" && masked.startsWith "data: " && (masked.splitOn key).length == 1)
     s!"a cleaned copy masks a secret in one ({masked})"
+
+def onePathCases : SIO Unit := do
+  let record := "{\"id\":\"item0\",\"list\":[{\"n\":1.5}],\"none\":null}"
+  let change (v : Value) : SIO Unit := do
+    SdkUtility.sp v "id" (.str "changed")
+    for item in (← listItemsOf (← SdkUtility.gp v "list")) do SdkUtility.sp item "n" (.str "changed")
+  for action in ["load", "create", "update", "patch", "remove"] do
+    for on in [true, false] do
+      let answers ← IO.mkRef (0 : Nat)
+      let client ← clientOver (action := action) (options := #[("clean.active", .bool on)])
+        (point := "{\"method\": \"POST\", \"orig\": \"/moon\", \"parts\": [\"moon\"], \"args\": {}, " ++
+          "\"transform\": {\"req\": \"`reqdata`\", \"res\": \"`body.items`\"}}") fun _ _ _ => do
+            answers.modify (· + 1)
+            pure (← newMap #[("status", .num 200.0), ("statusText", .str "OK"), ("headers", ← emptyMap),
+              ("body", ← SdkJson.jsonRead ("{\"items\":" ++ record ++ "}"))], none)
+      let ctrl ← newMap #[("explain", ← emptyMap)]
+      let got ← SdkRuntime.runOp client "zzmoon" action (← emptyMap) (← emptyMap) ctrl
+      let shown ← SdkUtility.gp (← SdkUtility.gp ctrl "explain") "result"
+      let told := #[← SdkUtility.gp (← SdkUtility.gp shown "body") "items", ← SdkUtility.gp shown "resdata"]
+      let texts ← told.mapM fun v => jsonEncode v
+      for v in told do change v
+      let left ← jsonEncode got
+      check (texts == #[record, record] && left == record && (← answers.get) == 1)
+        s!"the explain record of a {action} holds data of its own, clean {on} ({texts}, {left})"
 
 def trailingSlashCases : SIO Unit := do
   let line (orig : String) (options : Array (String × Value)) (ctrl : Value) : SIO (Array String) := do
@@ -549,11 +620,14 @@ def main (args : List String) : IO UInt32 := do
     (proxyProbe options).run sctx
     return 0
   pathArgumentCases.run sctx
+  graphqlCases.run sctx
   dotSegmentCases.run sctx
   contentTypeCases.run sctx
   urlValueCases.run sctx
+  largeNumberCases.run sctx
   eventStreamCases.run sctx
   eventBoundCases.run sctx
+  onePathCases.run sctx
   trailingSlashCases.run sctx
   (TestUtility.whenGenerated #["paging"] "a followed link" followedLinkCases).run sctx
   (TestUtility.whenGenerated #["log"] "the log level" logLevelCases).run sctx

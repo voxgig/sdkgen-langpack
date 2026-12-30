@@ -19,7 +19,7 @@ import Control.Monad (filterM, foldM, forM, forM_, unless, when, zipWithM, (<=<)
 import Data.Bits ((.&.), (.|.), rotateL, shiftL, xor)
 import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, toLower)
 import Data.IORef
-import Data.List (dropWhileEnd, find, isPrefixOf, nub, partition, sort, sortBy)
+import Data.List (dropWhileEnd, find, isPrefixOf, nub, partition, sort)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import qualified Data.Text as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -32,7 +32,7 @@ import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), emptyList, emptyMap, mkList
   , getprop, setprop, delprop, keysof, listItems, mapEntries
   , clone, merge, transform, select, size, isempty, ismap, isnode, isNoval, isNullish
-  , stringify, vint, walk )
+  , vint, walk )
 import SdkTypes
 import SdkHelpers
 import SdkJson (jsonRead)
@@ -435,7 +435,8 @@ cacheFeatureOver store = do
         anew <- percall ctx
         pairs <- mapEntries headers
         key <- readIORef secret
-        let kept = sortBy compare [(lower k, vstring v) | (k, v) <- pairs, k `notElem` anew, not (isNullish v)]
+        kept <- sort <$> mapM (\(k, v) -> (,) (lower k) <$> headerValue k v)
+          [(k, v) | (k, v) <- pairs, k `notElem` anew, not (isNullish v)]
         pure (hex64 (siphash24 key (utf8Bytes (concatMap (\(k, v) -> k ++ ":" ++ v ++ "\n") kept))))
       -- A write drops its own path, what lies under it and its parent listing.
       invalidate url = do
@@ -1299,7 +1300,7 @@ pagingSame opts ctx part v
   | part == "next" = do spec <- readIORef (cSpec ctx); pagingRepeats opts spec (vstring v)
   | otherwise = do
       was <- pagingAsked opts ctx part
-      if isNullish was then pure False else (==) <$> stringify was <*> stringify v
+      if isNullish was then pure False else (==) <$> wireText was <*> wireText v
 
 -- The walk goes on with the first part that asks for something new, else with
 -- the cursor of a scroll. A part that comes before it leaves the record.
@@ -1963,9 +1964,10 @@ seedKey cfg entname key record = do
     when (isNullish held || declared == field) (setp record field key)
 
 -- An id is compared as text: the call or the record may hold it as a number.
+-- A number is itself as well, since struct writes a large one with an exponent.
 idForms :: Value -> IO [Value]
 idForms v
-  | not (null text) && all isDigit text = (: []) <$> jo [("`$LIKE`", Str ("^" ++ text ++ "$"))]
+  | not (null text) && all isDigit text = (: [v | VNum _ <- [v]]) <$> jo [("`$LIKE`", Str ("^" ++ text ++ "$"))]
   | otherwise = pure (v : [Str text | VNum _ <- [v]])
   where text = vstring v
 
@@ -2228,7 +2230,7 @@ makeClientBase config makeFeature options = do
 prepare :: Client -> Value -> IO Value
 prepare client fetchargs = do
   let u = clUtility client
-  fa <- case fetchargs of VNoval -> emptyMap; _ -> pure fetchargs
+  fa <- directArgs fetchargs
   ctrl <- directCtrl fa
   root <- readIORef (clRootctx client)
   ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "prepare", csCtrl = Just ctrl }) root
@@ -2338,11 +2340,13 @@ graphql client query variables ctrl = do
 rawRequest :: Client -> Value -> IO Value
 rawRequest client fetchargs = do
   let u = clUtility client
-  fa <- case fetchargs of VNoval -> emptyMap; _ -> pure fetchargs
-  res <- try (prepare client fa) :: IO (Either SdkException Value)
+  res <- try $ do
+    args <- directArgs fetchargs
+    def <- prepare client args
+    pure (args, def)
   case res of
     Left (SdkException e) -> do ev <- errToValue e; jo [("ok", VBool False), ("err", ev)]
-    Right fetchdef -> do
+    Right (fa, fetchdef) -> do
       ctrl <- directCtrl fa
       root <- readIORef (clRootctx client)
       ctx <- makeContextImpl (defaultCtxSpec { csOpname = Just "direct", csCtrl = Just ctrl }) root
@@ -2373,7 +2377,8 @@ rawRequest client fetchargs = do
                   stream <- isEventStream status headers
                   let served = status >= 200 && status < 300
                       record = either (const VNoval) id out
-                      events = stream && (case body of VStr _ -> True; _ -> False)
+                      events = stream && either isJsonError (const True) out
+                        && (case body of VStr _ -> True; _ -> False)
                       -- Bytes are not text: decoding them would invent characters.
                       text = case (binary, empty, body) of
                         (True, _, _) -> []
@@ -2562,7 +2567,7 @@ makeEntity client name entopts = do
   let entCtx = do m <- readIORef entctxR; case m of Just c -> pure c; Nothing -> error "entity context not initialised"
       setDataFrom rv = do
         resdata <- getp rv "resdata"
-        when (not (isNoval resdata) && not (isNullV resdata)) $ do { c <- clone resdata; m <- case toMap c of { VMap _ -> pure c; _ -> emptyMap }; writeIORef dataR m }
+        when (not (isNoval resdata) && not (isNullV resdata)) $ writeIORef dataR =<< case toMap resdata of { VMap _ -> pure resdata; _ -> emptyMap }
       setMatchFrom rv = do resmatch <- getp rv "resmatch"; case resmatch of VMap _ -> writeIORef matchR resmatch; _ -> pure ()
       mkOp opname inputKind reqval ctrl postDone = do
         ec <- entCtx
@@ -2593,8 +2598,8 @@ makeEntity client name entopts = do
         { eName = name, eClient = client, eUtility = utility, eEntopts = entopts'
         , eData = dataR, eMatch = matchR, eEntctx = entctxR
         , eMake = do o <- clone entopts'; makeEntity client name o
-        , eDataSet = \d -> writeIORef dataR d
-        , eDataGet = readIORef dataR
+        , eDataSet = \d -> writeIORef dataR =<< clone d
+        , eDataGet = clone =<< readIORef dataR
         -- Ops resolve to the ENTITY (see SdkTypes). mkOp still runs the whole
         -- pipeline and throws SdkException on failure; with throwing disabled
         -- it returns the error payload, which an IO Entity cannot carry, so
@@ -2610,7 +2615,7 @@ makeEntity client name entopts = do
                 items <- listItems out
                 mapM (\entry -> do
                         e <- eMake ent
-                        case entry of VMap _ -> eDataSet e entry; _ -> pure ()
+                        case entry of VMap _ -> writeIORef (eData e) entry; _ -> pure ()
                         pure e) items
               _ -> pure []
         , eCreate = \rd ctrl -> mkOp "create" "data" rd ctrl postCreate >> pure ent
