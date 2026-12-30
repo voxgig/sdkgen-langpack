@@ -1188,8 +1188,6 @@ describe('sdkgen-langpack', () => {
     for (const [file, name, targets] of [
       ['mockExample', null, TARGETS],
       ['ReadmeErrors', 'unauthenticated', TARGETS],
-      ['ReadmeRef', 'taken', ['dart', 'haskell']],
-      ['ReadmeRef', 'fieldUse', ['dart', 'haskell']],
     ]) {
       const texts = targets.map((target) => text(target, file, name))
       ok(texts[0], file + ': no ' + name)
@@ -1538,12 +1536,12 @@ This table shows the fields that a call of each operation takes, not those it re
       model: consumerModel(consumer.sdk, BINARY), root: docsRoot(),
     })
     const said = {
-      dart: 'Sends its body unencoded, as `image/png`: pass it as `$body`, a `String`, a `Uint8List`, ' +
+      dart: 'A call of `image` sends its body unencoded, as `image/png`: pass it as `$body`, a `String`, a `Uint8List`, ' +
         'a `List<int>` of bytes, a `ByteBuffer` or a `Stream<List<int>>`. A stream is read in full ' +
         'before the request is sent, so that a retry sends the same bytes.\n',
-      haskell: 'Sends its body unencoded, as `image/png`: pass it as `$body`, ' +
+      haskell: 'A call of `image` sends its body unencoded, as `image/png`: pass it as `$body`, ' +
         'a `VStr` holding the bytes.',
-      lean: 'Declares a binary `image/png` body, which this SDK cannot send yet.',
+      lean: 'A call of `image` takes a binary `image/png` body, which this SDK cannot send yet.',
     }
     const plain = await docs('crud')
     for (const [target, line] of Object.entries(said)) {

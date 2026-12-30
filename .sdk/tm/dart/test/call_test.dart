@@ -292,6 +292,45 @@ void tests() {
         },
       });
     });
+
+    test('a failed raw request gives the code, by the kind its server names, and the status',
+        (t) async {
+      for (final (named, status, code, missing) in <(Map, int, String, bool)>[
+        ({'type': 'NOT_FOUND'}, 200, 'request_notfound', true),
+        ({'type': 'INSUFFICIENT_SCOPES'}, 200, 'request_auth', false),
+        ({
+          'extensions': {'code': 'THROTTLED'}
+        }, 200, 'request_ratelimit', false),
+        ({
+          'extensions': {'type': 'invalid input', 'code': 'INPUT_ERROR'}
+        }, 400, 'request_invalid', false),
+        ({}, 200, 'request_graphql', false),
+      ]) {
+        final answer = jsonEncode({
+          'data': null,
+          'errors': [
+            {...named, 'message': 'Refused'}
+          ]
+        });
+        final client = ProjectNameSDK(live(<String, dynamic>{
+          'base': 'http://api.test',
+          'auth': {'active': false},
+          'system': {
+            'fetch': (dynamic _url, dynamic _def) => <String, dynamic>{
+                  'status': status,
+                  'statusText': 'OK',
+                  'headers': <String, dynamic>{'content-type': 'application/json'},
+                  'body': answer,
+                  'json': () => jsonDecode(answer),
+                }
+          },
+        }));
+        final res = await client.graphql('query { a }');
+        final err = res['err'];
+        deepEqual([false, code, status, missing, 'ProjectNameSDK: graphql: Refused'],
+            [res['ok'], err.code, err.status, err.notFound, err.message]);
+      }
+    });
   });
 
   describe('call:dot-segment', () {

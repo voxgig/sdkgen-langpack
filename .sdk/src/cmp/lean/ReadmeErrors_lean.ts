@@ -1,7 +1,7 @@
 
 import {
-  cmp, configDefinition, Content, entityIdField, fact, matchExampleItems, requiredItems,
-  targetFeatures,
+  cmp, configDefinition, Content, entityIdField, fact, matchExampleItems, ReadmeErrorsGraphql,
+  ReadmeErrorsValues, requiredItems, targetFeatures,
 } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
@@ -136,7 +136,9 @@ instead, and the map's \`err\` holds the error:
 \`\`\`
 
 `)
+  ReadmeErrorsValues({ target })
   Content(unauthenticated(model, target))
+  ReadmeErrorsGraphql({ target, kinds: true })
 })
 
 

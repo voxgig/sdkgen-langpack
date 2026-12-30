@@ -1,5 +1,7 @@
 
-import { cmp, each, Content, canonKey, entityIdField, opRequestShape, fact, entityOps, entityListVar } from '@voxgig/sdkgen'
+import {
+  cmp, each, Content, canonKey, entityIdField, opRequestShape, fact, entityOps, entityListVar, ReadmeEntityActions,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -91,6 +93,8 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
       Content(`
 `)
     }
+
+    ReadmeEntityActions({ entity })
 
     if (fields.length > 0) {
       Content(`#### Fields

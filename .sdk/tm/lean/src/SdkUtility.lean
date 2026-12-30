@@ -99,6 +99,14 @@ partial def thaw : Frozen → SIO Value
 def mkErr (code msg : String) : SIO Value :=
   newMap #[("__sdkerr__", .bool true), ("code", .str code), ("message", .str msg)]
 
+/-- Whether an error says that the record doesn't exist. A GraphQL server says
+so in its errors, under any status. -/
+def errNotFound (err : Value) : SIO Bool := do
+  let missing := match (← gp err "status") with
+    | .num status => status == 404.0
+    | _ => false
+  pure (missing || (← gpS err "code") == "request_notfound")
+
 def isErrV (v : Value) : SIO Bool := do
   match v with
   | .map _ => pure (truthy (← gp v "__sdkerr__"))
@@ -1959,23 +1967,22 @@ def graphqlContentType : String := "application/json"
 private def hasSub (hay needle : String) : Bool :=
   1 < (hay.splitOn needle).length
 
-/-- Map a GraphQL error to the same error codes the HTTP path produces, so a
-caller handles auth or rate limiting identically on both transports. Servers
-put the machine-readable code in `extensions.code`; Linear-style APIs use
-`extensions.type`. -/
+/-- What a server calls an error's kind, less its separators, by the SDK's code. -/
+def graphqlKinds : List (String × List String) :=
+  [("request_notfound", ["NOTFOUND"]),
+   ("request_auth", ["AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"]),
+   ("request_ratelimit", ["RATELIMIT", "TOOMANY", "THROTTLED"]),
+   ("request_invalid", ["BADUSERINPUT", "VALIDATION", "INVALID"])]
+
+/-- A server names the kind in `extensions.code`, in `extensions.type` or beside
+the message in `type`; the first of them that says one listed above decides. -/
 def graphqlErrorCode (gqlerr : Value) : SIO String := do
   let ext ← gp gqlerr "extensions"
-  let c ← gpS ext "code"
-  let code ← if c == "" then gpS ext "type" else pure c
-  let raw := code.toUpper
-  if hasSub raw "AUTH" || hasSub raw "FORBIDDEN" || hasSub raw "UNAUTHENTICATED" then
-    pure "request_auth"
-  else if hasSub raw "RATELIMIT" || hasSub raw "RATE_LIMIT" || hasSub raw "TOO_MANY" then
-    pure "request_ratelimit"
-  else if hasSub raw "BAD_USER_INPUT" || hasSub raw "VALIDATION" || hasSub raw "INVALID" then
-    pure "request_invalid"
-  else
-    pure "request_graphql"
+  for kind in [← gpS ext "code", ← gpS ext "type", ← gpS gqlerr "type"] do
+    let said := String.ofList (kind.toUpper.toList.filter (fun c => c.isUpper || c.isDigit))
+    if let some (code, _) := graphqlKinds.find? (fun (_, names) => names.any (hasSub said)) then
+      return code
+  return "request_graphql"
 
 /-- Build the request body for a GraphQL point.
 

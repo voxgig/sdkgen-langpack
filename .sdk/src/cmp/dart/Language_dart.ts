@@ -28,6 +28,7 @@ function dartTypeNames(model: any): Record<string, string> {
 
 const LANG: Language = {
   name: 'dart',
+  fence: 'dart',
 
   type: {
     canon: {

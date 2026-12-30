@@ -1286,6 +1286,7 @@ void tests() {
       final res = await sdk.direct({'path': '/a'});
       equal(false, res['ok']);
       equal('response_content_type', errcode(res['err']));
+      equal(200, res['err'].status);
       final String msg = res['err'].message;
       ok(msg.contains('expected JSON, got text/html (HTTP 200, '
           'content-type text/html, user-agent Probe/1.0, body: <html>key '));
@@ -2563,10 +2564,12 @@ void tests() {
       }
     };
 
-    // A mock over the seed, for an entity routed as `cfg` says.
+    // A mock over the seed, for an entity routed as `cfg` says, whose calls
+    // take the point `taken`.
     Future<Map<String, dynamic>> Function(String,
             {Map<String, dynamic>? reqmatch, Map<String, dynamic>? reqdata})
-        mock(Map<String, dynamic> seed, [Map<String, dynamic>? routed]) {
+        mock(Map<String, dynamic> seed,
+            [Map<String, dynamic>? routed, Map<String, dynamic>? taken]) {
       final cfg = routed ?? config;
       final u = Utility();
       TestFeature().init(base({'utility': u, 'client': _ModeClient(), 'config': cfg}),
@@ -2578,6 +2581,9 @@ void tests() {
           'entity': {'name': 'star'},
         });
         ctx.config = cfg;
+        if (null != taken) {
+          ctx.point = Point(taken);
+        }
         ctx.reqmatch = reqmatch ?? {};
         ctx.reqdata = reqdata ?? {};
         ctx.match = {};
@@ -2704,6 +2710,51 @@ void tests() {
         final res = await call(op, reqdata: {...given, 'id': 's1'});
         deepEqual({'id': 's1', 'star_id': 's1', 'title': 'two'}, res['data'], op);
       }
+    });
+
+    test('a call that names an action acts on the record its id names', (t) async {
+      Map<String, dynamic> route(List<String> parts, List<String> names, [String? action]) => {
+            'parts': parts,
+            'args': {
+              'params': [
+                for (final name in names) {'name': name, 'reqd': true}
+              ],
+              'query': <dynamic>[],
+            },
+            if (null != action) 'select': {r'$action': action},
+          };
+      final lend = route(['star', '{id}', 'lend'], ['id', 'reader'], 'lend');
+      final points = {
+        'points': [lend, route(['star', '{id}'], ['id'])]
+      };
+      final call = mock({
+        'star': <String, Map<String, dynamic>>{
+          's1': {'title': 'one'},
+          's2': {'title': 'two'},
+        }
+      }, {
+        'entity': {
+          'star': {
+            'op': {
+              for (final op in ['load', 'list', 'create', 'update', 'patch', 'remove']) op: points
+            }
+          }
+        }
+      }, lend);
+      final sent = <String, dynamic>{'id': 's1', 'reader': 'ann', r'$action': 'lend'};
+
+      equal('one', (await call('load', reqmatch: sent))['data']['title']);
+      deepEqual(['s1'],
+          [for (final record in (await call('list', reqmatch: sent))['data']) record['id']]);
+      deepEqual({'title': 'one', 'id': 's1', 'reader': 'ann'},
+          (await call('update', reqdata: sent))['data']);
+      deepEqual({'title': 'one', 'id': 's1', 'reader': 'bo'},
+          (await call('patch', reqdata: {...sent, 'reader': 'bo'}))['data']);
+      deepEqual({'title': 'one', 'id': 's1', 'reader': 'ann', 'page': 7},
+          (await call('create', reqdata: {...sent, 'page': 7}))['data']);
+      equal(404, (await call('update', reqdata: {...sent, 'id': 's9'}))['status']);
+      equal(200, (await call('remove', reqmatch: sent))['status']);
+      equal(7, (await call('load', reqmatch: sent))['data']?['page']);
     });
 
     test('a created record carries the id its route names', (t) async {

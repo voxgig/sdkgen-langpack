@@ -13,10 +13,10 @@ const { pipeline } = require('node:stream/promises')
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { cmp, Project } = require('@voxgig/sdkgen')
 
-const { OFFLINE, offlineExamples, runExamples } = require('./examples')
+const { OFFLINE, OWN_DOCUMENT, documentExamples, offlineExamples, runExamples } = require('./examples')
 const {
-  PKG, TARGETS, CHILD, SHAPES, OWNID, TAKEN, BINARY, NUMBERED, REQUIRED_OPTIONS, compile, consumerModel,
-  docsRoot, only,
+  PKG, TARGETS, CHILD, SHAPES, OWNID, TAKEN, BINARY, GRAPHQL, NUMBERED, REQUIRED_OPTIONS, compile,
+  consumerModel, docsRoot, only,
 } = require('./stage')
 
 
@@ -298,7 +298,9 @@ const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) 
 // requires, as sdkgen's whole-suite moved-options lane moves and requires them.
 // `cookie` requires one of a feature alone. `few` is `open` generating only the
 // features in FEW, and `bare` is `open` with none beside the test feature that
-// every model generates. `started` names a feature the model starts every
+// every model generates. `graphql` is `open` over the one entity of a GraphQL
+// schema, whose README shows a document of the caller's own, and which sends no
+// file, so its sweep has no content to look for. `started` names a feature the model starts every
 // client with: where it is secrets, the suites, the clean sweep among them, run
 // with it and their keyless cases skip.
 // The seven set models are sdkgen's, one to one, each generating the secrets
@@ -466,6 +468,25 @@ const MODELS = {
       "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
       "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
       'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
+    ],
+  },
+  graphql: {
+    auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
+    entity: GRAPHQL,
+    documents: true,
+    swept: ['response'],
+    keyless: [
+      'keyless: sent 1 request, no credential',
+      'keyless: with auth off, sent 1 request, no credential',
+      'keyed: token set, sent 1 request with authorization: Bearer k1',
+      'keyless: 401 names token',
+      'keyless: 401 with auth off says so',
+      'keyless: 401 with a credential reads request: 401: Unauthorized',
+      "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
+      "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
+      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
+      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
   'two-required': {
@@ -763,9 +784,9 @@ async function generate(out, env = process.env, name = 'open') {
     Path.join(out, '.sdk', 'test', 'test.json'))
   Fs.writeFileSync(Path.join(out, RECORD),
     JSON.stringify({
-      model: name, features, keyless: spec.keyless, swept: SWEPT, without,
+      model: name, features, keyless: spec.keyless, swept: spec.swept || SWEPT, without,
       ...(spec.sets ? { sets: true } : {}), ...(spec.unraw ? { unraw: true } : {}),
-      ...(spec.started ? { started: spec.started } : {}),
+      ...(spec.started ? { started: spec.started } : {}), ...(spec.documents ? { documents: true } : {}),
       examples: [{ dir: '.', prints: 'id: test01' },
         ...(spec.shown || []).map(([entity, op, prints]) =>
           ({ dir: Path.join(PAGES, entity + '-' + op), prints }))],
@@ -941,10 +962,12 @@ async function run(target, out, env = process.env, held = true) {
   }
 
   const examples = held ? await runShown(target, out, rec.examples || [], tc) : 0
+  const documents = held && rec.documents ? await runDocuments(target, out, tc) : 0
 
   console.log('\n' + target + ': ' + tallies.map((t) => t.line).join('; ') +
     (0 < examples ? '\n' + target + ': ' + examples + ' offline README example(s) ran, ' +
       'each printing its record' : '') +
+    (0 < documents ? '\n' + target + ': ' + documents + ' README example(s) sent a document of their own' : '') +
     '\n' + target + ': under ' + tc.describe)
 
   return {
@@ -979,6 +1002,27 @@ async function runShown(target, out, shown, tc) {
   if (0 < wrong.length) {
     throw new Error(target + ': ' + wrong.map((r) => 'the offline example of ' + r.path +
       (0 === r.code ? ' did not print ' + JSON.stringify(r.prints) : ' exited with ' + r.code)).join('; '))
+  }
+  return results.length
+}
+
+
+// Builds and runs the README's example of a document of the caller's own, and
+// answers how many there were. No server answers it.
+async function runDocuments(target, out, tc) {
+  if (null == OWN_DOCUMENT[target]) return 0
+  const page = target + '/README.md'
+  const examples = documentExamples({ [page]: Fs.readFileSync(Path.join(out, page), 'utf8') }, target)
+  if (0 === examples.length) throw new Error(target + ': no example of a document in ' + page)
+
+  const results = await runExamples(target, tc.cwd, examples, ([cmd, ...args]) => {
+    console.log('\n$ ' + [cmd, ...args].join(' '))
+    return exec(cmd, args, tc.cwd, tc.env)
+  })
+  const wrong = results.filter((r) => 0 !== r.code || !r.prints.test(r.output))
+  if (0 < wrong.length) {
+    throw new Error(target + ': the example of a document in ' + page + ' exited with ' + wrong[0].code +
+      ' and printed ' + JSON.stringify(wrong[0].output.trim().split('\n').slice(-3).join(' | ')))
   }
   return results.length
 }

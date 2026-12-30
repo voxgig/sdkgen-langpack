@@ -1,13 +1,15 @@
 
-import { cmp, each, Content, bodyNote, canonKey, codecTier, File, entityIdField, opRequestShape, opTypeShape, featureDocs, fact, entityOps, ReadmeRefFeatures, requiredItems } from '@voxgig/sdkgen'
-import * as Sdkgen from '@voxgig/sdkgen'
+import {
+  activationNote, cmp, each, Content, bodyNote, canonKey, codecTier, File, entityIdField, opRequestShape,
+  featureDocs, fact, entityOps, ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse,
+  ReadmeRefGraphql, requiredItems,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { selectablePoints } from './mockExample_haskell'
 import {
   bodyless, hsClientWith, hsCredential, hsDottedNote, hsLit, hsOpArg, hsOptionRows, hsString, hsVarName,
 } from './utility_haskell'
@@ -22,36 +24,6 @@ function hsType(type: any): string {
   if ('BOOLEAN' === k) return 'Bool'
   if ('ARRAY' === k) return '[Value]'
   return 'Value'
-}
-
-
-// The names a call of an operation takes, less those the model only assumes.
-function taken(ent: any, op: string): string[] {
-  const { items, fromParams } = opTypeShape(ent, op)
-  const isData = 'create' === op || 'update' === op || 'patch' === op
-  const sent = new Set(selectablePoints(ent.op[op]).flatMap((pt: any) => pt.bf ?? []))
-  return items.filter((it: any) => isData ? !it.assumed :
-    fromParams || null != it.in || sent.has(it.name)).map((it: any) => it.name)
-}
-
-
-// The table of the operations that take each field, where the model gives one
-// a need or a type of its own in some operation.
-function fieldUse(ent: any, fields: any[]): string {
-  const ops = ['load', 'list', 'create', 'update', 'patch', 'remove']
-    .filter((op) => entityOps(ent).includes(op))
-  const by = ops.map((op) => taken(ent, op))
-  if (!fields.some((f) => 0 < Object.keys(f.op ?? {}).length) ||
-    !fields.some((f) => by.some((names) => names.includes(f.n)))) {
-    return ''
-  }
-  const row = (cells: string[]) => '| ' + cells.join(' | ') + ' |\n'
-  return `### Field Usage by Operation
-
-This table shows the fields that a call of each operation takes, not those it returns.
-
-` + row(['Field', ...ops]) + row(['---', ...ops.map(() => '---')]) + fields.map((f) =>
-    row(['`' + f.n + '`', ...by.map((names) => names.includes(f.n) ? 'Yes' : '-')])).join('') + '\n'
 }
 
 
@@ -190,7 +162,9 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
 
 `)
 
-    ;(Sdkgen as any).ReadmeRefEvents?.({ target, data: '`eDataGet`', direct: '`direct`' })
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`eDataGet`', direct: '`direct`' })
 
 
     // Entity reference sections
@@ -237,8 +211,27 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
         Content(`
 `)
 
-        Content(fieldUse(ent, fields))
+        ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        values: 'a `VStr` holding the bytes',
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => `  ent <- Sdk.${eFn} sdk VNoval
+  arg <- jo
+    [ ${args.map((it) => `(${hsString(it.name)}, ${hsLit(it.type, it.text)})`).join('\n    , ')}
+    ]
+  ctrl <- emptyMap
+  ${'list' === op ? 'results' : 'result'} <- Sdk.e${op.charAt(0).toUpperCase() + op.slice(1)} ent arg ctrl`,
+      })
 
 
       // Operation details
@@ -337,11 +330,7 @@ ${desc}
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              values: 'a `VStr` holding the bytes',
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -400,7 +389,7 @@ The entity name.
           off.map((f: any) => f.name))
         Content(`
 
-${(Sdkgen as any).activationNote?.(off) ?? 'Features are activated via the `feature` option:'}
+${activationNote(off)}
 
 \`\`\`haskell
 ${client.lines}\`\`\`

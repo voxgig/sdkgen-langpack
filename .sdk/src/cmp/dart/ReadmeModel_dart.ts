@@ -1,5 +1,8 @@
 
-import { cmp, each, Content, optionDocs, fact, introOps, entityOps, entityPath, entityClassName, entityCollection } from '@voxgig/sdkgen'
+import {
+  cmp, each, Content, optionDocs, fact, introOps, entityOps, entityPath, entityClassName, entityCollection,
+  graphqlRow, pathLabel,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -64,7 +67,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`null\`.
 | \`options\` | \`() -> Map\` | Deep copy of current SDK options. |
 | \`utility\` | \`() -> Utility\` | The SDK utility object. |
 | \`prepare\` | \`([fetchargs]) -> Future\` | Build an HTTP request definition without sending. Returns an error value on failure. |
-| \`direct\` | \`([fetchargs]) -> Future<Map>\` | Build and send an HTTP request. Returns a result map (branch on \`ok\`); never throws. |
+| \`direct\` | \`([fetchargs]) -> Future<Map>\` | Build and send an HTTP request. Returns a result map (branch on \`ok\`); never throws. |${graphqlRow(model, target)}
 `)
 
   each(entityList, (ent: any) => {
@@ -134,7 +137,7 @@ ${0 === fields.length ? '' : `| Field | Description |
     Content(`
 ${0 === opnames.length ? '' : `Operations: ${opnames.join(', ')}.
 
-`}${'' === path ? '' : `API path: \`${path}\`
+`}${'' === path ? '' : `${pathLabel(model)}: \`${path}\`
 
 `}`)
   })

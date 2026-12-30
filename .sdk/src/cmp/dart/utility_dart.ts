@@ -16,9 +16,9 @@ import {
   optionPairs,
   optionPath,
   requiredItems,
+  requiredOptions,
   serverVariableOption,
 } from '@voxgig/sdkgen'
-import * as Sdkgen from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
@@ -224,7 +224,7 @@ function clientPairs(model: any, target: any, given: [string, any][], on: string
   const nested = (val: any): any =>
     null != val && 'object' === typeof val && !Array.isArray(val) && 0 < Object.keys(val).length ?
       Object.entries(val).map(([k, v]) => [k, nested(v)]) : dartInline(val)
-  const required: [string, any][] = (Sdkgen as any).requiredOptions?.(model, target, on) ?? []
+  const required: [string, any][] = requiredOptions(model, target, on)
   return optionPairs(model, [...given, ...required
     .filter(([id]) => !given.some(([have]) => id === have))
     .map(([id, val]): [string, any] => [id, nested(val)])])

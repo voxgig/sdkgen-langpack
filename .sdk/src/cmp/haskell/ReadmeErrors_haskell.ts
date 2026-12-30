@@ -1,6 +1,7 @@
 
 import {
-  cmp, configDefinition, Content, entityListVar, fact, targetFeatures,
+  cmp, configDefinition, Content, entityListVar, fact, graphqlApi, ReadmeErrorsGraphql, ReadmeErrorsValues,
+  targetFeatures,
 } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
@@ -97,10 +98,11 @@ catch the exception with \`Control.Exception.try\`:
 
 \`\`\`haskell
 {-# LANGUAGE PatternSynonyms #-}
-import Control.Exception (SomeException, try)
+import Control.Exception (try)
 ${imports}import qualified SdkClient as Sdk
+import SdkTypes (SdkException (..))
 import VoxgigStruct (Value (..), pattern Str, emptyMap, stringify)
-import SdkHelpers (jo${helpers})
+import SdkHelpers (jo${helpers}, errMsg)
 
 main :: IO ()
 main = do
@@ -109,12 +111,20 @@ ${lines}  ent <- Sdk.${eFn} sdk VNoval
   ctrl <- emptyMap
   got <- try (Sdk.${fn} ent arg ctrl)
   case got of
-    Left err -> putStrLn ("${op} failed: " ++ show (err :: SomeException))
+    Left (SdkException failure) -> do
+      message <- errMsg failure
+      putStrLn ("${op} failed: " ++ message)
     ${done}
 \`\`\`
 
 `)
+    ReadmeErrorsValues({ target })
     Content(unauthenticated(model, target))
+  }
+
+  ReadmeErrorsGraphql({ target, kinds: null != entity && null != op })
+  if (graphqlApi(model)) {
+    return
   }
 
   Content(`\`F.direct\` does **not** raise — it returns the result \`Value\`. Branch on

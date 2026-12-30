@@ -1,9 +1,10 @@
 import {
-  cmp, Content, File, ReadmeRefFeatures, bodyNote, codecTier, entityOps, featureDocs, optionPath,
+  actionUses, cmp, Content, File, ReadmeRefActions, ReadmeRefFeatures, bodyNote, codecTier, entityOps,
+  featureDocs, optionPath,
 } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { leanNamespace } from './utility_lean'
+import { leanLit, leanNamespace, leanOptions } from './utility_lean'
 
 
 // Lean emitted no REFERENCE.md at all. Every other per-language ReadmeRef
@@ -21,12 +22,13 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
     .filter((e: any) => false !== e.active)
   const ops = entities.flatMap((e: any) => entityOps(e))
   const limit = optionPath(model, 'limit.buffer')
+  const bodyWords = () => ({ tier: codecTier(target), feature, values: 'a `String`', binary: false })
   const notes = entities
     .flatMap((e: any) => entityOps(e)
       .filter((op: string) => 'create' === op || 'update' === op || 'patch' === op)
       .map((op: string) => ({
         call: leanNamespace(e) + '.' + op,
-        note: bodyNote(e.op[op], { tier: codecTier(target), feature, values: 'a `String`', binary: false }),
+        note: bodyNote(e.op[op], bodyWords()),
       })))
     .filter((n: any) => '' !== n.note)
 
@@ -62,6 +64,21 @@ keep records.
 
 
 `)
+
+    for (const entity of entities.filter((e: any) => 0 < actionUses(e).length)) {
+      const ns = leanNamespace(entity)
+      Content(`## ${ns}
+
+`)
+      ReadmeRefActions({
+        target,
+        entity,
+        words: bodyWords,
+        call: (op: string, args: any[]) =>
+          `let ${'list' === op ? 'results' : 'result'} ← ${ns}.${op} sdk ${'update' === op || 'patch' === op ?
+            '(← emptyMap) ' : ''}${leanOptions(args.map((it) => [it.name, leanLit(it.type, it.text)]))} (← emptyMap)`,
+      })
+    }
 
     if (0 < notes.length) {
       Content(`## Request bodies
