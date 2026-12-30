@@ -299,9 +299,7 @@ def findListEntity : SIO (Option String) := do
       match (← gp (← gp (← gp e "op") "list") "points") with
       | .list i =>
         for pt in (← listItems i) do
-          match (← gp (← gp pt "args") "params") with
-          | .list ps => if 0 < (← listItems ps).size then plain := false
-          | _ => pure ()
+          if !(← TestUtility.plainPoint pt) then plain := false
           if SdkUtility.isNov (← gp (← gp pt "select") "$action") then reached := true
       | _ => reached := true
       if plain && reached then return some name
