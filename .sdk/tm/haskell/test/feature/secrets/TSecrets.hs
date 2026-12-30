@@ -1172,15 +1172,9 @@ sharingCases c ent = do
   do
     (cl, _, _) <- clientFor (const (token [])) (const (pure ())) []
     root <- readIORef (clRootctx cl)
-    start <- newEmptyMVar
     let own t = ["OWN-" ++ show t ++ "-" ++ show n ++ "-END" | n <- [1 .. 40 :: Int]]
         every = concatMap own [1 .. width]
-    ends <- forM [1 .. width] $ \t -> do
-      end <- newEmptyMVar
-      _ <- forkIO (do () <- readMVar start; forM_ root (\ctx -> mapM_ (cleanAddUtil ctx . Str) (own t)); putMVar end ())
-      pure end
-    putMVar start ()
-    mapM_ takeMVar ends
+    together width $ \t -> forM_ root (\ctx -> mapM_ (cleanAddUtil ctx . Str) (own t))
     text <- cleaned cl (unwords every)
     let masked = length (filter (not . (`isInfixOf` text)) every)
     putStrLn ("masking: " ++ show masked ++ " of " ++ show (length every) ++ " values that " ++ show width

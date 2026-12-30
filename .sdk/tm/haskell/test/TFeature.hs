@@ -10,8 +10,7 @@
 
 module TFeature (tests) where
 
-import Control.Concurrent (forkIO, yield)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
+import Control.Concurrent (yield)
 import Control.Exception (IOException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, when)
 import Data.IORef
@@ -1937,27 +1936,20 @@ tests c = do
     ensure (2000 == length left && null gaps) ("of 2000 kept " ++ show (length left) ++ ", with gaps in those of threads " ++ show gaps)
 
   runWith c ["metrics", "audit", "cost", "clienttrack"] "threads.each_of_their_calls_is_counted_and_numbered" $ do
-    copts <- jo [("unit", VNum 1)]
+    copts <- jo [("unit", VNum 1), ("budget", VNum 500)]
     h <- makeClientH [("metrics", VNoval), ("audit", VNoval), ("cost", copts), ("clienttrack", VNoval)] Nothing []
     together 8 $ \t -> replicateM_ 25 (runOpH h defaultOpArgs { oaEntity = "widget" ++ show t })
     let track = trackGet (hClient h)
     metrics <- flip getp "total" =<< track "metrics"
     spent <- flip getp "total" =<< track "cost"
-    totals <- forM [(metrics, "count"), (spent, "calls"), (spent, "attempts"), (spent, "amount")] (uncurry bnum)
+    budget <- flip getp "budget" =<< track "cost"
+    remaining <- bnum budget "remaining"
+    totals <- forM [(metrics, "count"), (spent, "calls"), (spent, "attempts"), (spent, "amount"), (budget, "spent")] (uncurry bnum)
     requests <- flip bnum "requests" =<< track "clienttrack"
     recs <- flip getp "records" =<< track "audit"
     seqs <- mapM (`bnum` "seq") =<< (case recs of VList r -> readIORef r; _ -> pure [])
-    pure (all (200 ==) (requests : totals) && [1 .. 200] == sort seqs)
+    pure (all (200 ==) (requests : totals) && 300 == remaining && [1 .. 200] == sort seqs)
   where
-    -- An action on each of `n` threads, all begun at once.
-    together :: Int -> (Int -> IO ()) -> IO ()
-    together n act = do
-      start <- newEmptyMVar
-      ends <- forM [1 .. n] $ \t -> do
-        end <- newEmptyMVar
-        end <$ forkIO (do () <- readMVar start; act t; putMVar end ())
-      putMVar start ()
-      mapM_ takeMVar ends
     blen' v = case v of VList r -> length <$> readIORef r; _ -> pure (0 :: Int)
     costOf h = trackGet (hClient h) "cost"
     opBucket cost key = do

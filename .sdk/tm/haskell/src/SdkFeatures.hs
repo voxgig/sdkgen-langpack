@@ -11,7 +11,7 @@
 {-# LANGUAGE PatternSynonyms #-}
 module SdkFeatures where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (newMVar, threadDelay, withMVar)
 import Control.Exception
   ( SomeAsyncException, SomeException, displayException, fromException, throwIO
   , toException, try )
@@ -1548,6 +1548,7 @@ costFeature = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
   seqR <- newIORef (0 :: Int)
+  settling <- newMVar ()
   let pendingKey = "cost_pending"
       numD v = case v of VNum n -> n; _ -> 0
       numOfV v = case v of
@@ -1612,10 +1613,12 @@ costFeature = do
         bumpNum total "amount" amount; bumpNum total "reported" reported; bumpNum total "estimated" estimated
         budget <- getp cost "budget"
         lim <- numD <$> getp budget "limit"
-        spent <- numD <$> getp total "amount"
-        setp budget "spent" (VNum spent)
-        setp budget "remaining" (VNum (if lim > 0 then max 0 (lim - spent) else 0))
-        when (lim > 0 && spent >= lim) (setp budget "exceeded" (VBool True))
+        -- One call at a time, so the last to write it has read every amount.
+        withMVar settling $ \() -> do
+          spent <- numD <$> getp total "amount"
+          setp budget "spent" (VNum spent)
+          setp budget "remaining" (VNum (if lim > 0 then max 0 (lim - spent) else 0))
+          when (lim > 0 && spent >= lim) (setp budget "exceeded" (VBool True))
       commit ctx pending key entity opname action = do
         cost <- costOf ctx
         amt <- numD <$> getp pending "amount"
@@ -1843,7 +1846,7 @@ netsimFeature = do
   options <- newIORef =<< emptyMap
   calls <- newIORef (0 :: Int)
   seedR <- newIORef (1 :: Int)
-  let randD = do { s <- readIORef seedR; let { s' = (s * 1103515245 + 12345) .&. 0x7fffffff }; writeIORef seedR s'; pure (fromIntegral s' / fromIntegral (0x7fffffff :: Int)) }
+  let randD = atomicModifyIORef' seedR (\s -> let s' = (s * 1103515245 + 12345) .&. 0x7fffffff in (s', fromIntegral s' / fromIntegral (0x7fffffff :: Int)))
       pickLatency = do
         opts <- readIORef options; lat <- getp opts "latency"
         case lat of
@@ -2015,6 +2018,8 @@ routeIdField cfg entname = go ["load", "remove", "update", "patch"] ""
 testFeature :: IO Feature
 testFeature = do
   (active, fopts) <- featureBase
+  -- Held while the store is read or changed, so each call finds it whole.
+  answering <- newMVar ()
   let respondM fctx status dat extra = do
         payload <- mockEnvelope fctx dat
         out <- jo [("status", vint status), ("statusText", Str "OK"), ("json", jsonThunk payload), ("body", Str "not-used")]
@@ -2116,7 +2121,7 @@ testFeature = do
       writeInto held record = do
         ks <- keysof record
         forM_ ks $ \k -> getp record k >>= setp held k
-      makeMock entity = \fctx _url _fd -> do
+      makeMock entity = \fctx _url _fd -> withMVar answering $ \() -> do
         op <- readIORef (cOp fctx)
         entmapV <- getp entity (opEntity op); entmap <- case entmapV of VMap _ -> pure entmapV; _ -> emptyMap
         case opName op of
