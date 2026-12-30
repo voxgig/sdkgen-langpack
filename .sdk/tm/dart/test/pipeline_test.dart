@@ -1286,6 +1286,7 @@ void tests() {
       final res = await sdk.direct({'path': '/a'});
       equal(false, res['ok']);
       equal('response_content_type', errcode(res['err']));
+      equal(200, res['err'].status);
       final String msg = res['err'].message;
       ok(msg.contains('expected JSON, got text/html (HTTP 200, '
           'content-type text/html, user-agent Probe/1.0, body: <html>key '));

@@ -89,6 +89,26 @@ def graphqlCases : SIO Unit := do
   let bodies := (← sent.get).map (·.2)
   check (bodies == #["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
     s!"a GraphQL input object leaves out what another variable takes ({bodies})"
+  for (named, status, code, missing) in
+      [("\"type\": \"NOT_FOUND\", ", 200.0, "request_notfound", true),
+       ("\"type\": \"INSUFFICIENT_SCOPES\", ", 200.0, "request_auth", false),
+       ("\"extensions\": {\"code\": \"THROTTLED\"}, ", 200.0, "request_ratelimit", false),
+       ("\"extensions\": {\"type\": \"invalid input\", \"code\": \"INPUT_ERROR\"}, ", 400.0,
+         "request_invalid", false),
+       ("", 200.0, "request_graphql", false)] do
+    let refusing ← clientOver
+      (fun _ _ _ => do
+        let body ← SdkJson.jsonRead ("{\"errors\": [{" ++ named ++ "\"message\": \"Refused\"}]}")
+        pure (← newMap #[("status", .num status), ("statusText", .str "OK"), ("body", body),
+          ("headers", ← emptyMap)], none))
+      "load" ("{\"kind\": \"graphql\", \"method\": \"POST\", \"orig\": \"moon\", \"parts\": [], " ++
+        "\"args\": {}, \"graphql\": {\"doc\": \"q\", \"vars\": []}}") #[]
+    let ctrl ← newMap #[("throw", .bool false)]
+    let _ ← SdkRuntime.opLoad refusing "zzmoon" (← emptyMap) ctrl
+    let err ← SdkUtility.gp ctrl "err"
+    let got := (← SdkUtility.gpS err "code", ← SdkUtility.errNotFound err,
+      (← SdkUtility.gpS err "message").endsWith "graphql: Refused")
+    check (got == (code, missing, true)) s!"a GraphQL failure gives its kind: {code} ({got.1})"
 
 def dotSegmentCases : SIO Unit := do
   let (client, sent) ← calls "load" ("{\"method\": \"GET\", \"orig\": \"/moon/{id}\", " ++

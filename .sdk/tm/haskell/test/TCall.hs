@@ -262,6 +262,32 @@ pathArguments c = do
     bodies <- map snd <$> readIORef sent
     pure (bodies == ["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
 
+  runTest c "call.a_failed_raw_graphql_request_gives_its_kind_and_status" $ do
+    point <- moonPoint
+    let asked (named, status) = do
+          ent <- entityOf "load" point [] $ \sdk ->
+            writeIORef (uFetcher (clUtility sdk)) $ \_ _ _ -> do
+              first <- jo . (++ [("message", Str "Refused")]) =<< named
+              errors <- ja [first]
+              body <- jo [("errors", errors)]
+              headers <- jo [("content-type", Str "application/json")]
+              res <- jo [ ("status", VNum status), ("statusText", Str "OK"), ("headers", headers)
+                        , ("body", Str "{}"), ("json", jsonThunk body) ]
+              pure (res, Nothing)
+          err <- flip getp "err" =<< F.graphql (eClient ent) "query { a }" VNoval VNoval
+          (,,,) <$> errCode err <*> errStatus err <*> errNotFound err <*> errMsg err
+        extensions kinds = (: []) . (,) "extensions" <$> jo [(name, Str kind) | (name, kind) <- kinds]
+        failure code status missing = (code, status, missing, "ProjectNameSDK: graphql: Refused")
+    got <- mapM asked
+      [ (pure [("type", Str "NOT_FOUND")], 200)
+      , (pure [("type", Str "INSUFFICIENT_SCOPES")], 200)
+      , (extensions [("code", "THROTTLED")], 200)
+      , (extensions [("type", "invalid input"), ("code", "INPUT_ERROR")], 400)
+      , (pure [], 200) ]
+    pure (got == [ failure "request_notfound" 200 True, failure "request_auth" 200 False
+                 , failure "request_ratelimit" 200 False, failure "request_invalid" 400 False
+                 , failure "request_graphql" 200 False ])
+
 -- A number is a double, which tells whole ones apart up to 2^53.
 largeNumbers :: Counters -> IO ()
 largeNumbers c = runAction c "call.a_large_whole_number_goes_out_as_the_double_that_holds_it" $ do

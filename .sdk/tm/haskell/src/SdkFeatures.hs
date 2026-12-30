@@ -2327,9 +2327,13 @@ graphql client query variables ctrl = do
       [] -> pure res
       (firsterr : _) -> do
         m0 <- getStrD firsterr "message" ""
-        let msg = if null m0 then "graphql error" else m0
+        code <- graphqlErrorCode firsterr
+        e <- mkErr code ("ProjectNameSDK: graphql: " ++ (if null m0 then "graphql error" else m0))
+        setp e "status" =<< getp res "status"
+        root <- readIORef (clRootctx client)
+        cleaned <- maybe pure cleanUtil root =<< errToValue e
         setp res "ok" (VBool False)
-        setp res "err" (Str ("ProjectNameSDK: graphql: " ++ msg))
+        setp res "err" cleaned
         setp res "graphql" ev
         pure res
 
@@ -2396,6 +2400,7 @@ rawRequest client fetchargs = do
                       sent <- getp fetchdef "headers"
                       e <- either (bodyError ctx status headers body sent failed)
                         (const (unreadableBody ctx status headers body sent failed)) out
+                      setp e "status" (vint status)
                       ev <- cleanUtil ctx =<< errToValue e
                       jo ([("ok", VBool False)] ++ fields ++ [("err", ev)])
                 _ -> do e <- mkErr "direct_invalid" "invalid response type"; ev <- errToValue e; jo [("ok", VBool False), ("err", ev)]

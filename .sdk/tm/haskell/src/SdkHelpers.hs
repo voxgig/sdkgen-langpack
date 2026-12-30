@@ -113,6 +113,7 @@ mkErr code msg = jo
   [ ("__sdkerr__", VBool True)
   , ("code", Str code)
   , ("message", Str msg)
+  , ("status", vint (-1))
   , ("result", VNoval)
   , ("spec", VNoval) ]
 
@@ -130,10 +131,21 @@ errMsg e = getStrD e "message" ""
 errCode :: Value -> IO String
 errCode e = getStrD e "code" ""
 
+-- The HTTP status of the answer that an error reports, or -1 without one.
+errStatus :: Value -> IO Int
+errStatus e = toInt <$> getp e "status"
+
+-- A GraphQL server says so in its errors, under any status.
+errNotFound :: Value -> IO Bool
+errNotFound e = do
+  code <- errCode e
+  status <- errStatus e
+  pure (404 == status || "request_notfound" == code)
+
 errToValue :: Value -> IO Value
 errToValue e = do
-  c <- errCode e; m <- errMsg e
-  jo [("code", Str c), ("message", Str m)]
+  c <- errCode e; m <- errMsg e; status <- errStatus e
+  jo [("code", Str c), ("message", Str m), ("status", vint status)]
 
 -- ----- ctx utility / client unwrap -----
 

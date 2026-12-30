@@ -18,35 +18,32 @@ import 'voxgig_struct.dart' as vs;
 // Content type every GraphQL-over-HTTP request uses.
 const String graphqlContentType = 'application/json';
 
-// Map a GraphQL error to the same error codes the HTTP path produces, so a
-// caller handles auth or rate limiting identically on both transports.
-// Servers put the machine-readable code in `extensions.code`; Linear-style
-// APIs use `extensions.type`.
+// What a server calls an error's kind, less its separators, by the SDK's code.
+const _graphqlKinds = {
+  'request_notfound': ['NOTFOUND'],
+  'request_auth': ['AUTH', 'FORBIDDEN', 'ACCESSDENIED', 'INSUFFICIENTSCOPES'],
+  'request_ratelimit': ['RATELIMIT', 'TOOMANY', 'THROTTLED'],
+  'request_invalid': ['BADUSERINPUT', 'VALIDATION', 'INVALID'],
+};
+
+// A server names the kind in `extensions.code`, in `extensions.type` or beside
+// the message in `type`; the first of them that says one listed above decides.
 String graphqlErrorCode(dynamic gqlerr) {
   final ext = vs.getprop(gqlerr, 'extensions');
-
-  var raw = vs.getprop(ext, 'code');
-  if (null == raw || '' == raw) {
-    raw = vs.getprop(ext, 'type');
+  for (final kind in [
+    vs.getprop(ext, 'code'),
+    vs.getprop(ext, 'type'),
+    vs.getprop(gqlerr, 'type'),
+  ]) {
+    final said = kind is String
+        ? kind.toUpperCase().replaceAll(RegExp('[^A-Z0-9]'), '')
+        : '';
+    for (final known in _graphqlKinds.entries) {
+      if (known.value.any(said.contains)) {
+        return known.key;
+      }
+    }
   }
-  final code = (raw is String) ? raw.toUpperCase() : '';
-
-  if (code.contains('AUTH') ||
-      code.contains('FORBIDDEN') ||
-      code.contains('UNAUTHENTICATED')) {
-    return 'request_auth';
-  }
-  if (code.contains('RATELIMIT') ||
-      code.contains('RATE_LIMIT') ||
-      code.contains('TOO_MANY')) {
-    return 'request_ratelimit';
-  }
-  if (code.contains('BAD_USER_INPUT') ||
-      code.contains('VALIDATION') ||
-      code.contains('INVALID')) {
-    return 'request_invalid';
-  }
-
   return 'request_graphql';
 }
 

@@ -21,7 +21,8 @@ class ProjectNameError extends Error {
   // itself to the internal shape of `result`.
   int status = -1;
 
-  bool get notFound => 404 == status;
+  // A GraphQL server says so in its errors, under any status.
+  bool get notFound => 404 == status || 'request_notfound' == code;
 
   ProjectNameError(this.code, this.message, [this.ctx]);
 
