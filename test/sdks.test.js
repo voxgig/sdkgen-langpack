@@ -845,6 +845,7 @@ describe('sdks.js requires the lines the secrets suites print of refreshed token
       'refusal: 8 of 8 refused requests shared 1 refresh(s)',
       'placement: 8 of 8 requests made while a token was refreshed shared 1 refresh(s)',
       "renewal: 8 of 8 requests past their token's life shared 1 refresh(s)",
+      'masking: 320 of 320 values that 8 threads registered at once are masked',
     ],
     lean: [],
   }
@@ -872,9 +873,10 @@ describe('sdks.js requires the lines the secrets suites print of refreshed token
 
     if (0 === REFRESH_LINES[target].length) continue
 
-    test(target + ' fails where a line counts more refreshes than one, or no step', async () => {
+    test(target + ' fails where a line counts more refreshes than one, no step, or a value unmasked', async () => {
       for (const [i, line] of REFRESH_LINES[target].entries()) {
         const more = line.replace(/\b1( exchange| failed refresh| refresh)/, '3$1').replace(' 24 ', ' 0 ')
+          .replace('320 of 320', '319 of 320')
         ok(more !== line, line)
         const out = refreshSdk('more-' + i, target, all.map((other) => line === other ? more : other))
         await rejects(run(target, out, env()), /the suite printed no line matching /)

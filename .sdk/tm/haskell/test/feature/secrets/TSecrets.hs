@@ -29,7 +29,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import VoxgigStruct (Value (..), pattern Str, clone, emptyList, emptyMap, isNullish, keysof, listItems, stringify)
 import SdkTypes
 import SdkHelpers
-import SdkRuntime (base64Encode, cleanUtil, options, lowerS, utf8Bytes)
+import SdkRuntime (base64Encode, cleanAddUtil, cleanUtil, options, lowerS, utf8Bytes)
 import SdkOption (optionPath, placeAt, splitPath, walkKeys)
 import qualified SdkClient as C
 import qualified SdkConfig as Cfg
@@ -1168,6 +1168,25 @@ sharingCases c ent = do
     n <- refreshed
     check c ("sharing: a refresh whose thread is killed ends for the request that waits for it " ++ show (waited, next, n))
       (maybe False (`hasText` "the token refresh ended without a result") waited && isNothing next && 2 == n)
+
+  do
+    (cl, _, _) <- clientFor (const (token [])) (const (pure ())) []
+    root <- readIORef (clRootctx cl)
+    start <- newEmptyMVar
+    let own t = ["OWN-" ++ show t ++ "-" ++ show n ++ "-END" | n <- [1 .. 40 :: Int]]
+        every = concatMap own [1 .. width]
+    ends <- forM [1 .. width] $ \t -> do
+      end <- newEmptyMVar
+      _ <- forkIO (do () <- readMVar start; forM_ root (\ctx -> mapM_ (cleanAddUtil ctx . Str) (own t)); putMVar end ())
+      pure end
+    putMVar start ()
+    mapM_ takeMVar ends
+    text <- cleaned cl (unwords every)
+    let masked = length (filter (not . (`isInfixOf` text)) every)
+    putStrLn ("masking: " ++ show masked ++ " of " ++ show (length every) ++ " values that " ++ show width
+      ++ " threads registered at once are masked")
+    check c "sharing: a value registered by one thread is masked, whatever the others register meanwhile"
+      (length every == masked)
 
 grantCases :: Counters -> String -> IO ()
 grantCases c ent = do

@@ -1182,14 +1182,14 @@ for a line of each test that counts what it covered, in the targets that have
 the test: the paging table, the settings of a feature that starts, an event
 stream past its bound, the methods of a direct request and the answers cut
 short, which `COVERED` in `test/sdks.js` lists, and the requests that share a
-refresh, which `SHARED` lists. `run haskell` fails as well when
-its tests allocate more memory on average than the harness allows, because that
-figure rises first when a client takes longer to create. A command that prints
-nothing for eight minutes is stopped, and the failure names the last line it
-printed. After the suite it builds and runs the test-mode examples of the
-READMEs, which under `required` show each operation but `remove`, and fails
-where one does not print the record its call reads or writes. It reports the
-toolchain it ran under.
+refresh and the values that threads register at once, which `SHARED` lists.
+`run haskell` fails as well when its tests allocate more memory on average than
+the harness allows, because that figure rises first when a client takes longer
+to create. A command that prints nothing for eight minutes is stopped, and the
+failure names the last line it printed. After the suite it builds and runs the
+test-mode examples of the READMEs, which under `required` show each operation
+but `remove`, and fails where one does not print the record its call reads or
+writes. It reports the toolchain it ran under.
 
 `generate` turns every secrets plugin group on, and every feature unless the
 model names fewer, so each suite compiles the vendored sekreto and plugin

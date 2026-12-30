@@ -689,7 +689,8 @@ function covered(target, rec) {
 
 // What a suite prints of requests that meet around a refresh, in each model that
 // has the line on rotated tokens: dart's at steps of its one event loop, and
-// haskell's on threads of their own. A client of lean's serves one thread.
+// haskell's on threads of their own, which register values to be masked as well.
+// A client of lean's serves one thread.
 const SHARED = {
   dart: [
     /^secrets: a request refused on the token it carried took the one refreshed since: 1 exchange\(s\)$/,
@@ -700,6 +701,7 @@ const SHARED = {
     /^refusal: ([1-9]\d*) of \1 refused requests shared 1 refresh\(s\)$/,
     /^placement: ([1-9]\d*) of \1 requests made while a token was refreshed shared 1 refresh\(s\)$/,
     /^renewal: ([1-9]\d*) of \1 requests past their token's life shared 1 refresh\(s\)$/,
+    /^masking: ([1-9]\d*) of \1 values that \d+ threads registered at once are masked$/,
   ],
   lean: [],
 }
