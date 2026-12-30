@@ -34,7 +34,7 @@
     "resset": "npm run reset",
     "check-cmp": "tsc -p tsconfig.json --noEmit",
     "check-package": "voxgig-sdkgen package check .",
-    "sdks": "node test/sdks.js"
+    "sdks": "node scratch/sdks.cjs"
   },
   "_peer_comment": [
     "A PACKAGED TARGET INHERITS SDKGEN'S PEERS AS ITS OWN. All three targets'",
