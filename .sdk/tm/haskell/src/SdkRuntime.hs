@@ -2584,13 +2584,12 @@ makeFetchDefUtil ctx = do
           body <- getp specV "body"
           declared <- flip getp "body" =<< readIORef (cPoint ctx)
           kind <- getStrD declared "kind" ""
-          let scalar = case body of { VStr _ -> True; VNum _ -> True; VBool _ -> True; _ -> False }
-          -- A map or a list is JSON, and so is a scalar on a point that declares
-          -- a JSON body. Anything else goes as given.
+          -- A text goes as given unless the point declares a JSON body, and a
+          -- stream always does. Any other value is JSON, a number's own text.
+          let encode = case body of { VStr _ -> kind == "json"; VNum _ -> True; VBool _ -> True; _ -> isnode body }
           case body of
             VNoval -> pure ()
-            _ | isnode body || scalar && kind == "json" ->
-                  setp fetchdef "body" . Str =<< jsonifyCompact body
+            _ | encode -> setp fetchdef "body" . Str =<< jsonifyCompact body
               | otherwise -> setp fetchdef "body" body
           pure (fetchdef, Nothing)
     _ -> do e <- mkErr "fetchdef_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)

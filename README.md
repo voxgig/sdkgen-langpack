@@ -300,7 +300,8 @@ produces any more.
 With `exchange.active`, the `secrets` feature sends a long-lived credential to a
 token endpoint and gets a short-lived access token. 0.22.0 changes which refresh
 token an SDK sends there. That request also has one name now, a refresh, in the
-feature's code, its documents and its tests. Each entry names its targets:
+feature's code, its documents and its tests. The last entry is about another
+change, to a body that is a number or a boolean. Each entry names its targets:
 
 - **`dart`, `haskell` and `lean`: a new refresh token takes the old one's place.**
   Some endpoints answer with a new refresh token beside the access token. The SDK
@@ -333,6 +334,12 @@ feature's code, its documents and its tests. Each entry names its targets:
 - **`dart`, `haskell` and `lean`: the private names changed with it**, such as
   `_refreshNow` in `dart`. An SDK that keeps an edited copy of the feature takes
   them in the merge that `package update` makes.
+- **`haskell`: a body that is a number or a boolean goes out as its text.** Where an
+  operation declares a body of a type other than JSON, a transport given as
+  `system.fetch` found the number or boolean itself in the `body` of the fetch
+  definition, as it did for a `direct` request. It now finds the text, such as `42`
+  or `true`, so one that reads a number there has to read text. What `prepare`
+  returns holds that text too.
 
 ## Moving a project from 0.20 to 0.21
 

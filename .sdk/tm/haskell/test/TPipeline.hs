@@ -1333,7 +1333,7 @@ tests c = do
     (url, merr) <- makeUrlUtil ctx
     ensure (isNothing merr && vstring url == "http://h/x?a=1&b=&q=a&q=&q=b") (vstring url)
 
-  runAction c "make_fetch_def.a_list_is_json_and_so_is_a_scalar_where_the_point_declares_it" $ do
+  runAction c "make_fetch_def.a_text_goes_as_given_and_any_other_value_as_json" $ do
     cl <- client
     listed <- ja [VNum 1, Str "a"]
     let sent kind body = do
@@ -1348,7 +1348,8 @@ tests c = do
           ensure (isNothing merr) kind
           getp fd "body"
     forM_ [ ("json", listed, "[1,\"a\"]"), ("raw", listed, "[1,\"a\"]"), ("json", Str "a b", "\"a b\"")
-          , ("json", VNum 2.5, "2.5"), ("json", VBool True, "true"), ("raw", Str "a b", "a b") ] $
+          , ("json", VNum 2.5, "2.5"), ("json", VBool True, "true"), ("raw", Str "a b", "a b")
+          , ("raw", VNum 42, "42"), ("raw", VNum 2.5, "2.5"), ("raw", VBool False, "false") ] $
       \(kind, body, text) -> sameAs (kind ++ " " ++ text) (Str text) =<< sent kind body
 
   runTest c "done.returns_resdata_on_success" $ do
