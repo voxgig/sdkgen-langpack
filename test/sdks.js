@@ -1217,6 +1217,9 @@ function createSdkgen(env = process.env) {
 }
 
 
+Object.assign(MODELS, { "few": MODELS["graphql"] })
+
+
 async function main([verb, ...args]) {
   const out = (i) => Path.resolve(args[i])
   if ('generate' === verb && [1, 2].includes(args.length)) return generate(out(0), process.env, args[1])
