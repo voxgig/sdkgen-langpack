@@ -1042,9 +1042,9 @@ tests c = do
     res <- F.direct cl fa
     okv <- getp res "ok"
     errv <- getp res "err"
-    code <- getp errv "code"; msg <- getp errv "message"
+    code <- getp errv "code"; msg <- getp errv "message"; status <- errStatus errv
     let m = vstring msg
-    pure (not (isTrueV okv) && vstring code == "response_content_type"
+    pure (not (isTrueV okv) && vstring code == "response_content_type" && 200 == status
           && "expected JSON, got text/html (HTTP 200, content-type text/html, user-agent Probe/1.0, body: <html>key " `isInfixOf` m
           && not ("NONJSON-SECRET-7f2c" `isInfixOf` m) && "...)" `isSuffixOf` m)
 

@@ -532,6 +532,78 @@ main: kit: flow: BasicScanFlow: {
 `
 
 
+// An entity of a GraphQL schema with an operation of each kind, as apidef
+// writes one: a create and an update that take an input object, and a list in
+// pages. The entities of the REST models are left out of its SDK.
+const GRAPHQL = (() => {
+  const RECORD = '{ ...TierFields }'
+  const FRAGMENT = ' fragment TierFields on Tier { archivedAt displayName id position }'
+  const op = (name, field, args, input, picked, more = '') => {
+    const vars = [...args.map(([n, type]) => [n, n, type]), ...('' === input ? [] : [['input', '', input]])]
+    const optype = ['list', 'load'].includes(name) ? 'query' : 'mutation'
+    const doc = optype + ' Tier(' + vars.map(([n, , type]) => '$' + n + ': ' + type).join(', ') + ') { ' +
+      field + '(' + vars.map(([n]) => n + ': $' + n).join(', ') + ') ' + picked + ' }' +
+      (picked.includes(RECORD) ? FRAGMENT : '')
+    const at = /\{ (\w+) \{ \.\.\./.exec(picked)
+    return `
+    ${name}: { name: "${name}", points: [ {
+      cr: "unspecified"${more}
+      g: { params: [${args.map(([n, type]) => `{ k: "param", n: "${n}", or: "${n}", r: ${type.endsWith('!')}, ` +
+      `t: "\`${'Int' === type ? '$INTEGER' : '$STRING'}\`" }`).join(', ')}] }
+      gq: {
+        doc: ${JSON.stringify(doc)}, field: "${field}", optype: "${optype}"
+        vars: [${vars.map(([n, from, type]) => `{ name: "${n}", from: "${from}", gqltype: "${type}" }`).join(', ')}]${
+      'list' === name ? `
+        page: { cursor: "pageInfo.endCursor", more: "pageInfo.hasNextPage", nodes: "nodes", style: "relay" }` : ''}
+      }
+      k: "graphql", m: "POST", o: "${field}"${args.some(([n]) => 'id' === n) ? ', q: { exist: ["id"] }' : ''}
+      t: { req: "\`reqdata\`", res: "\`body.data.${field}${null == at ? '' : '.' + at[1]}\`" }
+    } ] }`
+  }
+  const field = (n, type, r, ...ops) =>
+    `"${n}": { h: "${n}", n: "${n}", r: ${r}, t: "\`${type}\`"${0 === ops.length ? '' : ', op: { ' +
+      ops.map((name) => `${name}: { req: false, type: "\`${type}\`" }`).join(', ') + ' }'} }`
+  const held = 'ref: "tier_ref01", srcdatavar: "tier_ref01_data"'
+  const mark = '[ { apply: "TextFieldMark", def: { mark: "Mark01-tier_ref01" } } ]'
+  return `
+main: kit: entity: tier: {
+  alias: field: {}
+  name: "tier"
+  id: { field: "id", name: "id" }
+  fields: {
+    ${field('archivedAt', '$ANY', false)}
+    ${field('displayName', '$STRING', true, 'create', 'update')}
+    ${field('id', '$STRING', true, 'create')}
+    ${field('position', '$NUMBER', true, 'create', 'update')}
+  }
+  op: {${op('create', 'tierCreate', [], 'TierCreateInput!', '{ tier ' + RECORD + ' success }',
+    ', bf: ["displayName", "id", "position"], br: ["displayName"]')}${
+    op('list', 'tiers', [['after', 'String'], ['first', 'Int']], '',
+      '{ nodes ' + RECORD + ' pageInfo { endCursor hasNextPage } }')}${
+    op('load', 'tier', [['id', 'String!']], '', RECORD)}${
+    op('remove', 'tierDelete', [['id', 'String!']], '', '{ entityId success }')}${
+    op('update', 'tierUpdate', [['id', 'String!']], 'TierUpdateInput!', '{ tier ' + RECORD + ' success }',
+      ', bf: ["displayName", "position"], br: false')}
+  }
+}
+
+main: kit: flow: BasicTierFlow: {
+  entity: "tier", kind: "basic", name: "BasicTierFlow"
+  step: [
+    { o: "create", i: { ref: "tier_ref01" } }
+    { o: "list", v: [ { apply: "ItemExists", def: { ref: "tier_ref01" } } ] }
+    { o: "update", i: { ${held}, suffix: "_up0", textfield: "displayName" }, s: ${mark} }
+    { o: "load", i: { ${held}, suffix: "_dt0" }, m: { id: "tier01" }, v: ${mark} }
+    { o: "remove", i: { ref: "tier_ref01", suffix: "_rm0" }, m: { id: "tier01" } }
+    { o: "list", i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ref: "tier_ref01" } } ] }
+  ]
+}
+
+` + [API, CHILD, SHAPES, OWNID, BINARY].flatMap((src) => [...src.matchAll(/^main: kit: entity: (\w+): \{$/gm)])
+    .map((m) => 'main: kit: entity: ' + m[1] + ': active: false\n').join('')
+})()
+
+
 // An entity whose id is a number, as many APIs number their records, and whose
 // list takes arguments under names that no language here can write as they are.
 const NUMBERED = `
@@ -689,6 +761,6 @@ function docsRoot() {
 
 
 module.exports = {
-  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, OWNID, TAKEN, BINARY, NUMBERED, PLANET_PARENT,
+  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, OWNID, TAKEN, BINARY, GRAPHQL, NUMBERED, PLANET_PARENT,
   REQUIRED_OPTIONS, compile, consumerModel, docsRoot, named, only,
 }

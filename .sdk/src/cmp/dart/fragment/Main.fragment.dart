@@ -10,6 +10,7 @@ import 'Spec.dart';
 // unused_import. Keep only the imports actually referenced in this file.
 import 'utility/ErrUtility.dart';
 import 'utility/FetcherUtility.dart' show closeConnections;
+import 'utility/GraphqlUtility.dart' show graphqlErrorCode;
 import 'utility/MediaUtility.dart'
     show hasBody, headerValue, holdBody, isBinaryResponse, isEventStream, noBody;
 import 'utility/OptionUtility.dart'
@@ -303,6 +304,10 @@ class ProjectNameSDK {
         }
       }
 
+      if (null != bodyErr) {
+        bodyErr.status = status is int ? status : -1;
+      }
+
       // Bytes are not text: decoding them would invent characters.
       final verbatim = text is String &&
           !isBinaryResponse(null, headerValue(headers, 'content-type'));
@@ -359,9 +364,13 @@ class ProjectNameSDK {
     if (errors is List && 0 < errors.length) {
       final first = errors[0];
       final msg = (first is Map ? first['message'] : null);
-      res['ok'] = false;
-      res['err'] = Exception('ProjectNameSDK: graphql: '
+      final err = rootctx.error(
+          graphqlErrorCode(first),
+          'ProjectNameSDK: graphql: '
           '${msg is String && msg.isNotEmpty ? msg : 'graphql error'}');
+      err.status = res['status'] is int ? res['status'] : -1;
+      res['ok'] = false;
+      res['err'] = _utility.clean(rootctx, err);
       res['graphql'] = errors;
     }
 

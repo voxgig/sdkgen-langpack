@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, fact, introOps, entityOps, entityPath } from '@voxgig/sdkgen'
+import { cmp, each, Content, fact, graphqlRow, introOps, entityOps, entityPath, pathLabel } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -68,7 +68,7 @@ mock transport (\`testSdk0 :: IO Client\` for the no-argument form). Pass
 | \`newSdk0\` | \`IO Client\` | Construct a live client with defaults. |
 | \`testSdk\` | \`Value -> Value -> IO Client\` | Construct a test-mode client. |
 | \`prepare\` | \`Client -> Value -> IO Value\` | Build an HTTP request definition without sending. Raises on error. |
-| \`direct\` | \`Client -> Value -> IO Value\` | Build and send an HTTP request. Returns a result \`Value\` (branch on \`ok\`). |
+| \`direct\` | \`Client -> Value -> IO Value\` | Build and send an HTTP request. Returns a result \`Value\` (branch on \`ok\`). |${graphqlRow(model, target)}
 `)
 
   each(entityList, (ent: any) => {
@@ -141,7 +141,7 @@ ${0 === fields.length ? '' : `| Field | Description |
     Content(`
 ${0 === opnames.length ? '' : `Operations: ${opnames.map((n: string) => 'e' + n.charAt(0).toUpperCase() + n.slice(1)).join(', ')}.
 
-`}${'' === path ? '' : `API path: \`${path}\`
+`}${'' === path ? '' : `${pathLabel(model)}: \`${path}\`
 
 `}`)
   })

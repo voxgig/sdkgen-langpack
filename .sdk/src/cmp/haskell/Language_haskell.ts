@@ -5,6 +5,7 @@ import { hsString, hsVarName } from './utility_haskell'
 
 const LANG: Language = {
   name: 'haskell',
+  fence: 'haskell',
 
   // `factory` makes the entity handle that `Sdk.eCreate` and the rest take.
   call: {

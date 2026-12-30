@@ -28,10 +28,10 @@ const { spawnSync } = require('node:child_process')
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { ReadmeRefEvents, isCallerArg, requiredOptions } = require('@voxgig/sdkgen')
 
-const { OFFLINE, codeBlocks, offlineExamples, runExamples } = require('./examples')
+const { OFFLINE, codeBlocks, documentExamples, offlineExamples, runExamples } = require('./examples')
 const {
-  PKG, TARGETS, CHILD, SHAPES, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS, compile, consumerModel, docsRoot,
-  named, only,
+  PKG, TARGETS, BINARY, CHILD, GRAPHQL, SHAPES, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS, compile,
+  consumerModel, docsRoot, named, only,
 } = require('./stage')
 
 
@@ -133,6 +133,8 @@ main: kit: flow: BasicSatelliteFlow: {
     ref: "satellite_ref01", srcdatavar: "satellite_ref01_data", suffix: "_dt0" } } ]
 }
 `,
+  graphql: GRAPHQL,
+  actions: SHAPES + BINARY,
 }
 
 // One active entity, with a list and nothing else.
@@ -304,6 +306,8 @@ const DOC_MODEL_SHOWS = {
     ['haskell/README.md', 'Sdk.eLoad ent arg ctrl']],
   nested: [['dart/README.md', '### 3. Load a satellite'],
     ['haskell/README.md', '### 3. Load a satellite']],
+  graphql: [['dart/README.md', 'client.Tier().list('], ['haskell/README.md', 'Sdk.eList ']],
+  actions: [['dart/README.md', 'client.Planet().list('], ['haskell/README.md', 'Sdk.eList ']],
 }
 
 // Each heading under a reference's `### Operations`, with the paragraph below it.
@@ -386,7 +390,7 @@ function entityPrints(target, code) {
 }
 
 // The entity each documentation model's examples lead with.
-const DOC_MODEL_LEADS = { crud: 'planet', singleton: 'ambient', nested: 'planet' }
+const DOC_MODEL_LEADS = { crud: 'planet', singleton: 'ambient', nested: 'planet', graphql: 'tier', actions: 'ring' }
 
 // What an offline example calls where an entity has one operation alone, and
 // the key its record is seeded under: an update or a patch names the record it
@@ -617,6 +621,17 @@ describe('sdkgen-langpack', () => {
   // same config in a different order. Confirmed by dumping the materialised
   // config from both branches under GHC 9.4.7: with sorting the two disagreed
   // from the very first key, and only match with insertion order preserved.
+  test('the dart direct test of a GraphQL operation sends the operation\'s own document', async () => {
+    const { files } = await generateInto(consumer, { model: consumerModel(consumer.sdk, GRAPHQL) })
+    const direct = String(files['dart/test/entity/tier/TierDirect_test.dart'])
+    ok(!/client\.direct\(|'GET'/.test(direct), direct)
+    ok(direct.includes("          'query Tier(\\$id: String!) { tier(id: \\$id) { ...TierFields } } "), direct)
+    strictEqual(direct.split('await client.graphql(document, variables)').length, 3)
+    ok(direct.includes("skipIfMissingIds(t, setup, ['tier01'])"), direct)
+    ok(direct.includes("      ok('direct02' == sent['variables']['first']);\n"), direct)
+  })
+
+
   test('the haskell config literal preserves key order, and does not sort', () => {
     // From the STAGED consumer's compiled tree, which is where a consumer's
     // own build puts it — the same place `requirePath` reads.
@@ -1188,8 +1203,6 @@ describe('sdkgen-langpack', () => {
     for (const [file, name, targets] of [
       ['mockExample', null, TARGETS],
       ['ReadmeErrors', 'unauthenticated', TARGETS],
-      ['ReadmeRef', 'taken', ['dart', 'haskell']],
-      ['ReadmeRef', 'fieldUse', ['dart', 'haskell']],
     ]) {
       const texts = targets.map((target) => text(target, file, name))
       ok(texts[0], file + ': no ' + name)
@@ -1532,18 +1545,105 @@ This table shows the fields that a call of each operation takes, not those it re
   })
 
 
+  test('the documents of a GraphQL API show its documents, and no route', async () => {
+    const out = await docs('graphql')
+    const plain = await docs('crud')
+    const kinds = ['request_notfound', 'request_auth', 'request_ratelimit', 'request_invalid', 'request_graphql']
+    const howto = '### Send a GraphQL document of your own'
+    const row = { dart: '| `graphql` | `(query, [variables, ctrl]) -> Future<Map>` |',
+      haskell: '| `graphql` | `Client -> String -> Value -> Value -> IO Value` |' }
+    const heading = { dart: '#### `graphql(query, [variables, ctrl]) -> Future<Map>`',
+      haskell: '#### `graphql :: Client -> String -> Value -> Value -> IO Value`' }
+    for (const target of TARGETS) {
+      const [readme, ref] = ['README', 'REFERENCE'].map((name) => String(out[target + '/' + name + '.md']))
+      const rest = ['README', 'REFERENCE'].map((name) => String(plain[target + '/' + name + '.md'])).join('')
+      kinds.forEach((code) => ok(readme.includes('\n| `' + code + '` | '), target + ': no ' + code))
+      ok(!/GraphQL field|request_graphql/.test(rest), target + ': a REST API reads as a GraphQL one')
+      ok(!/^API path:|\/api\/resource|'path':|"path"/m.test(readme + ref), target + ': a route')
+
+      // Lean has no raw request, and its README names no entity's route.
+      const sends = 'lean' !== target
+      strictEqual(readme.includes('\nGraphQL field: `tiers`\n'), sends, target)
+      strictEqual(readme.includes(howto), sends, target)
+      strictEqual(rest.includes(howto), false, target)
+      strictEqual(documentExamples(out, target).length, sends ? 1 : 0, target)
+      if (sends) {
+        ok(readme.includes(row[target]) && !rest.includes(row[target]), target + ': the client methods')
+        ok(ref.includes(heading[target]) && !rest.includes(heading[target]), target + ': the reference')
+      }
+    }
+  })
+
+
+  test('each error section names what the SDK\'s error holds, in its own language', async () => {
+    const said = {
+      dart: ['err.code', 'err.status', 'err.notFound', 'err.message'],
+      haskell: ['errCode failure', 'errStatus failure', 'errNotFound failure', 'errMsg failure'],
+      lean: ['getprop err (.str "code") .noval', 'getprop err (.str "status") .noval',
+        'SdkUtility.errNotFound err', 'getprop err (.str "message") .noval'],
+    }
+    for (const shape of ['crud', 'graphql']) {
+      const out = await docs(shape)
+      for (const [target, exprs] of Object.entries(said)) {
+        const readme = String(out[target + '/README.md'])
+        exprs.forEach((expr) => ok(readme.includes('\n| `' + expr + '` | '), target + ': ' + expr))
+        Object.entries(said).filter(([other]) => other !== target).forEach(([, others]) => others.forEach((expr) =>
+          ok(!readme.includes('| `' + expr + '` |'), target + ': another language\'s ' + expr)))
+      }
+    }
+  })
+
+
+  test('each reference lists the actions of an entity, and each README says that it has some', async () => {
+    const out = await docs('actions')
+    const plain = await docs('crud')
+    const rows = [
+      '| `by_label` | `list` | `GET /star/byLabel` | `label` |',
+      '| `by_size` | `list` | `GET /star/bySize` | `size` |',
+      '| `brightest` | `load` | `GET /star/brightest` | none |',
+      '| `image` | `update` | `PUT /scan/{id}/image` | `id`, `if_match`, `$body` |',
+    ]
+    const call = { dart: "'\\$action': 'by_label'", haskell: '("$action", Str "by_label")',
+      lean: '("$action", .str "by_label")' }
+    for (const target of TARGETS) {
+      const [readme, ref] = ['README', 'REFERENCE'].map((name) => String(out[target + '/' + name + '.md']))
+      rows.forEach((row) => ok(ref.includes('\n' + row + '\n'), target + ': ' + row))
+      ok(ref.includes('Call `by_label`:\n\n```' + target + '\n') && ref.includes(call[target]), target)
+      for (const Name of ['Star', 'Scan']) {
+        ok(readme.includes('`' + Name + '` has actions: '), target + ': ' + Name)
+      }
+      ok(!/has actions: |### Actions/.test(['README', 'REFERENCE']
+        .map((name) => String(plain[target + '/' + name + '.md'])).join('')), target + ': an action no entity has')
+    }
+  })
+
+
+  test('the dart type of a body whose fields the definition leaves out says so', async () => {
+    const free = `
+main: kit: entity: planet: op: create: points: [ {
+  g: {}, m: "POST", o: "/planet", s: [{ lit: "planet" }], bf: false
+  t: { req: "\`reqdata\`", res: "\`body\`" }
+} ]
+`
+    const { files } = await generateInto(consumer, { model: consumerModel(consumer.sdk, free) })
+    const types = (out) => String(out[Object.keys(out).find((path) => /^dart\/lib\/.*Types\.dart$/.test(path))])
+    const said = "/// The API's definition names no field of the body: a map can hold any.\nclass PlanetCreateData {\n"
+    ok(types(files).includes(said), types(files).slice(0, 600))
+    ok(!types(generated.files).includes('names no field of the body'))
+  })
+
+
   test('each reference says how an operation sends a raw body, and only where one does', async () => {
-    const { BINARY } = require('./stage')
     const { files } = await generateInto(consumer, {
       model: consumerModel(consumer.sdk, BINARY), root: docsRoot(),
     })
     const said = {
-      dart: 'Sends its body unencoded, as `image/png`: pass it as `$body`, a `String`, a `Uint8List`, ' +
+      dart: 'A call of `image` sends its body unencoded, as `image/png`: pass it as `$body`, a `String`, a `Uint8List`, ' +
         'a `List<int>` of bytes, a `ByteBuffer` or a `Stream<List<int>>`. A stream is read in full ' +
         'before the request is sent, so that a retry sends the same bytes.\n',
-      haskell: 'Sends its body unencoded, as `image/png`: pass it as `$body`, ' +
+      haskell: 'A call of `image` sends its body unencoded, as `image/png`: pass it as `$body`, ' +
         'a `VStr` holding the bytes.',
-      lean: 'Declares a binary `image/png` body, which this SDK cannot send yet.',
+      lean: 'A call of `image` takes a binary `image/png` body, which this SDK cannot send yet.',
     }
     const plain = await docs('crud')
     for (const [target, line] of Object.entries(said)) {

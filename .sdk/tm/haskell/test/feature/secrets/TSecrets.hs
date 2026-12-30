@@ -25,7 +25,7 @@ import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileE
 import System.Environment (setEnv, unsetEnv)
 import System.IO.Unsafe (unsafePerformIO)
 
-import VoxgigStruct (Value (..), pattern Str, clone, emptyList, emptyMap, keysof, listItems, stringify)
+import VoxgigStruct (Value (..), pattern Str, clone, emptyList, emptyMap, isNullish, keysof, listItems, stringify)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (base64Encode, cleanUtil, options, lowerS, utf8Bytes)
@@ -366,7 +366,10 @@ findListEntity = do
         its <- case pts of VList _ -> listItems pts; _ -> pure []
         counts <- forM its $ \pt -> do
           ps <- getpathS pt "args.params"
-          case ps of VList _ -> length <$> listItems ps; _ -> pure 0
+          graphql <- getp pt "graphql"
+          -- A path needs each of its parameters, a GraphQL field those it requires.
+          let needed p = if isNullish graphql then pure True else isTrueV <$> getp p "reqd"
+          case ps of VList _ -> length <$> (filterM needed =<< listItems ps); _ -> pure 0
         pure [n | all (0 ==) counts]
       _ -> pure []
   pure (case concat found of (n : _) -> Just n; [] -> Nothing)

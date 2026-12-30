@@ -1971,20 +1971,26 @@ idForms v
   | otherwise = pure (v : [Str text | VNum _ <- [v]])
   where text = vstring v
 
+actionOf :: Value -> IO Value
+actionOf point = getp point "select" >>= flip getp "$action"
+
+-- An operation's own endpoints: those no action names, or all where each has one.
+ownPoints :: Value -> IO [Value]
+ownPoints listed = do
+  points <- case listed of VList _ -> filter ismap <$> listItems listed; _ -> pure []
+  plain <- filterM (fmap isNullish . actionOf) points
+  pure (if null plain then points else plain)
+
 routeIdField :: Value -> String -> IO String
 routeIdField cfg entname = go ["load", "remove", "update", "patch"] ""
   where
     go [] fallback = pure (if null fallback then "id" else fallback)
     go (opname : rest) fallback = do
-      pv <- getpathS cfg ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
-      points <- case pv of VList _ -> filter ismap <$> listItems pv; _ -> pure []
-      canonical <- filterM (\pt -> do
-        sel <- getp pt "select"
-        isNullish <$> case sel of VMap _ -> getp sel "$action"; _ -> pure VNoval) points
+      points <- ownPoints =<< getpathS cfg ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
       shapes <- mapM (\pt -> do
         ps <- getp pt "parts"
         parts <- case ps of VList _ -> map vstring <$> listItems ps; _ -> pure []
-        pure (pt, parts)) (if null canonical then points else canonical)
+        pure (pt, parts)) points
       let term parts = case reverse parts of (l : _) -> "{" `isPrefixOf` l; [] -> False
           better (_, c) (_, b) = if term c /= term b then term c else length c < length b
           best = case shapes of
@@ -2019,11 +2025,10 @@ testFeature = do
         let opname = opName op
         ment <- readIORef (cEntity fctx); let entname = maybe "_" eName ment
         cfg <- readIORef (cConfig fctx)
-        points <- getpathS cfg ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
-        -- The entity's own endpoint, as makePoint falls back to: a terminal
-        -- `{param}` marks a record route, and failing that the shallower
-        -- path wins.
-        pts <- case points of VList _ -> listItems points; _ -> pure []
+        -- The entity's own endpoint, as makePoint falls back to: one that no
+        -- action names, then a terminal `{param}`, which marks a record route,
+        -- then the shallower path.
+        pts <- ownPoints =<< getpathS cfg ("entity." ++ entname ++ ".op." ++ opname ++ ".points")
         shapes <- mapM (\pt -> do
           ps <- getp pt "parts"
           parts <- case ps of VList _ -> listItems ps; _ -> pure []
@@ -2086,7 +2091,7 @@ testFeature = do
       matching fctx op entmap args = do
         found <- buildArgs fctx op args >>= select entmap >>= listItems
         point <- readIORef (cPoint fctx)
-        action <- getp point "select" >>= flip getp "$action"
+        action <- actionOf point
         if not (ismap point && isNullish action) then pure found else do
           cfg <- readIORef (cConfig fctx)
           idfrom <- getpathS cfg ("entity." ++ opEntity op ++ ".id.from")
@@ -2103,10 +2108,14 @@ testFeature = do
                 let texts = [vstring v | v <- held, not (isNullish v), not (isnode v)]
                 pure (null texts || text `elem` texts)
           filterM (\ent -> and <$> mapM (agrees ent) needs) found
-      -- The record the mock keeps: `$body` is for the wire alone.
+      -- The record the mock keeps, without `$body`, which is for the wire
+      -- alone, and `$action`.
       recordOf fctx = do
         rd <- readIORef (cReqdata fctx)
-        case rd of VMap _ -> withoutKeys ["$body"] rd; _ -> emptyMap
+        case rd of VMap _ -> withoutKeys ["$body", "$action"] rd; _ -> emptyMap
+      writeInto held record = do
+        ks <- keysof record
+        forM_ ks $ \k -> getp record k >>= setp held k
       makeMock entity = \fctx _url _fd -> do
         op <- readIORef (cOp fctx)
         entmapV <- getp entity (opEntity op); entmap <- case entmapV of VMap _ -> pure entmapV; _ -> emptyMap
@@ -2128,18 +2137,23 @@ testFeature = do
             case found of
               [] -> missed fctx
               (ent : _) -> do
-                ks <- keysof record
-                forM_ ks $ \k -> getp record k >>= setp ent k
+                writeInto ent record
                 delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
           "remove" -> do
             found <- readIORef (cReqmatch fctx) >>= matching fctx op entmap
-            forM_ (take 1 found) $ \ent -> getp ent "id" >>= delprop entmap
+            action <- readIORef (cPoint fctx) >>= actionOf
+            -- An action has an endpoint of its own, which leaves the record.
+            when (isNullish action) $
+              forM_ (take 1 found) $ \ent -> getp ent "id" >>= delprop entmap
             respondM fctx 200 VNoval Nothing
           "create" -> do
-            ent <- clone =<< recordOf fctx
-            _ <- buildArgs fctx op ent
+            made <- clone =<< recordOf fctx
+            _ <- buildArgs fctx op made
             u <- cu fctx; pfn <- readIORef (uParam u); eidV <- pfn fctx (Str "id")
             eid <- if isNullish eidV then Str <$> randomHex 16 else pure eidV
+            action <- readIORef (cPoint fctx) >>= actionOf
+            stored <- if isNullish action then pure VNoval else getp entmap (vstring eid)
+            ent <- case stored of VMap _ -> stored <$ writeInto stored made; _ -> pure made
             setp ent "id" eid
             -- A record created during the run is found by the same keys the
             -- seeded ones are.
@@ -2327,9 +2341,13 @@ graphql client query variables ctrl = do
       [] -> pure res
       (firsterr : _) -> do
         m0 <- getStrD firsterr "message" ""
-        let msg = if null m0 then "graphql error" else m0
+        code <- graphqlErrorCode firsterr
+        e <- mkErr code ("ProjectNameSDK: graphql: " ++ (if null m0 then "graphql error" else m0))
+        setp e "status" =<< getp res "status"
+        root <- readIORef (clRootctx client)
+        cleaned <- maybe pure cleanUtil root =<< errToValue e
         setp res "ok" (VBool False)
-        setp res "err" (Str ("ProjectNameSDK: graphql: " ++ msg))
+        setp res "err" cleaned
         setp res "graphql" ev
         pure res
 
@@ -2396,6 +2414,7 @@ rawRequest client fetchargs = do
                       sent <- getp fetchdef "headers"
                       e <- either (bodyError ctx status headers body sent failed)
                         (const (unreadableBody ctx status headers body sent failed)) out
+                      setp e "status" (vint status)
                       ev <- cleanUtil ctx =<< errToValue e
                       jo ([("ok", VBool False)] ++ fields ++ [("err", ev)])
                 _ -> do e <- mkErr "direct_invalid" "invalid response type"; ev <- errToValue e; jo [("ok", VBool False), ("err", ev)]
