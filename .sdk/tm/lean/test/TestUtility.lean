@@ -339,7 +339,7 @@ def configSets : SIO (Array Value) := do
 
 def setSchemesOf (set : Value) : SIO (Array Value) := SdkOption.setSchemes set
 
-/-- A set's options, scheme by scheme; of a scheme that buys its token, the token. -/
+/-- A set's options, scheme by scheme; of a scheme that refreshes its token, the token. -/
 def setIds (set : Value) : SIO (Array String) := do
   let mut out : Array String := #[]
   for scheme in (← setSchemesOf set) do

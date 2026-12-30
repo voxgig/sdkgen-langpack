@@ -333,7 +333,7 @@ def authScheme (ctx : Value) : SIO Value := do
   declaredScheme ctx
 
 /-- The slot carrying a kind's credential: Basic's `user`, a signing key's
-    `id`, the token a kind that buys one holds. -/
+    `id`, the token a kind that refreshes its token holds. -/
 def credentialSlot : String → Option String
   | "apikey" => some "key"
   | "bearer" => some "token"

@@ -450,7 +450,7 @@ _Chosen? _authSet(ProjectNameError Function(String, String) refusal,
 }
 
 // A scheme has what it sends with: every slot's credential, or for a kind
-// that buys its token, the token or what buys one.
+// that refreshes its token, the token or what refreshes it.
 bool _schemeMet(dynamic scheme, bool Function(dynamic) value) {
   final slot = vs.getprop(scheme, 'slot');
   final kind = vs.getprop(scheme, 'kind');

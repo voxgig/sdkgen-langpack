@@ -641,7 +641,7 @@ def listOf (v : Value) : SIO (Array Value) := do
   | _ => pure #[]
 
 /-- A scheme has what it sends with: every slot's credential, or for a kind
-    that buys its token, the token or what buys one. -/
+    that refreshes its token, the token or what refreshes it. -/
 def schemeMet (value : Value → SIO Bool) (scheme : Value) : SIO Bool := do
   let slot ← gp scheme "slot"
   let at' (k : String) : SIO Bool := do
@@ -1714,7 +1714,7 @@ def prepareAuth (ctx : Value) : SIO (Value × Option Value) := do
       match (← schemeCredential ctx scheme p.at') with
       | none =>
         lacking := lacking.push scheme
-        -- A token is bought by the secrets feature where the caller holds none.
+        -- The secrets feature refreshes a token where the caller holds none.
         if feature.isNone && (← gpS scheme "feature") == "secrets" then feature := some "secrets"
       | some c =>
         -- A raw credential (empty prefix, e.g. an apiKey scheme) goes in

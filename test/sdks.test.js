@@ -517,11 +517,11 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     }
   })
 
-  test('a model names where its secrets suite re-places a bought token', () => {
+  test('a model names where its secrets suite re-places a refreshed token', () => {
     const placed = (name) => /\bin: '(query|cookie)'/.exec(MODELS[name].auth)?.[1] ?? 'header'
     deepStrictEqual(['query', 'cookie'].map(placed), ['query', 'cookie'])
     for (const name of Object.keys(MODELS).filter((n) => !MODELS[n].sets && 'bare' !== n)) {
-      const line = 'secrets: re-placed 1 bought token(s) in the ' + placed(name) +
+      const line = 'secrets: re-placed 1 refreshed token(s) in the ' + placed(name) +
         ' as prepareAuth places one'
       strictEqual(MODELS[name].keyless.includes(line), '' !== MODELS[name].auth, name)
     }

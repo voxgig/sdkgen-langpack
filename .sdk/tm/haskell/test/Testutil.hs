@@ -103,7 +103,8 @@ setSchemesOf set = case set of
     case schemes of VList _ -> listItems schemes; _ -> pure []
   _ -> pure []
 
--- A set's options, scheme by scheme; of a scheme that buys its token, the token.
+-- A set's options, scheme by scheme; of a scheme that refreshes its token,
+-- the token.
 setIds :: Value -> IO [String]
 setIds set = do
   schemes <- setSchemesOf set

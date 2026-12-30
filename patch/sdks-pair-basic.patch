@@ -22,8 +22,8 @@ index c36bbd3..d1ee7f0 100644
 +++ b/.github/workflows/sdks.yml
 @@ -41,12 +41,16 @@ jobs:
      # refresh token. `bound`: keys bound to records that meet as environment
-     # names, two client schemes, a key beside each kind that buys its token,
-     # and a scheme whose name is another's with a `+` after it.
+     # names, two client schemes, a key beside each kind that refreshes its
+     # token, and a scheme whose name is another's with a `+` after it.
 +    # `basic`: HTTP Basic alone, which sends the username and the password as
 +    # one encoded pair. `pair`: that, with both required. `bare`: `open` with
 +    # no feature beside `test`, the smallest SDK there is. `graphql`: `open`

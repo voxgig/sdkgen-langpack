@@ -1563,9 +1563,9 @@ prepareAuthUtil ctx = do
             cred <- schemeCredential ctx scheme (plWhere at)
             case cred of
               Nothing -> do
-                -- A token is bought by the secrets feature where the caller holds none.
-                buys <- (\f -> "secrets" == vstring f) <$> getp scheme "feature"
-                pure (lacks (if buys then Just "secrets" else Nothing))
+                -- The secrets feature refreshes a token where the caller holds none.
+                refreshes <- (\f -> "secrets" == vstring f) <$> getp scheme "feature"
+                pure (lacks (if refreshes then Just "secrets" else Nothing))
               Just c -> do
                 -- A raw credential (empty prefix, e.g. an apiKey scheme) goes in
                 -- as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
@@ -3145,7 +3145,7 @@ allM :: (a -> IO Bool) -> [a] -> IO Bool
 allM p = foldM (\acc x -> if acc then p x else pure False) True
 
 -- A scheme has what it sends with: every slot's credential, or for a kind
--- that buys its token, the token or what buys one.
+-- that refreshes its token, the token or what refreshes it.
 schemeMet :: (Value -> IO Bool) -> Value -> IO Bool
 schemeMet value scheme = do
   slot <- getp scheme "slot"

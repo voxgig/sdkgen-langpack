@@ -85,7 +85,7 @@ dynamic prepareAuth(dynamic ctx) {
     final cred = _credential(ctx, scheme, at.where);
     if (null == cred || '' == cred) {
       lacking.add(scheme);
-      // A token is bought by the secrets feature where the caller holds none.
+      // The secrets feature refreshes a token where the caller holds none.
       feature ??= 'secrets' == vs.getprop(scheme, 'feature') ? 'secrets' : null;
     } else {
       // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;

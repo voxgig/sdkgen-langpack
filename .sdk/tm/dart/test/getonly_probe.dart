@@ -29,9 +29,9 @@ Future<void> main() async {
   final get = await sdk.direct(<String, dynamic>{'path': '/planet/p1'});
   out['get'] = {'code': code(get)};
 
-  // A purchase and a login happen only where the config declares auth: an
+  // A refresh and a login happen only where the config declares auth: an
   // SDK that declares none places no credential, so it asks for none. Each
-  // client is pinned to a set that places the token it buys.
+  // client is pinned to a set that places the token it refreshes.
   final unkeyed = null == keyed(<String, dynamic>{});
   if (unkeyed) {
     out['unkeyed'] = UNKEYED;
@@ -55,8 +55,8 @@ Future<void> main() async {
         },
       },
     })));
-    final bought = await secrets.direct(<String, dynamic>{'path': '/planet'});
-    out['exchange'] = {'code': code(bought), 'message': message(bought)};
+    final refreshed = await secrets.direct(<String, dynamic>{'path': '/planet'});
+    out['exchange'] = {'code': code(refreshed), 'message': message(refreshed)};
 
     final grant = ProjectNameSDK(keyed(live(<String, dynamic>{
       'base': 'http://127.0.0.1:9/api',
