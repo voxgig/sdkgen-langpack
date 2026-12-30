@@ -39,6 +39,31 @@ const OFFLINE = {
 }
 
 
+// The README's example of a document of the caller's own, which only the SDK of
+// a GraphQL API shows, as a program: what makes a client no server answers, and
+// what the example then prints. Lean has no such request.
+const OWN_DOCUMENT = {
+  dart: {
+    call: /\bawait client\.graphql\(/,
+    program: (code) => "final client = DemoSDK({'token': 'k1', 'base': 'http://127.0.0.1:1'});\n" + code,
+    prints: /^request failed: /m,
+  },
+  haskell: {
+    call: /\bF\.graphql\b/,
+    program: (code) => code.replace(/^  opts <- jo \[/m, '  opts <- jo [("base", Str "http://127.0.0.1:1"), '),
+    prints: /\bmessage:/,
+  },
+}
+
+function documentExamples(pages, target) {
+  const own = OWN_DOCUMENT[target]
+  const page = target + '/README.md'
+  return null == own ? [] : codeBlocks(String(pages[page] ?? ''), target)
+    .filter((code) => own.call.test(code))
+    .map((code) => ({ path: page, code: own.program(code), prints: own.prints }))
+}
+
+
 // `pages` maps a page's path to its text.
 function offlineExamples(pages, target) {
   const { pages: paths, client, call } = OFFLINE[target]
@@ -108,4 +133,4 @@ async function runExamples(target, dir, examples, exec) {
 }
 
 
-module.exports = { OFFLINE, codeBlocks, offlineExamples, runExamples }
+module.exports = { OFFLINE, OWN_DOCUMENT, codeBlocks, documentExamples, offlineExamples, runExamples }

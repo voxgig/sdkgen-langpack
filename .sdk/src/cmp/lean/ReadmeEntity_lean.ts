@@ -1,4 +1,4 @@
-import { cmp, Content, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, entityOps, fact, ReadmeEntityActions } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { leanNamespace } from './utility_lean'
@@ -37,6 +37,7 @@ and per-call options last.
 | --- | --- |
 ${rows}
 `)
+    ReadmeEntityActions({ entity })
   }
 })
 

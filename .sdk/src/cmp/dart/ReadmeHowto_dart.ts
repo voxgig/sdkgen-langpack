@@ -1,4 +1,7 @@
-import { cmp, Content, pickExampleEntity, exampleVarName, directRoute, cdTarget, fact, entityListVar } from '@voxgig/sdkgen'
+import {
+  cmp, Content, pickExampleEntity, exampleVarName, directRoute, cdTarget, fact, entityListVar,
+  graphqlApi, ReadmeHowtoGraphql,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -64,7 +67,11 @@ print(result);`
     'entity\'s name in capitals: a JSON object of the ids of existing records, for\n' +
     'the tests that do not create their own.\n\n'
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity methods:
 
@@ -98,7 +105,10 @@ print(fetchdef['method']);
 print(fetchdef['headers']);
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required:
 

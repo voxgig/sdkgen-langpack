@@ -220,7 +220,7 @@ tests :: Counters -> IO ()
 tests c = do
   pathArguments c >> dotSegments c >> contentTypes c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
-  failedStream c >> proxies c >> seededRecords c >> onePath c >> largeNumbers c
+  failedStream c >> proxies c >> seededRecords c >> onePath c >> largeNumbers c >> numberTexts c
 
 pathArguments :: Counters -> IO ()
 pathArguments c = do
@@ -262,6 +262,45 @@ pathArguments c = do
     bodies <- map snd <$> readIORef sent
     pure (bodies == ["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
 
+  runTest c "call.a_failed_raw_graphql_request_gives_its_kind_and_status" $ do
+    point <- moonPoint
+    let asked (named, status) = do
+          ent <- entityOf "load" point [] $ \sdk ->
+            writeIORef (uFetcher (clUtility sdk)) $ \_ _ _ -> do
+              first <- jo . (++ [("message", Str "Refused")]) =<< named
+              errors <- ja [first]
+              body <- jo [("errors", errors)]
+              headers <- jo [("content-type", Str "application/json")]
+              res <- jo [ ("status", VNum status), ("statusText", Str "OK"), ("headers", headers)
+                        , ("body", Str "{}"), ("json", jsonThunk body) ]
+              pure (res, Nothing)
+          err <- flip getp "err" =<< F.graphql (eClient ent) "query { a }" VNoval VNoval
+          (,,,) <$> errCode err <*> errStatus err <*> errNotFound err <*> errMsg err
+        extensions kinds = (: []) . (,) "extensions" <$> jo [(name, Str kind) | (name, kind) <- kinds]
+        failure code status missing = (code, status, missing, "ProjectNameSDK: graphql: Refused")
+    got <- mapM asked
+      [ (pure [("type", Str "NOT_FOUND")], 200)
+      , (pure [("type", Str "INSUFFICIENT_SCOPES")], 200)
+      , (extensions [("code", "THROTTLED")], 200)
+      , (extensions [("type", "invalid input"), ("code", "INPUT_ERROR")], 400)
+      , (pure [], 200) ]
+    pure (got == [ failure "request_notfound" 200 True, failure "request_auth" 200 False
+                 , failure "request_ratelimit" 200 False, failure "request_invalid" 400 False
+                 , failure "request_graphql" 200 False ])
+
+numberTexts :: Counters -> IO ()
+numberTexts c = runAction c "call.a_number_has_the_text_that_JavaScript_gives_it" $
+  forM_ rows $ \(n, text) -> ensure (numToStr n == text) (text ++ ": " ++ numToStr n)
+  where
+    rows :: [(Double, String)]
+    rows =
+      [ (2, "2"), (-0.0, "0"), (12345678.9, "12345678.9"), (0.1 + 0.2, "0.30000000000000004")
+      , (0.00005, "0.00005"), (-0.0005, "-0.0005"), (0.000001, "0.000001")
+      , (0.0000005, "5e-7"), (1.5e-7, "1.5e-7"), (5e-324, "5e-324")
+      , (100000000000000000000, "100000000000000000000"), (1e21, "1e+21"), (1e23, "1e+23")
+      , (-1.5e300, "-1.5e+300"), (9007199254740993, "9007199254740992")
+      , (1234567890123456789, "1234567890123456800"), (123456789012.5, "123456789012.5") ]
+
 -- A number is a double, which tells whole ones apart up to 2^53.
 largeNumbers :: Counters -> IO ()
 largeNumbers c = runAction c "call.a_large_whole_number_goes_out_as_the_double_that_holds_it" $ do
@@ -287,7 +326,7 @@ largeNumbers c = runAction c "call.a_large_whole_number_goes_out_as_the_double_t
         [ ("1234567890123456", 1234567890123456, "1234567890123456", "1234567890123456")
         , ("-9007199254740992", -9007199254740992, "-9007199254740992", "-9007199254740992")
         , ("9007199254740993", 9007199254740993, "9007199254740992", "9007199254740992")
-        , ("9223372036854775807", 9223372036854775807, "9223372036854775808", "9.223372036854776e18") ]
+        , ("9223372036854775807", 9223372036854775807, "9223372036854776000", "9.223372036854776e18") ]
   places <- forM rows $ \(text, given, digits, inBody) -> do
     held <- flip getp "id" =<< fromText ("{\"id\":" ++ text ++ "}")
     forM [("read", held), ("given", VNum given)] $ \(how, n) -> do
@@ -770,6 +809,22 @@ seededRecords c = do
         [("id", Str moon), ("title", Str "two"), ("$body", Str "a text")]
       sort <$> keysof record
     pure (written == replicate 2 ["id", "title"])
+
+  runTest c "call.test_mode_acts_by_an_action_on_the_record_its_id_names" $ do
+    own <- forM ["load", "list", "create", "update", "remove"] $ \action ->
+      (,) action <$> sequence
+        [pointAt ["moon", "{id}", "lend"] ["reader"] (Just "lend"), pointAt ["moon", "{id}"] [] Nothing]
+    sdk <- mockOf own [("m1", [("title", Str "one")]), ("m2", [])]
+    let lent more = [("id", Str "m1"), ("reader", Str "ann"), ("$action", Str "lend")] ++ more
+        names ent = eDataGet ent >>= fmap sort . keysof
+    loaded <- title sdk (lent [])
+    listed <- mapM ident =<< call sdk eList (lent [])
+    updated <- names =<< call sdk eUpdate (lent [])
+    made <- names =<< call sdk eCreate (lent [("page", VNum 7)])
+    _ <- call sdk eRemove (lent [])
+    left <- title sdk [("id", Str "m1")]
+    pure (loaded == "one" && listed == ["m1"] && updated == ["id", "reader", "title"]
+      && made == ["id", "page", "reader", "title"] && left == "one")
 
   runTest c "call.test_mode_keeps_what_a_seed_says_of_its_route" $ do
     sdk <- seeded ["moon_id"]

@@ -10,7 +10,7 @@ voxgig-sdkgen package add @voxgig/sdkgen-langpack
 npm run generate
 ```
 
-That installs all three targets. The pack needs `@voxgig/sdkgen` 5.9.0 or
+That installs all three targets. The pack needs `@voxgig/sdkgen` 5.11.0 or
 later, so a project updates sdkgen before it updates the pack. To take just
 one:
 
@@ -134,7 +134,7 @@ ones, whether an answer or a program gives them. No error says so:
 |---|---|---|
 | 1234567890123456 | as it is | as it is |
 | 9007199254740993 | 9007199254740992 | 9007199254740992 |
-| 9223372036854775807 | 9223372036854775808, or 9.223372036854776e18 in a JSON body | 9223372036854776000 |
+| 9223372036854775807 | 9223372036854776000, or 9.223372036854776e18 in a JSON body | 9223372036854776000 |
 
 A call with such an id can reach another record. An id given as text goes out as it
 is, so give it as text where your program knows it. Where it comes from an answer, a
@@ -251,7 +251,7 @@ groups' files trimmed from the tree, the secrets suite registered, and a
 the `def: dart:`, `def: haskell:` and `def: lean:` maps; packs consume core
 feature models rather than copying them. The dart and lean entries ship from
 4.10.0 on and the haskell ones from 4.60.0; `engines.sdkgen` here requires
-`>=5.9.0`. Against an sdkgen without a target's entries the feature emits no
+`>=5.11.0`. Against an sdkgen without a target's entries the feature emits no
 plugin definitions for it, and that target's secrets test says so by name.
 
 **Haskell links OpenSSL for a group that needs it.** sekreto's haskell
@@ -294,6 +294,49 @@ vendor`, not a hand copy. `make vendor-audit` lists what upstream ships, in
 a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
+
+## Moving a project from 0.20 to 0.21
+
+0.21.0 needs `@voxgig/sdkgen` 5.11.0 or later, so update sdkgen first. It gives the
+three targets what sdkgen's own targets do from 5.10.0 and 5.11.0. The first four
+entries can ask you for an edit. Each entry names its targets:
+
+- **`dart`, `haskell` and `lean`: an error of a GraphQL server has the code of its
+  kind.** A missing record that GitHub reports as `NOT_FOUND`, a refusal such as
+  `ACCESS_DENIED`, and a rate limit that Shopify reports as `THROTTLED` all had the
+  code `request_graphql`. They now have `request_notfound`, `request_auth` and
+  `request_ratelimit`. A program that looks for one of them under
+  `request_graphql` must look for the new code. An error whose kind the SDK doesn't
+  know keeps it.
+- **`dart` and `haskell`: a raw GraphQL request that fails gives the code of its
+  failure.** The `err` of `graphql` was a bare `Exception` in `dart`, and is now the
+  SDK's own error, a `DemoError` in an SDK named `Demo`. In `haskell` it was a text,
+  and is now a map of `code`, `message` and `status`, so a program that reads the
+  text reads `message` instead.
+- **`haskell`: a number goes out in a URL and in a header as JavaScript writes it.**
+  `1e21` went out as `1000000000000000000000` and now goes out as `1e+21`, and
+  `0.0000001` as `1e-7`. A whole number past 2^53, which is rounded in any case,
+  ends in zeros where it ended in other digits: `9223372036854776000` in place of
+  `9223372036854775808`. Every number between those bounds goes out as before.
+- **`dart`, `haskell` and `lean`: test mode finds the record of a custom action.** In
+  some APIs a call that names an action with `$action` found no seeded record. A call
+  now acts on the record that its `id` names: a `load` and a `list` answer it, an
+  `update`, a `patch` and a `create` write into it, and a `remove` leaves it. The
+  record no longer holds the `$action`. Change a test that expects otherwise.
+- **`dart` and `haskell`: the error of a raw request has the status of its answer.**
+  The `err` of `direct` and `graphql` gave -1 although the server had answered. It is
+  now the status that the result has. A request that got no answer still gives -1.
+- **`haskell` and `lean`: an error says whether the record is missing.** Ask
+  `errNotFound` of it, and in `haskell` `errStatus` for the HTTP status, which only
+  the error's `result` had. `dart` has both, as `err.notFound` and `err.status`.
+- **`dart`, `haskell` and `lean`: the documents say more.** Each README says what an
+  error holds, and, for a GraphQL API, which codes tell a rate limit from a missing
+  record. Each REFERENCE lists the custom actions and how a call names one. For a
+  GraphQL API, `dart` and `haskell` show how to send a document of your own, in
+  place of a path that no such API has.
+- **`dart`, `haskell` and `lean`: the tests of a GraphQL SDK pass.** In each target
+  one test expected the requests of a REST API, so `make test` failed for an SDK made
+  from a GraphQL schema. The SDK itself was right.
 
 ## Moving a project from 0.19 to 0.20
 

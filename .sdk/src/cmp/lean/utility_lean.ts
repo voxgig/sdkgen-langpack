@@ -13,10 +13,10 @@ import {
   optionDocs,
   optionPairs,
   optionPath,
+  requiredOptions,
   serverVariableOption,
   targetFeatures,
 } from '@voxgig/sdkgen'
-import * as Sdkgen from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
@@ -272,7 +272,7 @@ function leanEnv(name: string): string {
 
 // `given`, and an example of each other option the project requires.
 function leanLiveOptions(model: any, target: any, given: [string, any][], indent: string): string {
-  const required: [string, any][] = (Sdkgen as any).requiredOptions?.(model, target) ?? []
+  const required: [string, any][] = requiredOptions(model, target)
   return leanOptions(optionPairs(model, [...given, ...required
     .filter(([id]) => !given.some(([have]) => id === have))
     .map(([id, val]): [string, any] => [id, leanValue(val)])]), indent)

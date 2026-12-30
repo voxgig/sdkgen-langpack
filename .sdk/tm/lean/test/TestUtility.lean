@@ -16,6 +16,18 @@ open SdkTypes
 
 namespace TestUtility
 
+/-- Whether a call reaches the point without a parameter. A path needs each of
+    its own, a GraphQL field those it requires. -/
+def plainPoint (pt : Value) : SIO Bool := do
+  let routed := SdkUtility.isNov (← SdkUtility.gp pt "graphql")
+  match (← SdkUtility.gp (← SdkUtility.gp pt "args") "params") with
+  | .list ps =>
+    for p in (← listItems ps) do
+      let reqd := match (← SdkUtility.gp p "reqd") with | .bool b => b | _ => false
+      if routed || reqd then return false
+    pure true
+  | _ => pure true
+
 def depth (path : String) : Nat := (path.splitOn ".").length
 
 def keysOf (path : String) : Array String := (path.splitOn ".").toArray

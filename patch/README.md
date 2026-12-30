@@ -12,19 +12,21 @@ holds only what is still pending.
 
 ### `sdks-pair-basic.patch`
 
-Adds the `pair`, `basic` and `bare` models to the matrix of the `sdks`
-workflow, `.github/workflows/sdks.yml`, so each target runs all
-seventeen models that `test/sdks.js` generates, in place of fourteen.
+Adds the `pair`, `basic`, `bare` and `graphql` models to the matrix of the
+`sdks` workflow, `.github/workflows/sdks.yml`, so each target runs all
+eighteen models that `test/sdks.js` generates, in place of fourteen.
 
 `pair` and `basic` put the API under HTTP Basic alone: `basic` sends the
 username and the password as one encoded pair, and `pair` also requires
 both. No other model does: `signing` and `signing-required` have HTTP
 Basic beside a signer. `bare` is the smallest project there is, with no
 feature beside `test`. A test that takes another feature for granted
-fails there alone.
+fails there alone. `graphql` is the only model of a GraphQL schema, so
+nothing else runs a suite whose operations are GraphQL documents, or
+builds the README's example of a document of the caller's own.
 
-The matrix grows from 42 jobs to 51. No test in this repository reads
-the matrix, so nothing fails while the patch waits; the three models are
+The matrix grows from 42 jobs to 54. No test in this repository reads
+the matrix, so nothing fails while the patch waits; the four models are
 run by hand until it lands:
 
 ```sh

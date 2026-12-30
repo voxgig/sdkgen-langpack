@@ -729,8 +729,9 @@ makeErrorUtil ctx merr = do
   rv <- cleanUtil ctx =<< resultToValue result
   specV <- readIORef (cSpec ctx)
   sv <- case specV of VMap _ -> cleanUtil ctx =<< specToValue specV; _ -> pure VNoval
+  status <- getp result "status"
   sdkErr <- jo [ ("__sdkerr__", VBool True), ("code", ecode), ("message", Str msg)
-               , ("result", rv), ("spec", sv) ]
+               , ("status", vint (toInt status)), ("result", rv), ("spec", sv) ]
   setp ctrl "err" sdkErr
   -- Fire PreUnexpected so observability features (metrics, telemetry, audit,
   -- debug) close/record error paths that never reach PreDone (e.g. a PrePoint
@@ -1407,28 +1408,25 @@ matchBody ctx fields = do
 graphqlContentType :: String
 graphqlContentType = "application/json"
 
--- Map a GraphQL error to the same error codes the HTTP path produces, so a
--- caller handles auth or rate limiting identically on both transports.
--- Servers put the machine-readable code in `extensions.code`; Linear-style
--- APIs use `extensions.type`.
+-- What a server calls an error's kind, less its separators, by the SDK's code.
+graphqlKinds :: [(String, [String])]
+graphqlKinds =
+  [ ("request_notfound", ["NOTFOUND"])
+  , ("request_auth", ["AUTH", "FORBIDDEN", "ACCESSDENIED", "INSUFFICIENTSCOPES"])
+  , ("request_ratelimit", ["RATELIMIT", "TOOMANY", "THROTTLED"])
+  , ("request_invalid", ["BADUSERINPUT", "VALIDATION", "INVALID"]) ]
+
+-- A server names the kind in `extensions.code`, in `extensions.type` or beside
+-- the message in `type`; the first of them that says one listed above decides.
 graphqlErrorCode :: Value -> IO String
 graphqlErrorCode gqlerr = do
   ext <- getp gqlerr "extensions"
-  c0 <- getStrD ext "code" ""
-  code <- if null c0 then getStrD ext "type" "" else pure c0
-  let raw = map toUpper code
-  pure $
-    if substrContains raw "AUTH" || substrContains raw "FORBIDDEN"
-         || substrContains raw "UNAUTHENTICATED"
-      then "request_auth"
-      else if substrContains raw "RATELIMIT" || substrContains raw "RATE_LIMIT"
-                || substrContains raw "TOO_MANY"
-        then "request_ratelimit"
-        else if substrContains raw "BAD_USER_INPUT"
-                  || substrContains raw "VALIDATION"
-                  || substrContains raw "INVALID"
-          then "request_invalid"
-          else "request_graphql"
+  kinds <- sequence [getStrD ext "code" "", getStrD ext "type" "", getStrD gqlerr "type" ""]
+  pure (case [ code | kind <- kinds
+                    , let said = [c | c <- map toUpper kind, c `elem` (['A' .. 'Z'] ++ ['0' .. '9'])]
+                    , (code, names) <- graphqlKinds, any (`isInfixOf` said) names ] of
+    code : _ -> code
+    [] -> "request_graphql")
 
 -- Build the request body for a GraphQL point.
 --

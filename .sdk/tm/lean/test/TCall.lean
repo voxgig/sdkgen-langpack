@@ -89,6 +89,26 @@ def graphqlCases : SIO Unit := do
   let bodies := (← sent.get).map (·.2)
   check (bodies == #["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
     s!"a GraphQL input object leaves out what another variable takes ({bodies})"
+  for (named, status, code, missing) in
+      [("\"type\": \"NOT_FOUND\", ", 200.0, "request_notfound", true),
+       ("\"type\": \"INSUFFICIENT_SCOPES\", ", 200.0, "request_auth", false),
+       ("\"extensions\": {\"code\": \"THROTTLED\"}, ", 200.0, "request_ratelimit", false),
+       ("\"extensions\": {\"type\": \"invalid input\", \"code\": \"INPUT_ERROR\"}, ", 400.0,
+         "request_invalid", false),
+       ("", 200.0, "request_graphql", false)] do
+    let refusing ← clientOver
+      (fun _ _ _ => do
+        let body ← SdkJson.jsonRead ("{\"errors\": [{" ++ named ++ "\"message\": \"Refused\"}]}")
+        pure (← newMap #[("status", .num status), ("statusText", .str "OK"), ("body", body),
+          ("headers", ← emptyMap)], none))
+      "load" ("{\"kind\": \"graphql\", \"method\": \"POST\", \"orig\": \"moon\", \"parts\": [], " ++
+        "\"args\": {}, \"graphql\": {\"doc\": \"q\", \"vars\": []}}") #[]
+    let ctrl ← newMap #[("throw", .bool false)]
+    let _ ← SdkRuntime.opLoad refusing "zzmoon" (← emptyMap) ctrl
+    let err ← SdkUtility.gp ctrl "err"
+    let got := (← SdkUtility.gpS err "code", ← SdkUtility.errNotFound err,
+      (← SdkUtility.gpS err "message").endsWith "graphql: Refused")
+    check (got == (code, missing, true)) s!"a GraphQL failure gives its kind: {code} ({got.1})"
 
 def dotSegmentCases : SIO Unit := do
   let (client, sent) ← calls "load" ("{\"method\": \"GET\", \"orig\": \"/moon/{id}\", " ++
@@ -614,6 +634,27 @@ def keptRecordCases : SIO Unit := do
   let held ← titleOf sdk "id" (.str "m2")
   check (held == "two") s!"and a change to an answer does not reach it ({held})"
 
+/-- A call that names an action acts on the record its id names. The action
+    stands first, as in a GraphQL API whose fields it is read from. -/
+def actedRecordCases : SIO Unit := do
+  let own := [pointOf ["moon", "{id}", "lend"] ["reader"] "lend", pointOf ["moon", "{id}"] []]
+  let sdk ← mockOf [("load", own), ("create", own), ("update", own), ("remove", own),
+    ("list", own ++ [pointOf ["moon"] []])] "{\"m1\": {\"title\": \"one\"}, \"m2\": {}}"
+  let ctrl ← emptyMap
+  let lent (more : Array (String × Value)) : Array (String × Value) :=
+    #[("id", .str "m1"), ("reader", .str "ann"), ("$action", .str "lend")] ++ more
+  let loaded ← SdkUtility.gpS (← SdkRuntime.opLoad sdk "zzmoon" (← newMap (lent #[])) ctrl) "title"
+  let listed ← idsOf sdk (lent #[])
+  let updated ← SdkRuntime.opUpdate sdk "zzmoon" (← emptyMap) (← newMap (lent #[])) ctrl
+  let made ← SdkRuntime.opCreate sdk "zzmoon" (← newMap (lent #[("page", .num 7.0)])) ctrl
+  let _ ← SdkRuntime.opRemove sdk "zzmoon" (← newMap (lent #[])) ctrl
+  let left ← titleOf sdk "id" (.str "m1")
+  let fields := #[← keysof updated, ← keysof made]
+  check (loaded == "one" && listed == #["m1"])
+    s!"test mode: a load and a list by an action answer the record ({loaded} {listed})"
+  check (fields == #[#["id", "reader", "title"], #["id", "page", "reader", "title"]] && left == "one")
+    s!"an update and a create write into it, and a remove leaves it ({fields} {left})"
+
 def main (args : List String) : IO UInt32 := do
   let sctx ← mkCtx
   if let ["proxy-probe", options] := args then
@@ -637,6 +678,7 @@ def main (args : List String) : IO UInt32 := do
   seededRecordCases.run sctx
   routedRecordCases.run sctx
   keptRecordCases.run sctx
+  actedRecordCases.run sctx
   let p ← npass.get
   let f ← nfail.get
   IO.println s!"\ncall: PASS {p}  FAIL {f}"

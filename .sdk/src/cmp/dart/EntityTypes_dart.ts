@@ -57,11 +57,12 @@ function dartMembers(names: string[]): string[] {
 }
 
 
-function emitClass(typeName: string, items: any[]): void {
+function emitClass(typeName: string, items: any[], open = false): void {
   const usable = items.filter((it: any) => null != it?.name)
   const members = dartMembers(usable.map((it: any) => it.name))
 
-  Content(`class ${typeName} {
+  Content(`${open ? `/// The API's definition names no field of the body: a map can hold any.
+` : ''}class ${typeName} {
 `)
   usable.forEach((it: any, i: number) => {
     const base = canonToType(it.type, LANG)
@@ -179,9 +180,9 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items } = opTypeShape(ent, opname)
+        const { items, open } = opTypeShape(ent, opname)
 
-        emitClass(typeName, items)
+        emitClass(typeName, items, open)
       })
     })
   })
