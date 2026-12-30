@@ -28,19 +28,19 @@ jobs:
     # `required`: the same API with its credential required, which a client
     # built without one is refused. `public`: the same API declaring none.
     # `query` and `cookie`: an API key the scheme places there, where the
-    # secrets suite re-places a bought token. `moved`: `open` with its options
-    # moved to paths of the model's own. `few`: `open` generating fewer
+    # secrets suite re-places a refreshed token. `moved`: `open` with its
+    # options moved to paths of the model's own. `few`: `open` generating fewer
     # features, so a test that switches on another must skip.
     # `two-required`: a token, a pair of keys sent together and a key of its
     # own, each a set of schemes, with the credential required.
     # `two-served`: the same sets, not required, two of them named by a server.
     # `signing`: an hmac signer and HTTP Basic, each a set named by a server.
     # `signing-required`: the same with the credential required.
-    # `client`: a key, then a scheme buying its token with a client id and
-    # secret. `refresh`: a key, then a scheme buying its token with a
+    # `client`: a key, then a scheme refreshing its token with a client id and
+    # secret. `refresh`: a key, then a scheme refreshing its token with a
     # refresh token. `bound`: keys bound to records that meet as environment
-    # names, two client schemes, a key beside each kind that buys its token,
-    # and a scheme whose name is another's with a `+` after it.
+    # names, two client schemes, a key beside each kind that refreshes its
+    # token, and a scheme whose name is another's with a `+` after it.
     strategy:
       fail-fast: false
       matrix:

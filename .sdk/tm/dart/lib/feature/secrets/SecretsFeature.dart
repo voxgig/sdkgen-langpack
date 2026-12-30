@@ -136,14 +136,14 @@ class _Given extends Provider {
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
 // the chain resolves is then a REFRESH token, or under `exchange.grant:
-// 'client_credentials'` the client's id and secret, which buys a
+// 'client_credentials'` the client's id and secret, which refreshes a
 // short-lived ACCESS token from a token endpoint (`exchange.url`, else
 // `exchange.path` relative to options.base); the access token is what every
 // request carries. It is renewed once its `expires_in` has passed, and when
 // a response status in `exchange.statuses` (401) says it is spent the
-// wrapper buys another and retries the same request once. Concurrent
-// purchases share the one in-flight exchange; test mode buys nothing and
-// answers with a deterministic fake token.
+// wrapper refreshes it and retries the same request once. Concurrent
+// refreshes share the one in-flight exchange; test mode refreshes nothing
+// and answers with a deterministic fake token.
 class SecretsFeature extends BaseFeature {
   dynamic _client;
 
@@ -155,8 +155,8 @@ class SecretsFeature extends BaseFeature {
   bool _declared = false;
 
   // The client's set, each scheme placed where prepareAuth places it. A
-  // bought token goes to the scheme that buys one, else to the set's first
-  // that sends a credential.
+  // refreshed token goes to the scheme that refreshes its token, else to the
+  // set's first that sends a credential.
   List<dynamic> _schemes = const [];
   dynamic _target;
   bool _lone = true;
@@ -191,14 +191,14 @@ class SecretsFeature extends BaseFeature {
   Future<void>? _resolving;
 
   // Exchange state: null config when off; the refresh credential or the
-  // client pair the chain resolved; the single in-flight purchase.
+  // client pair the chain resolved; the single in-flight refresh.
   _Exchange? _exchange;
   String _refresh = '';
   String _clientid = '';
   String _clientsecret = '';
-  Future<String>? _buying;
+  Future<String>? _refreshing;
 
-  // Epoch milliseconds; zero when the token bought stated no life.
+  // Epoch milliseconds; zero when the refresh stated no life.
   int _renewat = 0;
 
   SecretsFeature() {
@@ -254,7 +254,7 @@ class SecretsFeature extends BaseFeature {
     // Exchange config, normalised once. Null when off, so every later
     // decision is a null check rather than a repeated `true == ...active`.
     final xopts = options['exchange'];
-    // A set with no scheme to place a bought token buys none.
+    // A set with no scheme to place a refreshed token refreshes none.
     if (null != target && xopts is Map && true == xopts['active']) {
       _exchange = _Exchange(
         grant: GRANT_CLIENT == xopts['grant'] ? GRANT_CLIENT : 'refresh_token',
@@ -271,8 +271,8 @@ class SecretsFeature extends BaseFeature {
     }
 
     // The explicit credentials, when set, are the first store in the chain.
-    // A scheme that buys its token is asked for that token alone, and with
-    // the exchange on, the seat belongs to what buys it.
+    // A scheme that refreshes its token is asked for that token alone, and with
+    // the exchange on, the seat belongs to what refreshes it.
     final given = <String, String>{};
     void give(String name, dynamic value) {
       if (value is String && value.isNotEmpty) {
@@ -306,7 +306,7 @@ class SecretsFeature extends BaseFeature {
       }
     }
 
-    // The exchange reads the records of the scheme it buys for, where the
+    // The exchange reads the records of the scheme it refreshes for, where the
     // set has one, else the feature's own options.
     final records = name == vs.getprop(target, 'feature')
         ? vs.getprop(target, 'slot')
@@ -490,7 +490,7 @@ class SecretsFeature extends BaseFeature {
     _register(found);
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - the credential the
+    // every later refresh. A miss is not fatal here - the credential the
     // caller set may already be a usable access token, and the API is what
     // gets to say whether it does.
     _refresh = found ?? '';
@@ -504,12 +504,12 @@ class SecretsFeature extends BaseFeature {
     return found ?? '';
   }
 
-  // A starting access token is spent before one is bought: if it is stale
-  // the API answers 401 and the transport wrapper buys another.
+  // A starting access token is used before one is refreshed: if it is stale
+  // the API answers 401 and the transport wrapper refreshes it.
   Future<bool> _hold() async {
     if (_cred.isEmpty) {
       final given = null == _tokenid ? null : option(_initctx, OPTION[_tokenid]);
-      _cred = given is String && given.isNotEmpty ? given : await _buy();
+      _cred = given is String && given.isNotEmpty ? given : await _refreshNow();
     }
     return true;
   }
@@ -518,13 +518,13 @@ class SecretsFeature extends BaseFeature {
       0 != _renewat && DateTime.now().millisecondsSinceEpoch >= _renewat;
 
   // A failed renewal leaves the token held for the API to judge, as a failed
-  // purchase on a refusal does.
+  // refresh on a refusal does.
   Future<void> _renew() async {
     if (!_expired()) {
       return;
     }
     try {
-      _cred = await _buy();
+      _cred = await _refreshNow();
     } catch (_err) {}
   }
 
@@ -544,7 +544,8 @@ class SecretsFeature extends BaseFeature {
   Future<dynamic> _transport(
       dynamic ctx, dynamic url, dynamic fetchdef, dynamic inner) async {
     // A call that passes the client's one credential itself needs none
-    // resolved or bought. A chain that would not build refuses it all the same.
+    // resolved or refreshed. A chain that would not build refuses it all the
+    // same.
     final own = ownNames(ctx);
     final owned = _owns(own, _target);
     if (null == _initerr && _lone && owned) {
@@ -560,7 +561,7 @@ class SecretsFeature extends BaseFeature {
     try {
       await untilAbort(resolve(), fetchdef);
     } catch (err) {
-      // What the SDK's own transport answered the purchase with, a refusal
+      // What the SDK's own transport answered the refresh with, a refusal
       // or a failure, is the operation's error as it stands.
       if (err is ProjectNameError) {
         return err;
@@ -620,8 +621,8 @@ class SecretsFeature extends BaseFeature {
     return url;
   }
 
-  // Buy a token and try the request again when the API says the current one
-  // is spent.
+  // Refresh the token and try the request again when the API says the
+  // current one is spent.
   //
   // The retry rewrites the credential where the scheme places it, IN PLACE
   // on the fetchdef's headers or in the URL sent again, because prepareAuth
@@ -633,7 +634,7 @@ class SecretsFeature extends BaseFeature {
     // `auth.active: false` is the documented way to send NO credential, and
     // prepareAuth honours it by removing the header. A refusal of a
     // deliberately unauthenticated request is not an expired token and
-    // cannot be fixed by buying one - retrying would transmit exactly the
+    // cannot be fixed by refreshing it - retrying would transmit exactly the
     // credential the caller withheld.
     if (!_authon()) {
       return Future.value(inner(ctx, url, fetchdef));
@@ -653,9 +654,9 @@ class SecretsFeature extends BaseFeature {
         return res;
       }
 
-      // Another request may have bought a token while this one was in
-      // flight. Concurrent expiries share the in-flight purchase, but
-      // STAGGERED ones do not - so spend what is current before buying: a
+      // Another request may have refreshed a token while this one was in
+      // flight. Concurrent expiries share the in-flight refresh, but
+      // STAGGERED ones do not - so use what is current before refreshing: a
       // second exchange for a token that is already fresh is wasted, and on
       // a provider that invalidates the previous credential on issuance it
       // breaks the first request's own retry.
@@ -666,9 +667,9 @@ class SecretsFeature extends BaseFeature {
         token = current;
       } else {
         try {
-          token = await untilAbort(_buy(), fetchdef);
+          token = await untilAbort(_refreshNow(), fetchdef);
         } catch (_err) {
-          // The purchase failed: answer with the API's own refusal rather
+          // The refresh failed: answer with the API's own refusal rather
           // than this one. The caller asked for data, and the refusal is
           // the more useful of the two - the exchange error is a symptom.
           return res;
@@ -693,13 +694,13 @@ class SecretsFeature extends BaseFeature {
     return _exchange!.statuses.contains(status.toInt());
   }
 
-  // Buy an access token with the refresh token. Concurrent callers share
-  // the ONE in-flight purchase: a client running four operations at once
+  // Refresh an access token with the refresh token. Concurrent callers share
+  // the ONE in-flight refresh: a client running four operations at once
   // must not open four token requests. The slot is cleared once settled, so
-  // the next expiry buys a fresh token rather than replaying this result.
-  Future<String> _buy() {
-    // TEST MODE BUYS NOTHING. The test feature replaces the transport so no
-    // request leaves the process; an exchange here would be the one HTTP
+  // the next expiry refreshes the token rather than replaying this result.
+  Future<String> _refreshNow() {
+    // TEST MODE REFRESHES NOTHING. The test feature replaces the transport so
+    // no request leaves the process; an exchange here would be the one HTTP
     // call it could not stop, and it would need a live token endpoint for a
     // suite whose whole point is not needing one. A deterministic,
     // obviously-fake token instead - the same answer makeOptions gives a
@@ -708,25 +709,25 @@ class SecretsFeature extends BaseFeature {
       return Future.value('test-' + _exchange!.response);
     }
 
-    final current = _buying;
+    final current = _refreshing;
     if (null != current) {
       return current;
     }
 
-    final buying = _buyonce().then((String token) {
-      _buying = null;
+    final refreshing = _refreshOnce().then((String token) {
+      _refreshing = null;
       return token;
     }, onError: (Object err) {
-      _buying = null;
+      _refreshing = null;
       throw err;
     });
 
-    _buying = buying;
+    _refreshing = refreshing;
 
-    return buying;
+    return refreshing;
   }
 
-  Future<String> _buyonce() async {
+  Future<String> _refreshOnce() async {
     final x = _exchange!;
     final client = GRANT_CLIENT == x.grant;
 
@@ -866,7 +867,7 @@ class SecretsFeature extends BaseFeature {
         ('' == scope ? '' : '&scope=' + _formPart(scope));
   }
 
-  // Every value this feature resolves or buys is a secret the SDK handles:
+  // Every value this feature resolves or refreshes is a secret the SDK handles:
   // registered so no diagnostic can carry it.
   void _register(dynamic value) {
     final ctx = _initctx;
@@ -1008,7 +1009,7 @@ const CLIENT_ID = 'client.id';
 const CLIENT_SECRET = 'client.secret';
 
 // Renewed a minute early, as sekreto renews its own tokens, and never within
-// a second of the purchase. A response without expires_in sets no expiry.
+// a second of the refresh. A response without expires_in sets no expiry.
 int _expiry(dynamic expires) {
   final seconds = expires is num
       ? expires.toInt()

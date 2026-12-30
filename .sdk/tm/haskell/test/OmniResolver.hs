@@ -33,7 +33,7 @@
 --    from shared object identity: omni's stored argument and the subject's
 --    argument are one object. Here the mutation is visible in the `Value`
 --    the wrapper built and nowhere else, because omni holds `Json`. The
---    mutability buys the SDK utilities their in-place writes; it does not
+--    mutability gives the SDK utilities their in-place writes; it does not
 --    bridge the models.
 --
 -- 3. `match: {ctx: ...}` IS RETARGETED ONTO `match: {args: {"0": ...}}`.

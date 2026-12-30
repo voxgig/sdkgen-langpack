@@ -42,12 +42,12 @@ places its credential after the step that decides the ending.` : `
 Nor does a client whose ${features} feature is active,
 since either feature places its credential after the step that decides
 the ending.`
-  // A set that buys its token goes without one where the feature is off.
-  const bought = placers.includes('secrets') && (fact(model.main[KIT], 'sets') as any[])
+  // A set that refreshes its token goes without one where the feature is off.
+  const refreshed = placers.includes('secrets') && (fact(model.main[KIT], 'sets') as any[])
     .some((s: any) => (s.feature ?? []).includes('secrets')) ? `
 Where ${1 === placers.length ? 'the `secrets` feature is not active' :
       'neither the `secrets` nor the `station` feature is active'} and the client holds no token, a
-request of a set that buys its token goes without one, and the message ends
+request of a set that refreshes its token goes without one, and the message ends
 by naming the option and the feature.` : ''
 
   // Construction refuses a client without its credential.
@@ -82,7 +82,7 @@ instead. The ending states a fact about the client's options, not about
 what reached the server, so a credential added another way, such as
 under another name, by a hook or by the caller's own transport, does not
 change it. A request gets neither ending where the client put a credential
-on it, or where it carries one the caller set under the scheme's own name.${placed}${bought}
+on it, or where it carries one the caller set under the scheme's own name.${placed}${refreshed}
 
 `
 }

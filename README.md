@@ -97,7 +97,7 @@ header, the cookie or the query parameter that the scheme names. No feature
 writes the mark. A config without `needs`, as an sdkgen before 4.65.0 writes it,
 reads as before.
 
-A set that signs, or that buys its token and holds none while the `secrets`
+A set that signs, or that refreshes its token and holds none while the `secrets`
 feature is off, is marked with the feature it needs, and the message ends by
 naming that feature after any options it names: `request: 401: Unauthorized:
 the hmac feature is not active`. The pack carries no hmac feature, so a
@@ -295,6 +295,25 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
+## Moving a project from 0.21 to 0.22
+
+0.22.0 changes words, and what the SDK does is as it was. With `exchange.active`,
+the `secrets` feature sends a long-lived credential to a token endpoint and gets
+a short-lived access token. That request has one name now, a refresh, in the
+feature's code, its documents and its tests:
+
+- **`haskell` and `lean`: the count of refreshes is `refreshes`.** It was
+  `purchases` in the `secrets` record of the client's `track`.
+- **`dart`, `haskell` and `lean`: a secrets test prints new text.** A script of
+  yours that reads one of these lines looks for `after a refresh: N` in `secrets:
+  401 bare with a resolved credential: N,`, and for `refreshed N token(s)` in the
+  lines that begin with `secrets: client credentials grant` or `secrets:
+  exchange.url`. The line that begins with `secrets: re-placed N` goes on with
+  `refreshed token(s)`.
+- **`dart`, `haskell` and `lean`: the private names changed with it**, such as
+  `_refreshNow` in `dart`. An SDK that keeps an edited copy of the feature takes
+  them in the merge that `package update` makes.
+
 ## Moving a project from 0.20 to 0.21
 
 0.21.0 needs `@voxgig/sdkgen` 5.11.0 or later, so update sdkgen first. It gives the
@@ -461,10 +480,11 @@ targets it names:
   `timeout` that the fetch definition carries was in seconds in these two targets,
   and is in milliseconds now, as in `dart` and in sdkgen's own targets. The
   `timeout` feature puts it there, and so does the `secrets` feature where it
-  buys a token. A program that gives a transport of its own, as `system.fetch` in
-  `haskell` or to `SdkRuntime.mkClientWith` in `lean`, and reads `timeout` there
-  now divides it by 1000 where it needs seconds. Left as it is, such a program
-  takes a deadline of 30 seconds for one of more than eight hours.
+  refreshes a token. A program that gives a transport of its own, as
+  `system.fetch` in `haskell` or to `SdkRuntime.mkClientWith` in `lean`, and
+  reads `timeout` there now divides it by 1000 where it needs seconds. Left as
+  it is, such a program takes a deadline of 30 seconds for one of more than eight
+  hours.
 - **`dart` and `haskell`: an answer that names no `body` is read by its `json`.**
   Where a `system.fetch` left `body` out, an operation returned an empty record
   and no error, while `direct` returned the data. Both give the data now. A
@@ -607,7 +627,7 @@ each in the targets it names:
   of its control, as a header or a cookie argument that its operation declares,
   and in `dart` and `haskell` in the `headers` or the `query` of `direct`. It now
   goes out in place of the client's, whether the client holds one or the
-  `secrets` feature resolves one, and the client buys no token when the API
+  `secrets` feature resolves one, and the client refreshes no token when the API
   refuses it. A query argument that the operation declares still gives way to the
   client's credential, since the types and the README asked for one on every
   call. `direct` and `prepare` leave the `query` map you pass them as it is.
@@ -873,7 +893,7 @@ do from 5.4.0:
 - **`auth.scheme` names a set**: a scheme sent alone by its declared name,
   schemes sent together by their names joined by `+` in any order, or a kind
   that only one scheme has. `client` and `refresh` are the new kinds of an
-  OAuth scheme that buys its token, which 0.15 called `bearer`, so a client
+  OAuth scheme that refreshes its token, which 0.15 called `bearer`, so a client
   that names such a scheme `bearer` is now refused with `scheme_unknown`, or
   sends another bearer scheme where the API declares one: name it by its
   declared name or by its new kind. `scheme_unknown` and `scheme_ambiguous`
@@ -885,13 +905,13 @@ do from 5.4.0:
   says.
 - **The `secrets` feature asks for each credential of the set** by its
   option's id, and a set of several schemes refuses `feature.secrets.name`
-  with `secrets_name`. A scheme that buys its token reads its own
+  with `secrets_name`. A scheme that refreshes its token reads its own
   `client.id`, `client.secret` and `client.scope`, spends a `token` given in
-  code first, and buys from the exchange the definition declares for it. A
-  refresh scheme asks the chain for its `refresh` record by its own id, then
-  by the credential's name. A set with no scheme to place a bought token buys
-  none, so a signing set's requests go out with the exchange on and nothing
-  bought.
+  code first, and refreshes it at the exchange the definition declares for it.
+  A refresh scheme asks the chain for its `refresh` record by its own id, then
+  by the credential's name. A set with no scheme to place a refreshed token
+  refreshes none, so a signing set's requests go out with the exchange on and
+  nothing refreshed.
 
 lean's construction errors carry the message alone, as before; dart and
 haskell raise the codes named above.
@@ -918,7 +938,7 @@ Two changes in sdkgen's upgrade guide for 5.3.0 reach all three targets:
   the refresh grant, auth off and no `name` refused every request with
   `sekreto: invalid name:`. The secret now has the same name with auth on or
   off. Auth off still means what it did: the feature asks the chain for
-  nothing, buys no access token and retries no refusal. An SDK whose config
+  nothing, refreshes no access token and retries no refusal. An SDK whose config
   declares no auth has no scheme to name the secret by. There an empty
   `name` names no secret, construction goes ahead, and a `refresh` given in
   code stays out of the chain unless `name` is set.
@@ -967,7 +987,7 @@ lists for 5.0.0, in all three targets unless one is named:
   `options` of its own qualifies one of them.
 
 In `dart` and `haskell`, the `secrets` feature places the credential it
-resolves or buys where the scheme places one, as ts does and as `lean` does
+resolves or refreshes where the scheme places one, as ts does and as `lean` does
 from 0.13.0: in a header, the query or a cookie. Before 0.14.0 both wrote it
 to a header under the scheme's name, so an API that reads its key from the
 query or a cookie did not receive it.
@@ -983,7 +1003,7 @@ code and a test run can see these changes, each in the targets it names:
   server or a recorded fixture that compares the bytes sees the change.
 - **`lean`: the `secrets` feature places its credential where the scheme
   does.** Under a query or cookie scheme, a key the chain resolves and a token
-  the exchange buys go in the URL's query or in the cookie, as the `apikey`
+  the exchange refreshes go in the URL's query or in the cookie, as the `apikey`
   option does. Such an API was sent them where it reads no credential.
 - **`lean`: a project's own `clean` defaults apply.** A default its model gives
   one of the `clean` options, such as `clean.mask`, reaches the SDK, which held
@@ -1161,9 +1181,9 @@ a type, a word of the language or a member of the client is; `pair`, an HTTP
 Basic API that requires both `username` and `password`; `basic`, the same API
 requiring neither, whose construction test reads a `401` with only `password`
 set; `query` and `cookie`, an API key the scheme places in the query or in a
-cookie, where each secrets suite re-places a bought token; `moved`, `open` with
-every option a caller sets moved to a path of the model's own, and a variable
-without a default in the address of its server; `few`, `open` with only `debug`,
+cookie, where each secrets suite re-places a refreshed token; `moved`, `open`
+with every option a caller sets moved to a path of the model's own, and a
+variable without a default in the address of its server; `few`, `open` with only `debug`,
 `idempotency`, `metrics`, `paging`, `ratelimit`, `retry`, `secrets` and
 `timeout` on, and `secrets` started for every client; or `bare`, `open` with no
 feature beside `test`. A client that switches on a feature its SDK does not
@@ -1173,11 +1193,11 @@ naming the feature. Seven more are sdkgen's set models, each generating the
 and a key of its own, each a set, that the project requires; `two-served`, the
 same API without the requirement and with servers naming two of its sets;
 `signing` and `signing-required`, a signer beside HTTP Basic, without and with
-the requirement; `client` and `refresh`, a key beside an OAuth scheme that buys
-its token with the client's credentials or with a refresh token; and `bound`,
-two keys bound to records whose names meet as environment names, two client
-schemes that each declare a scope, a key beside each kind of scheme that buys
-its token, and a scheme whose name is another's with a `+` after it. Under
+the requirement; `client` and `refresh`, a key beside an OAuth scheme that
+refreshes its token with the client's credentials or with a refresh token; and
+`bound`, two keys bound to records whose names meet as environment names, two
+client schemes that each declare a scope, a key beside each kind of scheme that
+refreshes its token, and a scheme whose name is another's with a `+` after it. Under
 these, a secrets case whose set the model lacks skips by name, and any other
 secrets skip fails the run. The workflow runs all but `pair`, `basic` and
 `bare`.

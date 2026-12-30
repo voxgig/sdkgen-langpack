@@ -152,7 +152,8 @@ main: kit: info: servers: [
 ]
 `
 
-// A key, then an OAuth scheme that buys its token with the client's credentials.
+// A key, then an OAuth scheme that refreshes its token with the client's
+// credentials.
 const SET_CLIENT = `
 main: kit: info: scheme: {
   key: { type: 'apiKey', in: 'query', name: 'key' }
@@ -186,8 +187,8 @@ main: kit: config: auth: active: true
 const SET_REQUIRED = 'main: kit: config: auth: required: true\n'
 
 // A key of its own, keys bound to records that meet as environment names,
-// client schemes that each declare a scope, a key beside each kind that buys
-// its token, and a scheme whose name is another's with a `+` after it.
+// client schemes that each declare a scope, a key beside each kind that
+// refreshes its token, and a scheme whose name is another's with a `+` after it.
 const SET_BOUND = `
 main: kit: info: scheme: {
   plain: { type: 'apiKey', in: 'query', name: 'key' }
@@ -323,8 +324,8 @@ const MODELS = {
       "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
       "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
       'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
-      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
-      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
+      'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -339,8 +340,8 @@ const MODELS = {
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "renamed: the caller's header went out 4 time(s) and gave way 4 time(s)",
-      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
-      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
+      'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -367,7 +368,7 @@ const MODELS = {
       'keyless: 401 with auth off says so',
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "renamed: the caller's header went out 4 time(s) and gave way 4 time(s)",
-      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -383,7 +384,7 @@ const MODELS = {
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
       "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
-      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -399,8 +400,8 @@ const MODELS = {
       "keyless: 401 with the caller's own query: sent 2, replaced 1, bare 3",
       "renamed: the caller's query went out 4 time(s) and gave way 2 time(s)",
       'call: what a call passed went out 10 time(s) and gave way 2 time(s)',
-      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
-      'secrets: re-placed 1 bought token(s) in the query as prepareAuth places one',
+      'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
+      'secrets: re-placed 1 refreshed token(s) in the query as prepareAuth places one',
       "secrets: the client's query sent on 10 request(s), replaced on 8",
     ],
   },
@@ -417,8 +418,8 @@ const MODELS = {
       "keyless: 401 with the caller's own cookie: sent 4, replaced 2, bare 6",
       "renamed: the caller's cookie went out 8 time(s) and gave way 4 time(s)",
       'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
-      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
-      'secrets: re-placed 1 bought token(s) in the cookie as prepareAuth places one',
+      'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
+      'secrets: re-placed 1 refreshed token(s) in the cookie as prepareAuth places one',
       "secrets: the client's cookie sent on 10 request(s), replaced on 8",
     ],
   },
@@ -437,8 +438,8 @@ const MODELS = {
       "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
       "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
       'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
-      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
-      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
+      'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -450,8 +451,8 @@ const MODELS = {
       'keyless: with auth off, sent 1 request, no credential',
       'keyed: token set, sent 1 request with authorization: Bearer k1',
       'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
-      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
-      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
+      'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -484,8 +485,8 @@ const MODELS = {
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
       "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
-      'secrets: 401 bare with a resolved credential: 1, after a purchase: 1, with none: 1',
-      'secrets: re-placed 1 bought token(s) in the header as prepareAuth places one',
+      'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
+      'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -536,8 +537,8 @@ const MODELS = {
         "the caller's credential sent for one on 2 request(s)",
       'secrets: sets asked the chain for 2 record(s) of 0 set(s) of several schemes, 1 Basic set(s) ' +
         "and 0 signing set(s), and spent the caller's token first in 0 client set(s)",
-      'secrets: a set with no scheme to place a bought token sent 1 request(s) with the exchange on ' +
-        'and bought 0 token(s)',
+      'secrets: a set with no scheme to place a refreshed token sent 1 request(s) with the exchange on ' +
+        'and refreshed 0 token(s)',
     ],
   },
   'signing-required': {

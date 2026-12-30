@@ -374,7 +374,7 @@ declaredScheme ctx = do
       pure (case named of (s : _) -> s; [] -> first)
 
 -- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`,
--- the token a kind that buys one holds.
+-- the token a kind that refreshes its token holds.
 credentialSlot :: String -> Maybe String
 credentialSlot kind = lookup kind
   [("apikey", "key"), ("bearer", "token"), ("basic", "user"), ("hmac", "id"), ("client", "token"), ("refresh", "token")]

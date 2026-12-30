@@ -31,23 +31,23 @@
    stands failed. Fail-closed at the one seam every request must pass, and
    WRAPPED BEFORE BUILT, so an init failure is closed rather than open.
 
-   EXCHANGE: what the chain resolves is then a REFRESH token, which buys a
+   EXCHANGE: what the chain resolves is then a REFRESH token, which refreshes a
    short-lived ACCESS token from `exchange.path` (relative to options.base),
    or from `exchange.url` when that names the token endpoint itself. Under
    `exchange.grant: 'client_credentials'` the chain resolves `client.id` and
-   `client.secret` instead, and the purchase is the OAuth client credentials
+   `client.secret` instead, and the refresh is the OAuth client credentials
    grant: a form body carrying `client.scope`, the pair as HTTP Basic. The
    access token is what every request carries; a response status in
-   `exchange.statuses` (401) buys another and retries the same request once,
-   and a token bought with `expires_in` is bought again a minute before it
-   expires. The purchase goes through the client's base transport, beneath
+   `exchange.statuses` (401) refreshes it and retries the same request once,
+   and a token given with `expires_in` is refreshed again a minute before it
+   expires. The refresh goes through the client's base transport, beneath
    every wrapper, so the GET-only guard holds and its refusal is the
    operation's error; it is bounded at 30 seconds and follows no redirect
-   unless `exchange.redirect` is 'same-origin'. Test mode buys nothing and
+   unless `exchange.redirect` is 'same-origin'. Test mode refreshes nothing and
    answers with the deterministic `"test-" ++ exchange.response`.
 
    Concurrency is far simpler than go's: SIO is single-threaded, so the
-   mutex, the shared in-flight resolution and the shared purchase collapse
+   mutex, the shared in-flight resolution and the shared refresh collapse
    to plain IO.Refs. -/
 
 import VoxgigStruct
@@ -104,7 +104,7 @@ def GRANT_CLIENT : String := "client_credentials"
 def CLIENT_ID : String := "client.id"
 def CLIENT_SECRET : String := "client.secret"
 
-/-- The purchase's own bound, in milliseconds: the timeout feature's wrapper is
+/-- The refresh's own bound, in milliseconds: the timeout feature's wrapper is
     above it. -/
 def EXCHANGE_TIMEOUT : Float := 30000.0
 
@@ -123,8 +123,8 @@ def moved (url cur : String) (res : Value) : SIO (Option String) := do
   let full := if hasScheme next then next else originOf cur ++ next
   return (if urlOrigin full == urlOrigin url then some full else none)
 
-/-- When a bought token is renewed, on the `nowMs` clock: a minute early, as
-    sekreto renews its own tokens, and never within a second of the purchase.
+/-- When a refreshed token is renewed, on the `nowMs` clock: a minute early, as
+    sekreto renews its own tokens, and never within a second of the refresh.
     0, never, when the response gives no `expires_in`. -/
 def expiry (expires : Value) : SIO Float := do
   let secs := match expires with
@@ -281,13 +281,14 @@ def idString (client : Value) : Option String → SIO String
   | some oid => do pure (SdkUtility.vs (← SdkOption.option client oid))
   | none => pure ""
 
-/-- Whether a scheme buys its token through this feature. -/
-def buysToken (scheme : Value) : SIO Bool := do
+/-- Whether a scheme refreshes its token through this feature. -/
+def refreshesToken (scheme : Value) : SIO Bool := do
   pure (SdkUtility.isMapV scheme && (← gpS scheme "feature") == "secrets")
 
-/-- A record of the scheme a token is bought for: none where it buys none. -/
-def boughtSlot (target : Value) (key : String) : SIO (Option String) := do
-  if !(← buysToken target) then return none
+/-- A record of the scheme the exchange refreshes for: none where it refreshes
+    none. -/
+def refresherSlot (target : Value) (key : String) : SIO (Option String) := do
+  if !(← refreshesToken target) then return none
   match (← gp (← gp target "slot") key) with
   | .str s => pure (some s)
   | _ => pure none
@@ -332,7 +333,7 @@ def secretsFeature : SIO Feature := do
   -- The client's own credentials, under the client credentials grant.
   let clientidR ← IO.mkRef ""
   let clientsecretR ← IO.mkRef ""
-  -- When the bought token is renewed, on the `nowMs` clock; 0 for never.
+  -- When the refreshed token is renewed, on the `nowMs` clock; 0 for never.
   let renewatR ← IO.mkRef (0.0 : Float)
   let exchangeR ← IO.mkRef (none : Option Exchange)
   let nameR ← IO.mkRef ""
@@ -344,8 +345,8 @@ def secretsFeature : SIO Feature := do
   -- scope and the lookup read it after that scope has closed.
   let guardR ← IO.mkRef (none : Option (String × String))
   -- The client's set, each scheme placed where prepareAuth places it. A
-  -- bought token goes to the scheme that buys one, else to the set's first
-  -- that sends a credential.
+  -- refreshed token goes to the scheme that refreshes its token, else to the
+  -- set's first that sends a credential.
   let schemesR ← IO.mkRef (#[] : Array Value)
   let targetR ← IO.mkRef Value.noval
   let loneR ← IO.mkRef true
@@ -359,10 +360,10 @@ def secretsFeature : SIO Feature := do
   let clientnamesR ← IO.mkRef (CLIENT_ID, CLIENT_SECRET)
 
   -- Observable state, in the client's `track.secrets` bucket like every
-  -- other lean feature: how many tokens were bought, and the init failure
+  -- other lean feature: how many tokens were refreshed, and the init failure
   -- (a message). Never a credential.
   let bucket (client : Value) : SIO Value :=
-    trackBucket client "secrets" (newMap #[("purchases", .num 0.0)])
+    trackBucket client "secrets" (newMap #[("refreshes", .num 0.0)])
 
   -- What the chain resolved for a record, else the option.
   let heldString (client : Value) (mid : Option String) : SIO String := do
@@ -382,27 +383,27 @@ def secretsFeature : SIO Feature := do
     SdkUtility.cleanAddClient client (.str pair)
     pure pair
 
-  let buy (client : Value) : SIO (Except Value String) := do
+  let refreshNow (client : Value) : SIO (Except Value String) := do
     match ← exchangeR.get with
     | none => pure (.error (← refusal "secrets: exchange is not active"))
     | some x =>
-      -- TEST MODE BUYS NOTHING: no request leaves the process, and the
+      -- TEST MODE REFRESHES NOTHING: no request leaves the process, and the
       -- suite needs no token endpoint. A deterministic, obviously-fake
       -- token instead.
       if (← gpS client "mode") != "live" then
         let token := "test-" ++ x.response
         credR.set token
         SdkUtility.cleanAddClient client (.str token)
-        bumpNum (← bucket client) "purchases" 1.0
+        bumpNum (← bucket client) "refreshes" 1.0
         return .ok token
       let grant := x.grant == GRANT_CLIENT
       -- Each named by the option the caller sets it with.
       let target ← targetR.get
       if grant then
         let (idName, secName) ← clientnamesR.get
-        let held := [(← clientidR.get, idName, recordPath (← boughtSlot target "id") "exchange.clientid"),
+        let held := [(← clientidR.get, idName, recordPath (← refresherSlot target "id") "exchange.clientid"),
                      (← clientsecretR.get, secName,
-                       recordPath (← boughtSlot target "secret") "exchange.clientsecret")]
+                       recordPath (← refresherSlot target "secret") "exchange.clientsecret")]
         for (value, name, at') in held do
           if value == "" then
             return .error (← refusal ("secrets: no client credentials: the provider chain has no '" ++
@@ -412,7 +413,7 @@ def secretsFeature : SIO Feature := do
         let nm ← nameR.get
         return .error (← refusal ("secrets: no refresh token: the provider chain has no '" ++
           rn ++ (if nm != "" && nm != rn then "' or '" ++ nm else "") ++ "', and " ++
-          recordPath (← boughtSlot target "refresh") "exchange.refresh" ++ " is unset"))
+          recordPath (← refresherSlot target "refresh") "exchange.refresh" ++ " is unset"))
       let userBase := SdkUtility.vs (← SdkOption.option client "base")
       let base ← if userBase != "" then pure userBase
                  else do pure (SdkUtility.vs (← SdkOption.configOption client "base"))
@@ -439,7 +440,7 @@ def secretsFeature : SIO Feature := do
         -- Never followed by the client: a redirect would carry the token on.
         ("redirect", .str "manual"),
         ("timeout", .num EXCHANGE_TIMEOUT)]
-      bumpNum (← bucket client) "purchases" 1.0
+      bumpNum (← bucket client) "refreshes" 1.0
       let mut out ← send sendctx url fetchdef
       -- By option alone, and only while the exchange stays on its own origin.
       let mut cur := url
@@ -487,8 +488,8 @@ def secretsFeature : SIO Feature := do
       | some (code, gmsg) => pure (.error (← SdkUtility.mkErr code gmsg))
       | none => pure (.error (← refusal msg))
 
-  -- A starting access token is spent before one is bought: if it is stale
-  -- the API answers 401 and the transport wrapper buys another. The
+  -- A starting access token is used before one is refreshed: if it is stale
+  -- the API answers 401 and the transport wrapper refreshes it. The
   -- resolution settles only where every credential the set sends was found.
   let hold (client : Value) (hit : Bool) : SIO (Option Value) := do
     if (← credR.get) == "" then
@@ -496,7 +497,7 @@ def secretsFeature : SIO Feature := do
       if given != "" then
         credR.set given
       else
-        match ← buy client with
+        match ← refreshNow client with
         | .ok _ => pure ()
         | .error e => return some e
     settledR.set hit
@@ -552,11 +553,11 @@ def secretsFeature : SIO Feature := do
       return none
 
   -- A failed renewal leaves the token held for the API to judge, as a
-  -- failed purchase on a refusal does.
+  -- failed refresh on a refusal does.
   let renew (client : Value) : SIO Unit := do
     let due ← renewatR.get
     if due == 0.0 || (← nowMs) < due then return ()
-    let _ ← buy client
+    let _ ← refreshNow client
 
   let resolve (client : Value) : SIO (Option Value) := do
     match ← sekR.get with
@@ -569,7 +570,7 @@ def secretsFeature : SIO Feature := do
       renew client
       return none
 
-  -- Buy a token and try the request again when the API says the current
+  -- Refresh the token and try the request again when the API says the current
   -- one is spent. The retry rewrites the credential where the scheme places
   -- it: IN PLACE on the request's headers, or in the URL sent again.
   let withrefresh (x : Exchange) (ctx : Value) (u : String) (f : Value)
@@ -586,17 +587,17 @@ def secretsFeature : SIO Feature := do
     let mut used ← credR.get
     while attempt < x.retries do
       if out.2.isSome || !(← spent x out.1) then break
-      -- Another request may have bought a token while this one was in
-      -- flight: spend what is current before buying.
+      -- Another request may have refreshed a token while this one was in
+      -- flight: use what is current before refreshing.
       let current ← credR.get
       let mut token := ""
       if current != "" && current != used then
         token := current
       else
-        match ← buy client with
-        | .ok bought => token := bought
+        match ← refreshNow client with
+        | .ok refreshed => token := refreshed
         | .error _ =>
-          -- The purchase failed: answer with the API's own refusal rather
+          -- The refresh failed: answer with the API's own refusal rather
           -- than this one - the caller asked for data, and the refusal is
           -- the more useful of the two.
           return out
@@ -646,7 +647,7 @@ def secretsFeature : SIO Feature := do
       let own ← SdkUtility.ownNames ctx
       let owned ← owns ctx (← targetR.get) own
       -- A call that passes the client's one credential itself needs none
-      -- resolved or bought.
+      -- resolved or refreshed.
       if owned && (← loneR.get) then
         SdkUtility.registerQuery ctx u
         return ← inner ctx u f
@@ -667,9 +668,9 @@ def secretsFeature : SIO Feature := do
            let client ← clientOf ctx
 
            let schemes ← SdkOption.setSchemes (← SdkOption.declaredSet client)
-           let bought ← schemes.findM? buysToken
+           let refreshed ← schemes.findM? refreshesToken
            let sending ← schemes.findM? fun sc => do pure ((← gpS sc "kind") != "hmac")
-           let target := (bought.orElse fun _ => sending).getD .noval
+           let target := (refreshed.orElse fun _ => sending).getD .noval
            let lone := schemes.size == 1
            let tokenid ← SdkOption.slotId target
            schemesR.set schemes
@@ -690,7 +691,7 @@ def secretsFeature : SIO Feature := do
              | none => pure (named.getD "")
            nameR.set secretname
            -- A refresh token is asked for by its record's id, else the credential's name.
-           let refreshid ← boughtSlot target "refresh"
+           let refreshid ← refresherSlot target "refresh"
            refreshnameR.set (match refreshid, named with
              | some rid, some n => if lone then n else rid
              | some rid, none => rid
@@ -703,7 +704,7 @@ def secretsFeature : SIO Feature := do
            let xactive ← match xopts with
              | .map _ => optActive xopts
              | _ => pure false
-           -- A set with no scheme to place a bought token buys none.
+           -- A set with no scheme to place a refreshed token refreshes none.
            if xactive && SdkUtility.isMapV target then
              exchangeR.set (some {
                grant := if (← gpS xopts "grant") == GRANT_CLIENT then GRANT_CLIENT
@@ -719,16 +720,16 @@ def secretsFeature : SIO Feature := do
                redirect := if (← gpS xopts "redirect") == "same-origin" then "same-origin"
                  else "refuse" })
 
-           -- The explicit values, first in the chain. A scheme that buys its
-           -- token is asked for that token alone, and with the exchange on,
-           -- the seat belongs to what buys it.
+           -- The explicit values, first in the chain. A scheme that refreshes
+           -- its token is asked for that token alone, and with the exchange on,
+           -- the seat belongs to what refreshes it.
            let exchange ← exchangeR.get
            let targetName ← gpS target "name"
            let mut seats : List (String × String) := []
            for scheme in schemes do
              if exchange.isSome && (← gpS scheme "name") == targetName then continue
              let sid ← SdkOption.slotId scheme
-             let ids ← if (← buysToken scheme) then pure sid.toList else do
+             let ids ← if (← refreshesToken scheme) then pure sid.toList else do
                let slot ← gp scheme "slot"
                if SdkUtility.isMapV slot then
                  pure ((← (← keysof slot).mapM (gp slot ·)).toList.filterMap fun
@@ -741,14 +742,14 @@ def secretsFeature : SIO Feature := do
                namesR.modify (·.push (oid, nm))
                if some oid == sid then sendsR.modify (·.push oid)
                seats := seats ++ [(nm, ← idString client (some oid))]
-           -- The exchange reads the records of the scheme it buys for, where
-           -- the set has one, else the feature's own options.
+           -- The exchange reads the records of the scheme it refreshes for,
+           -- where the set has one, else the feature's own options.
            match exchange with
            | none => pure ()
            | some x =>
              if x.grant == GRANT_CLIENT then
-               let sid ← boughtSlot target "id"
-               let ssec ← boughtSlot target "secret"
+               let sid ← refresherSlot target "id"
+               let ssec ← refresherSlot target "secret"
                let names := (sid.getD CLIENT_ID, ssec.getD CLIENT_SECRET)
                clientnamesR.set names
                let cid ← match sid with
@@ -757,11 +758,11 @@ def secretsFeature : SIO Feature := do
                let csec ← match ssec with
                  | some _ => idString client ssec
                  | none => gpS xopts "clientsecret"
-               if let some sc := (← boughtSlot target "scope") then
+               if let some sc := (← refresherSlot target "scope") then
                  exchangeR.set (some { x with scope := ← idString client (some sc) })
                seats := seats ++ [(names.1, cid), (names.2, csec)]
              else
-               let srefresh ← boughtSlot target "refresh"
+               let srefresh ← refresherSlot target "refresh"
                let rt ← match srefresh with
                  | some _ => idString client srefresh
                  | none => gpS xopts "refresh"

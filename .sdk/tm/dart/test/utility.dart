@@ -512,7 +512,8 @@ dynamic unsigned(dynamic opts) {
 const List<String> PLACING = ['apikey', 'bearer', 'basic'];
 const List<String> RAW = ['apikey', 'bearer'];
 
-// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+// A set's options, scheme by scheme; of a scheme that refreshes its token,
+// the token.
 List<String> setIds(dynamic set) {
   final ids = <String>[];
   final schemes = vs.getprop(set, 'scheme');

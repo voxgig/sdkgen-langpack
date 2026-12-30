@@ -281,7 +281,7 @@ class Wire {
   final String responseField;
   final bool tokenFails;
 
-  // The `expires_in` each token is bought with, and the number of purchases
+  // The `expires_in` each token is refreshed with, and the number of refreshes
   // that succeed before the endpoint starts failing.
   final num? expires;
   final int? tokenOk;
@@ -481,9 +481,9 @@ List<dynamic> _schemesOf(dynamic set) {
 
 const String GRANTBASE = 'http://grant.test/api';
 
-// The kinds of scheme that send a key as given, and those that buy a token.
+// The kinds of scheme that send a key as given, and those that refresh a token.
 const List<String> _RAWKINDS = ['apikey', 'bearer'];
-const List<String> _BUYING = ['client', 'refresh'];
+const List<String> _REFRESHING = ['client', 'refresh'];
 
 // The name a store keyed like the environment finds a record under.
 String _envName(String id) => id.split('.').join('_').toUpperCase();
@@ -591,7 +591,8 @@ Map<String, dynamic> holding(List<List<dynamic>> entries) {
   return opts;
 }
 
-// The path a stub answers purchases at: the declared exchange's own, else the default.
+// The path a stub answers refreshes at: the declared exchange's own, else the
+// default.
 String tokenPathOf(dynamic url) => url is String && url.isNotEmpty
     ? Uri.parse(url).path.replaceFirst(RegExp(r'^/+'), '')
     : 'auth/token';
@@ -1088,7 +1089,7 @@ void _authon() {
   // What the chain resolves is a REFRESH token, which is POSTed to a token
   // endpoint for a short-lived ACCESS token; the access token is what the
   // Authorization header carries; and when the API answers 401 the client
-  // buys another and tries the same request again, once.
+  // refreshes it and tries the same request again, once.
   describe('secrets exchange', () {
 
     ProjectNameSDK exchangeSdk(Wire wire,
@@ -1118,14 +1119,14 @@ void _authon() {
     }
 
 
-    test('the refresh token buys an access token the request carries',
+    test('the refresh token refreshes an access token the request carries',
         (t) async {
       final wire = Wire();
       final sdk = exchangeSdk(wire);
 
       await sdk.direct(<String, dynamic>{'path': '/thing'});
 
-      equal(1, wire.token().length, 'expected exactly one token purchase');
+      equal(1, wire.token().length, 'expected exactly one token refresh');
       // MARSHALLED, not concatenated: a refresh token carrying a quote or a
       // newline must arrive as that literal value.
       equal('{"refresh_token":"$REFRESH"}', wire.token()[0]['body']);
@@ -1135,7 +1136,7 @@ void _authon() {
     });
 
 
-    test('one purchase serves many requests', (t) async {
+    test('one refresh serves many requests', (t) async {
       final wire = Wire();
       final sdk = exchangeSdk(wire);
 
@@ -1144,12 +1145,12 @@ void _authon() {
       await sdk.direct(<String, dynamic>{'path': '/three'});
 
       equal(1, wire.token().length,
-          'a token still working must not be re-bought');
+          'a token still working must not be refreshed');
       equal(3, wire.api().length);
     });
 
 
-    test('concurrent first requests share ONE purchase', (t) async {
+    test('concurrent first requests share ONE refresh', (t) async {
       final wire = Wire();
       final sdk = exchangeSdk(wire);
 
@@ -1164,13 +1165,13 @@ void _authon() {
     });
 
 
-    test('a 401 buys another token and retries the SAME request', (t) async {
+    test('a 401 refreshes the token and retries the SAME request', (t) async {
       final wire = Wire(apiStatus: [401, 200]);
       final sdk = exchangeSdk(wire);
 
       final res = await sdk.direct(<String, dynamic>{'path': '/thing'});
 
-      equal(2, wire.token().length, 'expected a second token purchase');
+      equal(2, wire.token().length, 'expected a second token refresh');
       equal(2, wire.api().length, 'expected the request to be retried');
       credentialIs(wire.api()[0]['auth'], 'ACCESS01');
       // The retry must carry the NEW token, not the spent one.
@@ -1180,7 +1181,7 @@ void _authon() {
 
 
     test('the retry happens once, not in a loop', (t) async {
-      // Every API call is refused: a second 401 on a token bought moments
+      // Every API call is refused: a second 401 on a token refreshed moments
       // ago is a real failure, and spinning on it would hang.
       final wire = Wire(apiStatus: [401]);
       final sdk = exchangeSdk(wire);
@@ -1242,7 +1243,7 @@ void _authon() {
 
     test('an explicit refresh option wins over the chain', (t) async {
       final wire = Wire();
-      // Pinned, since a scheme holding `refresh` buys where its definition says.
+      // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
       final sdk = exchangeSdk(
           wire,
           <String, dynamic>{
@@ -1259,7 +1260,7 @@ void _authon() {
     });
 
 
-    test('an explicit credential is spent before anything is bought', (t) async {
+    test('an explicit credential is used before anything is refreshed', (t) async {
       // A caller who already holds an access token should use it; expiry is
       // what moves them onto the exchange, and the API says when.
       final wire = Wire();
@@ -1285,7 +1286,7 @@ void _authon() {
 
       await sdk.direct(<String, dynamic>{'path': '/thing'});
 
-      equal(0, wire.token().length, 'nothing needed buying');
+      equal(0, wire.token().length, 'nothing needed refreshing');
       credentialIs(wire.api()[0]['auth'], 'HELDTOKEN01');
     });
 
@@ -1327,14 +1328,14 @@ void _authon() {
 
       ok(null != res, 'the caller got an answer rather than a hang');
       equal(0, wire.api().length,
-          'nothing may go out when the first purchase failed');
+          'nothing may go out when the first refresh failed');
     });
 
 
     test('auth switched off suppresses the credential, refusal or not',
         (t) async {
       // A refusal of a deliberately unauthenticated request is not an
-      // expired token: buying one and retrying would transmit exactly the
+      // expired token: refreshing it and retrying would transmit exactly the
       // credential the caller suppressed.
       final wire = Wire(apiStatus: [401]);
       final sdk = ProjectNameSDK(keyedLive(<String, dynamic>{
@@ -1363,7 +1364,7 @@ void _authon() {
       equal(null, wire.api()[0]['auth'],
           'no credential may be sent when auth is suppressed');
 
-      // AND NO PURCHASE. resolve() runs before _withRefresh's suppression
+      // AND NO REFRESH. resolve() runs before _withRefresh's suppression
       // check, so the refresh token used to go to the token endpoint in a
       // request body even here. Stopping the retry does not unsend it, and
       // only the token endpoint can see this.
@@ -1379,7 +1380,7 @@ void _authon() {
       final held = exchangeSdk(lasting);
       await held.direct(<String, dynamic>{'path': '/one'});
       await held.direct(<String, dynamic>{'path': '/two'});
-      equal(1, lasting.token().length, 'a token still in its life was rebought');
+      equal(1, lasting.token().length, 'a token still in its life was refreshed');
 
       final wire = Wire(expires: 1);
       final sdk = exchangeSdk(wire);
@@ -1444,12 +1445,12 @@ void _authon() {
         refused++;
       }
 
-      print('secrets: exchange.url bought ${wire.token().length} token(s) at '
+      print('secrets: exchange.url refreshed ${wire.token().length} token(s) at '
           'its endpoint, and construction refused $refused url(s)');
     });
 
 
-    test('a token bought on a refusal is placed as prepareAuth places it, '
+    test('a token refreshed on a refusal is placed as prepareAuth places it, '
         'the secret kept', (t) async {
       final wire = Wire(apiStatus: [401, 200]);
       final sdk = exchangeSdk(wire, null, cred(null, 'PASS01'));
@@ -1464,7 +1465,7 @@ void _authon() {
 
     // Whichever scheme the client chose, the re-placed token is what
     // prepareAuth places with it as the credential.
-    test('a token bought on a refusal is re-placed as prepareAuth places it '
+    test('a token refreshed on a refusal is re-placed as prepareAuth places it '
         'for the same options', (t) async {
       String where(dynamic s) => '${vs.getpath(s, 'auth.in') ?? 'header'}';
       final schemes = config.schemes;
@@ -1500,12 +1501,12 @@ void _authon() {
             1 < wire.api().length ? wire.api()[1]['auth'] : null,
             'auth $auth: the re-placed token differs from prepareAuth\'s');
       }
-      print('secrets: re-placed ${auths.length} bought token(s) in the '
+      print('secrets: re-placed ${auths.length} refreshed token(s) in the '
           '$CREDIN as prepareAuth places one');
     });
 
 
-    test('a bought token is held by the feature, never written into the '
+    test('a refreshed token is held by the feature, never written into the '
         'options', (t) async {
       final wire = Wire(apiStatus: [401, 200]);
       final sdk = exchangeSdk(wire, <String, dynamic>{
@@ -1522,13 +1523,13 @@ void _authon() {
         ok(!held.contains(secret), 'options() carries $secret: $held');
       }
 
-      final said = '${sdk.utility().clean(sdk.rootctx, 'bought ACCESS01, then ACCESS02')}';
+      final said = '${sdk.utility().clean(sdk.rootctx, 'refreshed ACCESS01, then ACCESS02')}';
       ok(!RegExp(r'ACCESS0[12]').hasMatch(said),
-          'the clean registry lost a bought token: $said');
+          'the clean registry lost a refreshed token: $said');
     });
 
 
-    test('test mode buys nothing and needs no token endpoint', (t) async {
+    test('test mode refreshes nothing and needs no token endpoint', (t) async {
       final wire = Wire();
       final sdk = ProjectNameSDK.test(<String, dynamic>{}, keyed(atPath(<String, dynamic>{
         'base': EXBASE,
@@ -1559,7 +1560,7 @@ void _authon() {
 
 
     ProjectNameSDK redirectSdk(Origins o, [Map<String, dynamic>? exchange]) {
-      // Pinned, since a scheme holding `refresh` buys where its definition says.
+      // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
       final x = <String, dynamic>{'active': true, 'url': '${o.base}/auth/token'};
       exchange?.forEach((k, v) => x[k] = v);
       return ProjectNameSDK(keyedLive(<String, dynamic>{
@@ -1738,7 +1739,7 @@ void _authon() {
 
     // What the cases saw, for the line the report prints.
     final seen = <String, int>{
-      'bought': 0,
+      'refreshed': 0,
       'refusal': 0,
       'expiry': 0,
       'getonly': 0,
@@ -1770,7 +1771,7 @@ void _authon() {
       }));
     }
 
-    // Every purchase was the grant: this form body, and the client's own
+    // Every refresh was the grant: this form body, and the client's own
     // Basic credentials.
     void granted(Wire wire, String body, [String? pair]) {
       for (final call in wire.token()) {
@@ -1781,7 +1782,7 @@ void _authon() {
         equal(body, call['body']);
         equal('manual', call['fetchdef']['redirect']);
       }
-      seen['bought'] = seen['bought']! + wire.token().length;
+      seen['refreshed'] = seen['refreshed']! + wire.token().length;
     }
 
 
@@ -1820,7 +1821,7 @@ void _authon() {
           'secret': 'EXPLICITSECRET01',
         },
       };
-      // The set the pair meets buys where its scheme declares, if it declares.
+      // The set the pair meets refreshes where its scheme declares, if it does.
       final exchange = exchangeOf(
           setOf(atPath(<String, dynamic>{...explicit, 'base': GRANTBASE})));
       final url = vs.getprop(exchange, 'url');
@@ -1831,7 +1832,7 @@ void _authon() {
       final res = await sdk.direct(<String, dynamic>{'path': '/thing'});
 
       equal(true, res['ok'], '${res['err'] ?? res}');
-      equal(1, wire.token().length, 'expected one purchase');
+      equal(1, wire.token().length, 'expected one refresh');
       if (url is String) {
         equal(url, wire.token()[0]['url']);
       }
@@ -1848,14 +1849,14 @@ void _authon() {
     });
 
 
-    test('a 401 buys another token with the grant and retries the request',
+    test('a 401 refreshes the token with the grant and retries the request',
         (t) async {
       final wire = Wire(apiStatus: [401, 200]);
 
       final res =
           await grantSdk(wire).direct(<String, dynamic>{'path': '/thing'});
 
-      equal(2, wire.token().length, 'expected a second purchase');
+      equal(2, wire.token().length, 'expected a second refresh');
       granted(wire, GRANT);
       equal(2, wire.api().length, 'expected the request to be retried');
       credentialIs(wire.api()[1]['auth'], 'ACCESS02');
@@ -1901,7 +1902,7 @@ void _authon() {
     });
 
 
-    test('a GET-only run refuses the purchase before anything is sent',
+    test('a GET-only run refuses the refresh before anything is sent',
         (t) async {
       // The guard reads the process environment, so the run is a child
       // process: see test/getonly_probe.dart.
@@ -1912,7 +1913,7 @@ void _authon() {
       final out = jsonDecode(line);
 
       equal('fetch_getonly_block', out['grant']['code'],
-          'the purchase was not refused: $line ${run.stderr}');
+          'the refresh was not refused: $line ${run.stderr}');
       ok('${out['grant']['message']}'.contains('blocked POST /api/auth/token'),
           line);
       seen['getonly'] = seen['getonly']! + 1;
@@ -1921,7 +1922,7 @@ void _authon() {
 
     test('the client credentials stay in the feature: options() and an error '
         'hold none of them', (t) async {
-      // Bought, refused, and the second purchase fails: the refusal is the
+      // Refreshed, refused, and the second refresh fails: the refusal is the
       // answer.
       final refused = Wire(apiStatus: [401], tokenOk: 1);
       final sdk = grantSdk(refused);
@@ -1930,7 +1931,7 @@ void _authon() {
       equal(2, refused.token().length);
       equal(false, failed['ok']);
 
-      // The first purchase fails: that error is the answer.
+      // The first refresh fails: that error is the answer.
       final broken = await grantSdk(Wire(tokenOk: 0))
           .direct(<String, dynamic>{'path': '/thing'});
       ok(false == broken['ok'] && null != broken['err']);
@@ -1955,11 +1956,11 @@ void _authon() {
 
 
     test('reports what the grant did', (t) async {
-      print('secrets: client credentials grant bought ${seen['bought']} '
+      print('secrets: client credentials grant refreshed ${seen['refreshed']} '
           'token(s), renewed ${seen['refusal']} on a refusal and '
           '${seen['expiry']} on expiry, refused ${seen['getonly']} under '
           'GET-only, ${seen['leaks']} leak(s)');
-      ok(0 < seen['bought']! && 0 < seen['refusal']! && 0 < seen['expiry']! &&
+      ok(0 < seen['refreshed']! && 0 < seen['refusal']! && 0 < seen['expiry']! &&
           0 < seen['getonly']! && 0 == seen['leaks']!);
     });
   });
@@ -1969,7 +1970,7 @@ void _authon() {
   // credential is placed later, at the transport: a refusal reads as the
   // server sent it.
   describe('secrets refusal reads bare', () {
-    final seen = <String, int>{'resolved': 0, 'purchased': 0, 'none': 0};
+    final seen = <String, int>{'resolved': 0, 'refreshed': 0, 'none': 0};
     final bare = RegExp(r'request: 401: [^:]*$');
 
     // The message of a request refused 401, through the steps an operation
@@ -2022,7 +2023,7 @@ void _authon() {
       seen['resolved'] = seen['resolved']! + 1;
     });
 
-    test('a token the exchange bought', (t) async {
+    test('a token the exchange refreshed', (t) async {
       final wire = Wire(apiStatus: [401, 401]);
       await refused(wire, {
         ...memory({'REFRESH_TOKEN': 'BAREREFRESH01'}),
@@ -2030,10 +2031,10 @@ void _authon() {
         'exchange': <String, dynamic>{'active': true},
       });
       equal(2, wire.token().length,
-          'expected the first purchase and one on the refusal');
+          'expected the first refresh and one on the refusal');
       equal(2, wire.api().length, 'expected the request to be retried once');
       credentialIs(wire.api()[1]['auth'], 'ACCESS02');
-      seen['purchased'] = seen['purchased']! + 1;
+      seen['refreshed'] = seen['refreshed']! + 1;
     });
 
     test('a chain that resolves nothing', (t) async {
@@ -2046,8 +2047,8 @@ void _authon() {
 
     test('reports what the refusals read', (t) async {
       print('secrets: 401 bare with a resolved credential: ${seen['resolved']}'
-          ', after a purchase: ${seen['purchased']}, with none: ${seen['none']}');
-      ok(1 == seen['resolved'] && 1 == seen['purchased'] && 1 == seen['none']);
+          ', after a refresh: ${seen['refreshed']}, with none: ${seen['none']}');
+      ok(1 == seen['resolved'] && 1 == seen['refreshed'] && 1 == seen['none']);
     });
   });
 
@@ -2063,7 +2064,7 @@ void _authon() {
     final seen = <String, int>{'own': 0, 'kept': 0, 'sent': 0, 'replaced': 0};
 
     // The key as the client's option with the feature off, or the feature on
-    // with a chain that resolves nothing, the key, or a refresh token that buys
+    // with a chain that resolves nothing, the key, or a refresh token that gets
     // one.
     ProjectNameSDK ownSdk(Wire wire, String state, Map<String, dynamic> extra) =>
         ProjectNameSDK(keyedLive(<String, dynamic>{
@@ -2089,7 +2090,7 @@ void _authon() {
           },
         }));
 
-    test('what a call passes itself goes out as passed, and its refusal buys '
+    test('what a call passes itself goes out as passed, and its refusal refreshes '
         'nothing', (t) async {
       for (final state in ['option', 'empty', 'key', 'token']) {
         for (final way in ways(owned, 'OWN01')) {
@@ -2115,7 +2116,7 @@ void _authon() {
           }
 
           final want = 'query' == CREDIN ? 2 : 3;
-          equal(0, wire.token().length, '$state: a token was bought');
+          equal(0, wire.token().length, '$state: a token was refreshed');
           equal(want, wire.api().length, '$state: a refusal was retried');
           seen['own'] = seen['own']! + wire.api().length;
           for (final call in wire.api()) {
@@ -2437,7 +2438,7 @@ void _authon() {
     });
 
 
-    test("a client scheme spends the caller's token first, then buys with its "
+    test("a client scheme spends the caller's token first, then refreshes with its "
         'declared exchange', (t) async {
       final set = _SETS
           .where((s) =>
@@ -2475,15 +2476,15 @@ void _authon() {
       equal(2, api.length, 'expected the refused request and its retry');
       equal(formed(scheme, 'CALLER01'), carried(api[0], scheme));
       equal(formed(scheme, 'ACCESS01'), carried(api[1], scheme));
-      final bought = wire.token();
-      equal(1, bought.length, 'expected one purchase, on the refusal');
+      final refreshed = wire.token();
+      equal(1, refreshed.length, 'expected one refresh, on the refusal');
       if (url is String) {
-        equal(url, bought[0]['url']);
+        equal(url, refreshed[0]['url']);
       }
-      ok('${bought[0]['body']}'.startsWith('grant_type=client_credentials'),
-          '${bought[0]['body']}');
+      ok('${refreshed[0]['body']}'.startsWith('grant_type=client_credentials'),
+          '${refreshed[0]['body']}');
       equal('Basic ${base64Encode(utf8.encode('CLIENT01:SECRET01'))}',
-          bought[0]['headers']['authorization']);
+          refreshed[0]['headers']['authorization']);
       seen['first'] = seen['first']! + 1;
     });
 
@@ -2509,7 +2510,7 @@ void _authon() {
       final request = vs.getprop(exchange, 'request');
       final field = request is String ? request : 'refresh_token';
 
-      // The refresh token the one purchase sent, the chain holding these.
+      // The refresh token the one refresh sent, the chain holding these.
       Future<dynamic> sent(Map<String, String> held) async {
         final wire = Wire(apiStatus: [401, 200], tokenPath: tokenPathOf(url));
         final sdk = setSdk(
@@ -2530,9 +2531,9 @@ void _authon() {
         equal(2, api.length, 'expected the refused request and its retry');
         equal(formed(scheme, 'CALLER01'), carried(api[0], scheme));
         equal(formed(scheme, 'ACCESS01'), carried(api[1], scheme));
-        final bought = wire.token();
-        equal(1, bought.length, 'expected one purchase, on the refusal');
-        return jsonDecode('${bought[0]['body']}')[field];
+        final refreshed = wire.token();
+        equal(1, refreshed.length, 'expected one refresh, on the refusal');
+        return jsonDecode('${refreshed[0]['body']}')[field];
       }
 
       equal(
@@ -2551,7 +2552,7 @@ void _authon() {
     });
 
 
-    test('a set with no scheme to place a bought token buys none', (t) async {
+    test('a set with no scheme to place a refreshed token refreshes none', (t) async {
       final set = _SETS
           .where((s) =>
               _schemesOf(s).isNotEmpty &&
@@ -2587,11 +2588,11 @@ void _authon() {
       // With the exchange on, its request goes out as without it.
       equal(true, res['ok'], '${res['err'] ?? res}');
       final sent = wire.api().length;
-      final bought = wire.token().length;
+      final refreshed = wire.token().length;
       equal(1, sent, 'expected the request to go out');
-      equal(0, bought, 'expected no purchase');
-      print('secrets: a set with no scheme to place a bought token sent $sent '
-          'request(s) with the exchange on and bought $bought token(s)');
+      equal(0, refreshed, 'expected no refresh');
+      print('secrets: a set with no scheme to place a refreshed token sent $sent '
+          'request(s) with the exchange on and refreshed $refreshed token(s)');
     });
 
 
@@ -2664,11 +2665,11 @@ void _authon() {
         final res = await sdk.direct(<String, dynamic>{'path': '/thing'});
 
         equal(true, res['ok'], '${set['name']}: ${res['err'] ?? res}');
-        final bought = wire.token();
-        equal(1, bought.length, '${set['name']}: expected one purchase');
+        final refreshed = wire.token();
+        equal(1, refreshed.length, '${set['name']}: expected one refresh');
         equal(vs.getprop(exchange, 'scope'),
-            Uri.splitQueryString('${bought[0]['body']}')['scope'],
-            '${set['name']}: ${bought[0]['body']}');
+            Uri.splitQueryString('${refreshed[0]['body']}')['scope'],
+            '${set['name']}: ${refreshed[0]['body']}');
         seen['scope'] = seen['scope']! + 1;
       }
     });
@@ -2680,30 +2681,30 @@ void _authon() {
           .where((s) =>
               2 == _schemesOf(s).length &&
               _schemesOf(s).any((x) =>
-                  _BUYING.contains(vs.getprop(x, 'kind')) &&
+                  _REFRESHING.contains(vs.getprop(x, 'kind')) &&
                   null != vs.getprop(x, 'exchange')) &&
               _schemesOf(s)
                   .any((x) => _RAWKINDS.contains(vs.getprop(x, 'kind'))))
           .toList();
       if (sets.isEmpty) {
-        t.skip('no set of this SDK sends a key beside a scheme that buys its '
+        t.skip('no set of this SDK sends a key beside a scheme that refreshes its '
             'token');
         return;
       }
       for (final set in sets) {
-        final buyer = _schemesOf(set)
-            .firstWhere((x) => _BUYING.contains(vs.getprop(x, 'kind')));
+        final refresher = _schemesOf(set)
+            .firstWhere((x) => _REFRESHING.contains(vs.getprop(x, 'kind')));
         final key = _schemesOf(set)
             .firstWhere((x) => _RAWKINDS.contains(vs.getprop(x, 'kind')));
-        final slot = vs.getprop(buyer, 'slot');
+        final slot = vs.getprop(refresher, 'slot');
         // The key is missing from the chain at first, and held after.
         final store = NamedProvider(<String, String>{});
         final wire =
-            Wire(tokenPath: tokenPathOf(vs.getpath(buyer, 'exchange.url')));
+            Wire(tokenPath: tokenPathOf(vs.getpath(refresher, 'exchange.url')));
         final sdk = setSdk(
             wire,
             set,
-            holding('client' == vs.getprop(buyer, 'kind')
+            holding('client' == vs.getprop(refresher, 'kind')
                 ? [
                     [slot['id'], 'CLIENT01'],
                     [slot['secret'], 'SECRET01'],
@@ -2728,7 +2729,7 @@ void _authon() {
         equal(null, carried(api[0], key), '${set['name']}');
         equal(formed(key, 'LATEKEY01'), carried(api[1], key),
             '${set['name']}: the second request');
-        equal(formed(buyer, 'ACCESS01'), carried(api[1], buyer),
+        equal(formed(refresher, 'ACCESS01'), carried(api[1], refresher),
             '${set['name']}');
         seen['again'] = seen['again']! + 1;
       }
@@ -2756,13 +2757,14 @@ void _authon() {
 
 
 // Off by the config where it declares no auth, else by the auth.active option:
-// either way the feature places no credential, buys no token and retries nothing.
+// either way the feature places no credential, refreshes no token and retries
+// nothing.
 void _authoff() {
   describe('secrets with auth off', () {
     const OFFBASE = 'http://authoff.test/api';
     const SECRETS = ['OFFKEY01', 'OFFKEY02', 'OFFREFRESH01', 'ACCESS01'];
     final sent = <Map<String, dynamic>>[];
-    var bought = 0;
+    var refreshed = 0;
     var unnamed = 0;
 
     // The credential prepareAuth places, or a header or URL holding one of
@@ -2788,7 +2790,7 @@ void _authoff() {
       }));
       await sdk.direct(<String, dynamic>{'path': '/thing'});
       sent.addAll(wire.api());
-      bought += wire.token().length;
+      refreshed += wire.token().length;
       return sdk;
     }
 
@@ -2815,7 +2817,7 @@ void _authoff() {
     });
 
 
-    test('a refusal buys no token and is not retried', (t) async {
+    test('a refusal refreshes no token and is not retried', (t) async {
       final wire = Wire(apiStatus: [401]);
       await offsdk(wire, <String, dynamic>{}, <String, dynamic>{
         'name': 'refresh_token',
@@ -2825,7 +2827,7 @@ void _authoff() {
         'exchange': <String, dynamic>{'active': true},
       });
 
-      equal(0, wire.token().length, 'a token was bought with auth off');
+      equal(0, wire.token().length, 'a token was refreshed with auth off');
       equal(1, wire.api().length, 'a refusal was retried with auth off');
       ok(!carries(wire.api()[0]), 'a credential was sent with auth off');
     });
@@ -2852,7 +2854,7 @@ void _authoff() {
         await offsdk(wire, given[0], <String, dynamic>{'exchange': given[1]});
         unnamed++;
 
-        equal(0, wire.token().length, 'a token was bought with auth off');
+        equal(0, wire.token().length, 'a token was refreshed with auth off');
         equal(1, wire.api().length, 'a refusal was retried with auth off');
         ok(!carries(wire.api()[0]), 'a credential was sent with auth off');
       }
@@ -2862,10 +2864,10 @@ void _authoff() {
     test('reports what auth off sent', (t) async {
       print('secrets: auth off by ${null == _noauth ? 'option' : 'config'}: '
           '${sent.length} request(s), '
-          '${sent.where(carries).length} credential(s), $bought token(s)');
+          '${sent.where(carries).length} credential(s), $refreshed token(s)');
       print('secrets: auth off with an unnamed exchange: $unnamed client(s) '
           'built');
-      ok(0 < sent.length && 0 == sent.where(carries).length && 0 == bought);
+      ok(0 < sent.length && 0 == sent.where(carries).length && 0 == refreshed);
     });
   });
 }

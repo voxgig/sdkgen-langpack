@@ -2781,7 +2781,7 @@ void tests() {
       ok('fetch_getonly_block' != out['get']['code'], 'a GET was refused');
       if (null != out['exchange']) {
         equal('fetch_getonly_block', out['exchange']['code'],
-            'the token purchase was not refused: ' + line);
+            'the token refresh was not refused: ' + line);
       }
       if (null != out['vault']) {
         equal('fetch_getonly_block', out['vault']['code'],
@@ -2793,10 +2793,10 @@ void tests() {
             '(no vault plugin group)');
       }
       if (config.hasFeature('secrets') && null == atHome(config.options)['auth']) {
-        print('skip - a GET-only run refuses a token purchase '
-            '(this SDK\'s config declares no auth, so it buys none)');
+        print('skip - a GET-only run refuses a token refresh '
+            '(this SDK\'s config declares no auth, so it refreshes none)');
       } else if (config.hasFeature('secrets') && null != out['unkeyed']) {
-        print('skip - a GET-only run refuses a token purchase (' +
+        print('skip - a GET-only run refuses a token refresh (' +
             out['unkeyed'] +
             ')');
       }
