@@ -20,6 +20,7 @@ import {
   isAuthActive, envName, envToken,
   fact,
   liveQueryExamples,
+  pointIsGraphql,
   serverVarEnv,
   serverVariables,
   pointParts,
@@ -186,12 +187,67 @@ dynamic unwrapListData(dynamic data) {
 })
 
 
+// The document of a GraphQL operation, sent as a caller sends one of its own. A
+// live call gives only the variables that the document cannot run without.
+function generateDirectGraphql(opname: string, entity: ModelEntity, point: any) {
+  const { doc, vars = [] } = point.gq
+  const name = dartString('direct-' + opname + '-' + entity.name)
+  const put = (v: any, val: string) => `        variables[${dartString(v.name)}] = ${val};`
+
+  const live = vars.filter((v: any) => String(v.gqltype ?? '').endsWith('!')).map((v: any) => {
+    const arg = String(v.from || v.name)
+    return { v, key: dartString(('id' === arg ? entity.name : arg.replace(/_id$/, '')) + '01') }
+  })
+  const mock = vars.map((v: any, i: number) => ({ v, val: `'direct0${i + 1}'` }))
+
+  Content(`
+    test(${name}, (t) async {
+      final setup = directSetup();
+      if (maybeSkipControl(t, 'direct', ${name}, true == setup['live'])) {
+        return;
+      }
+${0 === live.length ? '' : `      if (skipIfMissingIds(t, setup, [${live.map((l: any) => l.key).join(', ')}])) {
+        return;
+      }
+`}      final client = setup['client'];
+      final calls = setup['calls'];
+
+      const document =
+          ${dartString(doc)};
+      final variables = <String, dynamic>{};
+${0 === vars.length ? '' : `      if (true ${0 === live.length ? '!' : '='}= setup['live']) {
+${0 === live.length ? '' : live.map((l: any) => put(l.v, `setup['idmap'][${l.key}]`)).join('\n') + `
+      } else {
+`}${mock.map((m: any) => put(m.v, m.val)).join('\n')}
+      }
+`}
+      final result = await client.graphql(document, variables);
+
+      if (true == setup['live']) {
+        return; // Live mode is lenient: a server refuses synthetic ids.
+      }
+      ok(true == result['ok']);
+      ok(200 == result['status']);
+      ok(null != result['data']);
+      ok(1 == calls.length);
+      ok('POST' == calls[0]['init']['method']);
+      final sent = jsonDecode(calls[0]['init']['body']);
+      ok(document == sent['query']);
+${mock.map((m: any) => `      ok(${m.val} == sent['variables'][${dartString(m.v.name)}]);`).join('\n')}
+    });
+`)
+}
+
+
 function generateDirectLoad(model: Model, entity: ModelEntity) {
   const loadOp = entity.op?.load
   const loadPoint: ModelPoint | undefined = loadOp?.points?.[0]
 
   if (null == loadPoint) {
     return
+  }
+  if (pointIsGraphql(loadPoint)) {
+    return generateDirectGraphql('load', entity, loadPoint)
   }
 
   const allLoadParams = loadPoint.g?.params || []
@@ -380,6 +436,9 @@ function generateDirectList(model: Model, entity: ModelEntity) {
 
   if (null == listPoint) {
     return
+  }
+  if (pointIsGraphql(listPoint)) {
+    return generateDirectGraphql('list', entity, listPoint)
   }
 
   const listParams = listPoint.g?.params || []

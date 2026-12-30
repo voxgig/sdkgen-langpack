@@ -86,15 +86,25 @@ def plainOp (e : Value) (opname : String) : SIO Bool := do
     | .list i =>
       let mut plain := false
       for pt in (← listItems i) do
-        match (← gp (← gp pt "args") "params") with
-        | .list ps => if 0 < (← listItems ps).size then return false
-        | _ => pure ()
+        if !(← TestUtility.plainPoint pt) then return false
         if SdkUtility.isNov (← gp (← gp pt "select") "$action") then plain := true
       pure plain
     | _ => pure true
   | _ => pure false
 
 def plainList (e : Value) : SIO Bool := plainOp e "list"
+
+/-- Whether the entity's plain list goes out as a GET. That of a GraphQL API is
+    a POST, which no cache keeps and which gets a key as any write does. -/
+def listIsGet (ent : String) : SIO Bool := do
+  let config ← SdkJson.jsonRead SdkConfig.configJson
+  let op ← gp (← gp (← gp (← gp config "entity") ent) "op") "list"
+  match (← gp op "points") with
+  | .list i =>
+    for pt in (← listItems i) do
+      if SdkUtility.isNov (← gp (← gp pt "select") "$action") then return (← gpS pt "method") == "GET"
+    pure true
+  | _ => pure true
 
 /-- The first entity that has a plain `list` op AND generated seed data: the feature
     suite is entity-agnostic, so it discovers its subject from the config.
@@ -2578,12 +2588,14 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
     let c ← clientWith seed #[("idempotency", ← onOpts #[])]
     let _ ← listAll c ent
     let b0 ← bucketOf c "idempotency"
-    check ((← numAt b0 "issued") == 0.0) "idempotency: no key for a read op"
+    let isGet ← listIsGet ent
+    let written : Float := if isGet then 0.0 else 1.0
+    check ((← numAt b0 "issued") == written) "idempotency: no key for a read op"
     if hasCreate then
       let d ← newMap #[("name", .str "idem")]
       let _ ← SdkRuntime.opCreate c ent d (← emptyMap)
       let b ← bucketOf c "idempotency"
-      check ((← numAt b "issued") == 1.0) "idempotency: issues a key for create"
+      check ((← numAt b "issued") == written + 1.0) "idempotency: issues a key for create"
       check ((← gpS b "last") != "") "idempotency: records the issued key"
       let other ← clientWith seed #[("idempotency", ← onOpts #[])]
       let _ ← SdkRuntime.opCreate other ent (← newMap #[("name", .str "idem")]) (← emptyMap)
@@ -2626,8 +2638,10 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
     let _ ← listAll c ent
     let _ ← listAll c ent
     let b ← bucketOf c "cache"
-    check ((← numAt b "miss") == 1.0) "cache: first read is a miss"
-    check ((← numAt b "hit") == 1.0) "cache: second read is a hit")
+    let isGet ← listIsGet ent
+    let kept : Float := if isGet then 1.0 else 0.0
+    check ((← numAt b "miss") == kept) "cache: first read is a miss"
+    check ((← numAt b "hit") == kept) "cache: second read is a hit")
 
   -- ratelimit: a tight burst throttles
   TestUtility.whenGenerated #["ratelimit"] "ratelimit: a tight burst throttles" (do
