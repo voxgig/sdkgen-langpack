@@ -13,9 +13,10 @@
 
 module TSecrets (tests) where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
 import Control.Exception (SomeException, try)
-import Control.Monad (filterM, forM, forM_, unless, when)
+import Control.Monad (filterM, forM, forM_, replicateM, unless, when)
 import Data.Char (chr, digitToInt, isHexDigit, isSpace, toUpper)
 import Numeric (showHex)
 import Data.IORef
@@ -228,11 +229,14 @@ data Endpoint = Endpoint
   , epExpires   :: IORef (Maybe Double)
   , epOkFor     :: IORef (Maybe Int)
   , epPrefix    :: IORef String
+  -- What the nth answer holds beside the token.
+  , epBeside    :: IORef (Int -> [(String, Value)])
   }
 
 mkEndpoint :: IO Endpoint
 mkEndpoint = Endpoint <$> newIORef [] <*> newIORef [] <*> newIORef 0 <*> newIORef 200
   <*> newIORef Nothing <*> newIORef Nothing <*> newIORef Nothing <*> newIORef "AT"
+  <*> newIORef (const [])
 
 resetEndpoint :: Endpoint -> IO ()
 resetEndpoint ep = do
@@ -244,6 +248,7 @@ resetEndpoint ep = do
   writeIORef (epExpires ep) Nothing
   writeIORef (epOkFor ep) Nothing
   writeIORef (epPrefix ep) "AT"
+  writeIORef (epBeside ep) (const [])
 
 endpointFetch :: Endpoint -> String -> Value -> IO Value
 endpointFetch ep u fd = do
@@ -260,7 +265,8 @@ endpointFetch ep u fd = do
     _ -> do
       writeIORef (epSeq ep) (n0 + 1)
       pfx <- readIORef (epPrefix ep)
-      body <- jo [("access_token", Str (pfx ++ show (n0 + 1)))]
+      beside <- readIORef (epBeside ep)
+      body <- jo (("access_token", Str (pfx ++ show (n0 + 1))) : beside (n0 + 1))
       readIORef (epExpires ep) >>= mapM_ (setp body "expires_in" . VNum)
       st <- readIORef (epStatus ep)
       reply st body []
@@ -457,6 +463,8 @@ tests c = do
           expiryCases c ent
           urlCases c ent
           placementCases c ent
+          rotationCases c ent
+          sharingCases c ent
           grantCases c ent
           bareCases c ent
           ownCases c
@@ -1001,6 +1009,165 @@ placementCases c ent = do
   a <- lastAuth w2
   check c ("exchange: a refreshed token is held by the feature and registered, never written into the options (" ++ said ++ ")")
     (credentialIs cf a "ACCESS02" && all (\v -> not (hasText held v) && not (hasText said v)) ["REFRESH01", "ACCESS01", "ACCESS02"])
+
+rotationCases :: Counters -> String -> IO ()
+rotationCases c ent = do
+  ep <- mkEndpoint
+  let base = "http://api.test"
+      asks name token = "{\"" ++ name ++ "\":\"" ++ token ++ "\"}"
+      sent = map (\(_, _, body) -> body) <$> readIORef (epRefreshes ep)
+
+  -- Each call is refused once, and so refreshes the token.
+  counts <- forM [True, False] $ \cache -> do
+    resetEndpoint ep
+    writeIORef (epBeside ep) (\n -> [("refresh_token", Str ("ROTATED0" ++ show n))])
+    dropSecret "REFRESH_TOKEN"
+    writeSecret "REFRESH_TOKEN" "REFRESH01"
+    fs <- fileSpec
+    x <- xActive []
+    w <- mkWire 401 (Just 200)
+    cl <- endpointClient ep w =<< optsWith [("base", Str base)]
+      =<< secretsOpts [fs] [("name", Str "refresh_token"), ("cache", VBool cache), ("exchange", x)]
+    let call = do writeIORef (wStatus w) 401; attempt cl ent
+
+    outs <- replicateM 2 call
+    bodies <- sent
+    let next = all isNothing outs && bodies == map (asks "refresh_token") ["REFRESH01", "ROTATED01", "ROTATED02"]
+    check c ("exchange: a new refresh token an answer gives is the one sent next, cache " ++ show cache ++ " " ++ show (outs, bodies)) next
+    said <- cleaned cl "sent ROTATED01, then ROTATED02"
+    check c ("exchange: a new refresh token is registered (" ++ said ++ ")") (not (hasText said "ROTATED0"))
+
+    dropSecret "REFRESH_TOKEN"
+    writeSecret "REFRESH_TOKEN" "REFRESH02"
+    changed <- if cache then pure False else do
+      out <- call
+      bodies' <- drop 3 <$> sent
+      let taken = isNothing out && bodies' == [asks "refresh_token" "REFRESH02"]
+      check c ("exchange: a store that changes its refresh token has the new one sent " ++ show (out, bodies')) taken
+      pure taken
+    dropSecret "REFRESH_TOKEN"
+    pure (if next then 2 else 0 :: Int, fromEnum changed)
+
+  -- What each kind of request sends next, by what the answer holds.
+  kept <- forM
+    [ ("refresh", [("refresh", "NEXT01")], "NEXT01")
+    , ("refreshToken", [("refreshToken", "NEXT01"), ("refresh_token", "OTHER01")], "NEXT01")
+    , ("refreshToken", [("refresh_token", "NEXT01")], "NEXT01")
+    , ("refresh_token", [("refresh_token", "")], "r1")
+    , ("api_key", [("api_key", "OTHER01"), ("refresh_token", "OTHER01")], "r1") ] $ \(request, answer, next) -> do
+    resetEndpoint ep
+    writeIORef (epBeside ep) (const [(name, Str token) | (name, token) <- answer])
+    w <- mkWire 401 (Just 200)
+    _ <- flip attempt ent =<< endpointClient ep w =<< refreshOpts base [] [("request", Str request)]
+    bodies <- sent
+    let ok = bodies == map (asks request) ["r1", next]
+    check c ("exchange: " ++ request ++ " answered " ++ show answer ++ " sends " ++ next ++ " next " ++ show bodies) ok
+    pure (ok && "r1" == next)
+  putStrLn ("secrets: rotated refresh tokens: sent next " ++ show (fst (head counts)) ++ " of 2, with cache off "
+    ++ show (fst (last counts)) ++ " of 2, a changed store's " ++ show (sum (map snd counts))
+    ++ " of 1, another kind's kept " ++ show (length (filter id kept)) ++ " of 2")
+
+-- Requests on several threads of one client.
+sharingCases :: Counters -> String -> IO ()
+sharingCases c ent = do
+  cf <- credForm
+  stale <- cred (Str "STALE01") VNoval
+  let base = "http://api.test"
+      width = 8 :: Int
+      paused ms = threadDelay (ms * 1000)
+
+      -- A client, with counts of its refreshes and of the requests its API
+      -- refuses, those carrying STALE01. Each is answered by its number.
+      clientFor answer refusing top = do
+        refreshed <- newIORef (0 :: Int)
+        refused <- newIORef (0 :: Int)
+        let count r = atomicModifyIORef' r (\n -> (n + 1, n + 1))
+            api u fd
+              | "/auth/token" `isInfixOf` u = do
+                  n <- count refreshed
+                  (st, beside) <- answer n
+                  body <- jo (("access_token", Str ("AT" ++ show n)) : beside)
+                  reply st body []
+              | otherwise = do
+                  a <- placedIn u =<< getp fd "headers"
+                  body <- emptyList
+                  if credentialIs cf a "STALE01"
+                    then do () <- refusing =<< count refused; reply 401 body []
+                    else reply 200 body []
+        cl <- withFetch api =<< refreshOpts base top []
+        pure (cl, readIORef refreshed, readIORef refused)
+
+      -- A call on each of `width` threads, begun `gap` ms apart.
+      calls cl gap = do
+        outs <- forM [0 .. width - 1] $ \n -> do
+          out <- newEmptyMVar
+          _ <- forkIO (paused (n * gap) >> attempt cl ent >>= putMVar out)
+          pure out
+        mapM takeMVar outs
+      went outs = length (filter isNothing outs)
+      token beside = do paused 10; pure (200, beside)
+
+  do
+    (cl, refreshed, _) <- clientFor (\n -> do paused 300; pure (if 1 == n then 503 else 200, []))
+      (const (pure ())) []
+    outs <- calls cl 0
+    first <- refreshed
+    next <- attempt cl ent
+    total <- refreshed
+    let shared = length [m | Just m <- outs, hasText m "token exchange failed: 503"]
+    putStrLn ("refresh: " ++ show shared ++ " of " ++ show width ++ " first requests shared " ++ show first
+      ++ " failed refresh(s)")
+    check c ("sharing: first requests at once fail with the error of one refresh, and the next refreshes again "
+      ++ show (outs, next, total)) (width == shared && 1 == first && isNothing next && 2 == total)
+
+  do
+    -- Let go once each request has been sent, one after another.
+    allsent <- newEmptyMVar
+    (cl, refreshed, refused) <- clientFor (const (token []))
+      (\n -> do when (width == n) (putMVar allsent ()); readMVar allsent; paused (5 * n)) stale
+    outs <- calls cl 0
+    n <- refreshed
+    r <- refused
+    putStrLn ("refusal: " ++ show (went outs) ++ " of " ++ show r ++ " refused requests shared " ++ show n
+      ++ " refresh(s)")
+    check c ("sharing: requests refused one after another make one refresh between them " ++ show outs)
+      (width == went outs && width == r && 1 == n)
+
+  do
+    (cl, refreshed, _) <- clientFor (const (token [])) (const (pure ())) stale
+    outs <- calls cl 5
+    n <- refreshed
+    putStrLn ("placement: " ++ show (went outs) ++ " of " ++ show width
+      ++ " requests made while a token was refreshed shared " ++ show n ++ " refresh(s)")
+    check c ("sharing: a request refused for its token takes the one refreshed since " ++ show outs)
+      (width == went outs && 1 == n)
+
+  do
+    (cl, refreshed, _) <- clientFor (const (token [("expires_in", VNum 1)])) (const (pure ())) []
+    first <- attempt cl ent
+    paused 1100
+    outs <- calls cl 5
+    n <- subtract 1 <$> refreshed
+    putStrLn ("renewal: " ++ show (went outs) ++ " of " ++ show width
+      ++ " requests past their token's life shared " ++ show n ++ " refresh(s)")
+    check c ("sharing: requests past their token's life make one refresh between them " ++ show (first, outs))
+      (isNothing first && width == went outs && 1 == n)
+
+  do
+    begun <- newEmptyMVar
+    (cl, refreshed, _) <- clientFor (\n -> do when (1 == n) (putMVar begun () >> paused 5000); token [])
+      (const (pure ())) []
+    out <- newEmptyMVar
+    thread <- forkIO (() <$ attempt cl ent)
+    takeMVar begun
+    _ <- forkIO (attempt cl ent >>= putMVar out)
+    paused 300
+    killThread thread
+    waited <- takeMVar out
+    next <- attempt cl ent
+    n <- refreshed
+    check c ("sharing: a refresh whose thread is killed ends for the request that waits for it " ++ show (waited, next, n))
+      (maybe False (`hasText` "the token refresh ended without a result") waited && isNothing next && 2 == n)
 
 grantCases :: Counters -> String -> IO ()
 grantCases c ent = do
