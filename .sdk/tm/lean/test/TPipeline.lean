@@ -322,6 +322,21 @@ def selectionCases : SIO Unit := do
   check ((← pickPoint "load" #[one, two] #[("id", .str "x")] #[] #[] #[]) == "one"
       && (← pickPoint "load" #[two, one] #[("id", .str "x")] #[] #[] #[]) == "two")
     "makePoint: of points named equally, the first wins"
+  let own ← selPoint "own" #["payments", "{id}"] #["id"] #["id"]
+  SdkUtility.sp (← gp own "select") "unless" (← newList #[
+    ← newList #[.str "kind", .str "page"], ← newList #[.str "type"]])
+  let typed ← selPoint "typed" #["reconcile"] #[] #["id", "type"]
+  let paged ← selPoint "paged" #["pages"] #[] #["id", "kind", "page"]
+  let pay := ("id", Value.str "p")
+  let kind := ("kind", Value.str "k")
+  let invoice := ("type", Value.str "invoice")
+  for points in #[#[own, typed, paged], #[paged, typed, own]] do
+    check ((← pickPoint "remove" points #[pay] #[] #[] #[]) == "own"
+        && (← pickPoint "remove" points #[pay, invoice] #[] #[] #[]) == "typed"
+        && (← pickPoint "remove" points #[pay, kind] #[] #[] #[]) == "own"
+        && (← pickPoint "remove" points #[pay, kind, ("page", .num 2.0)] #[] #[] #[]) == "paged"
+        && (← pickPoint "remove" points #[pay] #[] #[pay, invoice] #[]) == "own")
+      "makePoint: a point steps aside for one that asks for more of what the call gives"
   -- What the context holds beside the call satisfies a point but does not
   -- draw the call to it.
   let sys := #[← selPoint "all" #["planet"] #[] #["x"],

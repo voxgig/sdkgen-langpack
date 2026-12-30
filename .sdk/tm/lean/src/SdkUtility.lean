@@ -2501,6 +2501,17 @@ def pointPresent (ctx reqsel statesel point : Value) (key : String) : SIO Bool :
   else
     pure (!(isNov (← gp reqsel key)) || !(isNov (← gp statesel key)))
 
+/-- Whether the call gives what another point asks for beyond all this one
+    does. -/
+def pointOutdone (ctx reqsel point : Value) : SIO Bool := do
+  match (← gp (← gp point "select") "unless") with
+  | .list i =>
+    (← listItems i).anyM fun names => do
+      match names with
+      | .list j => (← listItems j).allM fun key => pointPresent ctx reqsel .noval point (vs key)
+      | _ => pure false
+  | _ => pure false
+
 /-- The fields the points' select.exist lists that neither the call nor the
     entity holds, each named once. -/
 def absentFields (ctx reqsel statesel : Value) (points : Array Value) : SIO (Array String) := do
@@ -2592,7 +2603,7 @@ def makePoint (ctx : Value) : SIO Value := do
       for ek in (← listItems i) do
         if !(← pointPresent ctx reqsel statesel pt (vs ek)) then ok := false
     | _ => pure ()
-    if ok && ((← gp sel "$action") == action) then
+    if ok && ((← gp sel "$action") == action) && !(← pointOutdone ctx reqsel pt) then
       let score ← namedParams reqsel pt (← pointParamNames pt)
       if bestScore < score then
         chosen := pt

@@ -83,6 +83,15 @@ bool _present(
       null != vs.getprop(selector, key);
 }
 
+// Whether the call gives what another point asks for beyond all this one does.
+bool _outdone(dynamic ctx, dynamic reqselector, dynamic point) {
+  final unless = vs.getprop(point.select, 'unless');
+  return unless is List &&
+      unless.any((names) =>
+          names is List &&
+          names.every((key) => _present(ctx, reqselector, null, point, key)));
+}
+
 // How many of a point's path parameters the call's own argument names, under
 // the parameter's name or the point's alias for it.
 int _named(dynamic reqselector, dynamic point) {
@@ -165,7 +174,7 @@ dynamic makePoint(dynamic ctx) {
         found = false;
       }
 
-      if (found) {
+      if (found && !_outdone(ctx, reqselector, cand)) {
         final score = _named(reqselector, cand);
         if (best < score) {
           point = cand;

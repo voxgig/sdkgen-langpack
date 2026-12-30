@@ -681,6 +681,23 @@ tests c = do
     r2 <- sequence [two, one] >>= \ps -> pickPoint "load" ps (put cReqmatch [("id", Str "x")])
     pure ([r1, r2] == ["one", "two"])
 
+  runTest c "make_point.steps_aside_for_one_that_asks_for_more" $ do
+    let own = do
+          pt <- mkPt "own" ["payments", "{id}"] ["id"] ["id"] []
+          sel <- getp pt "select"
+          setp sel "unless" =<< ja =<< mapM strList [["kind", "page"], ["type"]]
+          pure pt
+        typed = mkPt "typed" ["reconcile"] [] ["id", "type"] []
+        paged = mkPt "paged" ["pages"] [] ["id", "kind", "page"] []
+        called kvs = put cReqmatch (("id", Str "p") : kvs)
+        kind = ("kind", Str "k")
+        invoice = ("type", Str "invoice")
+    picks <- forM [[own, typed, paged], [paged, typed, own]] $ \points ->
+      forM [ called [], called [invoice], called [kind], called [kind, ("page", vint 2)]
+           , \ctx -> do called [] ctx; put cMatch [("id", Str "p"), invoice] ctx ] $ \fill ->
+        sequence points >>= \ps -> pickPoint "remove" ps fill
+    pure (all (== ["own", "typed", "own", "paged", "own"]) picks)
+
   -- What the entity holds satisfies a point but does not draw the call to it.
   runTest c "make_point.entity_state_does_not_outrank_the_call" $ do
     let points = sequence [mkPt "all" ["planet"] [] ["x"] [], mkPt "byid" ["system", "{id}", "planet"] ["id"] ["id", "x"] []]

@@ -843,6 +843,7 @@ void tests() {
             List<String> exist = const [],
             Map<String, dynamic>? alias,
             Map<String, String> orig = const {},
+            List<List<String>> unless = const [],
             String? action}) =>
         {
           'method': 'GET',
@@ -853,7 +854,11 @@ void tests() {
                 {'name': n, if (orig.containsKey(n)) 'orig': orig[n]}
             ]
           },
-          'select': {'exist': exist, if (null != action) r'$action': action},
+          'select': {
+            'exist': exist,
+            if (unless.isNotEmpty) 'unless': unless,
+            if (null != action) r'$action': action
+          },
           if (null != alias) 'alias': alias,
         };
 
@@ -996,6 +1001,34 @@ void tests() {
       final two = pt(['b', '{id}'], params: ['id'], exist: ['id']);
       equal(0, pickPoint('load', [one, two], (c) => c.reqmatch = {'id': 'x'}));
       equal(0, pickPoint('load', [two, one], (c) => c.reqmatch = {'id': 'x'}));
+    });
+
+    test('makePoint: a point steps aside for one that asks for more of what the call gives',
+        (t) {
+      final own = pt(['payments', '{id}'], params: ['id'], exist: ['id'], unless: [
+        ['kind', 'page'],
+        ['type']
+      ]);
+      final typed = pt(['reconcile'], exist: ['id', 'type']);
+      final paged = pt(['pages'], exist: ['id', 'kind', 'page']);
+      for (final points in [
+        [own, typed, paged],
+        [paged, typed, own]
+      ]) {
+        String taken(Map<String, dynamic> call, [Map<String, dynamic>? held]) {
+          final at = pickPoint('remove', points, (c) {
+            c.reqmatch = call;
+            if (null != held) c.match = held;
+          });
+          return -1 == at ? 'none' : points[at]['parts'][0];
+        }
+
+        equal('payments', taken({'id': 'p'}));
+        equal('reconcile', taken({'id': 'p', 'type': 'invoice'}));
+        equal('payments', taken({'id': 'p', 'kind': 'k'}));
+        equal('pages', taken({'id': 'p', 'kind': 'k', 'page': 2}));
+        equal('payments', taken({'id': 'p'}, {'id': 'p', 'type': 'invoice'}));
+      }
     });
 
     // What the entity holds satisfies a point but does not draw the call to it.

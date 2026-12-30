@@ -2188,13 +2188,12 @@ makePointUtil ctx = do
                 selectDef <- toMap <$> getp pt "select"
                 getp selectDef "$action"
               -- A path parameter is present wherever param finds it.
-              present pt existkey = do
+              presentIn sources pt key = do
                 pnames <- pointParamNames pt
-                if existkey `elem` pnames
-                  then not . isNoval <$> paramValue ctx pt existkey
-                  else do
-                    rv <- getp reqsel existkey; sv <- getp sel existkey
-                    pure (not (isNoval rv && isNoval sv))
+                if key `elem` pnames
+                  then not . isNoval <$> paramValue ctx pt key
+                  else not . all isNoval <$> mapM (`getp` key) sources
+              present = presentIn [reqsel, sel]
           -- A lone point still needs the call's action to agree with its own;
           -- the selection below refuses a mismatch either way.
           loneAgrees <- case pts of
@@ -2221,6 +2220,17 @@ makePointUtil ctx = do
                     else do
                       selectAction <- getp selectDef "$action"
                       pure (valEqScalar reqAction selectAction)
+                  -- Whether the call gives what another point asks for beyond
+                  -- all this one does.
+                  outdone pt = do
+                    selectDef <- toMap <$> getp pt "select"
+                    beyond <- case selectDef of VMap _ -> getp selectDef "unless"; _ -> pure VNoval
+                    case beyond of
+                      VList _ -> fmap or . mapM (givesAll pt) =<< listItems beyond
+                      _ -> pure False
+                  givesAll pt names = case names of
+                    VList _ -> fmap and . mapM (presentIn [reqsel] pt . vstring) =<< listItems names
+                    _ -> pure False
                   -- How many of a point's path parameters the call's own
                   -- argument names, under the name or the point's alias.
                   named pt = do
@@ -2237,7 +2247,8 @@ makePointUtil ctx = do
                     where go best [] = pure (fmap snd best)
                           go best (pt : rest) = do
                             f <- isFound pt
-                            if not f then go best rest else do
+                            passed <- if f then outdone pt else pure True
+                            if passed then go best rest else do
                               score <- named pt
                               case best of
                                 Just (b, _) | score <= b -> go best rest
