@@ -88,17 +88,20 @@ class _Volume extends ProjectNameEntityBase {
     name = 'zzvolume';
   }
 
-  static _Volume seeded([Map<String, dynamic>? records]) {
-    final client = ProjectNameSDK.test({
-      'entity': {
-        'zzvolume': records ??
-            {
-              'v1': {'shelf_id': 'a'},
-              'v2': {'shelf_id': 'b'},
-              'v3': <String, dynamic>{},
-            }
-      }
-    }, atPath(<String, dynamic>{}));
+  static _Volume seeded([Map<String, dynamic>? records]) => over({
+        'entity': {
+          'zzvolume': records ??
+              {
+                'v1': {'shelf_id': 'a'},
+                'v2': {'shelf_id': 'b'},
+                'v3': <String, dynamic>{},
+              }
+        }
+      });
+
+  // The same, over these test options.
+  static _Volume over(Map<String, dynamic> testopts) {
+    final client = ProjectNameSDK.test(testopts, atPath(<String, dynamic>{}));
 
     Map<String, dynamic> route(List<String> parts, [String? action]) {
       final names = [
@@ -132,6 +135,11 @@ class _Volume extends ProjectNameEntityBase {
                 route(['shelf', '{shelf_id}', 'recent'], 'recent'),
               ]
             },
+            'create': {
+              'points': [
+                route(['volume'])
+              ]
+            },
             for (final op in ['load', 'update', 'remove'])
               op: {
                 'points': [
@@ -150,8 +158,9 @@ class _Volume extends ProjectNameEntityBase {
 
   // The ids of the records one call answers.
   Future<List<dynamic>> ids(String action, Map<String, dynamic> args) async {
-    final found = await stream(
-        action, {'update' == action ? 'reqdata' : 'reqmatch': args}).toList();
+    final found = await stream(action, {
+      ['create', 'update'].contains(action) ? 'reqdata' : 'reqmatch': args
+    }).toList();
     return [
       for (final item in found)
         (item is ProjectNameEntityBase ? item.data() : item)['id']
@@ -521,6 +530,27 @@ void tests() {
       final volume = _Volume.seeded();
       deepEqual(['v1', 'v2', 'v3'],
           await volume.ids('list', {r'$action': 'recent', 'shelf_id': 'b'}));
+    });
+
+    test('a record created for an entity that nothing seeded is found again', (t) async {
+      for (final seeds in <Map<String, dynamic>>[
+        {},
+        {'entity': <String, dynamic>{}},
+        {
+          'entity': {
+            'zzshelf': {
+              's1': {'title': 'one'}
+            }
+          }
+        },
+      ]) {
+        final volume = _Volume.over(seeds);
+        final made = await volume.ids('create', {'title': 'new'});
+        deepEqual(made, await volume.make().ids('load', {'id': made[0]}));
+        deepEqual(made, await volume.make().ids('list', {}));
+        await volume.make().ids('remove', {'id': made[0]});
+        deepEqual([], await volume.ids('list', {}));
+      }
     });
   });
 

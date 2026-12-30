@@ -295,6 +295,18 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
+## Moving a project from 0.22.0 to 0.22.1
+
+Generate a `dart` or `haskell` SDK again to get one correction to its test mode. It
+needs no newer generator, and no program needs an edit.
+
+In test mode, a record that a program created was lost where the test had seeded
+nothing for that entity. The `create` returned the record with its id, and a `load`
+or a `list` after it did not find it. The client now keeps the record, as it does in
+every other target. A test no longer has to seed an empty map for each entity that
+it creates. One that expects the old result, an error from that `load` or a `list`
+that is empty, has to expect the record.
+
 ## Moving a project from 0.21 to 0.22
 
 With `exchange.active`, the `secrets` feature sends a long-lived credential to a

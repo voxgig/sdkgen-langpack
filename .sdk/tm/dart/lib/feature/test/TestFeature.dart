@@ -166,7 +166,7 @@ class TestFeature extends BaseFeature {
     _client = ctx.client;
     options = opts is Map ? Map<String, dynamic>.from(opts) : {};
 
-    final entity = options['entity'];
+    final entity = options['entity'] ?? <String, dynamic>{};
 
     _client.mode = 'test';
 
@@ -227,7 +227,11 @@ class TestFeature extends BaseFeature {
       final param = fctx.utility.param;
 
       final op = fctx.op;
-      final entmap = vs.getprop(entity, op.entity, {});
+      // A record created for an entity nothing seeded is kept for the next call.
+      if (null == vs.getprop(entity, op.entity)) {
+        vs.setprop(entity, op.entity, <String, dynamic>{});
+      }
+      final entmap = vs.getprop(entity, op.entity);
 
       if ('load' == op.name) {
         final found = self.matching(fctx, op, entmap, fctx.reqmatch);
