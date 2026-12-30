@@ -358,11 +358,14 @@ structure Endpoint where
   expires : IO.Ref (Option Float)
   okFor : IO.Ref (Option Nat)
   tokenPrefix : IO.Ref String
+  -- What the nth answer holds beside the token.
+  beside : IO.Ref (Nat → List (String × String))
 
 def mkEndpoint : SIO Endpoint := do
   pure { refreshed := ← IO.mkRef #[], fetchdefs := ← IO.mkRef #[], seq := ← IO.mkRef 0,
          status := ← IO.mkRef 200, redirect := ← IO.mkRef none,
-         expires := ← IO.mkRef none, okFor := ← IO.mkRef none, tokenPrefix := ← IO.mkRef "AT" }
+         expires := ← IO.mkRef none, okFor := ← IO.mkRef none, tokenPrefix := ← IO.mkRef "AT",
+         beside := ← IO.mkRef fun _ => [] }
 
 def resetEndpoint (ep : Endpoint) : SIO Unit := do
   ep.refreshed.set #[]
@@ -373,6 +376,7 @@ def resetEndpoint (ep : Endpoint) : SIO Unit := do
   ep.expires.set none
   ep.okFor.set none
   ep.tokenPrefix.set "AT"
+  ep.beside.set fun _ => []
 
 /-- What each refresh sent, as fresh nodes: the operation's scope
     released the ones the transport was handed. -/
@@ -396,6 +400,7 @@ def endpointFetcher (ep : Endpoint) : SdkFeature.Fetcher := fun _ u f => do
   let n ← ep.seq.modifyGet (fun n => (n + 1, n + 1))
   let body ← newMap #[("access_token", .str ((← ep.tokenPrefix.get) ++ toString n))]
   if let some e := (← ep.expires.get) then sp body "expires_in" (.num e)
+  for (name, value) in (← ep.beside.get) n do sp body name (.str value)
   let resp ← newMap #[("status", .num (← ep.status.get).toFloat), ("statusText", .str "OK"),
                       ("body", body), ("headers", ← emptyMap)]
   pure (resp, none)
@@ -1657,6 +1662,91 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
     check (err.isNone && (← refreshed.get).size == 0 && (← refreshes c) == 1.0)
       "exchange: test mode refreshes nothing and needs no token endpoint")
 
+/-- A new refresh token an answer gives is the one sent next, until the store
+    changes its own. Each call is refused once, and so refreshes the token. -/
+def rotationCases (ent : String) : SIO Unit := do
+  let ep ← mkEndpoint
+  let base := ("base", Value.str "http://api.test")
+  let asks (name token : String) : String := "{\"" ++ name ++ "\":\"" ++ token ++ "\"}"
+  let sent : SIO (Array String) := do pure ((← ep.refreshed.get).map (·.2.2))
+  let fileSpec ← newMap #[("kind", .str "file"), ("name", .str "disk"), ("dir", .str SCRATCH)]
+  let mut held := 0
+  let mut uncached := 0
+  let mut changed := 0
+  for cache in [true, false] do
+    resetEndpoint ep
+    ep.beside.set fun n => [("refresh_token", "ROTATED0" ++ toString n)]
+    writeSecret "REFRESH_TOKEN" "REFRESH01"
+    let w ← mkWire 401.0 (some 200.0)
+    let c ← endpointClient ep w (← optsWith #[base]
+      (← xsecrets #[fileSpec] (← xopts) #[("cache", .bool cache)]))
+    let call : SIO (Option String) := do
+      w.status.set 401.0
+      attempt c ent
+    let outs := #[← call, ← call]
+    let bodies ← sent
+    let next := outs.all Option.isNone &&
+      bodies == #["REFRESH01", "ROTATED01", "ROTATED02"].map (asks "refresh_token")
+    check next
+      s!"exchange: a new refresh token an answer gives is the one sent next, cache {cache} ({outs}, {bodies})"
+    if next then
+      if cache then held := held + 2 else uncached := uncached + 2
+    let said := SdkUtility.vs (← SdkUtility.clean (← newMap #[("client", c)])
+      (.str "sent ROTATED01, then ROTATED02"))
+    check (!hasText said "ROTATED0") s!"exchange: a new refresh token is registered ({said})"
+    if !cache then
+      writeSecret "REFRESH_TOKEN" "REFRESH02"
+      let out ← call
+      let later := (← sent).extract 3
+      let taken := out.isNone && later == #[asks "refresh_token" "REFRESH02"]
+      check taken s!"exchange: a store that changes its refresh token has the new one sent ({out}, {later})"
+      if taken then changed := changed + 1
+    dropSecret "REFRESH_TOKEN"
+
+  -- What each kind of request sends next, by what the answer holds.
+  let mut kept := 0
+  for (request, answer, next) in [
+      ("refresh", [("refresh", "NEXT01")], "NEXT01"),
+      ("refreshToken", [("refreshToken", "NEXT01"), ("refresh_token", "OTHER01")], "NEXT01"),
+      ("refreshToken", [("refresh_token", "NEXT01")], "NEXT01"),
+      ("refresh_token", [("refresh_token", "")], "r1"),
+      ("api_key", [("api_key", "OTHER01"), ("refresh_token", "OTHER01")], "r1")] do
+    resetEndpoint ep
+    ep.beside.set fun _ => answer
+    let w ← mkWire 401.0 (some 200.0)
+    let _ ← attempt (← endpointClient ep w (← optsWith #[base]
+      (← xsecrets #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
+        (← xopts #[("request", .str request)])))) ent
+    let bodies ← sent
+    let right := bodies == #[asks request "r1", asks request next]
+    check right s!"exchange: {request} answered {answer} sends {next} next ({bodies})"
+    if right && next == "r1" then kept := kept + 1
+  IO.println s!"secrets: rotated refresh tokens: sent next {held} of 2, with cache off {uncached} of 2, a changed store's {changed} of 1, another kind's kept {kept} of 2"
+
+/-- A call the transport makes while it holds a request refreshes the token:
+    the refusal of the one that request carries takes the new one. -/
+def carriedCase (ent : String) : SIO Unit := do
+  let ep ← mkEndpoint
+  let w ← mkWire
+  let nested ← IO.mkRef false
+  let c ← keyedClientWith (← optsWith (#[("base", .str "http://api.test")] ++ (← cred (.str "STALE01")))
+      (← xsecrets #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]] (← xopts))) fun ctx u f => do
+    if hasText u "/auth/token" then return ← endpointFetcher ep ctx u f
+    let stale ← match (← placedIn u (← gp f "headers")) with
+      | .str s => credentialIs (some s) "STALE01"
+      | _ => pure false
+    if !(← nested.get) then
+      nested.set true
+      let _ ← attempt (← gp ctx "client") ent
+    w.status.set (if stale then 401.0 else 200.0)
+    wireFetcher w ctx u f
+  let err ← attempt c ent
+  let auths ← w.auth.get
+  let refreshed := (← ep.refreshed.get).size
+  check (err.isNone && refreshed == 1 && auths.size == 4 && (← credentialIs auths[2]! "STALE01") &&
+      (← credentialIs auths[3]! "AT1"))
+    s!"exchange: a refusal is about the token the request carried, not one another request refreshed since ({refreshed}, {auths}, {err})"
+
 -- ---------------------------------------------------------------------------
 -- sets of schemes
 -- ---------------------------------------------------------------------------
@@ -2115,6 +2205,8 @@ def run (ent : String) : SIO Unit := do
   expiryCases ent
   urlCases ent
   placementCases ent
+  rotationCases ent
+  carriedCase ent
   queryCookieCases ent
   grantCases ent
   bareCases ent

@@ -832,6 +832,67 @@ describe('sdks.js requires the lines of what sdkgen 5.7.0 and 5.8.0 changed', ()
 })
 
 
+describe('sdks.js requires the lines the secrets suites print of refreshed tokens', () => {
+  const ROTATED = 'secrets: rotated refresh tokens: sent next 2 of 2, with cache off 2 of 2, ' +
+    "a changed store's 1 of 1, another kind's kept 2 of 2"
+  const REFRESH_LINES = {
+    dart: [
+      'secrets: a request refused on the token it carried took the one refreshed since: 1 exchange(s)',
+      'secrets: a refusal at 24 step(s) around the end of a refresh took its token',
+    ],
+    haskell: [
+      'refresh: 8 of 8 first requests shared 1 failed refresh(s)',
+      'refusal: 8 of 8 refused requests shared 1 refresh(s)',
+      'placement: 8 of 8 requests made while a token was refreshed shared 1 refresh(s)',
+      "renewal: 8 of 8 requests past their token's life shared 1 refresh(s)",
+      'masking: 320 of 320 values that 8 threads registered at once are masked',
+    ],
+    lean: [],
+  }
+
+  function refreshSdk(name, target, lines, keyless = [ROTATED]) {
+    const out = suiteSdk('refreshed-' + name, target, [...PRIMARY_LINES, ...lines])
+    Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify({ keyless }))
+    return out
+  }
+
+  for (const target of ['dart', 'haskell', 'lean']) {
+    const all = [ROTATED, ...REFRESH_LINES[target]]
+
+    test(target + ' passes where all of them print, and fails without any one', async () => {
+      strictEqual((await run(target, refreshSdk('all', target, all), env())).tallies.length, 1)
+      for (const [i, line] of all.entries()) {
+        const out = refreshSdk('short-' + i, target, all.filter((other) => line !== other))
+        await rejects(run(target, out, env()), new RegExp('^Error: ' + target + ': the ' +
+          (ROTATED === line ? 'keyless construction test did not print "secrets: rotated' :
+            'suite printed no line matching \\^' + line.split(/ \d/)[0])))
+        strictEqual((await run(target, out, env(), false)).tallies.length, 1)
+      }
+    })
+
+    if (0 === REFRESH_LINES[target].length) continue
+
+    test(target + ' fails where a line counts more refreshes than one, no step, or a value unmasked', async () => {
+      for (const [i, line] of REFRESH_LINES[target].entries()) {
+        const more = line.replace(/\b1( exchange| failed refresh| refresh)/, '3$1').replace(' 24 ', ' 0 ')
+          .replace('320 of 320', '319 of 320')
+        ok(more !== line, line)
+        const out = refreshSdk('more-' + i, target, all.map((other) => line === other ? more : other))
+        await rejects(run(target, out, env()), /the suite printed no line matching /)
+      }
+    })
+  }
+
+  test('a model that refreshes no token asks for none of them', async () => {
+    for (const name of Object.keys(MODELS)) {
+      strictEqual(MODELS[name].keyless.includes(ROTATED), !['public', 'bare'].includes(name), name)
+    }
+    strictEqual((await run('haskell', refreshSdk('none', 'haskell', [], []), env())).tallies.length, 1)
+  })
+})
+
+
 describe('sdks.js stops a suite that never ends', () => {
 
   test('one that goes silent fails, naming the last line it printed', async () => {

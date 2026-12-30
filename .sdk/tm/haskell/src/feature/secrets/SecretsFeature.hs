@@ -23,11 +23,12 @@
 {-# LANGUAGE PatternSynonyms #-}
 module SecretsFeature (secretsFeature, featurePlugins) where
 
-import Control.Exception (SomeException, displayException, fromException, throwIO, toException, try)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar)
+import Control.Exception (SomeException, displayException, fromException, mask, throwIO, toException, try)
 import Control.Monad (foldM, forM, forM_, join, unless, when)
 import Data.Char (isDigit, isSpace, toUpper)
 import Data.IORef
-import Data.List (intercalate)
+import Data.List (find, intercalate, isInfixOf)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Numeric (showHex)
@@ -36,8 +37,8 @@ import VoxgigStruct (Value (..), pattern Str, keysof, listItems, readMap)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime
-  ( authDeclared, base64Encode, cleanAddUtil, dropCaller, dropHeaders, escurlS, fetcherUtil, findM
-  , getOnlyRefusal, ownNames, partUrl, registerQuery, schemeNames, sentCookies, setCookies, utf8Bytes )
+  ( authDeclared, base64Encode, carried, cleanAddUtil, dropCaller, dropHeaders, escurlS, fetcherUtil
+  , findM, getOnlyRefusal, ownNames, partUrl, registerQuery, schemeNames, sentCookies, setCookies, utf8Bytes )
 import SdkOption
   ( byId, configOption, declaredSet, featureOption, featurePath, optionEntry, optionPath, setSchemes
   , slotId )
@@ -82,6 +83,25 @@ data Exchange = Exchange
   , xStatuses :: [Int]
   , xRetries  :: Int
   , xRedirect :: String
+  }
+
+-- How a refresh ended: with its error, or with the access token.
+type Refreshed = Either Value String
+
+-- What requests share, which may run on several threads: read as one, and
+-- changed by one atomic update.
+data Shared = Shared
+  { sCred    :: !String
+  , sRenewat :: !Double
+  -- The refresh token the chain gave last, and the one to send next, which an
+  -- answer can replace; or the client id and secret.
+  , sStored  :: !String
+  , sRefresh :: !String
+  , sPair    :: !(String, String)
+  -- The refresh in flight, how many have ended, and how the last one did.
+  , sRunning :: !(Maybe (MVar Refreshed))
+  , sEnded   :: !Int
+  , sLast    :: !Refreshed
   }
 
 grantClient, clientId, clientSecret, notAProvider :: String
@@ -138,6 +158,16 @@ expiry v = do
     now <- defaultNowMs
     pure (now + max 1 (secs - 60) * 1000)
   where trimS = reverse . dropWhile isSpace . reverse . dropWhile isSpace
+
+-- The refresh token an answer gives in place of the one sent, by the name that
+-- one had, else `refresh_token`. An exchange can also send a key or a password,
+-- which it is asked with again whatever the answer holds.
+reissued :: Exchange -> Value -> IO (Maybe String)
+reissued x answer
+  | not ("refresh" `isInfixOf` lower (xRequest x)) = pure Nothing
+  | otherwise = do
+      vals <- mapM (getp answer) [n | n <- [xRequest x, "refresh_token"], n /= xResponse x]
+      pure (find (not . null) [t | Str t <- vals])
 
 -- application/x-www-form-urlencoded: the grant is chosen at run time, and the
 -- form codec ships only with a model whose points send a form body.
@@ -316,13 +346,11 @@ secretsFeature = do
   initerrR <- newIORef (Nothing :: Maybe String)
   sekR <- newIORef (Nothing :: Maybe K.Sekreto)
   -- Held here and written per request, never into the options.
-  credR <- newIORef ""
+  sharedR <- newIORef Shared
+    { sCred = "", sRenewat = 0, sStored = "", sRefresh = "", sPair = ("", "")
+    , sRunning = Nothing, sEnded = 0, sLast = Right "" }
   -- A success stands while caching is on; a failure or a miss never settles.
   settledR <- newIORef False
-  refreshR <- newIORef ""
-  clientidR <- newIORef ""
-  clientsecretR <- newIORef ""
-  renewatR <- newIORef (0 :: Double)
   exchangeR <- newIORef (Nothing :: Maybe Exchange)
   nameR <- newIORef ""
   cacheR <- newIORef True
@@ -342,6 +370,7 @@ secretsFeature = do
   clientnamesR <- newIORef (clientId, clientSecret)
 
   let bucket cl = trackBucket cl "secrets" (jo [("refreshes", VNum 0)])
+      change f = atomicModifyIORef' sharedR (\s -> (f s, ()))
 
       -- What the chain resolved for a record, else the option.
       heldString cl mid = do
@@ -357,58 +386,73 @@ secretsFeature = do
         reauth cl lone pass scheme u f token
 
       -- RFC 6749 2.3.1: each half form-encoded before the pair is joined.
-      clientpair cl = do
-        cid <- readIORef clientidR
-        csec <- readIORef clientsecretR
+      clientpair cl (cid, csec) = do
         let pair = base64Encode (formPart cid ++ ":" ++ formPart csec)
         register cl pair
         pure pair
 
-      refreshNow cl = do
+      -- One refresh at a time. A request that needs a token while one runs
+      -- takes its token or its error, and so does one that found it needed a
+      -- token, when `seen` refreshes had ended, before the last one ended.
+      refreshNow cl seen = do
         mx <- readIORef exchangeR
+        mode <- readIORef (clMode cl)
         case mx of
           Nothing -> Left <$> refusal "secrets: exchange is not active"
-          Just x -> do
-            mode <- readIORef (clMode cl)
-            if "live" /= mode
-              then do
-                let token = "test-" ++ xResponse x
-                writeIORef credR token
-                register cl token
-                b <- bucket cl
-                bumpNum b "refreshes" 1
-                pure (Right token)
-              else do
-                let grant = grantClient == xGrant x
-                -- Each named by the option the caller sets it with.
-                target <- readIORef targetR
-                missing <- if grant
-                  then do
-                    cid <- readIORef clientidR
-                    csec <- readIORef clientsecretR
-                    (idName, secName) <- readIORef clientnamesR
-                    sid <- refresherSlot target "id"
-                    ssec <- refresherSlot target "secret"
-                    pure (case [(n, at) | (v, n, at) <- [ (cid, idName, recordPath sid "exchange.clientid")
-                                                        , (csec, secName, recordPath ssec "exchange.clientsecret") ], null v] of
-                      ((n, at) : _) -> Just ("secrets: no client credentials: the provider chain has no '" ++ n ++
-                        "', and " ++ at ++ " is unset")
-                      [] -> Nothing)
-                  else do
-                    rt <- readIORef refreshR
-                    nm <- readIORef nameR
-                    rn <- readIORef refreshnameR
-                    srefresh <- refresherSlot target "refresh"
-                    pure (if null rt
-                      then Just ("secrets: no refresh token: the provider chain has no '" ++ rn ++
-                        (if not (null nm) && nm /= rn then "' or '" ++ nm else "") ++
-                        "', and " ++ recordPath srefresh "exchange.refresh" ++ " is unset")
-                      else Nothing)
-                case missing of
-                  Just m -> Left <$> refusal m
-                  Nothing -> refreshOnce cl x grant
+          Just x | "live" /= mode -> do
+            let token = "test-" ++ xResponse x
+            register cl token
+            change (\s -> s { sCred = token })
+            b <- bucket cl
+            bumpNum b "refreshes" 1
+            pure (Right token)
+          -- Masked, so that a refresh begun here always ends for its waiters.
+          Just x -> mask $ \restore -> do
+            mine <- newEmptyMVar
+            taken <- atomicModifyIORef' sharedR (\s -> case sRunning s of
+              Just running -> (s, Just (readMVar running))
+              Nothing | seen /= sEnded s -> (s, Just (pure (sLast s)))
+                      | otherwise -> (s { sRunning = Just mine }, Nothing))
+            case taken of
+              Just ended -> restore ended
+              Nothing -> do
+                r <- try (restore (refreshOnce cl x))
+                out <- either (const (Left <$> refusal "secrets: the token refresh ended without a result")) pure r
+                let ended = fst <$> out
+                change (\s -> (either (const id) snd out s)
+                  { sRunning = Nothing, sEnded = sEnded s + 1, sLast = ended })
+                putMVar mine ended
+                either (throwIO :: SomeException -> IO Refreshed) (const (pure ended)) r
 
-      refreshOnce cl x grant = do
+      -- Refresh the token, with what is held as the refresh begins. An answer
+      -- comes back with what it changes.
+      refreshOnce cl x = do
+        s <- readIORef sharedR
+        -- Each named by the option the caller sets it with.
+        target <- readIORef targetR
+        let grant = grantClient == xGrant x
+        missing <- if grant
+          then do
+            (idName, secName) <- readIORef clientnamesR
+            sid <- refresherSlot target "id"
+            ssec <- refresherSlot target "secret"
+            pure (case [(n, at) | (v, n, at) <- [ (fst (sPair s), idName, recordPath sid "exchange.clientid")
+                                                , (snd (sPair s), secName, recordPath ssec "exchange.clientsecret") ], null v] of
+              ((n, at) : _) -> Just ("secrets: no client credentials: the provider chain has no '" ++ n ++
+                "', and " ++ at ++ " is unset")
+              [] -> Nothing)
+          else do
+            nm <- readIORef nameR
+            rn <- readIORef refreshnameR
+            srefresh <- refresherSlot target "refresh"
+            pure (if null (sRefresh s)
+              then Just ("secrets: no refresh token: the provider chain has no '" ++ rn ++
+                (if not (null nm) && nm /= rn then "' or '" ++ nm else "") ++
+                "', and " ++ recordPath srefresh "exchange.refresh" ++ " is unset")
+              else Nothing)
+        maybe (exchangeOnce cl x grant s) (fmap Left . refusal) missing
+
+      exchangeOnce cl x grant s = do
         userBase <- clientString cl "base"
         base <- if not (null userBase) then pure userBase else do
           mroot <- readIORef (clRootctx cl)
@@ -418,7 +462,7 @@ secretsFeature = do
                   else trimEndSlashes base ++ "/" ++ trimStartSlashes (xPath x)
         headers <- if grant
           then do
-            pair <- clientpair cl
+            pair <- clientpair cl (sPair s)
             jo [ ("content-type", Str "application/x-www-form-urlencoded")
                , ("authorization", Str ("Basic " ++ pair)) ]
           else jo [("content-type", Str "application/json")]
@@ -428,8 +472,7 @@ secretsFeature = do
           then pure (Str ("grant_type=" ++ grantClient ++
             (if null (xScope x) then "" else "&scope=" ++ formPart (xScope x))))
           else do
-            rt <- readIORef refreshR
-            m <- jo [(xRequest x, Str rt)]
+            m <- jo [(xRequest x, Str (sRefresh s))]
             Str <$> jsonifyCompact m
         fetchdef <- jo [ ("url", Str url), ("method", Str (xMethod x)), ("headers", headers)
                        , ("body", body), ("redirect", Str "manual")
@@ -440,7 +483,7 @@ secretsFeature = do
         case mroot of
           Nothing -> Left <$> refusal ("secrets: no client to send the exchange from " ++ url)
           Just root -> do
-            let send u = do setp fetchdef "url" (Str u); fetcherUtil root u fetchdef
+            let send u = do setp fetchdef "url" (Str u); carried =<< try (fetcherUtil root u fetchdef)
                 follow cur out n
                   | n >= redirectMax = pure out
                   | otherwise = case out of
@@ -463,11 +506,15 @@ secretsFeature = do
                     tokV <- case parsed of VMap _ -> getp parsed (xResponse x); _ -> pure VNoval
                     case tokV of
                       Str token | not (null token) -> do
-                        writeIORef credR token
                         register cl token
-                        expV <- getp parsed "expires_in"
-                        writeIORef renewatR =<< expiry expV
-                        pure (Right token)
+                        -- The endpoint may refuse the token sent from now on,
+                        -- or revoke both.
+                        next <- if grant then pure Nothing else reissued x parsed
+                        mapM_ (register cl) next
+                        due <- expiry =<< getp parsed "expires_in"
+                        pure (Right (token, \now -> now
+                          { sCred = token, sRenewat = due
+                          , sRefresh = if sRefresh now == sRefresh s then fromMaybe (sRefresh s) next else sRefresh now }))
                       _ -> Left <$> refusal ("secrets: token exchange returned no '" ++ xResponse x ++
                         "' field from " ++ url)
 
@@ -485,15 +532,15 @@ secretsFeature = do
       -- A held access token is used before one is refreshed. The resolution
       -- settles only where every credential the set sends was found.
       hold cl hit = do
-        cred <- readIORef credR
-        r <- if not (null cred) then pure Nothing else do
+        s <- readIORef sharedR
+        r <- if not (null (sCred s)) then pure Nothing else do
           given <- idString cl =<< readIORef tokenidR
           if not (null given)
-            then do writeIORef credR given; pure Nothing
-            else either Just (const Nothing) <$> refreshNow cl
+            then do change (\now -> if null (sCred now) then now { sCred = given } else now); pure Nothing
+            else either Just (const Nothing) <$> refreshNow cl (sEnded s)
         case r of
           Just e -> pure (Just e)
-          Nothing -> do writeIORef settledR hit; pure Nothing
+          Nothing -> do atomicWriteIORef settledR hit; pure Nothing
 
       resolveonce cl sek = do
         -- Each record the set reads, once; a credential each scheme sends
@@ -507,7 +554,7 @@ secretsFeature = do
               case r of
                 Left e -> pure (Left e)
                 Right found -> do
-                  modifyIORef heldR (Map.insert oid found)
+                  atomicModifyIORef' heldR (\held -> (Map.insert oid found held, ()))
                   pure (Right (hit && not (oid `elem` sends && isNothing found))))
           (Right True) names
         mx <- readIORef exchangeR
@@ -519,22 +566,24 @@ secretsFeature = do
             case r1 of
               Left e -> pure (Just e)
               Right cid -> do
-                writeIORef clientidR (fromMaybe "" cid)
                 r2 <- lookupS cl sek secName
                 case r2 of
                   Left e -> pure (Just e)
-                  Right csec -> do writeIORef clientsecretR (fromMaybe "" csec); hold cl hit
+                  Right csec -> do
+                    change (\s -> s { sPair = (fromMaybe "" cid, fromMaybe "" csec) })
+                    hold cl hit
           -- An uncached miss after a hit is a revocation: the old value stops
           -- going out.
           (Right hit, Nothing) -> do
             tokenid <- readIORef tokenidR
             held <- readIORef heldR
-            writeIORef credR (fromMaybe "" (join (flip Map.lookup held =<< tokenid)))
-            writeIORef settledR hit
+            change (\s -> s { sCred = fromMaybe "" (join (flip Map.lookup held =<< tokenid)) })
+            atomicWriteIORef settledR hit
             pure Nothing
           -- A refresh token is asked for by its record's id, else by the
           -- credential's name. A missing one is not fatal: a held access
-          -- token may still serve, and the API decides.
+          -- token may still serve, and the API decides. A chain that answers
+          -- as before leaves the token an exchange gave in place of it.
           (Right hit, Just _) -> do
             rn <- readIORef refreshnameR
             nm <- readIORef nameR
@@ -545,14 +594,15 @@ secretsFeature = do
             case found of
               Left e -> pure (Just e)
               Right f -> do
-                writeIORef refreshR (fromMaybe "" f)
+                let stored = fromMaybe "" f
+                change (\s -> if stored == sStored s then s else s { sStored = stored, sRefresh = stored })
                 hold cl hit
 
       -- A failed renewal leaves the held token for the API to judge.
       renew cl = do
-        due <- readIORef renewatR
+        s <- readIORef sharedR
         now <- defaultNowMs
-        when (0 /= due && now >= due) (() <$ refreshNow cl)
+        when (0 /= sRenewat s && now >= sRenewat s) (() <$ refreshNow cl (sEnded s))
 
       resolve cl = do
         msek <- readIORef sekR
@@ -577,9 +627,8 @@ secretsFeature = do
       -- Writes what the chain resolved where prepareAuth places each scheme's
       -- credential, over what the caller set under a scheme's name and beside
       -- the call's own. The hmac feature reads a signing scheme's records itself.
-      place cl ctx own u f = do
+      place cl ctx own u f cred = do
         signing <- isTrueV <$> featureOption ctx "hmac" "active"
-        cred <- readIORef credR
         held <- readIORef heldR
         schemes <- readIORef schemesR
         targetName <- schemeName =<< readIORef targetR
@@ -603,8 +652,9 @@ secretsFeature = do
         foldM (\url (scheme, token) -> placeAs cl scheme url f token) bare sends
 
       -- Under `auth: null` a refusal is not an expired token, and a retry
-      -- would send the credential the caller suppressed.
-      withrefresh x ctx u f inner = do
+      -- would send the credential the caller suppressed. A refusal is about
+      -- the token the request carries, which `placed` is at first.
+      withrefresh x ctx u f inner placed = do
         cl <- cc ctx
         on <- authOn cl
         if not on then inner ctx u f else do
@@ -615,8 +665,10 @@ secretsFeature = do
                     (res, Nothing) -> do
                       isSpent <- spent x res
                       if not isSpent then pure out else do
-                        current <- readIORef credR
-                        tok <- if not (null current) && current /= used then pure (Right current) else refreshNow cl
+                        s <- readIORef sharedR
+                        let current = sCred s
+                        tok <- if not (null current) && current /= used then pure (Right current)
+                          else refreshNow cl (sEnded s)
                         case tok of
                           Left _ -> pure out
                           Right token -> do
@@ -624,9 +676,8 @@ secretsFeature = do
                             at <- placeAs cl target u f token
                             out' <- inner ctx at f
                             loop (attempt + 1) out' token
-          used0 <- readIORef credR
           first <- inner ctx u f
-          loop (0 :: Int) first used0
+          loop (0 :: Int) first placed
 
       transport ctx u f inner = do
         ie <- readIORef initerrR
@@ -644,13 +695,14 @@ secretsFeature = do
               case r of
                 Just e -> pure (VNoval, Just e)
                 Nothing -> do
-                  at <- place cl ctx own u f
+                  cred <- sCred <$> readIORef sharedR
+                  at <- place cl ctx own u f cred
                   registerQuery ctx (Str at) VNoval
                   mx <- readIORef exchangeR
                   case mx of
                     -- A refusal of the call's own credential is not one of an
                     -- expired token.
-                    Just x | not owned -> withrefresh x ctx at f inner
+                    Just x | not owned -> withrefresh x ctx at f inner cred
                     _ -> inner ctx at f
 
       refuse method url = do

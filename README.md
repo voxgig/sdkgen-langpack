@@ -297,11 +297,32 @@ produces any more.
 
 ## Moving a project from 0.21 to 0.22
 
-0.22.0 changes words, and what the SDK does is as it was. With `exchange.active`,
-the `secrets` feature sends a long-lived credential to a token endpoint and gets
-a short-lived access token. That request has one name now, a refresh, in the
-feature's code, its documents and its tests:
+With `exchange.active`, the `secrets` feature sends a long-lived credential to a
+token endpoint and gets a short-lived access token. 0.22.0 changes which refresh
+token an SDK sends there. That request also has one name now, a refresh, in the
+feature's code, its documents and its tests. The last entry is about another
+change, to a body that is a number or a boolean. Each entry names its targets:
 
+- **`dart`, `haskell` and `lean`: a new refresh token takes the old one's place.**
+  Some endpoints answer with a new refresh token beside the access token. The SDK
+  dropped the new one and sent the first one again, so an endpoint that takes each
+  refresh token once refused the second refresh. The SDK now sends the new one at
+  its next refresh. It reads the field that `exchange.request` names, or else
+  `refresh_token`, and only where that name holds `refresh`. An exchange that sends
+  another kind of credential, such as an API key in the field `api_key`, sends the
+  same value each time, as before.
+- **`dart`, `haskell` and `lean`: the SDK holds the new token in memory only.** It
+  writes it to no store, so a new client starts from the token that your store
+  holds. If your endpoint refuses a refresh token once its successor has been used,
+  give each process a refresh token of its own. Store each new one as the endpoint
+  returns it: every answer of the endpoint passes through a transport that you give
+  the client, `system.fetch` in `dart` and `haskell` or the one of
+  `SdkRuntime.mkClientWith` in `lean`. With `cache` off, a store that changes its
+  token has the changed one sent next.
+- **`haskell`: calls at once share one refresh.** Calls on several threads of one
+  client that need a new access token take the token of one refresh, or its error.
+  Before, each of them could refresh a token of its own. If a test of yours counts
+  the requests to the token endpoint while calls run at once, expect fewer.
 - **`haskell` and `lean`: the count of refreshes is `refreshes`.** It was
   `purchases` in the `secrets` record of the client's `track`.
 - **`dart`, `haskell` and `lean`: a secrets test prints new text.** A script of
@@ -313,6 +334,12 @@ feature's code, its documents and its tests:
 - **`dart`, `haskell` and `lean`: the private names changed with it**, such as
   `_refreshNow` in `dart`. An SDK that keeps an edited copy of the feature takes
   them in the merge that `package update` makes.
+- **`haskell`: a body that is a number or a boolean goes out as its text.** Where an
+  operation declares a body of a type other than JSON, a transport given as
+  `system.fetch` found the number or boolean itself in the `body` of the fetch
+  definition, as it did for a `direct` request. It now finds the text, such as `42`
+  or `true`, so one that reads a number there has to read text. What `prepare`
+  returns holds that text too.
 
 ## Moving a project from 0.20 to 0.21
 
@@ -1161,14 +1188,15 @@ such line, since `lean` skips by name a section its corpus lacks. The same holds
 for a line of each test that counts what it covered, in the targets that have
 the test: the paging table, the settings of a feature that starts, an event
 stream past its bound, the methods of a direct request and the answers cut
-short, which `COVERED` in `test/sdks.js` lists. `run haskell` fails as well when
-its tests allocate more memory on average than the harness allows, because that
-figure rises first when a client takes longer to create. A command that prints
-nothing for eight minutes is stopped, and the failure names the last line it
-printed. After the suite it builds and runs the test-mode examples of the
-READMEs, which under `required` show each operation but `remove`, and fails
-where one does not print the record its call reads or writes. It reports the
-toolchain it ran under.
+short, which `COVERED` in `test/sdks.js` lists, and the requests that share a
+refresh and the values that threads register at once, which `SHARED` lists.
+`run haskell` fails as well when its tests allocate more memory on average than
+the harness allows, because that figure rises first when a client takes longer
+to create. A command that prints nothing for eight minutes is stopped, and the
+failure names the last line it printed. After the suite it builds and runs the
+test-mode examples of the READMEs, which under `required` show each operation
+but `remove`, and fails where one does not print the record its call reads or
+writes. It reports the toolchain it ran under.
 
 `generate` turns every secrets plugin group on, and every feature unless the
 model names fewer, so each suite compiles the vendored sekreto and plugin

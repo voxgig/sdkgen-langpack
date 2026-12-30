@@ -190,9 +190,11 @@ class SecretsFeature extends BaseFeature {
   // channel machinery collapses to.
   Future<void>? _resolving;
 
-  // Exchange state: null config when off; the refresh credential or the
-  // client pair the chain resolved; the single in-flight refresh.
+  // Exchange state: null config when off; the refresh token the chain gave
+  // last and the one to send next, or the client pair it resolved; the single
+  // in-flight refresh.
   _Exchange? _exchange;
+  String _stored = '';
   String _refresh = '';
   String _clientid = '';
   String _clientsecret = '';
@@ -473,8 +475,10 @@ class SecretsFeature extends BaseFeature {
     }
 
     if (null != _exchange && GRANT_CLIENT == _exchange!.grant) {
-      _clientid = await _secret(_clientnames[0]);
-      _clientsecret = await _secret(_clientnames[1]);
+      final id = await _secret(_clientnames[0]);
+      final secret = await _secret(_clientnames[1]);
+      _clientid = id;
+      _clientsecret = secret;
       return (await _hold()) && hit;
     }
 
@@ -489,11 +493,14 @@ class SecretsFeature extends BaseFeature {
     }
     _register(found);
 
-    // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later refresh. A miss is not fatal here - the credential the
-    // caller set may already be a usable access token, and the API is what
-    // gets to say whether it does.
-    _refresh = found ?? '';
+    // Exchanging: the chain resolves the REFRESH token. A miss is not fatal:
+    // the credential the caller set may be a usable access token. A chain that
+    // answers as before leaves the token an exchange gave in place of it.
+    final stored = found ?? '';
+    if (stored != _stored) {
+      _stored = stored;
+      _refresh = stored;
+    }
 
     return (await _hold()) && hit;
   }
@@ -509,7 +516,11 @@ class SecretsFeature extends BaseFeature {
   Future<bool> _hold() async {
     if (_cred.isEmpty) {
       final given = null == _tokenid ? null : option(_initctx, OPTION[_tokenid]);
-      _cred = given is String && given.isNotEmpty ? given : await _refreshNow();
+      if (given is String && given.isNotEmpty) {
+        _cred = given;
+      } else {
+        await _refreshNow();
+      }
     }
     return true;
   }
@@ -524,7 +535,7 @@ class SecretsFeature extends BaseFeature {
       return;
     }
     try {
-      _cred = await _refreshNow();
+      await _refreshNow();
     } catch (_err) {}
   }
 
@@ -643,11 +654,11 @@ class SecretsFeature extends BaseFeature {
     final max = _exchange!.retries;
     var attempt = 0;
 
-    for (;;) {
-      // The credential THIS attempt goes out with, captured before it
-      // leaves: it is what tells a stale refusal apart from a fresh one.
-      final used = _cred;
+    // The token THIS attempt carries, which `_place` has just written: it is
+    // what tells a stale refusal apart from a fresh one.
+    var used = _cred;
 
+    for (;;) {
       final res = await Future.value(inner(ctx, url, fetchdef));
 
       if (attempt >= max || !_spent(res)) {
@@ -674,10 +685,10 @@ class SecretsFeature extends BaseFeature {
           // the more useful of the two - the exchange error is a symptom.
           return res;
         }
-        _cred = token;
       }
 
       url = _reauth(url, fetchdef, token, _target);
+      used = token;
 
       attempt++;
     }
@@ -706,7 +717,8 @@ class SecretsFeature extends BaseFeature {
     // obviously-fake token instead - the same answer makeOptions gives a
     // required server variable, for the same reason.
     if ('live' != _client.mode) {
-      return Future.value('test-' + _exchange!.response);
+      _cred = 'test-' + _exchange!.response;
+      return Future.value(_cred);
     }
 
     final current = _refreshing;
@@ -730,6 +742,7 @@ class SecretsFeature extends BaseFeature {
   Future<String> _refreshOnce() async {
     final x = _exchange!;
     final client = GRANT_CLIENT == x.grant;
+    final refresh = _refresh;
 
     // Each named by the option the caller sets it with.
     final records = name == vs.getprop(_target, 'feature')
@@ -750,7 +763,7 @@ class SecretsFeature extends BaseFeature {
               "${held[1]}', and ${held[2]} is unset");
         }
       }
-    } else if (_refresh.isEmpty) {
+    } else if (refresh.isEmpty) {
       throw SekretoError(
           "secrets: no refresh token: the provider chain has no '"
           "$_refreshname" +
@@ -787,7 +800,7 @@ class SecretsFeature extends BaseFeature {
       // backslash or newline must arrive as that literal value.
       'body': client
           ? _grantbody()
-          : jsonEncode(<String, String>{x.request: _refresh}),
+          : jsonEncode(<String, String>{x.request: refresh}),
       // Never followed by the client: a redirect would carry the refresh
       // token on.
       'redirect': 'manual',
@@ -848,7 +861,20 @@ class SecretsFeature extends BaseFeature {
     }
 
     _register(token);
-    _renewat = _expiry((decoded as Map)['expires_in']);
+
+    // The endpoint may refuse the token sent from now on, or revoke both.
+    final answer = decoded as Map;
+    final next = client ? null : _reissued(x, answer);
+    if (null != next) {
+      _register(next);
+      if (refresh == _refresh) {
+        _refresh = next;
+      }
+    }
+
+    // Written before the refresh ends, so a request refused meanwhile takes it.
+    _cred = token;
+    _renewat = _expiry(answer['expires_in']);
 
     return token;
   }
@@ -1017,6 +1043,22 @@ int _expiry(dynamic expires) {
   return 0 < seconds
       ? DateTime.now().millisecondsSinceEpoch + max(seconds - 60, 1) * 1000
       : 0;
+}
+
+// The refresh token an answer gives in place of the one sent, by the name that
+// one had, else `refresh_token`. An exchange can also send a key or a password,
+// which it is asked with again whatever the answer holds.
+String? _reissued(_Exchange x, Map body) {
+  if (!x.request.toLowerCase().contains('refresh')) {
+    return null;
+  }
+  for (final name in [x.request, 'refresh_token']) {
+    final value = x.response == name ? null : body[name];
+    if (value is String && value.isNotEmpty) {
+      return value;
+    }
+  }
+  return null;
 }
 
 // The form codec ships only with a model whose points send a form body, and

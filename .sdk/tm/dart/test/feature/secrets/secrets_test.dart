@@ -67,6 +67,7 @@ import '../harness.dart' as fh;
 import '../../../lib/ProjectNameSDK.dart' show ProjectNameSDK;
 import '../../../lib/Config.dart' show FEATURE_PLUGINS, config;
 import '../../../lib/utility/ErrUtility.dart' show errcode, errmsg, iserr;
+import '../../../lib/utility/FetcherUtility.dart' show FetchSignal;
 import '../../../lib/utility/OptionUtility.dart' show OPTION;
 import '../../../lib/utility/voxgig_struct.dart' as vs;
 import '../../../lib/feature/secrets/sekreto/src/provider.dart';
@@ -161,12 +162,16 @@ final Map<String, dynamic> CREDFORM = () {
 }();
 
 
-void credentialIs(dynamic got, String token, [String? secret]) {
+String credentialFor(String token, [String? secret]) {
   final value = true == CREDFORM['basic']
       ? base64Encode(utf8.encode('$token:${secret ?? ''}'))
       : token;
-  final want = '' == CREDFORM['prefix'] ? value : '${CREDFORM['prefix']} $value';
-  ok(want == got,
+  return '' == CREDFORM['prefix'] ? value : '${CREDFORM['prefix']} $value';
+}
+
+
+void credentialIs(dynamic got, String token, [String? secret]) {
+  ok(credentialFor(token, secret) == got,
       'expected the $CREDIN $CREDNAME to carry $token, got: "${got ?? ''}"');
 }
 
@@ -269,6 +274,24 @@ class CountingProvider extends Provider {
 }
 
 
+// A store whose answer for a name can be made to wait, and changed.
+class WaitingProvider extends Provider {
+  final Map<String, String> values;
+  final Map<String, Future<void>> wait = {};
+
+  WaitingProvider(this.values);
+
+  @override
+  Future<String?> lookup(String name) async {
+    await wait[name];
+    return values[name];
+  }
+
+  @override
+  String describe() => 'waiting:test';
+}
+
+
 // A transport that records every call it is handed, so "sent" is a fact
 // about the wire rather than about a mock. Doubles as the token endpoint
 // for the exchange tests: `apiStatus` is a SCRIPT - one status per API
@@ -286,6 +309,9 @@ class Wire {
   final num? expires;
   final int? tokenOk;
 
+  // What an answer of the endpoint holds beside the token.
+  final Map<String, dynamic>? beside;
+
   final List<Map<String, dynamic>> calls = [];
   int _issued = 0;
   int _apicall = -1;
@@ -298,6 +324,7 @@ class Wire {
     bool? tokenFails,
     this.expires,
     this.tokenOk,
+    this.beside,
   })  : apiStatus = apiStatus ?? const [200],
         tokens = tokens ?? const ['ACCESS01', 'ACCESS02', 'ACCESS03'],
         tokenPath = tokenPath ?? 'auth/token',
@@ -328,7 +355,7 @@ class Wire {
       }
       final at = _issued < tokens.length ? _issued : tokens.length - 1;
       _issued++;
-      final body = <String, dynamic>{responseField: tokens[at]};
+      final body = <String, dynamic>{responseField: tokens[at], ...?beside};
       if (null != expires) {
         body['expires_in'] = expires;
       }
@@ -363,6 +390,49 @@ class Wire {
   // just its count.
   String leak() =>
       calls.map((c) => '${c['url']} auth=${c['auth']}').join(', ');
+}
+
+
+// A wire whose answers wait, and an API that refuses one token.
+class HeldWire extends Wire {
+  final String? stale;
+  final Future<void> Function(HeldWire wire, String url) answer;
+
+  HeldWire(this.answer, {this.stale, super.apiStatus});
+
+  @override
+  Future<dynamic> fetch(dynamic url, dynamic fetchdef) async {
+    final refused = null != stale &&
+        credentialFor(stale!) == placed(url, vs.getprop(fetchdef, 'headers'));
+    final res = await super.fetch(url, fetchdef);
+    await answer(this, '$url');
+    return refused ? <String, dynamic>{...res, 'status': 401} : res;
+  }
+}
+
+
+// An endpoint that takes each refresh token once, and answers with the next.
+class RotatingWire extends Wire {
+  final List<String> spent = [];
+  String takes = REFRESH;
+
+  RotatingWire() : super(apiStatus: [401, 200, 401, 200, 401, 200]);
+
+  @override
+  Future<dynamic> fetch(dynamic url, dynamic fetchdef) async {
+    final res = await super.fetch(url, fetchdef);
+    if (!_istoken('$url')) {
+      return res;
+    }
+    final token = '${jsonDecode('${fetchdef['body']}')['refresh_token']}';
+    spent.add(token);
+    if (takes != token) {
+      return <String, dynamic>{...res, 'status': 401};
+    }
+    takes = 'ROTATED0${spent.length}';
+    final body = <String, dynamic>{...res['json'](), 'refresh_token': takes};
+    return <String, dynamic>{...res, 'json': () => body};
+  }
 }
 
 
@@ -1506,6 +1576,153 @@ void _authon() {
     });
 
 
+    // A client holding a token the API refuses.
+    // Pinned, since a scheme holding `refresh` is exchanged where its definition says.
+    ProjectNameSDK staleSdk(HeldWire wire) => exchangeSdk(
+        wire,
+        <String, dynamic>{
+          'exchange': <String, dynamic>{
+            'active': true,
+            'url': '$EXBASE/auth/token',
+          }
+        },
+        cred('STALE01'));
+
+
+    // Another request's refresh ends while this request, sent with the token
+    // before it, waits for its answer: the API refuses the token it carried.
+    test('a refusal is about the token the request carried, not one another '
+        'request refreshed since', (t) async {
+      late final ProjectNameSDK sdk;
+      final wire = HeldWire(stale: 'STALE01', (wire, url) async {
+        if (url.contains('/held') && wire.token().isEmpty) {
+          await sdk.direct(<String, dynamic>{'path': '/other'});
+        }
+      });
+      sdk = staleSdk(wire);
+
+      final res = await sdk.direct(<String, dynamic>{'path': '/held'});
+
+      equal(true, res['ok'], 'the held request failed: ${res['err'] ?? res}');
+      final held =
+          wire.api().where((c) => '${c['url']}'.contains('/held')).toList();
+      equal(2, held.length, 'the held request was not retried once');
+      credentialIs(held[0]['auth'], 'STALE01');
+      credentialIs(held[1]['auth'], 'ACCESS01');
+      equal(1, wire.token().length,
+          'the refusal of the token the held request carried refreshed another');
+
+      print('secrets: a request refused on the token it carried took the one '
+          'refreshed since: ${wire.token().length} exchange(s)');
+    });
+
+
+    // While one refused request refreshes the token, another is refused at
+    // each step around the end of that refresh. Each carries a signal, as the
+    // timeout feature gives one, and so waits a step longer than the refresh.
+    test('a refusal that arrives as a refresh ends takes its token', (t) async {
+      const steps = 24;
+      for (var step = 0; step < steps; step++) {
+        final ended = Completer<void>();
+        final wire = HeldWire(stale: 'STALE01', (wire, url) async {
+          if (wire._istoken(url)) {
+            if (!ended.isCompleted) {
+              ended.complete();
+            }
+          } else if (url.contains('/late') && wire.token().isEmpty) {
+            await ended.future;
+            for (var i = 0; i < step; i++) {
+              await null;
+            }
+          }
+        });
+        final sdk = staleSdk(wire);
+        final utility = sdk.utility();
+        final send = utility.fetcher;
+        utility.fetcher = (dynamic ctx, dynamic url, dynamic fetchdef) => send(
+            ctx, url, <String, dynamic>{...fetchdef, 'signal': FetchSignal()});
+
+        final all = await Future.wait(<Future<dynamic>>[
+          sdk.direct(<String, dynamic>{'path': '/late'}),
+          sdk.direct(<String, dynamic>{'path': '/first'}),
+        ]);
+
+        ok(all.every((res) => true == res['ok']), 'step $step: $all');
+        equal(1, wire.token().length,
+            'a refusal $step step(s) after the answer refreshed another token');
+      }
+
+      print('secrets: a refusal at $steps step(s) around the end of a refresh '
+          'took its token');
+    });
+
+
+    test('a new refresh token an answer gives is the one sent next, until the '
+        'store changes its own', (t) async {
+      final seen = <String, int>{
+        'held': 0,
+        'uncached': 0,
+        'changed': 0,
+        'kept': 0,
+      };
+
+      for (final cache in [true, false]) {
+        final store = <String, String>{'refresh_token': REFRESH};
+        final wire = RotatingWire();
+        final sdk = exchangeSdk(wire, <String, dynamic>{
+          'cache': cache,
+          'providers': [NamedProvider(store)],
+        });
+
+        for (final path in ['/one', '/two']) {
+          final res = await sdk.direct(<String, dynamic>{'path': path});
+          equal(true, res['ok'], '$path, cache $cache: sent ${wire.spent}');
+        }
+        deepEqual([REFRESH, 'ROTATED01', 'ROTATED02'], wire.spent,
+            'cache $cache');
+        final count = cache ? 'held' : 'uncached';
+        seen[count] = seen[count]! + 2;
+
+        final said = '${sdk.utility().clean(sdk.rootctx, 'sent ROTATED01, then ROTATED02')}';
+        ok(!said.contains('ROTATED0'),
+            'the clean registry lacks a new refresh token: $said');
+
+        if (!cache) {
+          store['refresh_token'] = wire.takes = 'REFRESH02';
+          final res = await sdk.direct(<String, dynamic>{'path': '/three'});
+          equal(true, res['ok'], 'a changed store: sent ${wire.spent}');
+          equal('REFRESH02', wire.spent[3]);
+          seen['changed'] = seen['changed']! + 1;
+        }
+      }
+
+      // What each kind of request sends next, by what the answer holds.
+      final kinds = <(String, Map<String, dynamic>, String)>[
+        ('refresh', {'refresh': 'NEXT01'}, 'NEXT01'),
+        ('refreshToken', {'refreshToken': 'NEXT01', 'refresh_token': 'OTHER01'}, 'NEXT01'),
+        ('refreshToken', {'refresh_token': 'NEXT01'}, 'NEXT01'),
+        ('refresh_token', {'refresh_token': ''}, REFRESH),
+        ('api_key', {'api_key': 'OTHER01', 'refresh_token': 'OTHER01'}, REFRESH),
+      ];
+      for (final (request, answer, next) in kinds) {
+        final wire = Wire(apiStatus: [401, 200], beside: answer);
+        await exchangeSdk(wire, <String, dynamic>{
+          'exchange': <String, dynamic>{'active': true, 'request': request},
+        }).direct(<String, dynamic>{'path': '/thing'});
+        deepEqual([
+          {request: REFRESH},
+          {request: next}
+        ], wire.token().map((c) => jsonDecode('${c['body']}')).toList(),
+            '$request answered $answer');
+        seen['kept'] = seen['kept']! + (REFRESH == next ? 1 : 0);
+      }
+
+      print("secrets: rotated refresh tokens: sent next ${seen['held']} of 2, "
+          "with cache off ${seen['uncached']} of 2, a changed store's "
+          "${seen['changed']} of 1, another kind's kept ${seen['kept']} of 2");
+    });
+
+
     test('a refreshed token is held by the feature, never written into the '
         'options', (t) async {
       final wire = Wire(apiStatus: [401, 200]);
@@ -1862,6 +2079,64 @@ void _authon() {
       credentialIs(wire.api()[1]['auth'], 'ACCESS02');
       equal(true, res['ok']);
       seen['refusal'] = seen['refusal']! + 1;
+    });
+
+
+    // With caching off a store can answer with a new pair, one half at a time.
+    test('a refresh between the two halves of a changed pair sends the pair it '
+        'held', (t) async {
+      final store = WaitingProvider(<String, String>{
+        'client.id': 'ID01',
+        'client.secret': 'SECRET01',
+      });
+      final out = Completer<void>();
+      final answered = Completer<void>();
+      final wire = HeldWire(apiStatus: [200, 401, 200, 401, 200],
+          (wire, url) async {
+        if (url.contains('/held') && 1 == wire.token().length) {
+          out.complete();
+          await answered.future;
+        }
+      });
+      final sdk = ProjectNameSDK(keyedLive(<String, dynamic>{
+        'base': GRANTBASE,
+        'allow': _RAWOPS,
+        'system': <String, dynamic>{'fetch': wire.fetch},
+        'feature': <String, dynamic>{
+          'secrets': <String, dynamic>{
+            'active': true,
+            'cache': false,
+            'providers': [store],
+            'exchange': <String, dynamic>{
+              'active': true,
+              'grant': 'client_credentials',
+            },
+          }
+        },
+      }));
+      await sdk.direct(<String, dynamic>{'path': '/one'});
+
+      final held = sdk.direct(<String, dynamic>{'path': '/held'});
+      await out.future;
+
+      final secret = Completer<void>();
+      store.wait['client.secret'] = secret.future;
+      store.values['client.id'] = 'ID02';
+      store.values['client.secret'] = 'SECRET02';
+      final Future<void> resolving = secretsOf(sdk).resolve();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      answered.complete();
+      await held;
+      secret.complete();
+      await resolving;
+      await sdk.direct(<String, dynamic>{'path': '/two'});
+
+      deepEqual([
+        'ID01:SECRET01',
+        'ID01:SECRET01',
+        'ID02:SECRET02',
+      ], wire.token().map((c) => utf8.decode(base64Decode(
+          '${c['headers']['authorization']}'.substring('Basic '.length)))).toList());
     });
 
 

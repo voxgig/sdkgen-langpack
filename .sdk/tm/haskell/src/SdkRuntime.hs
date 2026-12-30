@@ -432,6 +432,8 @@ cleanForms value = do
   let jsIn = if length js >= 2 then init (tail js) else js
   pure (nub (filter (/= "") [value, base64Encode value, pe, jsIn]))
 
+-- One update of the list, which every call on the client adds to: a value that
+-- another thread adds meanwhile stays in it.
 cleanAddCfg :: Value -> Value -> IO ()
 cleanAddCfg cfg value = do
   minLen <- cfgInt cfg "min" 4
@@ -440,12 +442,10 @@ cleanAddCfg cfg value = do
       forms <- cleanForms s
       valuesV <- getp cfg "values"
       case valuesV of
-        VList r -> do
-          cur <- readIORef r
+        VList r -> atomicModifyIORef' r $ \cur ->
           let have = [x | Str x <- cur]
               new = [f | f <- forms, length f >= minLen, f `notElem` have]
-          when (not (null new)) $
-            writeIORef r (map Str (sortBy (comparing (Down . length)) (have ++ new)))
+          in (if null new then cur else map Str (sortBy (comparing (Down . length)) (have ++ new)), ())
         _ -> pure ()
     _ -> pure ()
 
@@ -2584,13 +2584,12 @@ makeFetchDefUtil ctx = do
           body <- getp specV "body"
           declared <- flip getp "body" =<< readIORef (cPoint ctx)
           kind <- getStrD declared "kind" ""
-          let scalar = case body of { VStr _ -> True; VNum _ -> True; VBool _ -> True; _ -> False }
-          -- A map or a list is JSON, and so is a scalar on a point that declares
-          -- a JSON body. Anything else goes as given.
+          -- A text goes as given unless the point declares a JSON body, and a
+          -- stream always does. Any other value is JSON, a number's own text.
+          let encode = case body of { VStr _ -> kind == "json"; VNum _ -> True; VBool _ -> True; _ -> isnode body }
           case body of
             VNoval -> pure ()
-            _ | isnode body || scalar && kind == "json" ->
-                  setp fetchdef "body" . Str =<< jsonifyCompact body
+            _ | encode -> setp fetchdef "body" . Str =<< jsonifyCompact body
               | otherwise -> setp fetchdef "body" body
           pure (fetchdef, Nothing)
     _ -> do e <- mkErr "fetchdef_no_spec" "Expected context spec property to be defined."; pure (VNoval, Just e)

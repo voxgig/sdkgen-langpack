@@ -8,6 +8,7 @@
 
 module Testutil where
 
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, readMVar, takeMVar)
 import Control.Exception (SomeException, evaluate, fromException, throwIO, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.Char (isAlphaNum, isSpace, isUpper, toLower, toUpper)
@@ -872,6 +873,17 @@ runAction c name act = do
 
 ensure :: Bool -> String -> IO ()
 ensure ok msg = unless ok (ioError (userError msg))
+
+-- An action on each of `n` threads, all begun at once. The first failure is
+-- the caller's, once every thread has ended.
+together :: Int -> (Int -> IO ()) -> IO ()
+together n act = do
+  start <- newEmptyMVar
+  ends <- forM [1 .. n] $ \t -> do
+    end <- newEmptyMVar
+    end <$ forkIO (do () <- readMVar start; r <- try (act t); putMVar end (r :: Either SomeException ()))
+  putMVar start ()
+  mapM takeMVar ends >>= mapM_ (either throwIO pure)
 
 -- Fails with both values where they are not equal as JSON.
 sameAs :: String -> Value -> Value -> IO ()

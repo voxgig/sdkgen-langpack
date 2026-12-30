@@ -280,6 +280,12 @@ const LEAN_PLACE_SKIP =
 const UNRAW_REASON = 'this SDK declares no scheme sending a key as given where its primary places one'
 const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) \\(' + UNRAW_REASON + '\\)$')
 
+// What a secrets suite prints of an endpoint that takes each refresh token once
+// and answers with the next, and of exchanges that send another kind of secret,
+// which no answer replaces.
+const ROTATED = 'secrets: rotated refresh tokens: sent next 2 of 2, with cache off 2 of 2, ' +
+  "a changed store's 1 of 1, another kind's kept 2 of 2"
+
 
 // `public` declares no credential: PrepareAuth places nothing and the cases
 // that need one skip. It has the entities whose names are taken. Every other
@@ -326,6 +332,7 @@ const MODELS = {
       'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
       'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
       'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
+      ROTATED,
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -342,6 +349,7 @@ const MODELS = {
       "renamed: the caller's header went out 4 time(s) and gave way 4 time(s)",
       'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
       'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
+      ROTATED,
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -369,6 +377,7 @@ const MODELS = {
       'keyless: 401 with a credential reads request: 401: Unauthorized',
       "renamed: the caller's header went out 4 time(s) and gave way 4 time(s)",
       'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
+      ROTATED,
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -385,6 +394,7 @@ const MODELS = {
       "keyless: 401 with the caller's own header: sent 4, replaced 2, bare 6",
       "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
       'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
+      ROTATED,
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -402,6 +412,7 @@ const MODELS = {
       'call: what a call passed went out 10 time(s) and gave way 2 time(s)',
       'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
       'secrets: re-placed 1 refreshed token(s) in the query as prepareAuth places one',
+      ROTATED,
       "secrets: the client's query sent on 10 request(s), replaced on 8",
     ],
   },
@@ -420,6 +431,7 @@ const MODELS = {
       'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
       'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
       'secrets: re-placed 1 refreshed token(s) in the cookie as prepareAuth places one',
+      ROTATED,
       "secrets: the client's cookie sent on 10 request(s), replaced on 8",
     ],
   },
@@ -440,6 +452,7 @@ const MODELS = {
       'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
       'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
       'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
+      ROTATED,
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -453,6 +466,7 @@ const MODELS = {
       'call: what a call passed went out 12 time(s) and gave way 0 time(s)',
       'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
       'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
+      ROTATED,
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -487,6 +501,7 @@ const MODELS = {
       "renamed: the caller's header went out 8 time(s) and gave way 4 time(s)",
       'secrets: 401 bare with a resolved credential: 1, after a refresh: 1, with none: 1',
       'secrets: re-placed 1 refreshed token(s) in the header as prepareAuth places one',
+      ROTATED,
       "secrets: the client's header sent on 10 request(s), replaced on 8",
     ],
   },
@@ -503,6 +518,7 @@ const MODELS = {
       "renamed: the caller's header went out 4 time(s) and gave way 4 time(s)",
       "secrets: the caller's credential went out beside 4 set(s) resolved in part, gave way to 4 other " +
         'set(s), and went out for 4 that resolved none',
+      ROTATED,
     ],
   },
   'two-served': {
@@ -523,6 +539,7 @@ const MODELS = {
         'set(s), and went out for 4 that resolved none',
       'secrets: sets asked the chain for 2 record(s) of 1 set(s) of several schemes, 0 Basic set(s) ' +
         "and 0 signing set(s), and spent the caller's token first in 0 client set(s)",
+      ROTATED,
     ],
   },
   signing: {
@@ -539,6 +556,7 @@ const MODELS = {
         "and 0 signing set(s), and spent the caller's token first in 0 client set(s)",
       'secrets: a set with no scheme to place a refreshed token sent 1 request(s) with the exchange on ' +
         'and refreshed 0 token(s)',
+      ROTATED,
     ],
   },
   'signing-required': {
@@ -550,6 +568,7 @@ const MODELS = {
       'sets: refused naming 2 set(s), and 1 named set(s) without their own options',
       'features: 0 set(s) constructed with a feature off and a 401 named it, 1 refused, ' +
         "the caller's credential sent for one on 0 request(s)",
+      ROTATED,
     ],
   },
   client: {
@@ -564,6 +583,7 @@ const MODELS = {
       'keyless: sent 1 request, no credential',
       'secrets: sets asked the chain for 0 record(s) of 0 set(s) of several schemes, 0 Basic set(s) ' +
         "and 0 signing set(s), and spent the caller's token first in 1 client set(s)",
+      ROTATED,
     ],
   },
   refresh: {
@@ -578,6 +598,7 @@ const MODELS = {
       'keyless: sent 1 request, no credential',
       'secrets: refresh sets asked the chain for the refresh token by its own id in 1 set(s), ' +
         "and by the credential's name where that held none in 1",
+      ROTATED,
     ],
   },
   bound: {
@@ -592,6 +613,7 @@ const MODELS = {
         'went out for 3 that sent none',
       'secrets: 2 value(s) given in code reached their own scheme, 2 token request(s) carried ' +
         "their scheme's scope, and 2 set(s) resolved in part were asked again",
+      ROTATED,
     ],
   },
 }
@@ -663,6 +685,29 @@ const COVERED = [
 function covered(target, rec) {
   return COVERED.filter(({ where, targets }) => targets.includes(target) &&
     (null == where || where(rec.features || FEATURES))).map(({ line }) => line)
+}
+
+// What a suite prints of requests that meet around a refresh, in each model that
+// has the line on rotated tokens: dart's at steps of its one event loop, and
+// haskell's on threads of their own, which register values to be masked as well.
+// A client of lean's serves one thread.
+const SHARED = {
+  dart: [
+    /^secrets: a request refused on the token it carried took the one refreshed since: 1 exchange\(s\)$/,
+    /^secrets: a refusal at [1-9]\d* step\(s\) around the end of a refresh took its token$/,
+  ],
+  haskell: [
+    /^refresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)$/,
+    /^refusal: ([1-9]\d*) of \1 refused requests shared 1 refresh\(s\)$/,
+    /^placement: ([1-9]\d*) of \1 requests made while a token was refreshed shared 1 refresh\(s\)$/,
+    /^renewal: ([1-9]\d*) of \1 requests past their token's life shared 1 refresh\(s\)$/,
+    /^masking: ([1-9]\d*) of \1 values that \d+ threads registered at once are masked$/,
+  ],
+  lean: [],
+}
+
+function shared(target, rec) {
+  return (rec.keyless || []).includes(ROTATED) ? SHARED[target] : []
 }
 
 // What every suite prints once its construction and secrets tests have
@@ -908,7 +953,8 @@ async function run(target, out, env = process.env, held = true) {
   }
 
   const unmatched = (!held ? [] :
-    [...contract(rec), ...covered(target, rec), ...(suite.printed ? suite.printed(rec) : [])])
+    [...contract(rec), ...covered(target, rec), ...shared(target, rec),
+      ...(suite.printed ? suite.printed(rec) : [])])
     .filter((re) => !lines.some((l) => re.test(l)))
   if (0 < unmatched.length) {
     throw new Error(target + ': the suite printed no line matching ' +

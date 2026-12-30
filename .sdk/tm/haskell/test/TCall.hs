@@ -9,7 +9,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, finally, try)
 import Control.Monad (forM, forM_, when)
 import Data.IORef
-import Data.List (isInfixOf, isSuffixOf, sort, stripPrefix)
+import Data.List (isInfixOf, isSuffixOf, nub, sort, stripPrefix)
 import Data.Maybe (isNothing)
 import qualified Data.Text as T
 import Foreign.C (CInt (..), CString, withCString)
@@ -790,6 +790,20 @@ seededRecords c = do
     pure (found == ["eight", "eight", "missed"] && updated == "sept"
       && (case made of VNum 5 -> True; _ -> False)
       && created == ["five", "five"] && removed == ["missed", "missed"])
+
+  -- Half of the threads write every field of a record alike, the others load it.
+  runAction c "call.test_mode_loads_no_half_of_an_update_made_at_once" $ do
+    let alike n = [("f" ++ show i, Str (show (n :: Int))) | i <- [1 .. 200 :: Int]]
+    sdk <- seeded ["id"] [("m1", alike 0)]
+    halves <- newIORef (0 :: Int)
+    together 8 $ \t -> forM_ [1 .. 20] $ \n ->
+      if even t then () <$ call sdk eUpdate (("id", Str "m1") : alike n)
+      else do
+        record <- eDataGet =<< call sdk eLoad [("id", Str "m1")]
+        written <- mapM (getStr record . fst) (alike 0)
+        when (length (nub written) /= 1) (atomicModifyIORef' halves (\k -> (k + 1, ())))
+    n <- readIORef halves
+    ensure (0 == n) (show n ++ " of 80 loads found half of an update")
 
   runTest c "call.test_mode_finds_a_record_by_a_large_number" $ do
     sdk <- seeded ["id"] [("30000000000000000", [("title", Str "text")])]

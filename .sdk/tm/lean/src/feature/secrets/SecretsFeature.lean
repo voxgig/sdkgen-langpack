@@ -135,6 +135,16 @@ def expiry (expires : Value) : SIO Float := do
   let early := secs - 60.0
   return (← nowMs) + (if early < 1.0 then 1.0 else early) * 1000.0
 
+/-- The refresh token an answer gives in place of the one sent, by the name that
+    one had, else `refresh_token`. An exchange can also send a key or a password,
+    which it is asked with again whatever the answer holds. -/
+def reissued (x : Exchange) (answer : Value) : SIO (Option String) := do
+  if (x.request.toLower.splitOn "refresh").length < 2 then return none
+  for name in [x.request, "refresh_token"] do
+    let next ← if name == x.response then pure "" else gpS answer name
+    if next != "" then return some next
+  return none
+
 /-- A value as the form codec writes it: that codec ships only with a model
     whose points send a form body, and the grant is chosen at run time. -/
 def formPart (value : String) : String := Id.run do
@@ -329,6 +339,9 @@ def secretsFeature : SIO Feature := do
   -- A settled SUCCESS stands while caching is on; a failure or a miss never
   -- settles, so a transient outage cannot poison the client.
   let settledR ← IO.mkRef false
+  -- The refresh token the chain gave last, and the one to send next, which an
+  -- answer can replace.
+  let storedR ← IO.mkRef ""
   let refreshR ← IO.mkRef ""
   -- The client's own credentials, under the client credentials grant.
   let clientidR ← IO.mkRef ""
@@ -397,6 +410,7 @@ def secretsFeature : SIO Feature := do
         bumpNum (← bucket client) "refreshes" 1.0
         return .ok token
       let grant := x.grant == GRANT_CLIENT
+      let refresh ← refreshR.get
       -- Each named by the option the caller sets it with.
       let target ← targetR.get
       if grant then
@@ -408,7 +422,7 @@ def secretsFeature : SIO Feature := do
           if value == "" then
             return .error (← refusal ("secrets: no client credentials: the provider chain has no '" ++
               name ++ "', and " ++ at' ++ " is unset"))
-      else if (← refreshR.get) == "" then
+      else if refresh == "" then
         let rn ← refreshnameR.get
         let nm ← nameR.get
         return .error (← refusal ("secrets: no refresh token: the provider chain has no '" ++
@@ -435,7 +449,7 @@ def secretsFeature : SIO Feature := do
       let body ← if grant then
           pure (Value.str ("grant_type=" ++ GRANT_CLIENT ++
             (if x.scope == "" then "" else "&scope=" ++ formPart x.scope)))
-        else do newMap #[(x.request, .str (← refreshR.get))]
+        else do newMap #[(x.request, .str refresh)]
       let fetchdef ← newMap #[("method", .str x.method), ("headers", headers), ("body", body),
         -- Never followed by the client: a redirect would carry the token on.
         ("redirect", .str "manual"),
@@ -466,8 +480,12 @@ def secretsFeature : SIO Feature := do
       if token == "" then
         return .error (← refusal ("secrets: token exchange returned no '" ++ x.response ++
           "' field from " ++ url))
-      credR.set token
       SdkUtility.cleanAddClient client (.str token)
+      -- The endpoint may refuse the token sent from now on, or revoke both.
+      if let some next := (← if grant then pure none else reissued x parsed) then
+        SdkUtility.cleanAddClient client (.str next)
+        if (← refreshR.get) == refresh then refreshR.set next
+      credR.set token
       renewatR.set (← expiry (← gp parsed "expires_in"))
       return .ok token
 
@@ -529,9 +547,9 @@ def secretsFeature : SIO Feature := do
         | .ok secret => clientsecretR.set (secret.getD "")
         return ← hold client hit
       -- Exchanging: the chain resolves the REFRESH token, by its record's id,
-      -- else by the credential's name. A miss is not fatal here - an
-      -- explicit credential may already hold a usable access token, and the
-      -- API is what gets to say whether it does.
+      -- else by the credential's name. A miss is not fatal: an explicit
+      -- credential may be a usable access token. A chain that answers as before
+      -- leaves the token an exchange gave in place of it.
       let rn ← refreshnameR.get
       let nm ← nameR.get
       let mut found ← lookup client sek rn
@@ -540,7 +558,10 @@ def secretsFeature : SIO Feature := do
       match found with
       | .error e => return some e
       | .ok f =>
-        refreshR.set (f.getD "")
+        let stored := f.getD ""
+        if stored != (← storedR.get) then
+          storedR.set stored
+          refreshR.set stored
         hold client hit
     | none =>
       -- An UNCACHED miss after an earlier hit is a revocation: the chain now
@@ -581,10 +602,10 @@ def secretsFeature : SIO Feature := do
     let client ← clientOf ctx
     let mut attempt := 0
     let mut sendTo := u
-    let mut out ← inner ctx sendTo f
     -- The credential each attempt went out with, captured before it left:
     -- it is what tells a stale refusal apart from a fresh one.
     let mut used ← credR.get
+    let mut out ← inner ctx sendTo f
     while attempt < x.retries do
       if out.2.isSome || !(← spent x out.1) then break
       -- Another request may have refreshed a token while this one was in
