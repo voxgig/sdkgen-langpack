@@ -703,7 +703,7 @@ metricsFeature = do
   (active, fopts) <- featureBase
   options <- newIORef =<< emptyMap
   let metrics ctx = do cl <- cc ctx; trackBucket cl "metrics" (do tot <- jo [("count", VNum 0), ("ok", VNum 0), ("err", VNum 0), ("totalMs", VNum 0), ("maxMs", VNum 0)]; ops <- emptyMap; jo [("total", tot), ("ops", ops)])
-      bump b ok dur = do bumpNum b "count" 1; bumpNum b (if ok then "ok" else "err") 1; bumpNum b "totalMs" dur; mx <- getp b "maxMs"; let { m = case mx of { VNum n -> n; _ -> 0 } }; when (dur > m) (setp b "maxMs" (VNum dur))
+      bump b ok dur = do bumpNum b "count" 1; bumpNum b (if ok then "ok" else "err") 1; bumpNum b "totalMs" dur; changeNum b "maxMs" (max dur)
       record ctx ok = do
         startV <- scratchGet ctx "metrics_start"
         case startV of
@@ -712,8 +712,8 @@ metricsFeature = do
             opts <- readIORef options; now <- nowOf opts
             let dur = max 0 (now - start)
             m <- metrics ctx; key <- opFileKey ctx
-            ops <- getp m "ops"; opbV <- getp ops key
-            opb <- case opbV of VMap _ -> pure opbV; _ -> do b <- jo [("count", VNum 0), ("ok", VNum 0), ("err", VNum 0), ("totalMs", VNum 0), ("maxMs", VNum 0)]; setp ops key b; pure b
+            ops <- getp m "ops"
+            opb <- bucketAt ops key (jo [("count", VNum 0), ("ok", VNum 0), ("err", VNum 0), ("totalMs", VNum 0), ("maxMs", VNum 0)])
             tot <- getp m "total"; bump tot ok dur; bump opb ok dur
             sink <- getp opts "sink"
             case sink of VFunc _ -> quietly (do c <- cleanUtil ctx m; () <$ callVfn sink c); _ -> pure ()
@@ -804,7 +804,10 @@ showHexLower n = go n ""
         hexDigit d = "0123456789abcdef" !! d
 
 appendList :: Value -> Value -> IO ()
-appendList lst v = do its <- listItems lst; new <- mkList (its ++ [v]); case lst of VList r -> writeIORef r =<< listItems new; _ -> pure ()
+appendList lst v = case lst of VList r -> atomicModifyIORef' r (\its -> (its ++ [v], ())); _ -> pure ()
+
+nextOf :: IORef Int -> IO Int
+nextOf r = atomicModifyIORef' r (\n -> (n + 1, n + 1))
 
 -- ------------------------------------------------------------------
 -- debug
@@ -885,9 +888,9 @@ debugFeature = do
   pure Feature { fName = "debug", fVersion = "0.0.1", fActive = active, fOptions = fopts, fInit = initFn, fHook = hookFn }
 
 trimList :: Value -> Int -> IO ()
-trimList lst mx = do
-  its <- listItems lst
-  when (length its > mx) $ case lst of VList r -> writeIORef r (drop (length its - mx) its); _ -> pure ()
+trimList lst mx = case lst of
+  VList r -> atomicModifyIORef' r (\its -> (drop (length its - mx) its, ()))
+  _ -> pure ()
 
 -- ------------------------------------------------------------------
 -- audit
@@ -905,7 +908,7 @@ auditFeature = do
           VBool True -> pure ()
           _ -> do
             scratchSet ctx "audit_seen" (VBool True)
-            modifyIORef seqR (+ 1); sq <- readIORef seqR
+            sq <- nextOf seqR
             opts <- readIORef options
             ctrl <- readIORef (cCtrl ctx); ac <- getp ctrl "actor"
             actor <- case ac of
@@ -963,7 +966,7 @@ clienttrackFeature = do
                 s0 <- readIORef session
                 s <- if s0 == "" then do opts <- readIORef options; sid <- getStrD opts "sessionId" ""; s' <- if sid /= "" then pure sid else genId "session"; writeIORef session s'; pure s' else pure s0
                 opts <- readIORef options; hopt <- getp opts "headers"; let hget k d = case hopt of { VMap _ -> getStrD hopt k d; _ -> pure d }
-                modifyIORef requests (+ 1); reqCount <- readIORef requests
+                reqCount <- nextOf requests
                 rid <- genId "request"; nm <- nameOf
                 hdrs <- getp specV "headers"
                 agentH <- hget "agent" "User-Agent"; setNC hdrs agentH nm
@@ -972,7 +975,7 @@ clienttrackFeature = do
                 addPercall ctx [reqH]
                 cl <- cc ctx
                 bucket <- trackBucket cl "clienttrack" (jo [("session", Str s), ("requests", VNum 0), ("clientName", Str nm)])
-                setp bucket "requests" (vint reqCount); setp bucket "lastRequestId" (Str rid)
+                changeNum bucket "requests" (max (fromIntegral reqCount)); setp bucket "lastRequestId" (Str rid)
               _ -> pure ()
           _ -> pure ()
       initFn _ opts = do om <- toOptsMap opts; writeIORef options om; a <- optActive opts; writeIORef active a; writeIORef requests 0
@@ -1602,10 +1605,7 @@ costFeature = do
           pu <- perUnitOf
           pure ((* pu) <$> numOfV v)
       bump bucket key amount = do
-        bv <- getp bucket key
-        b <- case bv of
-          VMap _ -> pure bv
-          _ -> do nb <- jo [("calls", VNum 0), ("amount", VNum 0)]; setp bucket key nb; pure nb
+        b <- bucketAt bucket key (jo [("calls", VNum 0), ("amount", VNum 0)])
         bumpNum b "calls" 1; bumpNum b "amount" amount
       spend cost amount reported estimated = do
         total <- getp cost "total"
@@ -1637,7 +1637,7 @@ costFeature = do
         total <- getp cost "total"; bumpNum total "calls" 1
         ops <- getp cost "ops"; bump ops key amount
         actors <- getp cost "actors"; bump actors (vstring actor) amount
-        modifyIORef seqR (+ 1); sq <- readIORef seqR
+        sq <- nextOf seqR
         attempts <- getp pending "attempts"
         currency <- getp cost "currency"
         record <- cleanUtil ctx =<< jo
@@ -1867,7 +1867,7 @@ netsimFeature = do
         pure (out, Nothing)
       simulate ctx url fd inner = do
         opts <- readIORef options
-        modifyIORef calls (+ 1); call <- readIORef calls
+        call <- nextOf calls
         applied <- emptyMap
         off <- getp opts "offline"
         if isTrueV off
@@ -2176,7 +2176,7 @@ testFeature = do
                 _ -> pure 0
             sleepN ms = when (ms > 0) $ do s <- getp net "sleep"; case s of VFunc _ -> () <$ callVfn s (VNum ms); _ -> realSleep ms
         pure $ \fctx url fd -> do
-          modifyIORef netcalls (+ 1); call <- readIORef netcalls
+          call <- nextOf netcalls
           off <- getp net "offline"
           if isTrueV off then do lat <- pickLat; sleepN lat; e <- mkErr "netsim_offline" ("Simulated network offline (URL was: \"" ++ url ++ "\")"); pure (VNoval, Just e)
           else do

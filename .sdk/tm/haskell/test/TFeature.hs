@@ -10,19 +10,22 @@
 
 module TFeature (tests) where
 
+import Control.Concurrent (forkIO, yield)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
 import Control.Exception (IOException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, when)
 import Data.IORef
+import Data.List (sort)
 import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 
-import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, emptyMap, emptyList, isNoval, keysof, mapEntries, vint)
+import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, emptyMap, emptyList, isNoval, keysof, listItems, mapEntries, vint)
 import SdkJson (jsonRead)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (cleanUtil, randomBytesFrom)
-import SdkFeatures (CacheHeld (..), cacheFeatureOver, direct, siphash24, hex64)
+import SdkFeatures (CacheHeld (..), appendList, cacheFeatureOver, direct, siphash24, hex64, trimList)
 import Harness
 import Testutil
 
@@ -1902,7 +1905,59 @@ tests c = do
     rs <- case recs of VList r -> readIORef r; _ -> pure []
     acts <- mapM (\r -> getp r "action") rs
     pure (case acts of [VNoval, Str "publish"] -> True; _ -> False)
+
+  ---------------------------------------------------------------- threads
+  runAction c "threads.what_they_count_and_record_at_once_is_all_kept" $ do
+    cl <- hClient <$> makeClientH [] Nothing []
+    let names = ["bucket" ++ show n | n <- [1 .. 400 :: Int]]
+        -- The other threads go on before this one's bucket is there.
+        made = do yield; rs <- emptyList; jo [("count", VNum 0), ("records", rs)]
+    together 8 $ \_ -> forM_ names $ \name -> do
+      bucket <- trackBucket cl name made
+      bumpNum bucket "count" 1
+      setp bucket "last" (Str name)
+      records <- getp bucket "records"
+      appendList records (Str name)
+    buckets <- mapM (trackGet cl) names
+    counted <- sum <$> mapM (`bnum` "count") buckets
+    recorded <- sum <$> mapM (`blen` "records") buckets
+    ensure ((3200, 3200) == (counted, recorded)) ("of 3200, counted and recorded " ++ show (counted, recorded))
+
+  -- Each thread numbers its records, so a gap in what is left is a record lost.
+  runAction c "threads.a_full_list_drops_only_its_oldest_records" $ do
+    records <- emptyList
+    together 8 $ \t -> forM_ [1 .. 1000] $ \n -> do
+      appendList records (vint (1000 * t + n - 1))
+      trimList records 2000
+    left <- map toInt <$> listItems records
+    let gap t = case [n `mod` 1000 | n <- left, t == n `div` 1000] of
+          ns@(oldest : _) -> ns /= [oldest .. 999]
+          [] -> False
+        gaps = filter gap [1 .. 8]
+    ensure (2000 == length left && null gaps) ("of 2000 kept " ++ show (length left) ++ ", with gaps in those of threads " ++ show gaps)
+
+  runWith c ["metrics", "audit", "cost", "clienttrack"] "threads.each_of_their_calls_is_counted_and_numbered" $ do
+    copts <- jo [("unit", VNum 1)]
+    h <- makeClientH [("metrics", VNoval), ("audit", VNoval), ("cost", copts), ("clienttrack", VNoval)] Nothing []
+    together 8 $ \t -> replicateM_ 25 (runOpH h defaultOpArgs { oaEntity = "widget" ++ show t })
+    let track = trackGet (hClient h)
+    metrics <- flip getp "total" =<< track "metrics"
+    spent <- flip getp "total" =<< track "cost"
+    totals <- forM [(metrics, "count"), (spent, "calls"), (spent, "attempts"), (spent, "amount")] (uncurry bnum)
+    requests <- flip bnum "requests" =<< track "clienttrack"
+    recs <- flip getp "records" =<< track "audit"
+    seqs <- mapM (`bnum` "seq") =<< (case recs of VList r -> readIORef r; _ -> pure [])
+    pure (all (200 ==) (requests : totals) && [1 .. 200] == sort seqs)
   where
+    -- An action on each of `n` threads, all begun at once.
+    together :: Int -> (Int -> IO ()) -> IO ()
+    together n act = do
+      start <- newEmptyMVar
+      ends <- forM [1 .. n] $ \t -> do
+        end <- newEmptyMVar
+        end <$ forkIO (do () <- readMVar start; act t; putMVar end ())
+      putMVar start ()
+      mapM_ takeMVar ends
     blen' v = case v of VList r -> length <$> readIORef r; _ -> pure (0 :: Int)
     costOf h = trackGet (hClient h) "cost"
     opBucket cost key = do

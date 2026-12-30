@@ -9,10 +9,11 @@ import Control.Exception (evaluate)
 import Data.Char (toLower, toUpper)
 import Data.IORef
 import Data.List (isPrefixOf)
+import qualified Data.Text as T
 import Numeric (showEFloat)
 
 import VoxgigStruct
-  ( Value (..), pattern Str, InjArg (..), dummyInj, emptyList, emptyMap, mkList, mkMap
+  ( Value (..), pattern Str, InjArg (..), condenseGuard, dummyInj, emptyList, emptyMap, mkList, mkMap, opPut
   , getprop, getpropAlt, getpropRaw, setprop, delprop, getpath, getelem, keysof, listItems
   , clone, isnode, ismap, islist, isfunc, iskey, isNoval, isNullish, vint
   , vIsTrue, vStrEq, jsonEncode )
@@ -30,8 +31,11 @@ ja = mkList
 getp :: Value -> String -> IO Value
 getp v k = getprop v (Str k)
 
+-- One update of the map: what another thread writes to it meanwhile stays.
 setp :: Value -> String -> Value -> IO ()
-setp v k nv = () <$ setprop v (Str k) nv
+setp v k nv = case v of
+  VMap r | iskey (Str k) -> do condenseGuard v; atomicModifyIORef' r (\held -> (opPut (T.pack k) nv held, ()))
+  _ -> () <$ setprop v (Str k) nv
 
 delp :: Value -> String -> IO ()
 delp v k = () <$ delprop v (Str k)
@@ -205,17 +209,31 @@ trackSet :: Client -> String -> Value -> IO ()
 trackSet cl name v = do t <- readIORef (clTrack cl); setp t name v
 
 trackBucket :: Client -> String -> IO Value -> IO Value
-trackBucket cl name mk = do
-  b <- trackGet cl name
-  case b of
-    VMap _ -> pure b
-    _ -> do nb <- mk; trackSet cl name nb; pure nb
+trackBucket cl name mk = do t <- readIORef (clTrack cl); bucketAt t name mk
+
+-- The bucket under a map's key, made where there is none. Threads that make it
+-- at once all get the one that was set first.
+bucketAt :: Value -> String -> IO Value -> IO Value
+bucketAt m k mk = do
+  b <- getp m k
+  case (b, m) of
+    (VMap _, _) -> pure b
+    (_, VMap r) -> do
+      nb <- mk
+      atomicModifyIORef' r $ \held -> case lookup (T.pack k) held of
+        Just first@(VMap _) -> (held, first)
+        _ -> (opPut (T.pack k) nb held, nb)
+    _ -> mk
 
 bumpNum :: Value -> String -> Double -> IO ()
-bumpNum m k by = do
-  cur <- getp m k
-  let c = case cur of VNum n -> n; _ -> 0
-  setp m k (VNum (c + by))
+bumpNum m k by = changeNum m k (+ by)
+
+changeNum :: Value -> String -> (Double -> Double) -> IO ()
+changeNum m k f = case m of
+  VMap r -> () <$ atomicModifyIORef' r (\held ->
+    let n = VNum (f (case lookup (T.pack k) held of Just (VNum c) -> c; _ -> 0))
+    in (opPut (T.pack k) n held, n))
+  _ -> pure ()
 
 -- ----- header lookup (case-insensitive) over a struct map -----
 
