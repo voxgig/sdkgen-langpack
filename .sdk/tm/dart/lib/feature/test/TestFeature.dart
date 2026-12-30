@@ -66,6 +66,16 @@ List<String> ownIdFields(dynamic config, String entname) {
   return out;
 }
 
+dynamic _actionOf(dynamic point) =>
+    vs.getprop(pointProp(point, 'select'), r'$action');
+
+// An operation's own endpoints: those no action names, or all where each has one.
+List<dynamic> _ownPoints(dynamic points) {
+  final all = points is List ? points : const [];
+  final plain = all.where((pt) => null == _actionOf(pt)).toList();
+  return plain.isNotEmpty ? plain : all;
+}
+
 bool _terminalParam(List parts) =>
     parts.isNotEmpty && '${parts[parts.length - 1]}'.startsWith('{');
 
@@ -73,12 +83,8 @@ String routeIdField(dynamic config, String entname) {
   var fallback = '';
 
   for (final opname in ['load', 'remove', 'update', 'patch']) {
-    final listed = vs.getpath(config, ['entity', entname, 'op', opname, 'points']);
-    final points = listed is List ? listed : const [];
-    final canonical = points
-        .where((pt) => null == vs.getprop(vs.getprop(pt, 'select'), r'$action'))
-        .toList();
-    final use = canonical.isNotEmpty ? canonical : points;
+    final use =
+        _ownPoints(vs.getpath(config, ['entity', entname, 'op', opname, 'points']));
     dynamic best = use.isEmpty ? null : use[0];
     for (final pt in use) {
       final ptparts = vs.getprop(pt, 'parts');
@@ -137,11 +143,12 @@ List<dynamic> _idForms(dynamic val) {
 }
 
 // The record the mock keeps: what the call sends less its raw body, which only
-// the wire carries.
+// the wire carries, and its `$action`.
 Map<String, dynamic> _recordOf(dynamic reqdata) => <String, dynamic>{
       if (reqdata is Map)
         for (final entry in reqdata.entries)
-          if (RAW_BODY != entry.key) '${entry.key}': entry.value
+          if (RAW_BODY != entry.key && r'$action' != entry.key)
+            '${entry.key}': entry.value
     };
 
 class TestFeature extends BaseFeature {
@@ -257,8 +264,9 @@ class TestFeature extends BaseFeature {
         final found = self.matching(fctx, op, entmap, fctx.reqmatch);
         final ent = vs.getelem(found, 0);
         // Remove only the first matched entity. If nothing matches,
-        // succeed as a no-op rather than erroring.
-        if (null != ent) {
+        // succeed as a no-op rather than erroring. An action has an endpoint
+        // of its own, which leaves the record.
+        if (null != ent && null == _actionOf(fctx.point)) {
           vs.delprop(entmap, vs.getprop(ent, 'id'));
         }
         return respond(fctx, 200);
@@ -272,7 +280,12 @@ class TestFeature extends BaseFeature {
           id = (h() + h() + h() + h()).padRight(16, '0');
         }
 
-        final ent = vs.clone(record);
+        final held =
+            null == _actionOf(fctx.point) ? null : vs.getprop(entmap, id);
+        if (held is Map) {
+          record.removeWhere((key, val) => null == val);
+        }
+        final ent = held is Map ? vs.merge([held, record]) : vs.clone(record);
         vs.setprop(ent, 'id', id);
 
         // A record created during the run is found by the same keys as seed
@@ -364,8 +377,7 @@ class TestFeature extends BaseFeature {
       dynamic ctx, dynamic op, dynamic entmap, dynamic args) {
     final point = ctx.point;
     final List<dynamic> found = vs.select(entmap, buildArgs(ctx, op, args));
-    if (null == point ||
-        null != vs.getprop(pointProp(point, 'select'), r'$action')) {
+    if (null == point || null != _actionOf(point)) {
       return found;
     }
 
@@ -402,14 +414,13 @@ class TestFeature extends BaseFeature {
     final opname = op.name;
 
     // Pick the entity's own endpoint from config, not a cross-reference from
-    // another resource that also returns it — the same rule makePoint falls
-    // back to, so the seed-data query is built from the endpoint the request
-    // will actually be sent to: a terminal `{id}` marks a record route, and
-    // failing that the shallower path wins.
-    final points = vs.getpath(
-        ctx.config, ['entity', _entname(ctx.entity), 'op', opname, 'points']);
+    // another resource that also returns it, nor one that an action names: a
+    // terminal `{id}` marks a record route, and failing that the shallower
+    // path wins.
+    final points = _ownPoints(vs.getpath(
+        ctx.config, ['entity', _entname(ctx.entity), 'op', opname, 'points']));
     var point = vs.getelem(points, 0);
-    if (points is List) {
+    if (points.isNotEmpty) {
       int pointPartsLen(dynamic p) {
         final parts = vs.getprop(p, 'parts');
         return parts is List ? parts.length : 0;

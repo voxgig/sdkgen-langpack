@@ -1,6 +1,7 @@
 
 import {
-  cmp, configDefinition, Content, entityListVar, exampleVarName, fact, targetFeatures,
+  cmp, configDefinition, Content, entityListVar, exampleVarName, fact, graphqlApi,
+  ReadmeErrorsGraphql, ReadmeErrorsValues, targetFeatures,
 } from '@voxgig/sdkgen'
 
 import { KIT, nom } from '@voxgig/apidef'
@@ -105,7 +106,13 @@ ${body}
 \`\`\`
 
 `)
+    ReadmeErrorsValues({ target })
     Content(unauthenticated(model, target))
+  }
+
+  ReadmeErrorsGraphql({ target, kinds: null != entity && null != op })
+  if (graphqlApi(model)) {
+    return
   }
 
   Content(`\`direct()\` does **not** throw — it returns the result map. Branch on

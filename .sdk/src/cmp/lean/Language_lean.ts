@@ -5,6 +5,7 @@ import { leanNamespace, leanString, leanVarName } from './utility_lean'
 
 const LANG: Language = {
   name: 'lean',
+  fence: 'lean',
 
   // An operation is a function over the client value: there is no entity
   // object, and no direct or prepare method. Features run in a fixed order.

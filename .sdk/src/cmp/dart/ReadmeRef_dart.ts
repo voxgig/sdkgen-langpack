@@ -1,29 +1,21 @@
 
-import { cmp, each, Content, bodyNote, codecTier, canonToType, File, entityIdField, opRequestShape, opTypeShape, safeVarName, exampleVarName, optionDocs, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefValues } from '@voxgig/sdkgen'
-import * as Sdkgen from '@voxgig/sdkgen'
+import { cmp, each, Content, bodyNote, codecTier, canonToType, File, entityIdField, opRequestShape, safeVarName, exampleVarName, optionDocs, featureDocs, fact, entityOps, entityClassName, entityCollection, requiredItems } from '@voxgig/sdkgen'
+import {
+  activationNote, ReadmeRefActions, ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefGraphql,
+  ReadmeRefOptions, ReadmeRefValues,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { selectablePoints } from './mockExample_dart'
 import { dartEntries, dartLit, dartOpArg, dartString, quickOptions, unreadOptions } from './utility_dart'
 
 import { dartPackageName } from './Package_dart'
 
 import { LANG, dartAccessor } from './Language_dart'
 
-
-// The names a call of an operation takes, less those the model only assumes.
-function taken(ent: any, op: string): string[] {
-  const { items, fromParams } = opTypeShape(ent, op)
-  const isData = 'create' === op || 'update' === op || 'patch' === op
-  const sent = new Set(selectablePoints(ent.op[op]).flatMap((pt: any) => pt.bf ?? []))
-  return items.filter((it: any) => isData ? !it.assumed :
-    fromParams || null != it.in || sent.has(it.name)).map((it: any) => it.name)
-}
 
 
 // Whether no endpoint of an operation takes a body, so that a call of it gives
@@ -32,26 +24,6 @@ function bodyless(op: any): boolean {
   const points = each(op?.points || []).filter((pt: any) => false !== pt?.a)
   return 0 < points.length &&
     points.every((pt: any) => true === pt.nb && 'graphql' !== pt.k)
-}
-
-
-// The table of the operations that take each field, where the model gives one
-// a need or a type of its own in some operation.
-function fieldUse(ent: any, fields: any[]): string {
-  const ops = ['load', 'list', 'create', 'update', 'patch', 'remove']
-    .filter((op) => entityOps(ent).includes(op))
-  const by = ops.map((op) => taken(ent, op))
-  if (!fields.some((f) => 0 < Object.keys(f.op ?? {}).length) ||
-    !fields.some((f) => by.some((names) => names.includes(f.n)))) {
-    return ''
-  }
-  const row = (cells: string[]) => '| ' + cells.join(' | ') + ' |\n'
-  return `### Field Usage by Operation
-
-This table shows the fields that a call of each operation takes, not those it returns.
-
-` + row(['Field', ...ops]) + row(['---', ...ops.map(() => '---')]) + fields.map((f) =>
-    row(['`' + f.n + '`', ...by.map((names) => names.includes(f.n) ? 'Yes' : '-')])).join('') + '\n'
 }
 
 
@@ -199,7 +171,9 @@ Close the connections the client keeps open between requests. Idle ones close at
 
 `)
 
-    ;(Sdkgen as any).ReadmeRefEvents?.({ target, data: '`data()`', direct: '`direct()`' })
+    ReadmeRefGraphql({ target })
+
+    ReadmeRefEvents({ target, data: '`data()`', direct: '`direct()`' })
 
 
     ReadmeRefValues({
@@ -265,8 +239,32 @@ final ${eVar} = client.${dartAccessor(ent.Name)}();
         Content(`
 `)
 
-        Content(fieldUse(ent, fields))
+        ReadmeRefFieldUse({ entity: ent })
       }
+
+
+      const bodyWords = () => ({
+        tier: codecTier(target),
+        feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
+        values: 'a `String`, a `Uint8List`, a `List<int>` of bytes, a `ByteBuffer` or a `Stream<List<int>>`',
+        once: 'a stream',
+      })
+
+      ReadmeRefActions({
+        target,
+        entity: ent,
+        words: bodyWords,
+        call: (op: string, args: any[]) => {
+          const arg = `{
+${args.map((it) => `  ${dartString(it.name)}: ${dartLit(it.type, it.text)},`).join('\n')}
+}`
+          const made = `await client.${dartAccessor(ent.Name)}().${op}(${arg});`
+          return 'list' === op ? `final results = ${made}
+for (final item in results) {
+  print(item.data());
+}` : `final result = ${made}`
+        },
+      })
 
 
       // Operation details
@@ -350,12 +348,7 @@ ${updateLines}});
           }
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
-            const note = bodyNote(ent.op[opname], {
-              tier: codecTier(target),
-              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
-              values: 'a `String`, a `Uint8List`, a `List<int>` of bytes, a `ByteBuffer` or a `Stream<List<int>>`',
-              once: 'a stream',
-            })
+            const note = bodyNote(ent.op[opname], bodyWords())
             if ('' !== note) Content(note)
           }
         })
@@ -412,7 +405,7 @@ Return the entity options.
           off.map((f: any) => f.name))
         Content(`
 
-${(Sdkgen as any).activationNote?.(off) ?? 'Features are activated via the `feature` option:'}
+${activationNote(off)}
 
 \`\`\`dart
 final client = ${model.const.Name}SDK({${dartEntries(options, '  ', 1)}

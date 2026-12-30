@@ -1,6 +1,7 @@
 
 import {
-  cmp, Content, pickExampleEntity, directRoute, cdTarget, entityListVar, optionPath, targetFeatures,
+  cmp, Content, pickExampleEntity, directRoute, cdTarget, entityListVar, graphqlApi, optionPath,
+  ReadmeHowtoGraphql, targetFeatures,
 } from '@voxgig/sdkgen'
 
 import {
@@ -53,7 +54,11 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   result <- F.direct sdk args
   putStrLn =<< stringify result`
 
-  Content(`### Make a direct HTTP request
+  if (graphqlApi(model)) {
+    ReadmeHowtoGraphql({ target })
+  }
+  else {
+    Content(`### Make a direct HTTP request
 
 For endpoints not covered by entity accessors, use \`direct\` — it never
 raises and returns a result \`Value\` you branch on via its \`ok\` field:
@@ -105,7 +110,10 @@ ${client.lines}${route(dx.method)}
   putStrLn =<< stringify method
 \`\`\`
 
-### Use test mode
+`)
+  }
+
+  Content(`### Use test mode
 
 Create a mock client for unit testing — no server required:
 

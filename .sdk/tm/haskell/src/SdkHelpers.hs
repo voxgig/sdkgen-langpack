@@ -9,7 +9,7 @@ import Control.Exception (evaluate)
 import Data.Char (toLower, toUpper)
 import Data.IORef
 import Data.List (isPrefixOf)
-import Numeric (showFFloat)
+import Numeric (showEFloat)
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), dummyInj, emptyList, emptyMap, mkList, mkMap
@@ -74,10 +74,36 @@ vstring v = case v of
   VNum n -> numToStr n
   _ -> ""
 
+-- JavaScript's text of a number: an exponent only below 0.000001 and from 1e21
+-- on.
 numToStr :: Double -> String
-numToStr n = if fromIntegral (truncate n :: Integer) == n
-             then show (truncate n :: Integer)
-             else showFFloat Nothing n ""
+numToStr n
+  | isNaN n = "NaN"
+  | isInfinite n = if n < 0 then "-Infinity" else "Infinity"
+  | abs n < 2 ^ (53 :: Int) && fromIntegral whole == n = show whole
+  | n < 0 = '-' : numToStr (negate n)
+  | point <= -6 || 21 < point = split 1 ++ (if point < 0 then "e" else "e+") ++ show (point - 1)
+  | point <= 0 = "0." ++ replicate (negate point) '0' ++ digits
+  | otherwise = split point
+  where
+    whole = truncate n :: Integer
+    (digits, point) = shortest n
+    split at = case drop at digits of
+      "" -> digits ++ replicate (at - length digits) '0'
+      rest -> take at digits ++ "." ++ rest
+
+-- The fewest digits that read back as a positive number, and where its decimal
+-- point stands among them. `show` can give more: 9.999999999999999e22 for 1e23.
+shortest :: Double -> (String, Int)
+shortest n = go 0
+  where
+    go places
+      | places < 16 && read text /= n = go (places + 1)
+      | otherwise = (reverse (dropWhile (== '0') (reverse mantissa)), read (drop 1 power) + 1)
+      where
+        text = showEFloat (Just places) n ""
+        (before, power) = break (== 'e') text
+        mantissa = filter (/= '.') before
 
 lower :: String -> String
 lower = map toLower
@@ -113,6 +139,7 @@ mkErr code msg = jo
   [ ("__sdkerr__", VBool True)
   , ("code", Str code)
   , ("message", Str msg)
+  , ("status", vint (-1))
   , ("result", VNoval)
   , ("spec", VNoval) ]
 
@@ -130,10 +157,21 @@ errMsg e = getStrD e "message" ""
 errCode :: Value -> IO String
 errCode e = getStrD e "code" ""
 
+-- The HTTP status of the answer that an error reports, or -1 without one.
+errStatus :: Value -> IO Int
+errStatus e = toInt <$> getp e "status"
+
+-- A GraphQL server says so in its errors, under any status.
+errNotFound :: Value -> IO Bool
+errNotFound e = do
+  code <- errCode e
+  status <- errStatus e
+  pure (404 == status || "request_notfound" == code)
+
 errToValue :: Value -> IO Value
 errToValue e = do
-  c <- errCode e; m <- errMsg e
-  jo [("code", Str c), ("message", Str m)]
+  c <- errCode e; m <- errMsg e; status <- errStatus e
+  jo [("code", Str c), ("message", Str m), ("status", vint status)]
 
 -- ----- ctx utility / client unwrap -----
 

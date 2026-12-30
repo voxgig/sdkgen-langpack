@@ -388,6 +388,14 @@ def requiredNames (point : Value) (kind : String) : SIO (Array String) := do
     if (← gp a "reqd") == .bool true then out := out.push (← gpS a "name")
   pure out
 
+def actionOf (point : Value) : SIO Value := do gp (← gp point "select") "$action"
+
+/-- An operation's own endpoints: those no action names, or all where each has
+    one. -/
+def ownPoints (points : Array Value) : SIO (Array Value) := do
+  let plain ← points.filterM fun pt => do pure (isNv (← actionOf pt))
+  pure (if plain.isEmpty then points else plain)
+
 /-- The parameter a record is found by in its entity's routes: the last part
     of the canonical (non-action) path, else that point's one required query
     parameter, else the last parameter of any path, else `id`. -/
@@ -398,8 +406,7 @@ def routeIdField (config : Value) (entName : String) : SIO String := do
   for opname in #["load", "remove", "update", "patch"] do
     let points ← listItemsOf (← gp (← gp ops opname) "points")
     if points.isEmpty then continue
-    let canonical ← points.filterM fun pt => do pure (isNv (← gp (← gp pt "select") "$action"))
-    let best ← SdkUtility.ownPoint (if canonical.isEmpty then points else canonical)
+    let best ← SdkUtility.ownPoint (← ownPoints points)
     let parts := (← listItemsOf (← gp best "parts")).map asStr
     if let some last := parts.back? then
       if last.startsWith "{" then return inner last
@@ -434,9 +441,9 @@ def matching (ctx entmap : Value) (given : Array String) : SIO (Array (String ×
   let entity ← gp (← gp config "entity") (← gpS op "entity")
   let located ← gp (← gp entity "id") "from"
   let points ← listItemsOf (← gp (← gp (← gp entity "op") opName) "points")
-  let own ← if points.isEmpty then pure Value.noval else SdkUtility.ownPoint points
+  let own ← if points.isEmpty then pure Value.noval else SdkUtility.ownPoint (← ownPoints points)
   let point ← gp ctx "point"
-  let action ← gp (← gp point "select") "$action"
+  let action ← actionOf point
   let asked := (← requiredNames own "params") ++ (← requiredNames own "query")
   let routed := (← requiredNames point "params") ++ (← requiredNames point "query")
   let named := if !(isNv action) then #[] else if opName == "list" then routed ++ given else routed
@@ -466,7 +473,9 @@ def matching (ctx entmap : Value) (given : Array String) : SIO (Array (String ×
   pure out
 
 /-- What the store answers a call with, or none where it holds no record the
-    call means. A record keeps no `$body`, which is for the wire alone. -/
+    call means. A record keeps no `$body`, which is for the wire alone, and no
+    `$action`. An action has an endpoint of its own: it writes into the record
+    its id names, and a remove by one leaves that record. -/
 def mockOp (ctx : Value) : SIO (Option Value) := do
   let client ← gp ctx "client"
   let store ← gp client "store"
@@ -474,6 +483,8 @@ def mockOp (ctx : Value) : SIO (Option Value) := do
   let entmap ← SdkUtility.gpMap store entityName
   let sent ← clone (← SdkUtility.asMap (← gp ctx "reqdata"))
   SdkUtility.dp sent "$body"
+  SdkUtility.dp sent "$action"
+  let action ← actionOf (← gp ctx "point")
   let asked ← keysof (← gp ctx "reqmatch")
   let given := asked ++ (← keysof sent).filter (!asked.contains ·)
   match (← gpS (← gp ctx "op") "name") with
@@ -487,12 +498,17 @@ def mockOp (ctx : Value) : SIO (Option Value) := do
     | none => return none
   | "remove" => do
     let found ← matching ctx entmap given
-    if let some (key, _) := found[0]? then SdkUtility.dp entmap key
+    if isNv action then
+      if let some (key, _) := found[0]? then SdkUtility.dp entmap key
     return some (← emptyMap)
   | "create" => do
     let wanted ← SdkUtility.paramValue ctx (← gp ctx "point") "id"
     let eid ← if idText wanted != "" then pure wanted else Value.str <$> nextTestId store
     SdkUtility.sp sent "id" eid
+    let held ← if isNv action then pure Value.noval else gp entmap (idText eid)
+    if SdkUtility.isMapV held then
+      for (k, v) in (← mapEntriesOf sent) do SdkUtility.sp held k v
+      return some (← clone held)
     for f in (← ownIdFields (← gp client "config") entityName) do
       if isNv (← gp sent f) then SdkUtility.sp sent f eid
     SdkUtility.sp entmap (idText eid) sent
