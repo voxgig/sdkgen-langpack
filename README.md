@@ -343,6 +343,15 @@ they can ask you for an edit. Each entry names its targets:
   `q=a&q=&q=b`. `dart` sent the text `null` in its place, and `lean` sent `null` in
   a list and `undefined` in a map. To send nothing for such an item, leave it out
   of the list.
+- **`dart`, `haskell` and `lean`: a GraphQL input object holds only the names that
+  are its own.** Where a mutation takes the id beside the input, an update of the
+  issue `i1` sent the id in both, `{"id":"i1","input":{"id":"i1","title":"T"}}`,
+  and a GraphQL server refuses an input with a name it does not declare. A name
+  that another variable takes now stays out of the input.
+- **`haskell`: text outside ASCII goes out in a URL as its UTF-8.** A `load` of the
+  id `café` asked for `/planet/caf%E9` and now asks for `/planet/caf%C3%A9`, which
+  is what a server reads as `café`. It is the same in a query and in a cookie.
+  Check the records that such a program changed or deleted.
 - **`haskell`: a `list` makes the entity of each record once.** It made each twice
   and dropped one, so a hook of yours at `PostConstructEntity` ran twice for each
   record. It now runs once.
