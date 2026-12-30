@@ -103,15 +103,19 @@ pointAt parts query action = do
 -- operations have these points.
 mockOf :: [(String, [Value])] -> [(String, [(String, Value)])] -> IO Client
 mockOf actions records = do
+  seeds <- jo =<< mapM (\(key, fields) -> (,) key <$> jo fields) records
+  entity <- jo [("zzmoon", seeds)]
+  mockOver actions =<< jo [("entity", entity)]
+
+-- The same, over these test options.
+mockOver :: [(String, [Value])] -> Value -> IO Client
+mockOver actions topts = do
   cfg <- clone =<< makeConfig
   ops <- forM actions $ \(action, points) -> do
     listed <- ja points
     (,) action <$> jo [("points", listed)]
   moon <- jo . (: []) . (,) "op" =<< jo ops
   setp cfg "entity" =<< jo [("zzmoon", moon)]
-  seeds <- jo =<< mapM (\(key, fields) -> (,) key <$> jo fields) records
-  entity <- jo [("zzmoon", seeds)]
-  topts <- jo [("entity", entity)]
   F.sdkTest cfg makeFeature topts VNoval
 
 -- The same, whose one route takes these parameters and whose list takes a size.
@@ -823,6 +827,22 @@ seededRecords c = do
         [("id", Str moon), ("title", Str "two"), ("$body", Str "a text")]
       sort <$> keysof record
     pure (written == replicate 2 ["id", "title"])
+
+  runTest c "call.test_mode_finds_a_record_created_for_an_entity_nothing_seeded" $ do
+    own <- forM ["load", "remove"] $ \action -> (,) action . (: []) <$> pointAt ["moon", "{id}"] [] Nothing
+    all' <- forM ["create", "list"] $ \action -> (,) action . (: []) <$> pointAt ["moon"] [] Nothing
+    none <- emptyMap
+    planets <- jo . (: []) . (,) "p1" =<< emptyMap
+    seeds <- sequence [emptyMap, jo [("entity", none)], jo . (: []) . (,) "entity" =<< jo [("zzplanet", planets)]]
+    found <- forM seeds $ \seed -> do
+      sdk <- mockOver (own ++ all') seed
+      moon <- ident =<< call sdk eCreate [("title", Str "new")]
+      loaded <- title sdk [("id", Str moon)]
+      listed <- mapM ident =<< call sdk eList []
+      _ <- call sdk eRemove [("id", Str moon)]
+      left <- call sdk eList []
+      pure (loaded == "new" && listed == [moon] && null left)
+    pure (and found)
 
   runTest c "call.test_mode_acts_by_an_action_on_the_record_its_id_names" $ do
     own <- forM ["load", "list", "create", "update", "remove"] $ \action ->

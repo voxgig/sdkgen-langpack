@@ -2123,7 +2123,11 @@ testFeature = do
         forM_ ks $ \k -> getp record k >>= setp held k
       makeMock entity = \fctx _url _fd -> withMVar answering $ \() -> do
         op <- readIORef (cOp fctx)
-        entmapV <- getp entity (opEntity op); entmap <- case entmapV of VMap _ -> pure entmapV; _ -> emptyMap
+        entmapV <- getp entity (opEntity op)
+        -- A record created for an entity nothing seeded is kept for the next call.
+        entmap <- case entmapV of
+          VMap _ -> pure entmapV
+          _ -> do { unseeded <- emptyMap; setp entity (opEntity op) unseeded; pure unseeded }
         case opName op of
           "load" -> do
             found <- readIORef (cReqmatch fctx) >>= matching fctx op entmap
