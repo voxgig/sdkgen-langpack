@@ -284,37 +284,15 @@ def secretsOpts (providers : Array Value) (extra : Array (String × Value) := #[
 def memoryOf (values : Array (String × Value)) (name : String := "vault") : SIO Value := do
   newMap #[("kind", .str "memory"), ("name", .str name), ("values", ← newMap values)]
 
-/-- The first entity with a `list` op whose points carry no path parameter,
-    one of them needing no action: a subject the pipeline can drive with an
-    empty match. -/
-def findListEntity : SIO (Option String) := do
-  let config ← SdkJson.jsonRead SdkConfig.configJson
-  let ents ← gp config "entity"
-  for name in (← keysof ents) do
-    let e ← gp ents name
-    match (← gp (← gp e "op") "list") with
-    | .map _ =>
-      let mut plain := true
-      let mut reached := false
-      match (← gp (← gp (← gp e "op") "list") "points") with
-      | .list i =>
-        for pt in (← listItems i) do
-          if !(← TestUtility.plainPoint pt) then plain := false
-          if SdkUtility.isNov (← gp (← gp pt "select") "$action") then reached := true
-      | _ => reached := true
-      if plain && reached then return some name
-    | _ => pure ()
-  return none
+/-- Makes the call with a control map of its own: the runtime records a
+    failure there. -/
+def ask (client : Value) (call : TestUtility.Call) : SIO Unit := do
+  let _ ← TestUtility.runCall client call (← emptyMap)
 
-/-- List with maps of its own: the runtime records a failure on the caller's
-    options map, so a reused map filters every later list by `err`. -/
-def listAll (c : Value) (ent : String) : SIO Value := do
-  SdkRuntime.opList c ent (← emptyMap) (← emptyMap)
-
-/-- Run a list op; the error MESSAGE when it refused, `none` when it went. -/
-def attempt (client : Value) (ent : String) : SIO (Option String) := do
+/-- The error MESSAGE when the call refused, `none` when it went. -/
+def attempt (client : Value) (call : TestUtility.Call) : SIO (Option String) := do
   try
-    let _ ← listAll client ent
+    ask client call
     pure none
   catch e => pure (some (toString e))
 
@@ -439,7 +417,7 @@ def exchangeOf (set : Value) : SIO Value := do
 /-- With the feature active the auth step leaves no mark, since the
     credential is placed later, at the transport: a refusal reads as the
     server sent it. -/
-def bareCases (ent : String) : SIO Unit := do
+def bareCases (call : TestUtility.Call) : SIO Unit := do
   let marker := "request: 401: "
   let bare (err : Option String) : Bool :=
     match err with
@@ -450,7 +428,7 @@ def bareCases (ent : String) : SIO Unit := do
 
   let w ← mkWire 401.0
   let chain ← memoryOf #[(← credKey, .str "BAREKEY01")]
-  let err ← attempt (← liveClient w (← optsWith #[] (← secretsOpts #[chain]))) ent
+  let err ← attempt (← liveClient w (← optsWith #[] (← secretsOpts #[chain]))) call
   let resolved := bare err && (← credentialIs (← lastAuth w) "BAREKEY01")
   check resolved s!"bare: a 401 with a credential the chain resolved reads as sent ({err})"
 
@@ -459,13 +437,13 @@ def bareCases (ent : String) : SIO Unit := do
   let x ← newMap #[("active", .bool true)]
   let err ← attempt (← endpointClient ep w (← optsWith #[("base", .str "http://api.test")]
     (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
-      #[("name", .str "refresh_token"), ("exchange", x)]))) ent
+      #[("name", .str "refresh_token"), ("exchange", x)]))) call
   let refreshed := bare err && (← ep.refreshed.get).size == 2 && (← w.sent.get) == 2 &&
     (← credentialIs (← lastAuth w) "AT2")
   check refreshed s!"bare: a 401 after a refresh reads as sent ({err})"
 
   let w ← mkWire 401.0
-  let err ← attempt (← liveClient w (← optsWith #[] (← secretsOpts #[← memoryOf #[] "empty"]))) ent
+  let err ← attempt (← liveClient w (← optsWith #[] (← secretsOpts #[← memoryOf #[] "empty"]))) call
   let nothing := bare err && (← lastAuth w).isNone
   check nothing s!"bare: a 401 with nothing resolved reads as sent ({err})"
 
@@ -590,7 +568,7 @@ def ownCases : SIO Unit := do
 /-- The refresh goes through the base transport: its fetch definition, the
     GET-only guard, and the redirects it follows. A definition of its own, as
     `run` is near the compiler's heartbeat limit. -/
-def exchangeTransportCases (ent : String) : SIO Unit := do
+def exchangeTransportCases (call : TestUtility.Call) : SIO Unit := do
   let ep ← mkEndpoint
   let base := "http://api.test"
   let xsecrets (extra : Array (String × Value)) : SIO Value := do
@@ -602,7 +580,7 @@ def exchangeTransportCases (ent : String) : SIO Unit := do
   (do
     let w ← mkWire
     let c ← endpointClient ep w (← optsWith #[("base", .str base)] (← xsecrets #[]))
-    let err ← attempt c ent
+    let err ← attempt c call
     let fds ← sentFetchdefs ep
     let f := fds.getD 0 .noval
     check (err.isNone && fds.size == 1 && (← gpS f "redirect") == "manual" &&
@@ -613,7 +591,7 @@ def exchangeTransportCases (ent : String) : SIO Unit := do
   (do
     SdkUtility.getOnlyOverride.set (some "TRUE")
     let c ← keyedClient (← optsWith #[("base", .str base)] (← xsecrets #[]))
-    let err ← attempt c ent
+    let err ← attempt c call
     SdkUtility.getOnlyOverride.set none
     check (match err with
         | some m => hasText m "[GET-ONLY GUARD] blocked POST /auth/token"
@@ -629,7 +607,7 @@ def exchangeTransportCases (ent : String) : SIO Unit := do
     let w ← mkWire
     let extra := if opt then #[("redirect", Value.str "same-origin")] else #[]
     let c ← endpointClient ep w (← optsWith #[("base", .str base)] (← xsecrets extra))
-    let err ← attempt c ent
+    let err ← attempt c call
     pure (err, (← ep.refreshed.get).map (·.2.1), ← lastAuth w)
   let failed (r : Option String × Array String × Option String) (st : String) (n : Nat) : Bool :=
     r.2.1.size == n && (match r.1 with
@@ -689,11 +667,11 @@ def exchangeTransportCases (ent : String) : SIO Unit := do
       #[("name", .str "refresh_token"), ("exchange", x)])
   resetEndpoint ep
   ep.redirect.set (some (307.0, "/auth/token2"))
-  let err ← attempt (← endpointClient ep (← mkWire) (← idpOpts)) ent
+  let err ← attempt (← endpointClient ep (← mkWire) (← idpOpts)) call
   let asked := (← ep.refreshed.get).map (·.2.1)
   resetEndpoint ep
   ep.redirect.set (some (307.0, base ++ "/auth/token2"))
-  let err2 ← attempt (← endpointClient ep (← mkWire) (← idpOpts)) ent
+  let err2 ← attempt (← endpointClient ep (← mkWire) (← idpOpts)) call
   let asked2 := (← ep.refreshed.get).map (·.2.1)
   check (err.isNone && asked == #[idp, "http://idp.test/auth/token2"] && asked2 == #[idp] &&
       (match err2 with
@@ -703,7 +681,7 @@ def exchangeTransportCases (ent : String) : SIO Unit := do
 
 /-- The refresh grant refreshes again when the token it holds is past its
     `expires_in`, before the request rather than on its refusal. -/
-def expiryCases (ent : String) : SIO Unit := do
+def expiryCases (call : TestUtility.Call) : SIO Unit := do
   let ep ← mkEndpoint
   let opts : SIO Value := do
     optsWith #[("base", .str "http://api.test")]
@@ -712,18 +690,18 @@ def expiryCases (ent : String) : SIO Unit := do
 
   ep.expires.set (some 3600.0)
   let lasting ← endpointClient ep (← mkWire) (← opts)
-  let _ ← attempt lasting ent
-  let _ ← attempt lasting ent
+  let _ ← attempt lasting call
+  let _ ← attempt lasting call
   check ((← ep.refreshed.get).size == 1) "expiry: a token still in its life is not refreshed again"
 
   resetEndpoint ep
   ep.expires.set (some 1.0)
   let w ← mkWire
   let c ← endpointClient ep w (← opts)
-  let _ ← attempt c ent
+  let _ ← attempt c call
   let before := (← ep.refreshed.get).size
   SdkFeature.sleepMs 1100.0
-  let _ ← attempt c ent
+  let _ ← attempt c call
   let b ← ep.refreshed.get
   let renewed := b.size - before
   let auths ← w.auth.get
@@ -734,7 +712,7 @@ def expiryCases (ent : String) : SIO Unit := do
 
 /-- exchange.url is the token endpoint itself, and construction refuses one
     that is not an absolute http(s) URL. -/
-def urlCases (ent : String) : SIO Unit := do
+def urlCases (call : TestUtility.Call) : SIO Unit := do
   let ep ← mkEndpoint
   let url := "https://auth.example.com/auth/token"
   let opts (u : String) (extra : Array (String × Value) := #[]) : SIO Value := do
@@ -743,7 +721,7 @@ def urlCases (ent : String) : SIO Unit := do
       (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
         #[("name", .str "refresh_token"), ("exchange", x)])
   let w ← mkWire
-  let err ← attempt (← endpointClient ep w (← opts url #[("path", .str "not/here")])) ent
+  let err ← attempt (← endpointClient ep w (← opts url #[("path", .str "not/here")])) call
   let asked := (← ep.refreshed.get).map (·.2.1)
   check (err.isNone && asked == #[url] && (← w.sent.get) == 1 && (← credentialIs (← lastAuth w) "AT1"))
     s!"exchange: exchange.url is the token endpoint, and path is not read ({asked}, {err})"
@@ -775,7 +753,7 @@ def placedBy (client : Value) (place name : String) : SIO (Option String) := do
 /-- A token refreshed on a refusal is placed as prepareAuth places the
     credential: under auth.name, as the Basic pair with the secret, behind
     the prefix. -/
-def placementCases (ent : String) : SIO Unit := do
+def placementCases (call : TestUtility.Call) : SIO Unit := do
   let ep ← mkEndpoint
   let base := "http://api.test"
   let refreshOpts (top : Array (String × Value)) : SIO Value := do
@@ -783,7 +761,7 @@ def placementCases (ent : String) : SIO Unit := do
       (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
         #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])])
   let w ← mkWire 401.0 (some 200.0)
-  let _ ← attempt (← endpointClient ep w (← refreshOpts (← cred .noval (.str "PASS01")))) ent
+  let _ ← attempt (← endpointClient ep w (← refreshOpts (← cred .noval (.str "PASS01")))) call
   let auths ← w.auth.get
   check (auths.size == 2 && (← credentialIs auths[0]! "AT1" "PASS01") &&
       (← credentialIs auths[1]! "AT2" "PASS01"))
@@ -814,7 +792,7 @@ def placementCases (ent : String) : SIO Unit := do
     resetEndpoint ep
     let rw ← mkWire 401.0 (some 200.0)
     let given ← refreshOpts (keys.push ("auth", ← clone auth))
-    let _ ← attempt (← endpointClient ep rw given) ent
+    let _ ← attempt (← endpointClient ep rw given) call
     let access ← TestUtility.credentialPairs (some chosen) (.str "AT2") (.str "PASS01")
     let pinned ← pin (← TestUtility.nested ((keys.push ("auth", ← clone auth)) ++ access))
     let (place, under, _) ← placement pinned
@@ -838,7 +816,7 @@ def placementCases (ent : String) : SIO Unit := do
   let c2 ← endpointClient ep w2 (← optsWith #[("base", .str "http://api.test")]
     (← secretsOpts #[fileSpec]
       #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])]))
-  let _ ← attempt c2 ent
+  let _ ← attempt c2 call
   dropSecret "REFRESH_TOKEN"
   let held ← jsonify (← gp c2 "options")
   let said := SdkUtility.vs (← SdkUtility.clean (← newMap #[("client", c2)])
@@ -849,7 +827,7 @@ def placementCases (ent : String) : SIO Unit := do
 
 /-- Under a query or cookie scheme the credential goes there, and in no header
     of its own, whether the chain resolved it or a refresh replaced it. -/
-def queryCookieCases (ent : String) : SIO Unit := do
+def queryCookieCases (call : TestUtility.Call) : SIO Unit := do
   let url ← SecretsFeature.requery "http://api.test/a?b=1&api_key=old&c=2&api_key=twice#top" "api_key"
     (some "k 1")
   check (url == "http://api.test/a?b=1&api_key=k%201&c=2#top")
@@ -869,12 +847,12 @@ def queryCookieCases (ent : String) : SIO Unit := do
       let w ← mkWire 401.0 (some 200.0)
       let _ ← attempt (← endpointClient (← mkEndpoint) w (← optsWith top
         (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
-          #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])]))) ent
+          #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])]))) call
       pure w
     else
       let w ← mkWire
       let _ ← attempt (← liveClient w (← optsWith top
-        (← secretsOpts #[← memoryOf #[(← credKey, .str "PLACEKEY01")]]))) ent
+        (← secretsOpts #[← memoryOf #[(← credKey, .str "PLACEKEY01")]]))) call
       pure w
   let carried (w : Wire) (header : String) : SIO (Array String) := do
     (← sentHeaders w).filterMapM fun h => do
@@ -903,7 +881,7 @@ def queryCookieCases (ent : String) : SIO Unit := do
 
 /-- An explicit client id and secret refresh with the exchange their set
     declares, in place of the chain's. -/
-def grantPairCase (ent : String) (ep : Endpoint) (base : String) (clients : SIO Value)
+def grantPairCase (call : TestUtility.Call) (ep : Endpoint) (base : String) (clients : SIO Value)
     (grantOpts : Array Value → Array (String × Value) → SIO Value)
     (granted : String → String → SIO Bool) : SIO Unit := do
   resetEndpoint ep
@@ -920,7 +898,7 @@ def grantPairCase (ent : String) (ep : Endpoint) (base : String) (clients : SIO 
     | _ => pure none
   let url ← declared "url"
   let scope ← declared "scope"
-  let err ← attempt (← endpointClientAt (tokenPathOf url) ep w (← grantOpts #[← clients] given)) ent
+  let err ← attempt (← endpointClientAt (tokenPathOf url) ep w (← grantOpts #[← clients] given)) call
   let form ← granted ("grant_type=client_credentials" ++ (match scope with
       | some sc => "&scope=" ++ SecretsFeature.formPart sc
       | none => ""))
@@ -934,7 +912,7 @@ def grantPairCase (ent : String) (ep : Endpoint) (base : String) (clients : SIO 
 /-- The OAuth client credentials grant: a form body with Basic client
     authentication, refreshed again on a refusal and on expiry, refused under
     GET-only, and nothing of the client's credentials carried out. -/
-def grantCases (ent : String) : SIO Unit := do
+def grantCases (call : TestUtility.Call) : SIO Unit := do
   let ep ← mkEndpoint
   let base := "http://grant.test/api"
   let clientid := "CLIENT01"
@@ -971,7 +949,7 @@ def grantCases (ent : String) : SIO Unit := do
     resetEndpoint ep
     let w ← mkWire
     let err ← attempt (← endpointClient ep w
-      (← grantOpts #[← clients] #[("client.scope", .str "payments:read accounts")])) ent
+      (← grantOpts #[← clients] #[("client.scope", .str "payments:read accounts")])) call
     let form ← granted (grantBody ++ "&scope=payments%3Aread+accounts")
     check (err.isNone && (← sentFetchdefs ep).size == 1 && form && (← w.sent.get) == 1 &&
         (← credentialIs (← lastAuth w) "AT1"))
@@ -982,19 +960,19 @@ def grantCases (ent : String) : SIO Unit := do
     ep.expires.set (some 3600.0)
     let w ← mkWire
     let c ← endpointClient ep w (← grantOpts #[← clients])
-    let _ ← attempt c ent
-    let _ ← attempt c ent
+    let _ ← attempt c call
+    let _ ← attempt c call
     let form ← granted grantBody
     check ((← sentFetchdefs ep).size == 1 && form && (← w.sent.get) == 2 &&
         (← credentialIs (← lastAuth w) "AT1"))
       "grant: without a scope the body is the grant alone, and a token with a life serves the next request")
 
-  grantPairCase ent ep base clients (fun ps top => grantOpts ps top) (fun body k => granted body k)
+  grantPairCase call ep base clients (fun ps top => grantOpts ps top) (fun body k => granted body k)
 
   (do
     resetEndpoint ep
     let w ← mkWire 401.0 (some 200.0)
-    let err ← attempt (← endpointClient ep w (← grantOpts #[← clients])) ent
+    let err ← attempt (← endpointClient ep w (← grantOpts #[← clients])) call
     let form ← granted grantBody
     let auths ← w.auth.get
     let renewed := err.isNone && (← sentFetchdefs ep).size == 2 && form && auths.size == 2 &&
@@ -1007,9 +985,9 @@ def grantCases (ent : String) : SIO Unit := do
     ep.expires.set (some 1.0)
     let w ← mkWire
     let c ← endpointClient ep w (← grantOpts #[← clients])
-    let _ ← attempt c ent
+    let _ ← attempt c call
     SdkFeature.sleepMs 1100.0
-    let _ ← attempt c ent
+    let _ ← attempt c call
     let form ← granted grantBody
     let auths ← w.auth.get
     let renewed := (← sentFetchdefs ep).size == 2 && form && auths.size == 2 &&
@@ -1021,7 +999,7 @@ def grantCases (ent : String) : SIO Unit := do
     resetEndpoint ep
     let w ← mkWire
     let err ← attempt (← endpointClient ep w
-      (← grantOpts #[← memoryOf #[("CLIENT_ID", .str clientid)]])) ent
+      (← grantOpts #[← memoryOf #[("CLIENT_ID", .str clientid)]])) call
     check ((← w.sent.get) == 0 && (← sentFetchdefs ep).size == 0 &&
         (match err with
           | some m => hasText m "no client credentials: the provider chain has no 'client.secret'"
@@ -1031,7 +1009,7 @@ def grantCases (ent : String) : SIO Unit := do
   (do
     SdkUtility.getOnlyOverride.set (some "TRUE")
     let c ← keyedClient (← grantOpts #[← clients])
-    let err ← attempt c ent
+    let err ← attempt c call
     SdkUtility.getOnlyOverride.set none
     let refused := match err with
       | some m => hasText m "[GET-ONLY GUARD] blocked POST /api/auth/token"
@@ -1049,12 +1027,12 @@ def grantCases (ent : String) : SIO Unit := do
     resetEndpoint ep
     ep.okFor.set (some 1)
     let c ← endpointClient ep (← mkWire 401.0) (← grantOpts #[fileSpec])
-    let failed ← attempt c ent
+    let failed ← attempt c call
     let twice := (← sentFetchdefs ep).size == 2
     -- The first refresh fails: that error is the answer.
     resetEndpoint ep
     ep.okFor.set (some 0)
-    let broken ← attempt (← endpointClient ep (← mkWire) (← grantOpts #[fileSpec])) ent
+    let broken ← attempt (← endpointClient ep (← mkWire) (← grantOpts #[fileSpec])) call
     dropSecret "CLIENT_ID"
     dropSecret "CLIENT_SECRET"
     let surfaces := #[← jsonify (← gp c "options"), failed.getD "", broken.getD "",
@@ -1083,7 +1061,7 @@ def noAuth : SIO Bool := do
 /-- Off by the config where it declares no auth, else by the auth.active
     option: either way the feature places no credential, asks the chain for
     nothing, refreshes no token and retries nothing. -/
-def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
+def authOffCases (call : TestUtility.Call) (byConfig : Bool) : SIO Unit := do
   let ep ← mkEndpoint
   let secrets := #["OFFKEY01", "OFFKEY02", "OFFREFRESH01"]
   let sent ← IO.mkRef 0
@@ -1108,7 +1086,7 @@ def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
   (do
     let w ← mkWire
     let _ ← attempt (← endpointClient ep w (← off #[]
-      (← secretsOpts #[← memoryOf #[(← credKey, .str "OFFKEY01")]]))) ent
+      (← secretsOpts #[← memoryOf #[(← credKey, .str "OFFKEY01")]]))) call
     tally w
     check ((← w.sent.get) == 1) "auth off: a key the chain resolves is not placed")
 
@@ -1120,9 +1098,9 @@ def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
     let broken ← newMap #[("kind", .str "dotenv"), ("name", .str "broken"), ("file", .str ".")]
     let cw ← mkWire
     let control ← attempt (← endpointClient ep cw (← optsWith #[("base", .str "http://api.test")]
-      (← secretsOpts #[broken]))) ent
+      (← secretsOpts #[broken]))) call
     let w ← mkWire
-    let err ← attempt (← endpointClient ep w (← off #[] (← secretsOpts #[broken]))) ent
+    let err ← attempt (← endpointClient ep w (← off #[] (← secretsOpts #[broken]))) call
     tally w
     check (control.isSome && (← cw.sent.get) == 0 && err.isNone && (← w.sent.get) == 1)
       s!"auth off: the chain is not asked for a credential nothing will place ({err})")
@@ -1130,7 +1108,7 @@ def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
   (do
     let w ← mkWire
     let _ ← attempt (← endpointClient ep w (← off (← TestUtility.credentialPairs none
-      (.str "OFFKEY02") .noval) (← secretsOpts #[]))) ent
+      (.str "OFFKEY02") .noval) (← secretsOpts #[]))) call
     tally w
     check ((← w.sent.get) == 1) "auth off: an explicit credential is not placed")
 
@@ -1139,7 +1117,7 @@ def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
     let w ← mkWire 401.0
     let _ ← attempt (← endpointClient ep w (← off #[]
       (← secretsOpts #[← memoryOf #[("REFRESH_TOKEN", .str "OFFREFRESH01")]]
-        #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])]))) ent
+        #[("name", .str "refresh_token"), ("exchange", ← newMap #[("active", .bool true)])]))) call
     tally w
     check ((← ep.refreshed.get).size == 0 && (← w.sent.get) == 1)
       "auth off: a refusal refreshes no token and is not retried")
@@ -1157,7 +1135,7 @@ def authOffCases (ent : String) (byConfig : Bool) : SIO Unit := do
     try
       let c ← endpointClient ep w (← off given
         (← secretsOpts #[] #[("exchange", ← newMap exchange)]))
-      let err ← attempt c ent
+      let err ← attempt c call
       tally w
       unnamed.modify (· + 1)
       check ((← ep.refreshed.get).size == 0 && (← w.sent.get) == 1 && (← carried.get) == before)
@@ -1204,13 +1182,13 @@ def unstarted : SIO Value := do
   let held ← Sdk.options (← Sdk.testSdk (← emptyMap) (← emptyMap))
   if (← TestUtility.resolver held).isSome then newMap #[("active", .bool false)] else pure .noval
 
-def inactiveCases (ent : String) : SIO Unit := do
+def inactiveCases (call : TestUtility.Call) : SIO Unit := do
   -- ---- inactive: nothing changes ----------------------------------------
   (do
     let w ← mkWire
     let top ← schemeCredential "PLAINKEY01" (← cred (.str "PLAINKEY01"))
     let c ← liveClient w (← optsWith top (← unstarted))
-    let _ ← listAll c ent
+    ask c call
     check ((← w.sent.get) == 1 &&
         (← credentialIs (← lastAuth w) "PLAINKEY01" (← secretOf top)))
       "inactive: the credential option behaves exactly as before")
@@ -1219,7 +1197,7 @@ def inactiveCases (ent : String) : SIO Unit := do
     let w ← mkWire
     let refused ← try
         let c ← liveClient w (← optsWith #[] (← unstarted))
-        let _ ← listAll c ent
+        ask c call
         pure ""
       catch e => pure (toString e)
     if !(← scheme).required then
@@ -1234,47 +1212,47 @@ def inactiveCases (ent : String) : SIO Unit := do
     let off ← newMap #[("active", .bool false)]
     let top ← schemeCredential "PLAINKEY01" (← cred (.str "PLAINKEY01"))
     let c ← liveClient w (← optsWith top off)
-    let _ ← listAll c ent
+    ask c call
     let installed := (← SdkFeature.clientFeatures c).any (fun (_, f) => f.name == "secrets")
     check (!installed &&
         (← credentialIs (← lastAuth w) "PLAINKEY01" (← secretOf top)))
       "inactive: a declared-off feature is not installed and touches nothing")
 
-def chainCases (ent : String) : SIO Unit := do
+def chainCases (call : TestUtility.Call) : SIO Unit := do
   -- ---- active: the chain and the explicit option ------------------------
   let chain : SIO Value := do secretsOpts #[← memoryOf #[(← credKey, .str "from-chain")]]
   (do
     let w ← mkWire
     let c ← liveClient w (← optsWith (← cred (.str "explicit")) (← chain))
-    let _ ← listAll c ent
+    ask c call
     check ((← credentialIs (← lastAuth w) "explicit"))
       "active: the credential option still wins over the chain")
 
   (do
     let w ← mkWire
     let c ← liveClient w (← optsWith #[] (← chain))
-    let _ ← listAll c ent
+    ask c call
     check ((← credentialIs (← lastAuth w) "from-chain"))
       "active: an OMITTED credential defers to the chain")
 
   (do
     let w ← mkWire
     let c ← liveClient w (← optsWith (← cred (.str "")) (← chain))
-    let _ ← listAll c ent
+    ask c call
     check ((← credentialIs (← lastAuth w) "from-chain"))
       "active: an explicitly EMPTY credential also defers to the chain")
 
   (do
     let w ← mkWire
     let c ← liveClient w (← optsWith #[TestUtility.authOff] (← chain))
-    let _ ← listAll c ent
+    ask c call
     check ((← w.sent.get) == 1 && (← lastAuth w).isNone)
       "active: auth switched off suppresses the credential, chain or no chain")
 
   (do
     let w ← mkWire
     let c ← liveClient w (← optsWith (#[TestUtility.authOff] ++ (← cred (.str "explicit"))) (← chain))
-    let _ ← listAll c ent
+    ask c call
     check ((← w.sent.get) == 1 && (← lastAuth w).isNone)
       "active: auth switched off suppresses an EXPLICIT credential too")
 
@@ -1282,7 +1260,7 @@ def chainCases (ent : String) : SIO Unit := do
     let w ← mkWire
     let s ← secretsOpts #[← memoryOf #[]]
     let c ← liveClient w (← optsWith #[] s)
-    let err ← attempt c ent
+    let err ← attempt c call
     check (err.isNone && (← w.sent.get) == 1 && (← lastAuth w).isNone)
       "active: a miss everywhere leaves the header off, and the op proceeds")
 
@@ -1290,10 +1268,10 @@ def chainCases (ent : String) : SIO Unit := do
     let w ← mkWire
     let s ← secretsOpts #[← memoryOf #[("CUSTOM_KEY", .str "named01")]] #[("name", .str "custom.key")]
     let c ← liveClient w (← optsWith #[] s)
-    let _ ← listAll c ent
+    ask c call
     check ((← credentialIs (← lastAuth w) "named01")) "active: secret name is configurable")
 
-def refusalCases (ent : String) : SIO Unit := do
+def refusalCases (call : TestUtility.Call) : SIO Unit := do
   -- ---- active: a provider ERROR refuses, a construction failure refuses,
   --      a malformed entry refuses - each with its CONTROL leg ------------
   --
@@ -1309,14 +1287,14 @@ def refusalCases (ent : String) : SIO Unit := do
     -- CONTROL FIRST, so the zero below is known to be observable at all.
     let cw ← mkWire
     let cc ← liveClient cw (← optsWith #[] (← secretsOpts #[working]))
-    let cerr ← attempt cc ent
+    let cerr ← attempt cc call
     check (cerr.isNone && (← cw.sent.get) == 1 && (← credentialIs (← lastAuth cw) "RAWKEY01"))
       "control: a working provider reaches the transport exactly once, carrying the credential"
 
     -- THE RULE.
     let w ← mkWire
     let c ← liveClient w (← optsWith #[] (← secretsOpts #[broken]))
-    let err ← attempt c ent
+    let err ← attempt c call
     check ((← w.sent.get) == 0)
       ("active: a provider ERROR fails the op rather than sending (went out: " ++ (← onwire w) ++ ")")
     check (match err with
@@ -1329,7 +1307,7 @@ def refusalCases (ent : String) : SIO Unit := do
     -- gate must refuse every request with the constructor's message.
     let cw ← mkWire
     let cc ← liveClient cw (← optsWith #[] (← secretsOpts #[working]))
-    let _ ← attempt cc ent
+    let _ ← attempt cc call
     check ((← cw.sent.get) == 1) "control: the construction-failure case can observe a request"
 
     let w ← mkWire
@@ -1338,7 +1316,7 @@ def refusalCases (ent : String) : SIO Unit := do
     -- The feature must still be INSTALLED: a construction failure that
     -- silently uninstalled it would be the same fail-open by another route.
     let installed ← SdkFeature.isActive c "secrets"
-    let err ← attempt c ent
+    let err ← attempt c call
     check installed "active: the feature stays installed on a construction failure"
     check ((← w.sent.get) == 0)
       ("active: an unbuildable chain REFUSES rather than sending (went out: " ++ (← onwire w) ++ ")")
@@ -1353,12 +1331,12 @@ def refusalCases (ent : String) : SIO Unit := do
     -- a dropped entry shortens the chain and the shortened chain sends.
     let cw ← mkWire
     let cc ← liveClient cw (← optsWith #[] (← secretsOpts #[working]))
-    let _ ← attempt cc ent
+    let _ ← attempt cc call
     check ((← cw.sent.get) == 1) "control: the malformed-entry case can observe a request"
 
     let w ← mkWire
     let c ← liveClient w (← optsWith #[] (← secretsOpts #[.str "hashicorp", working]))
-    let err ← attempt c ent
+    let err ← attempt c call
     check ((← w.sent.get) == 0)
       ("active: a malformed providers entry REFUSES, it is never dropped (went out: " ++ (← onwire w) ++ ")")
     check (match err with
@@ -1366,7 +1344,7 @@ def refusalCases (ent : String) : SIO Unit := do
       | none => false)
       ("active: the malformed-entry refusal carries sekreto's wording, got: " ++ (err.getD "<no error>")))
 
-def recoveryCases (ent : String) : SIO Unit := do
+def recoveryCases (call : TestUtility.Call) : SIO Unit := do
   -- ---- active: recovery, and the cache ---------------------------------
   let fileSpec ← newMap #[("kind", .str "file"), ("name", .str "disk"), ("dir", .str SCRATCH)]
 
@@ -1379,10 +1357,10 @@ def recoveryCases (ent : String) : SIO Unit := do
     IO.FS.createDirAll (SCRATCH ++ "/" ++ key)
     let w ← mkWire
     let c ← liveClient w (← optsWith #[] (← secretsOpts #[fileSpec]))
-    let first ← attempt c ent
+    let first ← attempt c call
     dropSecret key
     writeSecret key "RECOVERED01"
-    let second ← attempt c ent
+    let second ← attempt c call
     check (first.isSome && second.isNone && (← w.sent.get) == 1 &&
         (← credentialIs (← lastAuth w) "RECOVERED01"))
       "active: a provider recovers after a transient failure"
@@ -1394,13 +1372,13 @@ def recoveryCases (ent : String) : SIO Unit := do
     writeSecret key "one"
     let w ← mkWire
     let c ← liveClient w (← optsWith #[] (← secretsOpts #[fileSpec] #[("cache", .bool false)]))
-    let _ ← attempt c ent
+    let _ ← attempt c call
     let a1 ← lastAuth w
     writeSecret key "two"
-    let _ ← attempt c ent
+    let _ ← attempt c call
     let a2 ← lastAuth w
     dropSecret key
-    let e3 ← attempt c ent
+    let e3 ← attempt c call
     let a3 ← lastAuth w
     check ((← credentialIs a1 "one") && (← credentialIs a2 "two"))
       "active: cache false asks the chain on every resolve"
@@ -1413,13 +1391,13 @@ def recoveryCases (ent : String) : SIO Unit := do
     writeSecret key "one"
     let w ← mkWire
     let c ← liveClient w (← optsWith #[] (← secretsOpts #[fileSpec]))
-    let _ ← attempt c ent
+    let _ ← attempt c call
     writeSecret key "two"
-    let _ ← attempt c ent
+    let _ ← attempt c call
     check ((← credentialIs (← lastAuth w) "one")) "active: cache true keeps the first answer"
     dropSecret key)
 
-def vocabularyCases (ent : String) : SIO Unit := do
+def vocabularyCases (call : TestUtility.Call) : SIO Unit := do
   -- ---- active: the plugin vocabulary -----------------------------------
   (do
     match SecretsFeature.featurePlugins with
@@ -1459,7 +1437,7 @@ def vocabularyCases (ent : String) : SIO Unit := do
       let c ← keyedClient
         (← optsWith #[("base", .str "http://127.0.0.1:9")] (← secretsOpts #[vault]))
       let ctrl ← newMap #[("throw", .bool false)]
-      let _ ← SdkRuntime.opList c ent (← emptyMap) ctrl
+      let _ ← TestUtility.runCall c call ctrl
       SdkUtility.getOnlyOverride.set none
       let err ← gp ctrl "err"
       let code ← gpS err "code"
@@ -1477,7 +1455,7 @@ def xsecrets (providers : Array Value) (x : Value) (extra : Array (String × Val
     : SIO Value := do
   secretsOpts providers (#[("name", .str "refresh_token"), ("exchange", x)] ++ extra)
 
-def exchangeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Unit := do
+def exchangeCases (call : TestUtility.Call) (ep : Endpoint) (refreshChain : Value) : SIO Unit := do
   let refreshed := ep.refreshed
   let xClient := endpointClient ep
   let resetExchange : SIO Unit := resetEndpoint ep
@@ -1486,7 +1464,7 @@ def exchangeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Un
     let w ← mkWire
     let c ← xClient w (← optsWith #[("base", .str "http://api.test/v1/")]
       (← xsecrets #[refreshChain] (← xopts)))
-    let err ← attempt c ent
+    let err ← attempt c call
     let b ← refreshed.get
     check (err.isNone && b.size == 1 && (← credentialIs (← lastAuth w) "AT1"))
       "exchange: the refresh token refreshes an access token, and the request carries it"
@@ -1501,7 +1479,7 @@ def exchangeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Un
     -- Pinned, since a scheme holding `refresh` is exchanged where its definition says.
     let c ← xClient w (← optsWith #[("base", .str "http://api.test"), ("refresh", .str "r-explicit")]
       (← xsecrets #[refreshChain] (← xopts #[("url", .str "http://api.test/auth/token")])))
-    let _ ← attempt c ent
+    let _ ← attempt c call
     let b ← refreshed.get
     check (b.size == 1 && hasText b[0]!.2.2 "r-explicit")
       "exchange: an explicit refresh option wins over the chain")
@@ -1511,9 +1489,9 @@ def exchangeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Un
     let w ← mkWire
     let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
-    let _ ← attempt c ent
-    let _ ← attempt c ent
-    let _ ← attempt c ent
+    let _ ← attempt c call
+    let _ ← attempt c call
+    let _ ← attempt c call
     check ((← refreshed.get).size == 1 && (← w.sent.get) == 3)
       "exchange: one refresh serves many requests")
 
@@ -1522,7 +1500,7 @@ def exchangeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Un
     let w ← mkWire 401.0 (some 200.0)
     let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
-    let err ← attempt c ent
+    let err ← attempt c call
     let auths ← w.auth.get
     check (err.isNone && (← w.sent.get) == 2 && (← refreshed.get).size == 2 &&
         auths.size == 2 && (← credentialIs auths[0]! "AT1") && (← credentialIs auths[1]! "AT2"))
@@ -1534,7 +1512,7 @@ def exchangeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Un
     let w ← mkWire 401.0
     let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
-    let _ ← attempt c ent
+    let _ ← attempt c call
     check ((← w.sent.get) == 2 && (← refreshed.get).size == 2)
       "exchange: the retry happens once, not in a loop")
 
@@ -1543,7 +1521,7 @@ def exchangeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Un
     let w ← mkWire 403.0
     let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
-    let _ ← attempt c ent
+    let _ ← attempt c call
     check ((← w.sent.get) == 1 && (← refreshed.get).size == 1)
       "exchange: a status outside exchange.statuses is not an expiry")
 
@@ -1552,11 +1530,11 @@ def exchangeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Un
     let w ← mkWire 403.0 (some 200.0)
     let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts #[("statuses", ← newList #[.num 403.0])])))
-    let _ ← attempt c ent
+    let _ ← attempt c call
     check ((← w.sent.get) == 2 && (← refreshed.get).size == 2)
       "exchange: exchange.statuses is configurable")
 
-def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SIO Unit := do
+def exchangeEdgeCases (call : TestUtility.Call) (ep : Endpoint) (refreshChain : Value) : SIO Unit := do
   let refreshed := ep.refreshed
   let endpointStatus := ep.status
   let xClient := endpointClient ep
@@ -1568,7 +1546,7 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
       (← xsecrets #[refreshChain] (← xopts #[("request", .str "rt"), ("response", .str "at")])))
     -- The endpoint answers `access_token`, which is no longer the field
     -- asked for: the refresh fails and the op refuses with the named field.
-    let err ← attempt c ent
+    let err ← attempt c call
     let b ← refreshed.get
     let shown := (if b.isEmpty then "<no refresh>" else b[0]!.2.2) ++ " / " ++ (err.getD "<no error>")
     check (b.size == 1 && hasText b[0]!.2.2 "\"rt\":\"r1\"" && (← w.sent.get) == 0 &&
@@ -1580,7 +1558,7 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
     let w ← mkWire
     let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[← memoryOf #[]] (← xopts)))
-    let err ← attempt c ent
+    let err ← attempt c call
     check ((← w.sent.get) == 0 && (← refreshed.get).size == 0 &&
         (match err with | some m => hasText m "secrets: no refresh token" | none => false))
       "exchange: no refresh token anywhere is an error, not an unauthenticated call")
@@ -1590,7 +1568,7 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
     let w ← mkWire 401.0 (some 200.0)
     let c ← xClient w (← optsWith (#[("base", .str "http://api.test")] ++ (← cred (.str "held-access")))
       (← xsecrets #[refreshChain] (← xopts)))
-    let _ ← attempt c ent
+    let _ ← attempt c call
     let auths ← w.auth.get
     check (auths.size == 2 && (← credentialIs auths[0]! "held-access") && (← credentialIs auths[1]! "AT1") &&
         (← refreshed.get).size == 1)
@@ -1601,14 +1579,14 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
     let w ← mkWire 401.0
     let c ← xClient w (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
-    let _ ← attempt c ent
+    let _ ← attempt c call
     endpointStatus.set 500
     let w2 ← mkWire 401.0
     let c2 ← xClient w2 (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
     -- The first refresh (at resolve) fails: the op refuses with the
     -- exchange's message rather than sending unauthenticated.
-    let err ← attempt c2 ent
+    let err ← attempt c2 call
     check ((← w2.sent.get) == 0 &&
         (match err with | some m => hasText m "secrets: token exchange failed: 500" | none => false))
       "exchange: a failing token endpoint at first resolve refuses, never sends"
@@ -1617,7 +1595,7 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
     let w3 ← mkWire 401.0
     let c3 ← xClient w3 (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts)))
-    let _ ← attempt c3 ent
+    let _ ← attempt c3 call
     check ((← w3.sent.get) == 2) "exchange: control - a working endpoint retries once"
     let before ← refreshed.get
     endpointStatus.set 500
@@ -1625,7 +1603,7 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
     let c4 ← xClient w4 (← optsWith #[("base", .str "http://api.test"), ("refresh", .str "r-held")]
       (← xsecrets #[refreshChain] (← xopts #[("url", .str "http://api.test/auth/token")])))
     -- resolve: no credential, so it refreshes, and the endpoint is down.
-    let err4 ← attempt c4 ent
+    let err4 ← attempt c4 call
     check ((← w4.sent.get) == 0 && err4.isSome && (← refreshed.get).size == before.size + 1)
       "exchange: a failing token endpoint surfaces the refusal, not a spin")
 
@@ -1635,7 +1613,7 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
     let c ← xClient w (← optsWith #[("base", .str "http://api.test"), TestUtility.authOff]
       (← xsecrets #[refreshChain] (← xopts)))
     -- The op raises on the API's 401; the contract is what reached the wire.
-    let _ ← attempt c ent
+    let _ ← attempt c call
     check ((← w.sent.get) == 1 && (← lastAuth w).isNone)
       "exchange: auth switched off suppresses the credential, refusal or not - and never retries")
 
@@ -1645,7 +1623,7 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
     let c ← xClient w (← optsWith (#[("base", .str "http://api.test")] ++ (← cred (.str "PLAINKEY01")))
       (← secretsOpts #[refreshChain] #[("name", .str "refresh_token"),
         ("exchange", ← newMap #[("active", .bool false)])]))
-    let _ ← attempt c ent
+    let _ ← attempt c call
     check ((← refreshed.get).size == 0 && (← lastAuth w).isNone == false &&
         (← credentialIs (← lastAuth w) "PLAINKEY01"))
       "exchange: exchange off leaves the feature exactly as it was")
@@ -1655,16 +1633,16 @@ def exchangeEdgeCases (ent : String) (ep : Endpoint) (refreshChain : Value) : SI
     -- TEST MODE REFRESHES NOTHING: a test-mode client with the exchange on runs
     -- an op without the endpoint ever being called, and the deterministic
     -- token is what the feature recorded as refreshed.
-    let seed ← emptyMap
+    let seed ← TestUtility.seedFor call
     let c ← Sdk.testSdk seed (← pin (← optsWith #[("base", .str "http://api.test")]
       (← xsecrets #[refreshChain] (← xopts))))
-    let err ← attempt c ent
+    let err ← attempt c call
     check (err.isNone && (← refreshed.get).size == 0 && (← refreshes c) == 1.0)
       "exchange: test mode refreshes nothing and needs no token endpoint")
 
 /-- A new refresh token an answer gives is the one sent next, until the store
     changes its own. Each call is refused once, and so refreshes the token. -/
-def rotationCases (ent : String) : SIO Unit := do
+def rotationCases (call : TestUtility.Call) : SIO Unit := do
   let ep ← mkEndpoint
   let base := ("base", Value.str "http://api.test")
   let asks (name token : String) : String := "{\"" ++ name ++ "\":\"" ++ token ++ "\"}"
@@ -1680,10 +1658,10 @@ def rotationCases (ent : String) : SIO Unit := do
     let w ← mkWire 401.0 (some 200.0)
     let c ← endpointClient ep w (← optsWith #[base]
       (← xsecrets #[fileSpec] (← xopts) #[("cache", .bool cache)]))
-    let call : SIO (Option String) := do
+    let refusedOnce : SIO (Option String) := do
       w.status.set 401.0
-      attempt c ent
-    let outs := #[← call, ← call]
+      attempt c call
+    let outs := #[← refusedOnce, ← refusedOnce]
     let bodies ← sent
     let next := outs.all Option.isNone &&
       bodies == #["REFRESH01", "ROTATED01", "ROTATED02"].map (asks "refresh_token")
@@ -1696,7 +1674,7 @@ def rotationCases (ent : String) : SIO Unit := do
     check (!hasText said "ROTATED0") s!"exchange: a new refresh token is registered ({said})"
     if !cache then
       writeSecret "REFRESH_TOKEN" "REFRESH02"
-      let out ← call
+      let out ← refusedOnce
       let later := (← sent).extract 3
       let taken := out.isNone && later == #[asks "refresh_token" "REFRESH02"]
       check taken s!"exchange: a store that changes its refresh token has the new one sent ({out}, {later})"
@@ -1716,7 +1694,7 @@ def rotationCases (ent : String) : SIO Unit := do
     let w ← mkWire 401.0 (some 200.0)
     let _ ← attempt (← endpointClient ep w (← optsWith #[base]
       (← xsecrets #[← memoryOf #[("REFRESH_TOKEN", .str "r1")]]
-        (← xopts #[("request", .str request)])))) ent
+        (← xopts #[("request", .str request)])))) call
     let bodies ← sent
     let right := bodies == #[asks request "r1", asks request next]
     check right s!"exchange: {request} answered {answer} sends {next} next ({bodies})"
@@ -1725,7 +1703,7 @@ def rotationCases (ent : String) : SIO Unit := do
 
 /-- A call the transport makes while it holds a request refreshes the token:
     the refusal of the one that request carries takes the new one. -/
-def carriedCase (ent : String) : SIO Unit := do
+def carriedCase (call : TestUtility.Call) : SIO Unit := do
   let ep ← mkEndpoint
   let w ← mkWire
   let nested ← IO.mkRef false
@@ -1737,10 +1715,10 @@ def carriedCase (ent : String) : SIO Unit := do
       | _ => pure false
     if !(← nested.get) then
       nested.set true
-      let _ ← attempt (← gp ctx "client") ent
+      let _ ← attempt (← gp ctx "client") call
     w.status.set (if stale then 401.0 else 200.0)
     wireFetcher w ctx u f
-  let err ← attempt c ent
+  let err ← attempt c call
   let auths ← w.auth.get
   let refreshed := (← ep.refreshed.get).size
   check (err.isNone && refreshed == 1 && auths.size == 4 && (← credentialIs auths[2]! "STALE01") &&
@@ -1807,7 +1785,7 @@ def envMeet (ids : Array String) : Bool := (ids.map envKey).toList.eraseDups.len
 
 def skipCase (name reason : String) : SIO Unit := IO.println s!"skip: {name} ({reason})"
 
-def setCases (ent : String) : SIO Unit := do
+def setCases (call : TestUtility.Call) : SIO Unit := do
   let mut records := 0
   let mut several := 0
   let mut basics := 0
@@ -1826,7 +1804,7 @@ def setCases (ent : String) : SIO Unit := do
     let ep ← mkEndpoint
     let w ← mkWire
     let err ← attempt (← setClient w ep "auth/token"
-      (← setOptions set #[] #[("providers", ← newList #[chain])])) ent
+      (← setOptions set #[] #[("providers", ← newList #[chain])])) call
     let mut good := err.isNone
     let mut shown : Array String := #[]
     for sch in schemes do
@@ -1867,7 +1845,7 @@ def setCases (ent : String) : SIO Unit := do
       let ep ← mkEndpoint
       let w ← mkWire
       let err ← attempt (← setClient w ep "auth/token"
-        (← setOptions set #[] #[("providers", ← newList #[chain])])) ent
+        (← setOptions set #[] #[("providers", ← newList #[chain])])) call
       let want ← formed sch (SdkUtility.base64Encode "CHAINUSER01:CHAINPASS01")
       let got := ((← setSent w sch)[0]?).join
       check (err.isNone && got == some want) s!"{basicName} ({err}, {got})"
@@ -1901,7 +1879,7 @@ def setCases (ent : String) : SIO Unit := do
     let w ← mkWire 401.0 (some 200.0)
     let err ← attempt (← setClient w ep (tokenPathOf (some url))
       (← setOptions set #[(tokenId, .str "CALLER01"), (idId, .str "CLIENT01"), (secretId, .str "SECRET01")]
-        #[("providers", ← newList #[]), ("exchange", ← xopts)])) ent
+        #[("providers", ← newList #[]), ("exchange", ← xopts)])) call
     let sent ← setSent w sch
     let caller ← formed sch "CALLER01"
     let access ← formed sch "ACCESS01"
@@ -1920,7 +1898,7 @@ def setCases (ent : String) : SIO Unit := do
 
 /-- A refresh scheme's refresh sends the refresh token the chain holds by
     that record's id, else under the credential's name. -/
-def setRefreshCases (ent : String) : SIO Unit := do
+def setRefreshCases (call : TestUtility.Call) : SIO Unit := do
   let mut refreshed := 0
   let mut credname := 0
   let refreshName := "secrets sets: a refresh scheme asks the chain for its refresh token by that record's id"
@@ -1950,7 +1928,7 @@ def setRefreshCases (ent : String) : SIO Unit := do
       let w ← mkWire 401.0 (some 200.0)
       let err ← attempt (← setClient w ep (tokenPathOf (some url))
         (← setOptions set #[(tokenId, .str "CALLER01")] #[("providers", ← newList #[chain]),
-          ("exchange", ← xopts)])) ent
+          ("exchange", ← xopts)])) call
       let sent ← setSent w sch
       let refreshed ← ep.refreshed.get
       pure (err.isNone && sent == #[some caller, some access] && refreshed.size == 1, err, refreshed)
@@ -1969,7 +1947,7 @@ def setRefreshCases (ent : String) : SIO Unit := do
 
   IO.println s!"secrets: refresh sets asked the chain for the refresh token by its own id in {refreshed} set(s), and by the credential's name where that held none in {credname}"
 
-def setSignOnlyCase (ent : String) : SIO Unit := do
+def setSignOnlyCase (call : TestUtility.Call) : SIO Unit := do
   -- A set with no scheme to place a refreshed token refreshes none, with the
   -- exchange on: its request goes out as without it.
   let signOnlyName := "secrets sets: a set with no scheme to place a refreshed token refreshes none"
@@ -1991,7 +1969,7 @@ def setSignOnlyCase (ent : String) : SIO Unit := do
       let ep ← mkEndpoint
       let w ← mkWire
       let err ← attempt (← setClient w ep "auth/token"
-        (← setOptions set held #[("providers", ← newList #[]), ("exchange", ← xopts)])) ent
+        (← setOptions set held #[("providers", ← newList #[]), ("exchange", ← xopts)])) call
       let sent ← w.sent.get
       let refreshed := (← ep.refreshed.get).size
       check (err.isNone && sent == 1 && refreshed == 0)
@@ -2000,7 +1978,7 @@ def setSignOnlyCase (ent : String) : SIO Unit := do
 
 /-- Each value given in code reaches its own scheme where two records meet
     as environment names. -/
-def setGivenCase (ent : String) : SIO Nat := do
+def setGivenCase (call : TestUtility.Call) : SIO Nat := do
   let name := "secrets sets: each value given in code reaches its own scheme where two records meet as environment names"
   match (← firstWhere fun set schemes => do
       pure (1 < schemes.size && (← kinds schemes).all rawKinds.contains && envMeet (← TestUtility.setIds set))) with
@@ -2013,7 +1991,7 @@ def setGivenCase (ent : String) : SIO Nat := do
     let w ← mkWire
     let err ← attempt (← setClient w ep "auth/token"
       (← setOptions set (ids.mapIdx fun i id => (id, Value.str ("GIVEN0" ++ toString i)))
-        #[("providers", ← newList #[])])) ent
+        #[("providers", ← newList #[])])) call
     let mut good := err.isNone
     let mut shown : Array String := #[]
     for sch in schemes do
@@ -2030,7 +2008,7 @@ def setGivenCase (ent : String) : SIO Nat := do
 
 /-- Each client scheme asks for its token with the scope its own exchange
     declares. -/
-def setScopeCases (ent : String) : SIO Nat := do
+def setScopeCases (call : TestUtility.Call) : SIO Nat := do
   let name := "secrets sets: each client scheme asks for its token with the scope its own exchange declares"
   let mut count := 0
   for set in (← TestUtility.configSets) do
@@ -2046,7 +2024,7 @@ def setScopeCases (ent : String) : SIO Nat := do
     let w ← mkWire
     let err ← attempt (← setClient w ep (tokenPathOf (some (← gpS exchange "url")))
       (← setOptions set #[(idId, .str "CLIENT01"), (secretId, .str "SECRET01")]
-        #[("providers", ← newList #[]), ("exchange", ← xopts)])) ent
+        #[("providers", ← newList #[]), ("exchange", ← xopts)])) call
     let bodies ← (← sentFetchdefs ep).mapM (gp · "body")
     let field (body : Value) : Array String := match body with
       | .str b => ((b.splitOn "&").filter (·.startsWith "scope=")).toArray.map fun p => (p.drop 6).toString
@@ -2060,7 +2038,7 @@ def setScopeCases (ent : String) : SIO Nat := do
 
 /-- A set the chain resolves in part is asked again on the next request: its
     key is missing from the chain at first, and held after. -/
-def setAgainCases (ent : String) : SIO Nat := do
+def setAgainCases (call : TestUtility.Call) : SIO Nat := do
   let name := "secrets sets: a set the chain resolves in part is asked again on the next request"
   let mut count := 0
   for set in (← TestUtility.configSets) do
@@ -2090,9 +2068,9 @@ def setAgainCases (ent : String) : SIO Nat := do
       let w ← mkWire
       let client ← setClient w ep (tokenPathOf (some (← gpS (← gp payer "exchange") "url")))
         (← setOptions set held #[("providers", ← newList #[disk]), ("exchange", ← xopts)])
-      let first ← attempt client ent
+      let first ← attempt client call
       writeSecret keyFile "LATEKEY01"
-      let second ← attempt client ent
+      let second ← attempt client call
       dropSecret keyFile
       let keySent ← setSent w keySch
       let refresherSent ← setSent w payer
@@ -2179,18 +2157,18 @@ def setCallerCases : SIO Unit := do
   IO.println (s!"secrets: the caller's credential went out beside {beside} set(s) resolved in part, " ++
     s!"gave way to {gave} other set(s), and went out for {gave} that resolved none")
 
-def setResolveCases (ent : String) : SIO Unit := do
-  let given ← setGivenCase ent
-  let scopes ← setScopeCases ent
-  let again ← setAgainCases ent
+def setResolveCases (call : TestUtility.Call) : SIO Unit := do
+  let given ← setGivenCase call
+  let scopes ← setScopeCases call
+  let again ← setAgainCases call
   IO.println s!"secrets: {given} value(s) given in code reached their own scheme, {scopes} token request(s) carried their scheme's scope, and {again} set(s) resolved in part were asked again"
 
-def run (ent : String) : SIO Unit := do
-  inactiveCases ent
-  chainCases ent
-  refusalCases ent
-  recoveryCases ent
-  vocabularyCases ent
+def run (call : TestUtility.Call) : SIO Unit := do
+  inactiveCases call
+  chainCases call
+  refusalCases call
+  recoveryCases call
+  vocabularyCases call
   -- ---- the exchange ----------------------------------------------------
   --
   -- A LIVE client whose base transport answers the token endpoint itself and
@@ -2199,38 +2177,38 @@ def run (ent : String) : SIO Unit := do
   -- from the first.
   let ep ← mkEndpoint
   let refreshChain ← memoryOf #[("REFRESH_TOKEN", .str "r1")]
-  exchangeCases ent ep refreshChain
-  exchangeEdgeCases ent ep refreshChain
-  exchangeTransportCases ent
-  expiryCases ent
-  urlCases ent
-  placementCases ent
-  rotationCases ent
-  carriedCase ent
-  queryCookieCases ent
-  grantCases ent
-  bareCases ent
-  setCases ent
-  setRefreshCases ent
-  setSignOnlyCase ent
-  setResolveCases ent
+  exchangeCases call ep refreshChain
+  exchangeEdgeCases call ep refreshChain
+  exchangeTransportCases call
+  expiryCases call
+  urlCases call
+  placementCases call
+  rotationCases call
+  carriedCase call
+  queryCookieCases call
+  grantCases call
+  bareCases call
+  setCases call
+  setRefreshCases call
+  setSignOnlyCase call
+  setResolveCases call
 
 def main : IO UInt32 := do
   let sctx ← mkCtx
   let go : SIO Unit := do
-    match (← findListEntity) with
-    | none => fail "secrets: no entity with a parameterless list op to drive - the suite cannot run"
-    | some ent =>
-      let noauth ← noAuth
-      if noauth then
-        IO.println "skip: secrets with auth on (this SDK's config declares no auth, so it places no credential)"
-      else if !(← scheme).pinned then
-        IO.println s!"skip: secrets with auth on ({TestUtility.unkeyedReason})"
-      else
-        run ent
-        ownCases
-        setCallerCases
-      authOffCases ent noauth
+    let noauth ← noAuth
+    let asked := (← TestUtility.sdkCalls)[0]?
+    if asked.isNone then
+      IO.println s!"skip: secrets: the cases that call an operation ({TestUtility.uncalledReason})"
+    if noauth then
+      IO.println "skip: secrets with auth on (this SDK's config declares no auth, so it places no credential)"
+    else if !(← scheme).pinned then
+      IO.println s!"skip: secrets with auth on ({TestUtility.unkeyedReason})"
+    else
+      if let some call := asked then run call
+      ownCases
+      setCallerCases
+    if let some call := asked then authOffCases call noauth
     heapCases
   go.run sctx
   let p ← npass.get

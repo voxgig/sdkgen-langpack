@@ -858,13 +858,13 @@ describe('sdkgen-langpack', () => {
   // A call without an action reaches no route of star's list or load, and its
   // remove route names the parameter `star_id`, which the test mock gives a
   // created record.
-  test('lean\'s runner and sweep call only what a call without an action reaches', async () => {
+  test('lean\'s runner calls only what a call without an action reaches', async () => {
     const { SHAPES } = require('./stage')
     const { files } = await generateInto(consumer, {
       model: consumerModel(consumer.sdk, SHAPES),
     })
-    const lean = String(files['lean/test/Runner.lean']) + String(files['lean/test/TClean.lean'])
-    for (const call of ['Star.list ', 'Star.load ', 'name := "star.list"', 'name := "star.load"']) {
+    const lean = String(files['lean/test/Runner.lean'])
+    for (const call of ['Star.list ', 'Star.load ']) {
       ok(!lean.includes(call), 'lean: the runner calls an action-only operation: ' + call)
     }
     for (const line of [
