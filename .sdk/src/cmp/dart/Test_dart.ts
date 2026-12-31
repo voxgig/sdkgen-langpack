@@ -11,6 +11,7 @@ import { cmp, each, snakify, Folder, File, Content, entityCollection,
   targetFeatures, TestControl } from '@voxgig/sdkgen'
 
 
+import { TestCalls } from './TestCalls_dart'
 import { TestClean } from './TestClean_dart'
 import { TestDirect } from './TestDirect_dart'
 import { TestEntity } from './TestEntity_dart'
@@ -116,6 +117,8 @@ Future<void> main() async {
 }
 `)
     })
+
+    TestCalls({ target })
 
     TestClean({ target })
 
