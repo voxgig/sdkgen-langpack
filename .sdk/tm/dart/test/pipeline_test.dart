@@ -1878,6 +1878,15 @@ void tests() {
       }
     });
 
+    test('a whole . or .. is refused only where the route holds the parameter', (t) {
+      for (final id in ['.', '..']) {
+        final given = {'params': {'id': id}};
+        equal('http://h/graphql', asked('/graphql', {}, given));
+        equal('http://h/x?q=$id', asked('/x?q={id}', {}, given));
+        equal('url_param_invalid', errcode(asked('/x/{id}', {}, given)), id);
+      }
+    });
+
     test('a list or a map in a path goes out in the simple style, and an empty one fills nothing',
         (t) {
       for (final (id, route) in <(dynamic, String)>[
@@ -2790,15 +2799,6 @@ void tests() {
       equal(7, (await call('load', reqmatch: sent))['data']?['page']);
     });
 
-    test('a created record carries the id its route names', (t) async {
-      final res = await run('create', {'star': <String, dynamic>{}},
-          reqdata: {'title': 'n'});
-      equal(200, res['status']);
-      ok(null != res['data']['id']);
-      equal(res['data']['id'], res['data']['star_id']);
-    });
-  });
-
     test('a list that a call gives replaces the stored one, and a map is merged by name',
         (t) async {
       final lend = <String, dynamic>{
@@ -2847,6 +2847,15 @@ void tests() {
         deepEqual(want, (await call('load', reqmatch: {'id': 's1'}))['data'], op);
       }
     });
+
+    test('a created record carries the id its route names', (t) async {
+      final res = await run('create', {'star': <String, dynamic>{}},
+          reqdata: {'title': 'n'});
+      equal(200, res['status']);
+      ok(null != res['data']['id']);
+      equal(res['data']['id'], res['data']['star_id']);
+    });
+  });
 
   describe('pipeline:the GET-only guard', () {
     test('a GET-only run refuses every method but GET before it is sent',

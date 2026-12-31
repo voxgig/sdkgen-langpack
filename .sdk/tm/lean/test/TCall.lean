@@ -130,10 +130,12 @@ def graphqlCases : SIO Unit := do
   let (client, sent) ← calls "update" ("{\"kind\": \"graphql\", \"method\": \"POST\", " ++
     "\"orig\": \"moonUpdate\", \"parts\": [], \"args\": {}, \"graphql\": {\"doc\": \"q\", \"vars\": [" ++
     "{\"name\": \"id\", \"from\": \"id\"}, {\"name\": \"input\", \"from\": \"\"}]}}")
-  let given ← newMap #[("id", .str "m1"), ("title", .str "T")]
-  let _ ← SdkRuntime.opUpdate client "zzmoon" (← emptyMap) given (← emptyMap)
+  for id in #["m1", "."] do
+    let given ← newMap #[("id", .str id), ("title", .str "T")]
+    let _ ← SdkRuntime.opUpdate client "zzmoon" (← emptyMap) given (← emptyMap)
   let bodies := (← sent.get).map (·.2)
-  check (bodies == #["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
+  check (bodies == #["m1", "."].map fun id =>
+      "{\"query\":\"q\",\"variables\":{\"id\":\"" ++ id ++ "\",\"input\":{\"title\":\"T\"}}}")
     s!"a GraphQL input object leaves out what another variable takes ({bodies})"
   for (named, status, code, missing) in
       [("\"type\": \"NOT_FOUND\", ", 200.0, "request_notfound", true),
@@ -693,8 +695,6 @@ def keptRecordCases : SIO Unit := do
   let titles ← #[cleared, loaded].mapM (lookupRaw · (.str "title"))
   check (titles == (#[.null, .null] : Array Value)) "and a null that an update gives clears its field"
 
-/-- A call that names an action acts on the record its id names. The action
-    stands first, as in a GraphQL API whose fields it is read from. -/
 /-- A list that a call gives takes the stored one's place, and a map is merged
     name by name. -/
 def replacedListCases : SIO Unit := do
@@ -720,6 +720,8 @@ def replacedListCases : SIO Unit := do
           "{\"codes\":[],\"name\":\"n\",\"deep\":{\"rows\":[[3],{\"a\":4}],\"kept\":true}}")
         s!"test mode: a list that a call gives replaces the stored one ({action} {tags} {box})"
 
+/-- A call that names an action acts on the record its id names. The action
+    stands first, as in a GraphQL API whose fields it is read from. -/
 def actedRecordCases : SIO Unit := do
   let own := [pointOf ["moon", "{id}", "lend"] ["reader"] "lend", pointOf ["moon", "{id}"] []]
   let sdk ← mockOf [("load", own), ("create", own), ("update", own), ("remove", own),
@@ -763,9 +765,9 @@ def main (args : List String) : IO UInt32 := do
   seededRecordCases.run sctx
   routedRecordCases.run sctx
   keptRecordCases.run sctx
+  replacedListCases.run sctx
   actedRecordCases.run sctx
   let p ← npass.get
-  replacedListCases.run sctx
   let f ← nfail.get
   IO.println s!"\ncall: PASS {p}  FAIL {f}"
   return if f > 0 then 1 else 0

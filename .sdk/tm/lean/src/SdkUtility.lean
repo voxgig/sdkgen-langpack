@@ -2400,14 +2400,15 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
       let sent ← (← simpleItems v).mapM escurlS
       if !sent.isEmpty then do
         let text := ",".intercalate sent.toList
-        -- A whole . or .. is a dot segment, which moves the request to another route.
-        if text == "." || text == ".." then
+        let place := "{" ++ k ++ "}"
+        -- A whole . or .. in the route is a dot segment, which moves the request to another one.
+        if (text == "." || text == "..") && (url.splitOn place).length > 1 then
           let e ← mkErr "url_param_invalid"
             ("URL path parameter " ++ k ++ " cannot be \"" ++ text ++ "\".")
           return (.str "", some e)
         sp resmatch k v
-        url := url.replace ("{" ++ k ++ "}") text
-        tail := tail.replace ("{" ++ k ++ "}") text
+        url := url.replace place text
+        tail := tail.replace place text
     -- A placeholder left in the route would send the request to the wrong route.
     -- The base's own placeholders are server variables, resolved with the options.
     let base' := (base.toList.reverse.dropWhile (· == '/')).reverse

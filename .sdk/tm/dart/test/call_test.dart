@@ -320,29 +320,32 @@ void tests() {
   });
 
   describe('call:graphql', () {
-    test('an input object leaves out what another variable takes', (t) async {
-      final req = await _Calls('update', <String, dynamic>{
-        'kind': 'graphql',
-        'method': 'POST',
-        'orig': 'moonUpdate',
-        'parts': <dynamic>[],
-        'graphql': {
-          'doc': 'q',
-          'vars': [
-            {'name': 'id', 'from': 'id'},
-            {'name': 'input', 'from': ''},
-          ],
-        },
-      }).call({
-        'reqdata': {'id': 'm1', 'title': 'T'}
-      });
-      deepEqual(req['body'], {
-        'query': 'q',
-        'variables': {
-          'id': 'm1',
-          'input': {'title': 'T'}
-        },
-      });
+    test('an input object leaves out what another variable takes, which may be a dot',
+        (t) async {
+      for (final id in ['m1', '.']) {
+        final req = await _Calls('update', <String, dynamic>{
+          'kind': 'graphql',
+          'method': 'POST',
+          'orig': 'moonUpdate',
+          'parts': <dynamic>[],
+          'graphql': {
+            'doc': 'q',
+            'vars': [
+              {'name': 'id', 'from': 'id'},
+              {'name': 'input', 'from': ''},
+            ],
+          },
+        }).call({
+          'reqdata': {'id': id, 'title': 'T'}
+        });
+        deepEqual(req['body'], {
+          'query': 'q',
+          'variables': {
+            'id': id,
+            'input': {'title': 'T'}
+          },
+        });
+      }
     });
 
     test('a failed raw request gives the code, by the kind its server names, and the status',

@@ -2458,8 +2458,8 @@ makeUrlUtil ctx = do
         let texts = [(k, intercalate "," parts) | (k, parts) <- sent]
             fill text = foldl (\acc (k, enc) -> strReplaceAll acc ("{" ++ k ++ "}") enc) text texts
             (url1, tail1) = (fill url0, fill tail0)
-            -- A whole . or .. is a dot segment, which moves the request to another route.
-            dots = filter ((`elem` [".", ".."]) . snd) texts
+            -- A whole . or .. in the route is a dot segment, which moves the request to another one.
+            dots = [(k, text) | (k, text) <- texts, text `elem` [".", ".."], ("{" ++ k ++ "}") `isInfixOf` url0]
         -- A placeholder left in the route would send the request to the wrong route.
         -- The base's own placeholders are server variables, resolved with the options.
         let base' = dropWhileEnd (== '/') base

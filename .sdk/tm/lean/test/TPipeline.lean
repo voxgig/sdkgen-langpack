@@ -995,8 +995,8 @@ def makeUrlCases : SIO Unit := do
       "makeUrl: a placeholder in the base is a server variable")
 
 def listedPathCases : SIO Unit := do
-  let filled (val : Value) : SIO String := do
-    let spec ← newMap #[("base", .str "http://h"), ("path", .str "/x/{id}"), ("params", ← newMap #[("id", val)])]
+  let filled (path : String) (val : Value) : SIO String := do
+    let spec ← newMap #[("base", .str "http://h"), ("path", .str path), ("params", ← newMap #[("id", val)])]
     let (url, refused) ← SdkUtility.makeUrl (← newMap #[("spec", spec), ("result", ← emptyMap)])
     match refused with
     | some e => gpS e "code"
@@ -1010,10 +1010,14 @@ def listedPathCases : SIO Unit := do
     (← newList #[.str ".."], "url_param_invalid")]
   let mut wrong : Array String := #[]
   for (val, want) in given do
-    let got ← filled val
+    let got ← filled "/x/{id}" val
     if got != want then wrong := wrong.push (want ++ ": " ++ got)
   check wrong.isEmpty
     s!"makeUrl: a list or a map goes out in the simple style, and an empty one fills nothing ({wrong})"
+  for id in [".", ".."] do
+    let got ← #["/graphql", "/x?q={id}", "/x/{id}"].mapM fun path => filled path (.str id)
+    check (got == #["http://h/graphql", "http://h/x?q=" ++ id, "url_param_invalid"])
+      s!"makeUrl: a whole . or .. is refused only where the route holds the parameter ({got})"
 
   let query ← newMap #[("m", ← newMap #[("a", .num 1.0), ("b", .null)]),
     ("q", ← newList #[.str "a", .null, .str "b"]), ("z", .null)]
