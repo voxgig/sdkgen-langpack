@@ -118,16 +118,17 @@ def slotValue (place name url : String) (f : Value) : SIO (Option String) := do
     | .str a => pure (some a)
     | _ => pure none
 
-/-- Is `h` the credential `token` in the form prepareAuth writes in `place`:
-    in a header, behind the prefix a default client resolves and, under the
-    first scheme's HTTP Basic, as the encoded `token:secret` pair. -/
-def credentialIs (place : String) (h : Option String) (token : String) (secret : String := "") :
-    SIO Bool := do
+/-- Is `h` the credential `token` in the form prepareAuth writes for `scheme` in
+    `place`: in a header, behind the prefix a default client resolves, or the
+    scheme's own where its set holds several, and, under HTTP Basic, as the
+    encoded `token:secret` pair. -/
+def credentialIs (scheme : Value) (lone : Bool) (place : String) (h : Option String)
+    (token secret : String) : SIO Bool := do
   if place != "header" then return h == some token
-  let held ← Sdk.options (← TestUtility.testSdk (← emptyMap) (← emptyMap))
-  let pfx := SdkUtility.vs (← SdkOption.walkKeys held
-    (TestUtility.keysOf (TestUtility.pathOf "auth.prefix")))
-  let value := if (← gpS (← TestUtility.firstScheme) "kind") == "basic" then
+  let pfx := SdkUtility.vs (← if !lone then gp (← gp scheme "auth") "prefix"
+    else SdkOption.walkKeys (← Sdk.options (← TestUtility.testSdk (← emptyMap) (← emptyMap)))
+      (TestUtility.keysOf (TestUtility.pathOf "auth.prefix")))
+  let value := if (← gpS scheme "kind") == "basic" then
     SdkUtility.base64Encode (token ++ ":" ++ secret) else token
   pure (h == some (if pfx == "" then value else pfx ++ " " ++ value))
 
@@ -1522,7 +1523,8 @@ def apikeyWireCases : SIO Unit := do
   match (← TestUtility.sdkCalls)[0]? with
   | none => IO.println s!"skip - pipeline credential: {TestUtility.uncalledReason}"
   | some call =>
-    if (← gpS (← TestUtility.firstScheme) "kind") == "hmac" then
+    let first ← TestUtility.firstScheme
+    if (← gpS first "kind") == "hmac" then
       IO.println "skip - pipeline credential: the first scheme signs, which the hmac feature does"
       return
     let holder ← newMap #[("config", ← SdkJson.jsonRead SdkConfig.configJson)]
@@ -1535,14 +1537,25 @@ def apikeyWireCases : SIO Unit := do
       let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
                           ("body", ← emptyMap), ("headers", ← emptyMap)]
       pure (resp, none)
-    let given ← TestUtility.credentialPairs none (.str "WIREKEY01") (.str "WIRESECRET02")
-    let secret := if 1 < given.size then "WIRESECRET02" else ""
+    let mut schemes := #[first]
+    if let some set := (← TestUtility.configSets)[0]? then schemes ← TestUtility.setSchemesOf set
+    let slotOf (scheme : Value) : SIO (String × String) := do
+      pure (SdkUtility.credentialPlace (← SdkOption.schemeIn scheme) (← gp (← gp scheme "auth") "name"))
+    -- Of schemes that share a place, the last one's credential is sent.
+    let mut given : Array (String × Value) := #[]
+    let mut placed := first
+    for scheme in schemes do
+      let ids ← TestUtility.setIds (← TestUtility.loneSet scheme)
+      for i in [0:ids.size] do
+        given := given.push (TestUtility.settingPath ids[i]!,
+          .str (if i == 0 then "WIREKEY01" else "WIRESECRET02"))
+      if (← slotOf scheme) == (← slotOf first) then placed := scheme
     let opts ← TestUtility.nested given
     let c ← TestUtility.mkClientWith opts SdkConfig.configJson stub
     let _ ← TestUtility.runCall c call (← emptyMap)
     check ((← sent.get) == 1) "pipeline: the live client reached the transport exactly once"
     if (← SdkUtility.authDeclared c) then
-      check (← credentialIs place (← seen.get) "WIREKEY01" secret)
+      check (← credentialIs placed (schemes.size == 1) place (← seen.get) "WIREKEY01" "WIRESECRET02")
         "pipeline: the credential reaches the wire in the slot its scheme names"
     else
       check ((← seen.get).isNone)
