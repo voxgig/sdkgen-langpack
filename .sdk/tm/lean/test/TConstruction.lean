@@ -236,6 +236,15 @@ def alike (one two : TestUtility.At) : Bool :=
     (under.1, if under.1 == "header" then under.2.toLower else under.2)
   fold one == fold two
 
+/-- Which of these places a set sends a credential at: of those alike, the last. -/
+def sending (places : Array TestUtility.At) : Array Nat :=
+  (Array.range places.size).filter fun i =>
+    !((places.extract (i + 1) places.size).any (alike places[i]!))
+
+/-- Which of these places are alike to no other. -/
+def unshared (places : Array TestUtility.At) : Array Nat :=
+  (sending places).filter fun i => !((places.extract 0 i).any (alike places[i]!))
+
 def queryParam (name url : String) : Option String :=
   match url.splitOn "?" with
   | _ :: q :: _ =>
@@ -407,11 +416,26 @@ def keyedClient (auth : Value) (required : Array String) : SIO Unit := do
   ensure (what != "") s!"no credential was sent: {req.1} {req.2}"
   IO.println ("keyed: " ++ ", ".intercalate set.toList ++ " set, sent 1 request with " ++ what)
 
+/-- What an unauthorized answer says where these schemes lack these options, and
+    the feature that would place a credential for one of them. -/
+def unsetSaid (schemes : Array Value) (lacked : Array String) : SIO String := do
+  let many : Bool := 1 < lacked.size
+  let mut inactive := ""
+  for scheme in schemes do
+    let lacks := (← TestUtility.slotIds scheme).any fun id => lacked.contains (SdkOption.path id)
+    if let .str f := (← gp scheme "feature") then
+      if lacks && inactive == "" then
+        inactive := (if many then ", and" else " and") ++ " the " ++ f ++ " feature is not active"
+  let listed := if many then
+      ", ".intercalate lacked.toList.dropLast ++ " and " ++ (lacked.back?).getD ""
+    else (lacked[0]?).getD ""
+  pure (": the " ++ listed ++ (if many then " options are" else " option is") ++ " not set" ++ inactive)
+
 /-- The keyless client's request answered 401, through the stages an
     operation takes: the error names the options the scheme takes that the
     client has not set, and only those. With auth switched off it says that,
     and with a credential it reads as it always has. -/
-def keyless401 (auth : Value) (lone : Bool) (required needs : Array String) : SIO Unit := do
+def keyless401 (schemes : Array Value) (auth : Value) (required needs : Array String) : SIO Unit := do
   let under ← TestUtility.authAt auth
   let lastSent : IO.Ref (String × Value) ← IO.mkRef ("", Value.noval)
   let respond (pairs : Array (String × Value)) : SIO String := do
@@ -431,18 +455,16 @@ def keyless401 (auth : Value) (lone : Bool) (required needs : Array String) : SI
   let expect (got want : String) : SIO Unit :=
     ensure (got == want) s!"expected: {want}\n  actual:   {got}"
   let bare := "request: 401: Unauthorized"
-  let unset (ns : Array String) : String :=
-    ": the " ++ " and ".intercalate ns.toList ++
-      (if 1 < ns.size then " options are" else " option is") ++ " not set"
   let authoff := #[(SdkOption.path "auth.active", Value.bool false)]
   let k1 (ns : Array String) : Array (String × Value) := ns.map fun n => (n, .str "k1")
   if required.isEmpty then
-    expect (← respond #[]) (if needs.isEmpty then bare else bare ++ unset needs)
+    let hint ← if needs.isEmpty then pure "" else unsetSaid schemes needs
+    expect (← respond #[]) (bare ++ hint)
     IO.println ("keyless: 401 names " ++
       (if needs.isEmpty then "no option" else " and ".intercalate needs.toList))
     if 1 < needs.size then
       let set := needs.extract 1 needs.size
-      expect (← respond (k1 set)) (bare ++ unset (needs.extract 0 1))
+      expect (← respond (k1 set)) (bare ++ (← unsetSaid schemes (needs.extract 0 1)))
       IO.println ("keyless: 401 with " ++ " and ".intercalate set.toList ++ " set names " ++ needs[0]!)
   if !needs.isEmpty then
     expect (← respond authoff) (bare ++ ": auth is switched off for this client")
@@ -458,7 +480,7 @@ def keyless401 (auth : Value) (lone : Bool) (required needs : Array String) : SI
   -- What the caller sets under the scheme's name goes out where the client
   -- places no credential and gives way to the one it places, once either way,
   -- and the refusal names no option. A set of several schemes has no one name.
-  if !lone || ((← givenOf auth) == "" && needs.isEmpty) then
+  if 1 < schemes.size || ((← givenOf auth) == "" && needs.isEmpty) then
     IO.println "keyless: 401 with the caller's own credential: none, the first set has no one name"
     return
   let beside : Array (String × Array (String × Value) × Bool) :=
@@ -1164,7 +1186,45 @@ def severalPlaced (several : Array Value) : SIO Unit := do
         #["'" ++ sname ++ "'", TestUtility.pathOf ("auth." ++ key)]
   IO.println s!"sets: refused auth.name and auth.prefix for {several.size} set(s) of several schemes"
 
-/-- In a set of several, what the caller sets stands in for the scheme it
+/-- What a scheme sends for a value: under its prefix in a header. -/
+def formed (scheme : Value) (value : String) : SIO String := do
+  let (place, _) ← TestUtility.atOf scheme
+  let pre ← gpS (← gp scheme "auth") "prefix"
+  pure (if place == "header" && pre != "" then pre ++ " " ++ value else value)
+
+/-- With no feature placing it, each scheme of a set of several sends its own
+    options where the API declares it, whether the set is named or chosen by
+    its values. Of schemes that share a place the last one's credential is
+    there. -/
+def placesEach (joined : Array Value) : SIO Unit := do
+  let mut placed := 0
+  for set in joined do
+    let sname ← setName set
+    let schemes ← TestUtility.setSchemesOf set
+    let places ← schemes.mapM TestUtility.atOf
+    let keys ← emptyMap
+    for i in [0:schemes.size] do
+      let ids ← TestUtility.slotIds schemes[i]!
+      for n in [0:ids.size] do
+        TestUtility.placeAt keys (SdkOption.path ids[n]!) (.str s!"ZZSET{i}{n}")
+    let given : Array Value := #[← naming keys sname #[]] ++
+      (if (← choseSet keys) == sname then #[keys] else #[])
+    for opts in given do
+      let own ← quietly opts
+      SdkUtility.sp own "base" (.str keylessBase)
+      let (_, wire) ← wireGiven (← TestUtility.atPath own)
+      for i in sending places do
+        let scheme := schemes[i]!
+        let key := s!"ZZSET{i}"
+        let value := if (← gpS scheme "kind") == "basic" then
+          SdkUtility.base64Encode (key ++ "0:" ++ key ++ "1") else key ++ "0"
+        ensure ((← TestUtility.carriesAt wire places[i]!) == #[← formed scheme value])
+          s!"{sname}, {places[i]!.2}: {← shownWire wire}"
+        placed := placed + 1
+  IO.println (s!"sets: placed {placed} credential(s) of {joined.size} set(s) of several schemes, " ++
+    "each where its scheme declares it")
+
+/-- In a set of several, what the caller sets stands in for the one scheme it
     names and goes out beside the credentials of the others. Under the first
     set's name it gives way to another set, and goes out where that one sends
     nothing. -/
@@ -1179,14 +1239,15 @@ def callerBeside (together apart : Array Value) (declared : Array TestUtility.At
   let mut beside := 0
   for set in together do
     let schemes ← TestUtility.setSchemesOf set
-    for i in [0:schemes.size] do
-      let under ← TestUtility.atOf schemes[i]!
+    let places ← schemes.mapM TestUtility.atOf
+    for i in unshared places do
+      let under := places[i]!
       let mut ids : Array String := #[]
       let mut others : Array TestUtility.At := #[]
       for j in [0:schemes.size] do
         if i != j then
           ids := ids ++ (← TestUtility.slotIds schemes[j]!)
-          others := others.push (← TestUtility.atOf schemes[j]!)
+          others := others.push places[j]!
       for way in (← TestUtility.ways under "CALLER01") do
         let (seen, said, values, wire) ← send set under way ids
         ensure (values == #["CALLER01"] && said == "request: 401: Unauthorized") seen
@@ -1285,7 +1346,8 @@ def besideTest (sets : Array Value) (firstSet : Value) (declared : Array TestUti
     let schemes ← TestUtility.setSchemesOf set
     let kinds ← schemes.mapM (gpS · "kind")
     if !(← setCredential set).isEmpty || !kinds.all TestUtility.placingKinds.contains then continue
-    if 1 < schemes.size then together := together.push set
+    if 1 < schemes.size && !(unshared (← schemes.mapM TestUtility.atOf)).isEmpty then
+      together := together.push set
     let theirs ← placersOf schemes
     if (← setName set) != firstName && !declared.isEmpty &&
         !(theirs.any fun under => declared.any (alike under)) then apart := apart.push set
@@ -1310,6 +1372,12 @@ def setTests (sets : Array Value) (firstSet : Value) : SIO Unit := do
     pure (1 < (← TestUtility.setSchemesOf st).size && (← buildable st))
   if several.isEmpty then skipped "construction.sets_placement" "every set of this SDK holds one scheme"
   else run "construction.sets_placement" (severalPlaced several)
+  let joined ← sets.filterM fun st => do
+    let schemes ← TestUtility.setSchemesOf st
+    pure (1 < schemes.size && (← schemes.mapM (gpS · "kind")).all TestUtility.placingKinds.contains)
+  if joined.isEmpty then
+    skipped "construction.sets_places" "this SDK declares no set of several schemes that each place a credential"
+  else run "construction.sets_places" (placesEach joined)
   let needing ← sets.filterM fun st => do
     let fs ← (← TestUtility.setSchemesOf st).mapM (gp · "feature")
     pure ((← setName st) != "" && fs.any (!isNoval ·))
@@ -1377,7 +1445,7 @@ def main : IO UInt32 := do
       skipped "construction.keyed" "this SDK's config sets a credential or no scheme reads one"
     else if signs then skipped "construction.keyed" "the first scheme signs, which the hmac feature does"
     else run "construction.keyed" (keyedClient auth required)
-    keylessly "construction.keyless_401" (keyless401 auth lone required needs)
+    keylessly "construction.keyless_401" (keyless401 firstSchemes auth required needs)
     run "construction.moved" movedTest
     run "construction.retyped" retypedTest
     run "construction.retired" retiredTest

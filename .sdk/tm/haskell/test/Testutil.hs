@@ -283,10 +283,10 @@ refusedUnsigned opts = do
   hmac <- generates "hmac"
   pure (signing && not (null credential) && not hmac)
 
--- Why a test of where the credential goes skips: no scheme places one where
--- the client signs, or each that does encodes the key a raw case sends as given.
+-- Why a test of where the credential goes skips: no scheme places one alone where
+-- the client signs or sends several, or each encodes the key a raw case sends as given.
 unkeyedReason, unrawReason :: String
-unkeyedReason = "a client of these options signs, and this SDK declares no scheme placing a credential where its primary does"
+unkeyedReason = "a client of these options signs or sends several credentials, and this SDK declares no scheme placing one alone where its primary does"
 unrawReason = "this SDK declares no scheme sending a key as given where its primary places one"
 
 -- Each option by its id, and each active one by each path it was set at. A
