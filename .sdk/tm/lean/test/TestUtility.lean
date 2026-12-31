@@ -16,17 +16,77 @@ open SdkTypes
 
 namespace TestUtility
 
-/-- Whether a call reaches the point without a parameter. A path needs each of
-    its own, a GraphQL field those it requires. -/
-def plainPoint (pt : Value) : SIO Bool := do
-  let routed := SdkUtility.isNov (← SdkUtility.gp pt "graphql")
-  match (← SdkUtility.gp (← SdkUtility.gp pt "args") "params") with
-  | .list ps =>
-    for p in (← listItems ps) do
-      let reqd := match (← SdkUtility.gp p "reqd") with | .bool b => b | _ => false
-      if routed || reqd then return false
-    pure true
-  | _ => pure true
+/-- An operation of an entity, and what one of its endpoints needs to be
+    given. -/
+structure Call where
+  entity : String
+  op : String
+  given : Array (String × Value)
+
+/-- Why a check that calls an operation skips. -/
+def uncalledReason : String := "this SDK declares no operation to call"
+
+def sampleArg (kind : String) : Value :=
+  if kind == "`$INTEGER`" || kind == "`$NUMBER`" then .num 1.0
+  else if kind == "`$BOOLEAN`" then .bool true
+  else .str "x01"
+
+/-- What a call has to give an endpoint: each argument it requires, by its
+    type, any other name that chooses the endpoint but one the client sends,
+    and its action. -/
+def neededArgs (point : Value) : SIO (Array (String × Value)) := do
+  let select ← SdkUtility.gp point "select"
+  let mut routed : Array String := #[]
+  let mut typed : Array (String × Value) := #[]
+  for kind in #["params", "query", "header", "cookie"] do
+    for arg in (← SdkUtility.argDefs point kind) do
+      let name ← SdkUtility.gpS arg "name"
+      if kind != "params" then routed := routed.push name
+      if SdkUtility.truthy (← SdkUtility.gp arg "reqd") then
+        typed := typed.push (name, sampleArg (← SdkUtility.gpS arg "type"))
+  let mut out : Array (String × Value) := #[]
+  for chosen in (← listItemsOf (← SdkUtility.gp select "exist")) do
+    let name := SdkUtility.vs chosen
+    if !(routed.contains name || typed.any (·.1 == name)) then out := out.push (name, .str "x01")
+  let action ← match (← SdkUtility.gp select "$action") with
+    | .str a => pure #[("$action", Value.str a)]
+    | _ => pure #[]
+  pure (out ++ typed ++ action)
+
+/-- Every endpoint of these operations, each with the call that reaches it. -/
+def endpoints (ops : Array String) : SIO (Array (Call × Value)) := do
+  let entities ← SdkUtility.gp (← SdkJson.jsonRead SdkConfig.configJson) "entity"
+  let mut out : Array (Call × Value) := #[]
+  for entity in (← keysof entities) do
+    let declared ← SdkUtility.gp (← SdkUtility.gp entities entity) "op"
+    for op in ops do
+      for point in (← listItemsOf (← SdkUtility.gp (← SdkUtility.gp declared op) "points")) do
+        out := out.push ({ entity, op, given := ← neededArgs point }, point)
+  pure out
+
+/-- What this SDK can be asked: its lists and loads, or its writes where it
+    declares neither. -/
+def sdkCalls : SIO (Array Call) := do
+  let reads ← endpoints #["list", "load"]
+  let asked ← if reads.isEmpty then endpoints #["remove", "update", "patch", "create"] else pure reads
+  pure (asked.map (·.1))
+
+/-- Makes a call, under the caller's control map. -/
+def runCall (client : Value) (call : Call) (ctrl : Value) : SIO Value := do
+  let given ← newMap call.given
+  match call.op with
+  | "list" => SdkRuntime.opList client call.entity given ctrl
+  | "load" => SdkRuntime.opLoad client call.entity given ctrl
+  | "create" => SdkRuntime.opCreate client call.entity given ctrl
+  | "update" => SdkRuntime.opUpdate client call.entity (← emptyMap) given ctrl
+  | "patch" => SdkRuntime.opPatch client call.entity (← emptyMap) given ctrl
+  | _ => SdkRuntime.opRemove client call.entity given ctrl
+
+/-- A seed holding one record of what a call gives, which answers it. -/
+def seedFor (call : Call) : SIO Value := do
+  let key := ((call.given.find? (·.1 == "id")).map (SdkRuntime.idText ·.2)).getD "x01"
+  let record ← newMap (call.given.filter (·.1 != "$action"))
+  newMap #[("existing", ← newMap #[(call.entity, ← newMap #[(key, record)])])]
 
 def depth (path : String) : Nat := (path.splitOn ".").length
 

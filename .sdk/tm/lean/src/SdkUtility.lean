@@ -1314,10 +1314,17 @@ def mediaHeaders (point headers : Value) : SIO Value := do
     if !(← hasHeader headers "content-type") then sp headers "content-type" (.str media)
   pure headers
 
+/-- The text that goes out in a URL, a header or a cookie: a list or a map as
+    its JSON text, unless it holds itself. -/
+def wireText (val : Value) : SIO String := do
+  if !(isnode val) then jsString val
+  else if ← hasCycle val then stringify val
+  else jsonEncode val
+
 /-- The form style of a cookie parameter: a list repeats the name, a map sends
     its own keys, and every value is percent-encoded. -/
 def cookiePair (wire : String) (val : Value) : SIO String := do
-  let esc (v : Value) : SIO String := do escurlS (← stringify v)
+  let esc (v : Value) : SIO String := do escurlS (← wireText v)
   let pairs ← match val with
     | .list i => do (← listItems i).mapM (fun x => do pure (wire ++ "=" ++ (← esc x)))
     | .map _ => do (← keysof val).mapM (fun k => do
@@ -1350,12 +1357,12 @@ def simpleItems (val : Value) : SIO (Array String) := do
   match val with
   | .list _ =>
     for item in (← listItemsOf val) do
-      if !(isNullish item) then out := out.push (← stringify item)
+      if !(isNullish item) then out := out.push (← wireText item)
   | .map _ =>
     for name in (← keysof val) do
       let item ← getpropRaw val name
-      if !(isNullish item) then out := (out.push name).push (← stringify item)
-  | _ => if !(isNullish val) then out := out.push (← stringify val)
+      if !(isNullish item) then out := (out.push name).push (← wireText item)
+  | _ => if !(isNullish val) then out := out.push (← wireText val)
   pure out
 
 def headerValue (name : String) (val : Value) : SIO String := do
@@ -1606,7 +1613,7 @@ def registerNamed (ctx : Value) (names : Array (String × String)) (name : Strin
     (vals : Array Value) : SIO Unit := do
   if names.contains name then
     for v in vals do
-      if !(isNullish v) then cleanAdd ctx (.str (← stringify v))
+      if !(isNullish v) then cleanAdd ctx (.str (← wireText v))
 
 /-- Registers what the query of a URL or a path carries under a scheme's name. -/
 def registerQuery (ctx : Value) (url : String) (params : Value := .noval) : SIO Unit := do
@@ -2272,13 +2279,21 @@ def queryDelimiter : String → String
   | "tabDelimited" => "%09"
   | _ => ","
 
+/-- Whether a value is a list that holds no list or map. -/
+def isFlat (val : Value) : SIO Bool := do
+  match val with
+  | .list i => pure (!((← listItems i).any fun item => isnode item))
+  | _ => pure false
+
 /-- A query value as its parameter's style and explode send it, where OpenAPI's
-    default is form and exploded. An empty list or map sends nothing. -/
+    default is form and exploded. An empty list or map sends nothing. A list in a
+    deepObject's map goes out as its items, unless one of them is a list or a
+    map. -/
 def queryPairs (point : Value) (key : String) (val : Value) : SIO (Array String) := do
   let esc (v : Value) : SIO String := do
     match v with
     | .null | .noval => pure ""
-    | _ => escurlS (← jsString v)
+    | _ => escurlS (← wireText v)
   let entries : Option (Array (Option String × Value)) ← match val with
     | .list i => do
       let items ← listItems i
@@ -2308,7 +2323,10 @@ def queryPairs (point : Value) (key : String) (val : Value) : SIO (Array String)
       let name := k.getD key
       let ev ← esc v
       if isMap && style == "deepObject" then
-        pairs := pairs.push ((← escurlS (key ++ "[" ++ name ++ "]")) ++ "=" ++ ev)
+        let texts ← if ← isFlat v then (← simpleItems v).mapM escurlS else pure #[ev]
+        if !texts.isEmpty then
+          pairs := pairs.push ((← escurlS (key ++ "[" ++ name ++ "]")) ++ "="
+            ++ "%2C".intercalate texts.toList)
       else if explode then
         pairs := pairs.push ((← escurlS name) ++ "=" ++ ev)
       else
@@ -2501,6 +2519,17 @@ def pointPresent (ctx reqsel statesel point : Value) (key : String) : SIO Bool :
   else
     pure (!(isNov (← gp reqsel key)) || !(isNov (← gp statesel key)))
 
+/-- Whether the call gives what another point asks for beyond all this one
+    does. -/
+def pointOutdone (ctx reqsel point : Value) : SIO Bool := do
+  match (← gp (← gp point "select") "unless") with
+  | .list i =>
+    (← listItems i).anyM fun names => do
+      match names with
+      | .list j => (← listItems j).allM fun key => pointPresent ctx reqsel .noval point (vs key)
+      | _ => pure false
+  | _ => pure false
+
 /-- The fields the points' select.exist lists that neither the call nor the
     entity holds, each named once. -/
 def absentFields (ctx reqsel statesel : Value) (points : Array Value) : SIO (Array String) := do
@@ -2592,7 +2621,7 @@ def makePoint (ctx : Value) : SIO Value := do
       for ek in (← listItems i) do
         if !(← pointPresent ctx reqsel statesel pt (vs ek)) then ok := false
     | _ => pure ()
-    if ok && ((← gp sel "$action") == action) then
+    if ok && ((← gp sel "$action") == action) && !(← pointOutdone ctx reqsel pt) then
       let score ← namedParams reqsel pt (← pointParamNames pt)
       if bestScore < score then
         chosen := pt

@@ -3,22 +3,16 @@ import { KIT, nom } from '@voxgig/apidef'
 
 import {
   cmp,
-  each,
   File,
   Content,
-  entityCollection,
   fact,
 } from '@voxgig/sdkgen'
-
-import { dartStringLiteral } from './utility_dart'
-import { dartAccessor } from './Language_dart'
 
 
 // The canary sweep (port of the ts TestClean component): canaries in every
 // credential slot, every diagnostic feature capturing into a sink, a real
 // operation through every outcome, and every emitted string searched for the
-// canaries and their encoded forms. Dart has no reflection, so the candidate
-// operations are listed at generation time.
+// canaries and their encoded forms.
 const TestClean = cmp(function TestClean(props: any) {
   const { model } = props.ctx$
 
@@ -30,49 +24,13 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  const rank: Record<string, number> = { list: 0, load: 1 }
-  const candidates: string[] = []
-  each(entityCollection(model))
-    .filter((e: any) => false !== e.active)
-    .forEach((ent: any) => {
-      const ops = Object.keys(ent.op || {})
-        .filter((op) => ['list', 'load', 'create', 'update', 'patch', 'remove'].includes(op))
-        .sort((a, b) => (rank[a] ?? 2) - (rank[b] ?? 2))
-      for (const op of ops) {
-        const params = pointParams(ent.op[op]).map(dartStringLiteral).join(', ')
-        candidates.push(
-          `  _Candidate('${ent.name}.${op}', <String>[${params}],\n` +
-          `      (sdk, match, ctrl) => sdk.${dartAccessor(nom(ent, 'Name'))}().${op}(match, ctrl),\n` +
-          `      (sdk, match, callopts) =>\n` +
-          `          sdk.${dartAccessor(nom(ent, 'Name'))}().stream('${op}', {'reqmatch': match}, callopts)),`)
-      }
-    })
-
-  File({ name: 'clean_test.dart' }, () => Content(render(nom(model.const, 'Name'), auth, candidates)))
+  File({ name: 'clean_test.dart' }, () => Content(render(nom(model.const, 'Name'), auth)))
 })
-
-
-// Every path parameter an operation's points declare, as the generated
-// config carries them (point.args.params[].name).
-function pointParams(op: any): string[] {
-  const vals = (x: any): any[] => null == x ? [] : Array.isArray(x) ? x : Object.values(x)
-  const names: string[] = []
-  for (const pt of vals(op?.points)) {
-    if (null == pt || false === pt.a) continue
-    for (const p of vals(pt.g?.params)) {
-      if (null != p && false !== p.a && 'string' === typeof p.n && !names.includes(p.n)) {
-        names.push(p.n)
-      }
-    }
-  }
-  return names
-}
 
 
 function render(
   Name: string,
   auth: { suppressed: boolean, where: string, name: string, basic: boolean },
-  candidates: string[],
 ): string {
   return `// ${Name} SDK secret-redaction sweep. GENERATED — do not edit.
 //
@@ -86,6 +44,7 @@ function render(
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'calls.dart' show Call, endpoints;
 import 'harness.dart';
 import 'feature/harness.dart' show hasFeature;
 import 'utility.dart'
@@ -462,96 +421,42 @@ ${Name}SDK makeSdk(Scenario scenario, List<Sink> sinks,
   return extendedClient(offline(opts));
 }
 
-class _Candidate {
-  final String name;
-  final List<String> params;
-  final Future<dynamic> Function(dynamic sdk, dynamic match, dynamic ctrl) run;
-  final Stream<dynamic> Function(dynamic sdk, dynamic match, dynamic callopts) stream;
-  const _Candidate(this.name, this.params, this.run, this.stream);
-}
-
-class _Target {
-  final _Candidate op;
-  final Map<String, dynamic> match;
-  const _Target(this.op, this.match);
-}
-
-// Every entity operation this SDK offers, list and load first.
-final CANDIDATES = <_Candidate>[
-${candidates.join('\n')}
-];
-
-// The first operation that completes against a plain 200: with no
-// arguments, else with every path parameter its points declare filled in.
-Future<_Target?> usableOp() async {
-  for (final c in CANDIDATES) {
-    final filled = <String, dynamic>{for (final p in c.params) p: 'p1'};
-    for (final match in [<String, dynamic>{}, filled]) {
-      final given = <String, dynamic>{
-        'utility': {
-          'fetcher': (dynamic ctx, dynamic url, dynamic fd) async =>
-              response(200, {'id': 'i1'}),
-        },
-      };
-      for (final name in config.credential) {
-        place(given, homeOf('$name'), CANARY[homeOf('$name')] ?? CANARY['apikey']);
-      }
-      credential(CANARY['apikey'], CANARY['secret'])
-          .forEach((key, value) => place(given, key, value));
-      final plain = ${Name}SDK(live(offline(given)));
-      try {
-        await c.run(plain, Map<String, dynamic>.of(match), <String, dynamic>{});
-        return _Target(c, match);
-      } catch (_e) {
-        continue;
-      }
+// The first call that completes against a plain 200, a list or a load before
+// a write.
+Future<Call?> usableCall() async {
+  for (final call in [
+    ...endpoints(const ['list', 'load']),
+    ...endpoints(const ['create', 'update', 'patch', 'remove']),
+  ]) {
+    final given = <String, dynamic>{
+      'utility': {
+        'fetcher': (dynamic ctx, dynamic url, dynamic fd) async =>
+            response(200, {'id': 'i1'}),
+      },
+    };
+    for (final name in config.credential) {
+      place(given, homeOf('$name'), CANARY[homeOf('$name')] ?? CANARY['apikey']);
+    }
+    credential(CANARY['apikey'], CANARY['secret'])
+        .forEach((key, value) => place(given, key, value));
+    final plain = ${Name}SDK(live(offline(given)));
+    try {
+      await call.run(plain, <String, dynamic>{});
+      return call;
+    } catch (_e) {
+      continue;
     }
   }
   return null;
 }
 
-class _BinaryTarget {
-  final _Target target;
-  final String? media;
-  const _BinaryTarget(this.target, this.media);
-}
-
-// The first operation with a point that sends a raw body the model marks
-// binary, with all that a call on that point needs filled in.
-_BinaryTarget? binaryOp() {
-  for (final c in CANDIDATES) {
-    final at = c.name.indexOf('.');
-    final ent = config.entity[c.name.substring(0, at)];
-    final opdef = ent is Map && ent['op'] is Map ? ent['op'][c.name.substring(at + 1)] : null;
-    final points = opdef is Map ? opdef['points'] : null;
-    for (final point in points is List ? points : const []) {
-      final body = point is Map ? point['body'] : null;
-      if (body is! Map || 'raw' != body['kind'] || true != body['binary']) {
-        continue;
-      }
-      final match = <String, dynamic>{};
-      final args = point['args'];
-      final params = args is Map ? args['params'] : null;
-      for (final p in params is List ? params : const []) {
-        if (p is Map && p['name'] is String) {
-          match[p['name']] = 'p1';
-        }
-      }
-      final select = point['select'];
-      final exist = select is Map ? select['exist'] : null;
-      for (final name in exist is List ? exist : const []) {
-        match['$name'] = 'p1';
-      }
-      final action = select is Map ? select[r'\$action'] : null;
-      if (null != action) {
-        match[r'\$action'] = action;
-      }
-      final media = body['media'];
-      return _BinaryTarget(_Target(c, match), media is String ? media : null);
-    }
-  }
-  return null;
-}
+// The first call that sends a raw body the model marks binary.
+Call? binaryCall() =>
+    endpoints(const ['list', 'load', 'create', 'update', 'patch', 'remove'])
+        .where((call) {
+      final body = call.point['body'];
+      return body is Map && 'raw' == body['kind'] && true == body['binary'];
+    }).firstOrNull;
 
 // An error with a code of its own, as a library a hook calls might throw.
 class HookError implements Exception {
@@ -634,15 +539,14 @@ class StreamOkFeature extends BaseFeature {
   }
 }
 
-Future<dynamic> drive(dynamic sdk, _Target target, Map<String, dynamic> ctrl,
+Future<dynamic> drive(dynamic sdk, Call call, Map<String, dynamic> ctrl,
     List<Sink> sinks, [Map<String, dynamic>? data]) async {
   // A caller may keep the record it passed rather than read ctrl['explain'].
   final held = ctrl['explain'];
   dynamic out;
   dynamic err;
   try {
-    out = await target.op.run(
-        sdk, <String, dynamic>{...target.match, ...(data ?? {})}, ctrl);
+    out = await call.run(sdk, ctrl, data);
   } catch (e) {
     err = e;
   }
@@ -677,8 +581,8 @@ final VARIANTS = <_Variant>[
 void tests() {
   describe('clean', () {
     test('no credential leaves the SDK in any form', (t) async {
-      final target = await usableOp();
-      if (null == target) {
+      final call = await usableCall();
+      if (null == call) {
         t.skip('no operation of this SDK completes against a plain 200; nothing to sweep');
         return;
       }
@@ -691,7 +595,7 @@ void tests() {
         for (final variant in VARIANTS) {
           final sdk = makeSdk(scenario, sinks);
           final ctrl = variant.ctrl();
-          final err = await drive(sdk, target, ctrl, sinks);
+          final err = await drive(sdk, call, ctrl, sinks);
           final key = scenario.name + '/' + variant.name;
           if (null != err) {
             errors[key] = err;
@@ -734,7 +638,7 @@ void tests() {
       // and so does the explain record it leaves behind.
       for (final unexpected in [false, true]) {
         final hooked = makeSdk(SCENARIOS[0], sinks, null, [ThrowFeature(unexpected)]);
-        final hookerr = await drive(hooked, target,
+        final hookerr = await drive(hooked, call,
             <String, dynamic>{'explain': <String, dynamic>{}}, sinks);
         ok(null != hookerr, 'the throwing hook should fail the operation');
       }
@@ -750,8 +654,7 @@ void tests() {
         final explain = <String, dynamic>{};
         dynamic streamerr;
         try {
-          await for (final _ in target.op.stream(streamed,
-              Map<String, dynamic>.of(target.match), {
+          await for (final _ in call.stream(streamed, {
             'ctrl': {'explain': explain}
           })) {}
         } catch (e) {
@@ -773,7 +676,7 @@ void tests() {
         if (KEYS.isNotEmpty) SCENARIOS[3],
       ]) {
         final bare = makeSdk(scenario, sinks, null, null, true);
-        await drive(bare, target,
+        await drive(bare, call,
             <String, dynamic>{'explain': <String, dynamic>{}}, sinks);
         sinks.addAll(forms('bare', bare));
         sinks.addAll(forms('bare:track', bare.track));
@@ -833,7 +736,7 @@ void tests() {
 
       if (hasFeature('retry')) {
         final retried = makeSdk(SCENARIOS[3], <Sink>[]);
-        await drive(retried, target, <String, dynamic>{}, <Sink>[]);
+        await drive(retried, call, <String, dynamic>{}, <Sink>[]);
         final kept = retried.track['retry']['retries'][0]['error'].toString();
         ok(kept.contains('?key=' + MASK), 'the retry record reads: ' + kept);
       }
@@ -845,20 +748,20 @@ void tests() {
 
     test('the sweep can see a leak: clean switched off shows the credential',
         (t) async {
-      final target = await usableOp();
-      if (null == target) {
+      final call = await usableCall();
+      if (null == call) {
         t.skip('no operation of this SDK completes against a plain 200; nothing to sweep');
         return;
       }
 
       final sinks = <Sink>[];
       final sdk = makeSdk(SCENARIOS[1], sinks, {'active': false});
-      final err = await drive(sdk, target, <String, dynamic>{}, sinks);
+      final err = await drive(sdk, call, <String, dynamic>{}, sinks);
       ok(null != err);
 
       // Explaining a failure must not cost it its error.
       final explained = await drive(makeSdk(SCENARIOS[1], <Sink>[], {'active': false}),
-          target, <String, dynamic>{'explain': <String, dynamic>{}}, <Sink>[]);
+          call, <String, dynamic>{'explain': <String, dynamic>{}}, <Sink>[]);
       equal(err.message, explained?.message, 'with clean off, explain lost the error');
 
       final leaked = sinks.where((s) => leaks(s.text).isNotEmpty).toList();
@@ -894,12 +797,11 @@ void tests() {
     });
 
     test('no body of bytes leaves the SDK in any form', (t) async {
-      final binary = binaryOp();
-      if (null == binary) {
+      final call = binaryCall();
+      if (null == call) {
         t.skip('no operation of this SDK sends a binary body; nothing to sweep');
         return;
       }
-      final target = binary.target;
 
       final sinks = <Sink>[];
       final sent = <String, dynamic>{};
@@ -917,7 +819,7 @@ void tests() {
             });
             final sdk = makeSdk(seen, sinks);
             final ctrl = variant.ctrl();
-            final err = await drive(sdk, target, ctrl, sinks,
+            final err = await drive(sdk, call, ctrl, sinks,
                 <String, dynamic>{r'\$body': CARRIERS[carrier]!()});
             if (null != err) {
               errors[key] = err;
@@ -958,7 +860,7 @@ void tests() {
       final desc = <String, dynamic>{
         r'binary\$': 'bytes',
         'size': CONTENT_BYTES.length,
-        'type': binary.media,
+        'type': call.point['body']['media'],
       };
       for (final carrier in ['Uint8List', 'List<int>', 'ByteBuffer', 'String']) {
         final failed = errors[carrier + '/notfound/throw'];
@@ -968,14 +870,14 @@ void tests() {
         deepEqual(desc, explained is Map && explained['spec'] is Map ? explained['spec']['body'] : null,
             carrier + ': the explain record');
       }
-      deepEqual(<String, dynamic>{r'binary\$': 'stream', 'type': binary.media},
+      deepEqual(<String, dynamic>{r'binary\$': 'stream', 'type': call.point['body']['media']},
           errors['Stream/notfound/throw']?.spec['body'], 'Stream: the thrown spec');
     });
 
     test('the sweep can see a body: clean switched off shows the bytes',
         (t) async {
-      final binary = binaryOp();
-      if (null == binary) {
+      final call = binaryCall();
+      if (null == call) {
         t.skip('no operation of this SDK sends a binary body; nothing to sweep');
         return;
       }
@@ -984,7 +886,7 @@ void tests() {
       for (final carrier in ['Uint8List', 'List<int>', 'String']) {
         final sinks = <Sink>[];
         final sdk = makeSdk(SCENARIOS[1], sinks, {'active': false});
-        final err = await drive(sdk, binary.target, <String, dynamic>{}, sinks,
+        final err = await drive(sdk, call, <String, dynamic>{}, sinks,
             <String, dynamic>{r'\$body': CARRIERS[carrier]!()});
         ok(null != err, carrier + ': the 404 scenario must throw');
         final leaked = sinks.where((s) => contentLeaks(s.text).isNotEmpty).toList();
@@ -994,8 +896,8 @@ void tests() {
     });
 
     test('no response of bytes leaves the SDK in any form', (t) async {
-      final target = await usableOp();
-      if (null == target) {
+      final call = await usableCall();
+      if (null == call) {
         t.skip('no operation of this SDK completes against a plain 200; nothing to sweep');
         return;
       }
@@ -1007,7 +909,7 @@ void tests() {
         for (final variant in VARIANTS) {
           final scenario = Scenario('bytes', (url, fd) => bytesResponse(status, 'audio/wav'));
           final sdk = makeSdk(scenario, sinks);
-          final err = await drive(sdk, target, variant.ctrl(), sinks);
+          final err = await drive(sdk, call, variant.ctrl(), sinks);
           if (null != err) {
             errors[status.toString() + '/' + variant.name] = err;
           }
@@ -1041,15 +943,15 @@ void tests() {
 
     test('the sweep can see a response: clean switched off shows the bytes',
         (t) async {
-      final target = await usableOp();
-      if (null == target) {
+      final call = await usableCall();
+      if (null == call) {
         t.skip('no operation of this SDK completes against a plain 200; nothing to sweep');
         return;
       }
 
       final sinks = <Sink>[];
       final scenario = Scenario('bytes', (url, fd) => bytesResponse(200, 'audio/wav'));
-      final err = await drive(makeSdk(scenario, sinks, {'active': false}), target,
+      final err = await drive(makeSdk(scenario, sinks, {'active': false}), call,
           <String, dynamic>{}, sinks);
       ok(null != err, 'a response of bytes must fail the operation');
       final leaked = sinks.where((s) => contentLeaks(s.text, RESPONSE).isNotEmpty).toList();

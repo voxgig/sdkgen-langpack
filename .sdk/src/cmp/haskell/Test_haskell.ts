@@ -258,7 +258,7 @@ ${checked ? `    after <- try (eLoad ent rm =<< emptyMap) :: IO (Either SdkExcep
   // appends no runTest, leaving the do-block ending on `opts <- jo [...]`
   // (a bind), which is illegal as the final statement. Terminate it.
   if (!hasList && !hasLoad && !hasCreate) {
-    defs += `  pure ()\n`
+    defs += `  skipTest c "${e.name}.basic" "no operation of this entity has an offline check"\n`
   }
 
   defs += `

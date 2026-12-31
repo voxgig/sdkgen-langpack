@@ -47,14 +47,23 @@ def numAt (v : Value) (k : String) : SIO Float := do
 def hexDigits (n : Nat) (digits : List Char) : Bool :=
   digits.length == n && digits.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
 
-/-- A test-mode client with the named features activated. -/
-def clientWith (seed : Value) (feats : Array (String × Value)) : SIO Value := do
+/-- What a feature is watched on: an entity with a list that a bare call
+    reaches, the config that declares it, the records a test client holds,
+    and whether a bare create reaches an endpoint too. -/
+structure Subject where
+  entity : String
+  config : String
+  seed : Value
+  creates : Bool
+
+/-- A test-mode client of the subject with the named features activated. -/
+def clientWith (subject : Subject) (feats : Array (String × Value)) : SIO Value := do
   let fmap ← emptyMap
   for (n, o) in feats do
     SdkUtility.sp fmap n o
   let opts ← emptyMap
   SdkUtility.sp opts "feature" fmap
-  TestUtility.testSdk seed opts
+  TestUtility.mkTestClientV opts subject.config subject.seed
 
 /-- A bare context over freshly resolved options and the clean registry
     built for them, as a client holds the two side by side. -/
@@ -70,65 +79,26 @@ def onOpts (extra : Array (String × Value)) : SIO Value := do
 
 /-- List with maps of its own: the runtime records a failure on the caller's
     options map, so a reused map filters every later list by `err`. -/
-def listAll (c : Value) (ent : String) : SIO Value := do
-  SdkRuntime.opList c ent (← emptyMap) (← emptyMap)
+def listAll (c : Value) (subject : Subject) : SIO Value := do
+  SdkRuntime.opList c subject.entity (← emptyMap) (← emptyMap)
 
 /-- The bucket a feature records into. -/
 def bucketOf (client : Value) (name : String) : SIO Value := do
   gp (← gp client "track") name
 
-/-- Does the entity have this op with no point carrying a path parameter,
-    and one needing no action, so a call with an empty match reaches it? -/
+/-- Whether a bare call of this op reaches an endpoint of the entity. -/
 def plainOp (e : Value) (opname : String) : SIO Bool := do
-  match (← gp (← gp e "op") opname) with
-  | .map _ =>
-    match (← gp (← gp (← gp e "op") opname) "points") with
-    | .list i =>
-      let mut plain := false
-      for pt in (← listItems i) do
-        if !(← TestUtility.plainPoint pt) then return false
-        if SdkUtility.isNov (← gp (← gp pt "select") "$action") then plain := true
-      pure plain
-    | _ => pure true
-  | _ => pure false
+  let points ← listItemsOf (← gp (← gp (← gp e "op") opname) "points")
+  points.anyM fun point => do pure (← TestUtility.neededArgs point).isEmpty
 
-def plainList (e : Value) : SIO Bool := plainOp e "list"
-
-/-- Whether the entity's plain list goes out as a GET. That of a GraphQL API is
+/-- Whether the subject's bare list goes out as a GET. That of a GraphQL API is
     a POST, which no cache keeps and which gets a key as any write does. -/
-def listIsGet (ent : String) : SIO Bool := do
-  let config ← SdkJson.jsonRead SdkConfig.configJson
-  let op ← gp (← gp (← gp (← gp config "entity") ent) "op") "list"
-  match (← gp op "points") with
-  | .list i =>
-    for pt in (← listItems i) do
-      if SdkUtility.isNov (← gp (← gp pt "select") "$action") then return (← gpS pt "method") == "GET"
-    pure true
-  | _ => pure true
-
-/-- The first entity that has a plain `list` op AND generated seed data: the feature
-    suite is entity-agnostic, so it discovers its subject from the config.
-    Returns whether the subject also has a plain `create` — the idempotency
-    check is the one case that mutates, and a list-only entity (an API with a
-    read-only collection) has no create ENDPOINT, so calling it raises rather
-    than exercising the feature. Entities carrying both are preferred, so a
-    model that has one keeps the mutating coverage. -/
-def findSubject : SIO (Option (String × Value × Bool)) := do
-  let config ← SdkJson.jsonRead SdkConfig.configJson
-  let ents ← gp config "entity"
-  let mut fallback : Option (String × Value × Bool) := none
-  for name in (← keysof ents) do
-    let e ← gp ents name
-    if ← plainList e then
-      let Name := name.capitalize
-      let seedPath := "../.sdk/test/entity/" ++ name ++ "/" ++ Name ++ "TestData.json"
-      if ← System.FilePath.pathExists seedPath then
-        let seed ← SdkJson.jsonRead (← IO.FS.readFile seedPath)
-        if ← plainOp e "create" then
-          return some (name, seed, true)
-        if fallback.isNone then
-          fallback := some (name, seed, false)
-  pure fallback
+def listIsGet (subject : Subject) : SIO Bool := do
+  let config ← SdkJson.jsonRead subject.config
+  let op ← gp (← gp (← gp (← gp config "entity") subject.entity) "op") "list"
+  for point in (← listItemsOf (← gp op "points")) do
+    if (← TestUtility.neededArgs point).isEmpty then return (← gpS point "method") == "GET"
+  pure true
 
 /-- What a request carries in a credential slot: a header of the name, a query
     parameter, or a piece of the cookie header. -/
@@ -160,14 +130,6 @@ def credentialIs (place : String) (h : Option String) (token : String) (secret :
   let value := if (← gpS (← TestUtility.firstScheme) "kind") == "basic" then
     SdkUtility.base64Encode (token ++ ":" ++ secret) else token
   pure (h == some (if pfx == "" then value else pfx ++ " " ++ value))
-
-/-- The first entity whose `list` a call with an empty match reaches. -/
-def findListEntity : SIO (Option String) := do
-  let config ← SdkJson.jsonRead SdkConfig.configJson
-  let ents ← gp config "entity"
-  for name in (← keysof ents) do
-    if ← plainList (← gp ents name) then return some name
-  return none
 
 -- ---------------------------------------------------------------------------
 -- The live pipeline, pinned on a FIXED API rather than this project's model
@@ -226,6 +188,26 @@ def pipeFeatured : SIO String := do
   let config ← SdkJson.jsonRead pipeConfig
   SdkUtility.sp config "feature" (← gp (← SdkJson.jsonRead SdkConfig.configJson) "feature")
   jsonEncode config
+
+/-- The first entity of this SDK with such a list and generated records, one
+    with a bare create before one without; else the pipeline model's widget,
+    so every feature is watched whatever the API declares. -/
+def findSubject : SIO Subject := do
+  let ents ← gp (← SdkJson.jsonRead SdkConfig.configJson) "entity"
+  let mut listed : Option Subject := none
+  for name in (← keysof ents) do
+    let e ← gp ents name
+    let records := "../.sdk/test/entity/" ++ name ++ "/" ++ name.capitalize ++ "TestData.json"
+    if (← plainOp e "list") && (← System.FilePath.pathExists records) then
+      let found : Subject := { entity := name, config := SdkConfig.configJson,
+                               seed := ← SdkJson.jsonRead (← IO.FS.readFile records),
+                               creates := ← plainOp e "create" }
+      if found.creates then return found
+      if listed.isNone then listed := some found
+  if let some found := listed then return found
+  let widgets ← newMap #[("w1", ← newMap #[("name", .str "one")]), ("w2", ← newMap #[("name", .str "two")])]
+  pure { entity := "widget", config := ← pipeFeatured, creates := true,
+         seed := ← newMap #[("existing", ← newMap #[("widget", widgets)])] }
 
 /-- The pipeline model with this SDK's first scheme, placed as given; none
     where that scheme cannot place a credential there: it has none, it signs,
@@ -1507,9 +1489,9 @@ def guardCases : SIO Unit := do
     one the wire would carry - and needs no seed data, so it runs in every
     project. -/
 def apikeyWireCases : SIO Unit := do
-  match (← findListEntity) with
-  | none => IO.println "skip - pipeline credential: no entity with a parameterless list op"
-  | some ent =>
+  match (← TestUtility.sdkCalls)[0]? with
+  | none => IO.println s!"skip - pipeline credential: {TestUtility.uncalledReason}"
+  | some call =>
     if (← gpS (← TestUtility.firstScheme) "kind") == "hmac" then
       IO.println "skip - pipeline credential: the first scheme signs, which the hmac feature does"
       return
@@ -1527,7 +1509,7 @@ def apikeyWireCases : SIO Unit := do
     let secret := if 1 < given.size then "WIRESECRET02" else ""
     let opts ← TestUtility.nested given
     let c ← TestUtility.mkClientWith opts SdkConfig.configJson stub
-    let _ ← listAll c ent
+    let _ ← TestUtility.runCall c call (← emptyMap)
     check ((← sent.get) == 1) "pipeline: the live client reached the transport exactly once"
     if (← SdkUtility.authDeclared c) then
       check (← credentialIs place (← seen.get) "WIREKEY01" secret)
@@ -1546,7 +1528,7 @@ def apikeyWireCases : SIO Unit := do
       pure (resp, none)
     let opts2 ← TestUtility.nested (given.push TestUtility.authOff)
     let c2 ← TestUtility.mkClientWith opts2 SdkConfig.configJson stub2
-    let _ ← listAll c2 ent
+    let _ ← TestUtility.runCall c2 call (← emptyMap)
     check ((← sent2.get) == 1 && (← seen2.get).isNone)
       "pipeline: auth switched off keeps the credential off the wire"
 
@@ -1727,7 +1709,8 @@ def probeAwkwardBody : String := "@say \"hi\" \\ back\nslash\r\ttab é"
 def sendThrough (s : Std.Async.TCP.Socket.Server) (url body : String) :
     IO (Nat × String × String × ByteArray) := do
   let served ← (serveOne s).toIO
-  let r ← SdkRuntime.curlFetch "POST" url #[("x-probe", "say \"hi\""), ("x-empty", "")]
+  let r ← SdkRuntime.curlFetch "POST" url
+    #[("x-probe", "say \"hi\""), ("x-empty", ""), ("x-blank", " \t")]
     (some body) 10.0 ""
   let (head, got) ← served.block
   pure (r.status, r.body, head, got)
@@ -1932,8 +1915,9 @@ def realCurlCases : SIO Unit := do
     let (status, answer, head, got) ← sendThrough s url probeAwkwardBody
     check (head.startsWith "POST /widget/a%20b?q=x%20y&tag=k HTTP/1.1\r\n")
       s!"transport: curl sends the method, path and query its config names ({(head.take 60).toString})"
-    check (hasSub head "\r\nx-probe: say \"hi\"\r\n" && hasSub head "\r\nx-empty:\r\n")
-      "transport: curl sends a quoted header value and an empty header from its config"
+    check (hasSub head "\r\nx-probe: say \"hi\"\r\n" && hasSub head "\r\nx-empty:\r\n" &&
+      hasSub head "\r\nx-blank:\r\n")
+      s!"transport: curl sends a quoted header value and a header without a text from its config ({repr head})"
     check (got.toList == probeAwkwardBody.toUTF8.toList)
       s!"transport: curl sends quotes, a backslash, line breaks, a tab, a leading @ and non-ASCII from its config byte for byte ({String.fromUTF8? got})"
     check (status == 201 && answer == s!"\{\"size\":{got.size}}")
@@ -2058,13 +2042,12 @@ def transportCases : SIO Unit := do
     check (sent.statusText == "Nope")
       s!"transport: a reason phrase the server sent is kept ({sent.statusText})")
 
-  -- transport: an empty header value reaches the wire. REGRESSION PIN:
-  -- `name: ` with nothing after it is curl's REMOVE-this-header syntax, so
-  -- a header the pipeline prepared empty was suppressed rather than sent.
+  -- transport: a header without a text reaches the wire. `name: ` with blanks
+  -- alone after it is curl's syntax for removing that header.
   (do
-    let lines := SdkRuntime.curlHeaderLines #[("x-full", "v"), ("x-empty", "")]
-    check (lines == #["header = \"x-full: v\"", "header = \"x-empty;\""])
-      s!"transport: an empty header value is sent, not removed ({lines})"
+    let lines := SdkRuntime.curlHeaderLines #[("x-full", "v"), ("x-empty", ""), ("x-blank", " \t")]
+    check (lines == #["header = \"x-full: v\"", "header = \"x-empty;\"", "header = \"x-blank;\""])
+      s!"transport: a header value without a text is sent, not removed ({lines})"
     let quoted := SdkRuntime.curlQuote "a\"b\\c\nd"
     check (quoted == "\"a\\\"b\\\\c\\nd\"")
       s!"transport: a config value keeps its quotes, backslashes and line breaks ({quoted})")
@@ -2529,19 +2512,19 @@ def stageCases : SIO Unit := do
     check ((← numAt (← gp (← gp b "actors") "alice") "calls") == 1.0)
       "pipeline: the per-call ctrl reaches the hooks (cost attributes the actor)")
 
-def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := do
+def observeCases (subject : Subject) : SIO Unit := do
   -- log: counts requests
   TestUtility.whenGenerated #["log"] "log: counts requests" (do
-    let c ← clientWith seed #[("log", ← onOpts #[])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("log", ← onOpts #[])]
+    let _ ← listAll c subject
     let b ← bucketOf c "log"
     check ((← numAt b "calls") == 1.0) "log: counts one request")
 
   -- metrics: totals and a per-op bucket
   TestUtility.whenGenerated #["metrics"] "metrics: totals and a per-op bucket" (do
-    let c ← clientWith seed #[("metrics", ← onOpts #[])]
-    let _ ← listAll c ent
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("metrics", ← onOpts #[])]
+    let _ ← listAll c subject
+    let _ ← listAll c subject
     let b ← bucketOf c "metrics"
     let total ← gp b "total"
     check ((← numAt total "count") == 2.0) "metrics: counts two operations"
@@ -2551,8 +2534,8 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
 
   -- telemetry: one span per operation, closed out
   TestUtility.whenGenerated #["telemetry"] "telemetry: one span per operation, closed out" (do
-    let c ← clientWith seed #[("telemetry", ← onOpts #[])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("telemetry", ← onOpts #[])]
+    let _ ← listAll c subject
     let b ← bucketOf c "telemetry"
     let spans ← gp b "spans"
     let n ← (match spans with | .list i => do pure (← listItems i).size | _ => pure 0)
@@ -2561,8 +2544,8 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
 
   -- audit: one record per operation
   TestUtility.whenGenerated #["audit"] "audit: one record per operation" (do
-    let c ← clientWith seed #[("audit", ← onOpts #[])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("audit", ← onOpts #[])]
+    let _ ← listAll c subject
     let b ← bucketOf c "audit"
     let recs ← gp b "records"
     let n ← (match recs with | .list i => do pure (← listItems i).size | _ => pure 0)
@@ -2570,8 +2553,8 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
 
   -- debug: an entry, with sensitive headers redacted
   TestUtility.whenGenerated #["debug"] "debug: an entry, with sensitive headers redacted" (do
-    let c ← clientWith seed #[("debug", ← onOpts #[])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("debug", ← onOpts #[])]
+    let _ ← listAll c subject
     let b ← bucketOf c "debug"
     let entries ← gp b "entries"
     match entries with
@@ -2585,27 +2568,27 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
 
   -- idempotency: injects a key header on mutating ops only
   TestUtility.whenGenerated #["idempotency"] "idempotency: injects a key header on mutating ops only" (do
-    let c ← clientWith seed #[("idempotency", ← onOpts #[])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("idempotency", ← onOpts #[])]
+    let _ ← listAll c subject
     let b0 ← bucketOf c "idempotency"
-    let isGet ← listIsGet ent
+    let isGet ← listIsGet subject
     let written : Float := if isGet then 0.0 else 1.0
     check ((← numAt b0 "issued") == written) "idempotency: no key for a read op"
-    if hasCreate then
+    if subject.creates then
       let d ← newMap #[("name", .str "idem")]
-      let _ ← SdkRuntime.opCreate c ent d (← emptyMap)
+      let _ ← SdkRuntime.opCreate c subject.entity d (← emptyMap)
       let b ← bucketOf c "idempotency"
       check ((← numAt b "issued") == written + 1.0) "idempotency: issues a key for create"
       check ((← gpS b "last") != "") "idempotency: records the issued key"
-      let other ← clientWith seed #[("idempotency", ← onOpts #[])]
-      let _ ← SdkRuntime.opCreate other ent (← newMap #[("name", .str "idem")]) (← emptyMap)
+      let other ← clientWith subject #[("idempotency", ← onOpts #[])]
+      let _ ← SdkRuntime.opCreate other subject.entity (← newMap #[("name", .str "idem")]) (← emptyMap)
       let keys := #[← gpS b "last", ← gpS (← bucketOf other "idempotency") "last"]
       check (keys[0]! != keys[1]! && keys.all fun k => hexDigits 24 k.toList) s!"idempotency: draws {keys}")
 
   -- clienttrack: request/session headers and a request count
   TestUtility.whenGenerated #["clienttrack"] "clienttrack: request/session headers and a request count" (do
-    let c ← clientWith seed #[("clienttrack", ← onOpts #[])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("clienttrack", ← onOpts #[])]
+    let _ ← listAll c subject
     let b ← bucketOf c "clienttrack"
     check ((← numAt b "requests") == 1.0) "clienttrack: counts the request"
     for (field, mark) in #[("session", "s-"), ("lastRequestId", "r-")] do
@@ -2615,9 +2598,9 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
   -- rbac: denies when the required permission is absent, allows when granted
   TestUtility.whenGenerated #["rbac"] "rbac: denies an operation without the permission" (do
     let rules ← newMap #[("list", .str "read")]
-    let c ← clientWith seed #[("rbac", ← onOpts #[("rules", rules)])]
+    let c ← clientWith subject #[("rbac", ← onOpts #[("rules", rules)])]
     let denied ← (try
-        let _ ← listAll c ent
+        let _ ← listAll c subject
         pure false
       catch _ => pure true)
     check denied "rbac: denies an operation without the permission"
@@ -2626,36 +2609,36 @@ def observeCases (ent : String) (seed : Value) (hasCreate : Bool) : SIO Unit := 
   TestUtility.whenGenerated #["rbac"] "rbac: allows when the permission is granted" (do
     let rules ← newMap #[("list", .str "read")]
     let perms ← newList #[.str "read"]
-    let c ← clientWith seed #[("rbac", ← onOpts #[("rules", rules), ("permissions", perms)])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("rbac", ← onOpts #[("rules", rules), ("permissions", perms)])]
+    let _ ← listAll c subject
     let b ← bucketOf c "rbac"
     check ((← numAt b "allowed") == 1.0) "rbac: allows when the permission is granted")
 
-def controlCases (ent : String) (seed : Value) : SIO Unit := do
+def controlCases (subject : Subject) : SIO Unit := do
   -- cache: second identical read is served from the cache
   TestUtility.whenGenerated #["cache"] "cache: second identical read is served from the cache" (do
-    let c ← clientWith seed #[("cache", ← onOpts #[])]
-    let _ ← listAll c ent
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("cache", ← onOpts #[])]
+    let _ ← listAll c subject
+    let _ ← listAll c subject
     let b ← bucketOf c "cache"
-    let isGet ← listIsGet ent
+    let isGet ← listIsGet subject
     let kept : Float := if isGet then 1.0 else 0.0
     check ((← numAt b "miss") == kept) "cache: first read is a miss"
     check ((← numAt b "hit") == kept) "cache: second read is a hit")
 
   -- ratelimit: a tight burst throttles
   TestUtility.whenGenerated #["ratelimit"] "ratelimit: a tight burst throttles" (do
-    let c ← clientWith seed #[("ratelimit", ← onOpts #[("rate", .num 1.0), ("burst", .num 1.0)])]
-    let _ ← listAll c ent
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("ratelimit", ← onOpts #[("rate", .num 1.0), ("burst", .num 1.0)])]
+    let _ ← listAll c subject
+    let _ ← listAll c subject
     let b ← bucketOf c "ratelimit"
     check ((← numAt b "throttled") >= 1.0) "ratelimit: throttles the second call")
 
   -- netsim: offline simulation fails the request
   TestUtility.whenGenerated #["netsim"] "netsim: offline simulation fails the request" (do
-    let c ← clientWith seed #[("netsim", ← onOpts #[("offline", .bool true)])]
+    let c ← clientWith subject #[("netsim", ← onOpts #[("offline", .bool true)])]
     let failed ← (try
-        let _ ← listAll c ent
+        let _ ← listAll c subject
         pure false
       catch _ => pure true)
     check failed "netsim: offline simulation fails the request"
@@ -2664,9 +2647,9 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
 
   -- netsim: failStatus is surfaced as the response status
   TestUtility.whenGenerated #["netsim"] "netsim: failStatus is surfaced as the response status" (do
-    let c ← clientWith seed #[("netsim", ← onOpts #[("fail", ← newMap #[("status", .num 503.0)])])]
+    let c ← clientWith subject #[("netsim", ← onOpts #[("fail", ← newMap #[("status", .num 503.0)])])]
     let _ ← (try
-        let _ ← listAll c ent
+        let _ ← listAll c subject
         pure ()
       catch _ => pure ())
     let b ← bucketOf c "netsim"
@@ -2674,37 +2657,37 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
 
   -- proxy: annotates the transport and records the route
   TestUtility.whenGenerated #["proxy"] "proxy: annotates the transport and records the route" (do
-    let c ← clientWith seed #[("proxy", ← onOpts #[("url", .str "http://proxy.local:8080")])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("proxy", ← onOpts #[("url", .str "http://proxy.local:8080")])]
+    let _ ← listAll c subject
     let b ← bucketOf c "proxy"
     check ((← numAt b "routed") == 1.0) "proxy: routes the request"
     check ((← gpS b "url") == "http://proxy.local:8080") "proxy: records the proxy url")
 
   -- timeout: a generous budget does not trip
   TestUtility.whenGenerated #["timeout"] "timeout: a generous budget does not trip" (do
-    let c ← clientWith seed #[("timeout", ← onOpts #[("ms", .num 30000.0)])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("timeout", ← onOpts #[("ms", .num 30000.0)])]
+    let _ ← listAll c subject
     pass "timeout: request within budget succeeds")
 
   -- retry: a healthy transport is not retried
   TestUtility.whenGenerated #["retry"] "retry: a healthy transport is not retried" (do
-    let c ← clientWith seed #[("retry", ← onOpts #[])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("retry", ← onOpts #[])]
+    let _ ← listAll c subject
     let b ← bucketOf c "retry"
     check ((← numAt b "attempts") == 0.0) "retry: no retry on a healthy response")
 
   -- paging: annotates the query and counts items
   TestUtility.whenGenerated #["paging"] "paging: annotates the query and counts items" (do
-    let c ← clientWith seed #[("paging", ← onOpts #[("limit", .num 2.0)])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("paging", ← onOpts #[("limit", .num 2.0)])]
+    let _ ← listAll c subject
     let b ← bucketOf c "paging"
     check ((← numAt b "pages") == 1.0) "paging: counts the page"
     check ((← numAt b "items") >= 1.0) "paging: counts the returned items")
 
   -- streaming: reports the emitted items
   TestUtility.whenGenerated #["streaming"] "streaming: reports the emitted items" (do
-    let c ← clientWith seed #[("streaming", ← onOpts #[])]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("streaming", ← onOpts #[])]
+    let _ ← listAll c subject
     let b ← bucketOf c "streaming"
     check ((← numAt b "emitted") >= 1.0) "streaming: emits the list items"
     check ((← numAt b "chunks") == 1.0) "streaming: reports one chunk")
@@ -2712,8 +2695,8 @@ def controlCases (ent : String) (seed : Value) : SIO Unit := do
   -- an inactive feature records nothing
   (do
     let off ← newMap #[("active", .bool false)]
-    let c ← clientWith seed #[("log", off)]
-    let _ ← listAll c ent
+    let c ← clientWith subject #[("log", off)]
+    let _ ← listAll c subject
     let b ← bucketOf c "log"
     match b with
     | .map _ => fail "inactive feature must not record"
@@ -2770,11 +2753,9 @@ def main (args : List String) : IO UInt32 := do
     explainCases
     cleanCases
     stageCases
-    match (← findSubject) with
-    | none => IO.println "skip - no entity with list op and seed data"
-    | some (ent, seed, hasCreate) => do
-      observeCases ent seed hasCreate
-      controlCases ent seed
+    let subject ← findSubject
+    observeCases subject
+    controlCases subject
     configCases
 
   go.run sctx

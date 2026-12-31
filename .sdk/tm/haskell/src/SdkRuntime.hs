@@ -37,7 +37,7 @@ import VoxgigStruct
   , getprop, getpropRaw, setprop, delprop, getpath, getelem, keysof, listItems
   , items, clone, merge, validate, transform, select, size, isempty
   , isnode, ismap, islist, isfunc, isNoval, isNullish, vint
-  , escurl, escre, stringify, walk, join, jsonEncode )
+  , escurl, escre, stringify, walk, join, jsonEncode, hasCycle )
 import SdkTypes
 import SdkHelpers
 import SdkSchema (optSpec)
@@ -899,9 +899,13 @@ simpleItems val = case val of
   VList _ -> mapM wireText . filter (not . isNullish) =<< listItems val
   _ -> if isNullish val then pure [] else (: []) <$> wireText val
 
--- The text that goes out. Struct's own gives a large number an exponent.
+-- The text that goes out: a list or a map as its JSON text, unless it holds
+-- itself. Struct's own gives a large number an exponent.
 wireText :: Value -> IO String
-wireText val = case val of VNum _ -> pure (vstring val); _ -> stringify val
+wireText val = case val of
+  VNum _ -> pure (vstring val)
+  _ | isnode val -> hasCycle val >>= \endless -> (if endless then stringify else jsonifyCompact) val
+    | otherwise -> stringify val
 
 -- Removes the headers of these lower-case names, however each is spelled.
 dropHeaders :: Value -> [String] -> IO ()
@@ -2188,13 +2192,12 @@ makePointUtil ctx = do
                 selectDef <- toMap <$> getp pt "select"
                 getp selectDef "$action"
               -- A path parameter is present wherever param finds it.
-              present pt existkey = do
+              presentIn sources pt key = do
                 pnames <- pointParamNames pt
-                if existkey `elem` pnames
-                  then not . isNoval <$> paramValue ctx pt existkey
-                  else do
-                    rv <- getp reqsel existkey; sv <- getp sel existkey
-                    pure (not (isNoval rv && isNoval sv))
+                if key `elem` pnames
+                  then not . isNoval <$> paramValue ctx pt key
+                  else not . all isNoval <$> mapM (`getp` key) sources
+              present = presentIn [reqsel, sel]
           -- A lone point still needs the call's action to agree with its own;
           -- the selection below refuses a mismatch either way.
           loneAgrees <- case pts of
@@ -2221,6 +2224,17 @@ makePointUtil ctx = do
                     else do
                       selectAction <- getp selectDef "$action"
                       pure (valEqScalar reqAction selectAction)
+                  -- Whether the call gives what another point asks for beyond
+                  -- all this one does.
+                  outdone pt = do
+                    selectDef <- toMap <$> getp pt "select"
+                    beyond <- case selectDef of VMap _ -> getp selectDef "unless"; _ -> pure VNoval
+                    case beyond of
+                      VList _ -> fmap or . mapM (givesAll pt) =<< listItems beyond
+                      _ -> pure False
+                  givesAll pt names = case names of
+                    VList _ -> fmap and . mapM (presentIn [reqsel] pt . vstring) =<< listItems names
+                    _ -> pure False
                   -- How many of a point's path parameters the call's own
                   -- argument names, under the name or the point's alias.
                   named pt = do
@@ -2237,7 +2251,8 @@ makePointUtil ctx = do
                     where go best [] = pure (fmap snd best)
                           go best (pt : rest) = do
                             f <- isFound pt
-                            if not f then go best rest else do
+                            passed <- if f then outdone pt else pure True
+                            if passed then go best rest else do
                               score <- named pt
                               case best of
                                 Just (b, _) | score <= b -> go best rest
@@ -2498,11 +2513,18 @@ queryDelimiter "tabDelimited" = "%09"
 queryDelimiter _ = ","
 
 -- A query value as its parameter's style and explode send it, where OpenAPI's
--- default is form and exploded. An empty list or map sends nothing.
+-- default is form and exploded. An empty list or map sends nothing. A list in a
+-- deepObject's map goes out as its items, unless one of them is a list or a map.
 queryPairs :: Value -> String -> Value -> IO [String]
 queryPairs point key val = do
   let esc v = if isNullish v then pure "" else escurlS =<< wireText v
       pair n v = do en <- escurlS n; ev <- esc v; pure (en ++ "=" ++ ev)
+      deepPair n v = do
+        flat <- isFlat v
+        if not flat then (: []) <$> pair n v else do
+          parts <- mapM escurlS =<< simpleItems v
+          en <- escurlS n
+          pure [en ++ "=" ++ intercalate "%2C" parts | not (null parts)]
   entries <- case val of
     VList _ -> Just . map (\v -> (Nothing, v)) <$> listItems val
     VMap _ -> do
@@ -2539,7 +2561,7 @@ queryPairs point key val = do
             _ -> False
           name = maybe key id
       if isMap && style == "deepObject"
-        then mapM (\(k, v) -> pair (key ++ "[" ++ name k ++ "]") v) es
+        then concat <$> mapM (\(k, v) -> deepPair (key ++ "[" ++ name k ++ "]") v) es
         else if explode
           then mapM (\(k, v) -> pair (name k) v) es
           else do
@@ -2551,6 +2573,10 @@ queryPairs point key val = do
               else do
                 ek <- escurlS key
                 pure [ek ++ "=" ++ intercalate (queryDelimiter style) parts]
+
+-- Whether a value is a list that holds no list or map.
+isFlat :: Value -> IO Bool
+isFlat val = case val of VList _ -> not . any isnode <$> listItems val; _ -> pure False
 
 -- Each {name} in the text whose name holds no brace or slash.
 placeholders :: String -> [String]

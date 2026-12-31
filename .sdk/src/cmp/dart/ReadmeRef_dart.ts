@@ -187,6 +187,7 @@ Close the connections the client keeps open between requests. Idle ones close at
         ['a `Set`, another `Iterable` or a record of up to five positional fields', 'a list'],
         ['a map whose keys are not text', 'an object, with each key as text'],
         ['an object with a `toJson` method', 'what the method returns'],
+        ['an object with a `toString` method of its own, in a path, a query, a header or a cookie', 'its text'],
         ['an entity of this SDK', 'its data'],
       ],
       formless: 'a function or an object of a class without a `toJson` method',

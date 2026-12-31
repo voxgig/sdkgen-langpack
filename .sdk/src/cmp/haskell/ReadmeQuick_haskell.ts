@@ -1,5 +1,5 @@
 
-import { cmp, Content, opRequestShape, entityIdField, entityOps, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, opRequestShape, entityIdField, entityOps, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -18,7 +18,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const exampleEntity = entity[fact(model.main[KIT], 'quick').readme.entity]
 
   // Find a nested entity if available: one with a parent chain
   // (relations.ancestors), an active load op, and a required non-id load
@@ -37,6 +37,10 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const client = hsClient(model, target)
 
+  // A do block can't end at a binding, so one that no call follows ends here.
+  const ready = exampleEntity && (nestedEntity || 0 < entityOps(exampleEntity).length)
+    ? '' : '  putStrLn "client ready"\n'
+
   Content(`### ${++step}. Create a client
 
 \`\`\`haskell
@@ -47,7 +51,7 @@ import SdkHelpers (jo${client.helpers})
 
 main :: IO ()
 main = do
-${client.lines}\`\`\`
+${client.lines}${ready}\`\`\`
 
 Entity operations return the entity, whose record \`eDataGet\` reads, and
 raise on error (via \`Control.Exception.throwIO\`). Wrap a call in

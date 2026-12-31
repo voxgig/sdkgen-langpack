@@ -1,6 +1,6 @@
 {
   "name": "@voxgig/sdkgen-langpack",
-  "version": "0.22.1",
+  "version": "0.23.0",
   "description": "Additional language targets for the Voxgig SDK Generator: Dart, Haskell and Lean.",
   "type": "commonjs",
   "license": "MIT",
@@ -56,7 +56,11 @@
     "@voxgig/struct to utility_{dart,haskell,lean}.ts and TestEntity_dart.ts.",
     "",
     "THE SDKGEN FLOOR IS THE OLDEST PUBLISHED VERSION THIS SUITE IS RUN",
-    "AGAINST, which is 5.11.0, the first that exports the sections of a",
+    "AGAINST, which is 5.13.0, the first whose facts name the entity that",
+    "the tutorial of a target's README calls, which the three ReadmeQuick",
+    "components read, and whose config says, in a point's `select.unless`,",
+    "which calls belong to another endpoint, which the three runtimes read.",
+    "5.11.0 was the first that exports the sections of a",
     "generated README on what an error holds and on a GraphQL API's raw",
     "request, and the list of an entity's actions, which the three README",
     "and REFERENCE components import by name. 5.9.0 was the first that",
@@ -125,14 +129,14 @@
   ],
   "peerDependencies": {
     "@voxgig/apidef": ">=9.0.0",
-    "@voxgig/sdkgen": ">=5.11.0",
+    "@voxgig/sdkgen": ">=5.13.0",
     "@voxgig/struct": ">=0.2"
   },
   "devDependencies": {
     "@types/node": ">=25.6",
     "@voxgig/apidef": ">=9.0.0",
     "@voxgig/create-sdkgen": ">=0.40.0",
-    "@voxgig/sdkgen": ">=5.11.0",
+    "@voxgig/sdkgen": ">=5.13.0",
     "@voxgig/struct": ">=0.2",
     "aontu": ">=0.75.0",
     "memfs": "4.68.1",

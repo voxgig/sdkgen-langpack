@@ -3,7 +3,9 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 
+import 'calls.dart' show Call, endpoints;
 import 'harness.dart';
 import 'utility.dart' show atPath, live;
 
@@ -17,6 +19,7 @@ import '../lib/Spec.dart';
 class _Calls {
   final String action;
   final List<Map<String, dynamic>> sent = [];
+  final List<Map> headers = [];
   final List<String> links = [];
   late final ProjectNameSDK client;
   late final ProjectNameEntityBase entity;
@@ -38,6 +41,7 @@ class _Calls {
             if ('content-type' == '${header.key}'.toLowerCase()) header.value
         ],
       });
+      headers.add({...fetchdef['headers'] as Map});
       if (sent.length <= throws) {
         throw StateError('no route to host');
       }
@@ -156,16 +160,19 @@ class _Volume extends ProjectNameEntityBase {
 
   _Volume make() => _Volume(client);
 
-  // The ids of the records one call answers.
-  Future<List<dynamic>> ids(String action, Map<String, dynamic> args) async {
+  // The records one call answers.
+  Future<List<dynamic>> records(String action, Map<String, dynamic> args) async {
     final found = await stream(action, {
       ['create', 'update'].contains(action) ? 'reqdata' : 'reqmatch': args
     }).toList();
     return [
-      for (final item in found)
-        (item is ProjectNameEntityBase ? item.data() : item)['id']
+      for (final item in found) item is ProjectNameEntityBase ? item.data() : item
     ];
   }
+
+  // The ids of those records.
+  Future<List<dynamic>> ids(String action, Map<String, dynamic> args) async =>
+      [for (final record in await records(action, args)) record['id']];
 }
 
 // Throws at the hooks named, and keeps the last context it was handed.
@@ -204,6 +211,41 @@ class _Writes extends BaseFeature {
     }
     return null;
   }
+}
+
+// Writes into the spec of the request it is about to send.
+class _Sets extends BaseFeature {
+  final void Function(dynamic spec) write;
+
+  _Sets(this.write) {
+    name = 'sets';
+  }
+
+  @override
+  dynamic PreRequest(dynamic ctx) {
+    write(ctx.spec);
+    return null;
+  }
+}
+
+// An id of a program's own type, which has a text of its own.
+class _Key {
+  final String text;
+  _Key(this.text);
+
+  @override
+  String toString() => text;
+}
+
+// The code and the message a call fails with.
+Future<String> _refusal(Future<dynamic> Function() call) async {
+  dynamic raised;
+  try {
+    await call();
+  } catch (err) {
+    raised = err;
+  }
+  return null == raised ? 'nothing was refused' : '${raised.code} ${raised.message}';
 }
 
 // Streams its own items, whatever the result.
@@ -339,6 +381,68 @@ void tests() {
         deepEqual([false, code, status, missing, 'ProjectNameSDK: graphql: Refused'],
             [res['ok'], err.code, err.status, err.notFound, err.message]);
       }
+    });
+  });
+
+  describe('call:endpoint', () {
+    // An endpoint of this SDK's own config names in `select.unless` what a
+    // call gives for another one.
+    test('a call goes to the endpoint that asks for more of what it gives', (t) async {
+      final pairs = [
+        for (final call
+            in endpoints(const ['list', 'load', 'create', 'update', 'patch', 'remove']))
+          for (final names in call.point['select']?['unless'] ?? const <dynamic>[])
+            (call, names as List<dynamic>)
+      ];
+      if (pairs.isEmpty) {
+        t.skip('no endpoint of this SDK gives way to another');
+        return;
+      }
+
+      final sent = <String>[];
+      dynamic reply;
+      final client = ProjectNameSDK(live(<String, dynamic>{
+        'base': 'http://api.test',
+        'auth': {'active': false},
+      }));
+      client.utility().fetcher = (dynamic _ctx, dynamic url, dynamic fetchdef) async {
+        sent.add('${fetchdef['method']} $url');
+        return <String, dynamic>{
+          'status': 200,
+          'statusText': 'OK',
+          'headers': <String, dynamic>{},
+          'body': jsonEncode(reply),
+          'json': () => reply,
+        };
+      };
+      Future<String> request(Call call, List<dynamic> names) async {
+        reply = 'list' == call.op ? <dynamic>[] : <String, dynamic>{};
+        await call.run(client, {}, {for (final name in names) '$name': 'x01'});
+        return sent.last;
+      }
+
+      bool reached(String line, dynamic point) => RegExp('^' +
+              RegExp.escape('${point['method']} http://api.test') +
+              '${point['orig']}'
+                  .split(RegExp(r'\{[^}]*\}'))
+                  .map(RegExp.escape)
+                  .join('[^/?]+') +
+              r'(\?|$)')
+          .hasMatch(line);
+
+      for (final (call, names) in pairs) {
+        final own = await request(call, const <dynamic>[]);
+        ok(reached(own, call.point), 'the endpoint ${call.point['orig']} got no $own');
+        final more = await request(call, names);
+        final others = endpoints([call.op]).where((other) =>
+            other.entity == call.entity &&
+            !reached(more, call.point) &&
+            names.every((name) => (other.point['select']?['exist'] ?? const []).contains(name)));
+        ok(others.any((other) => reached(more, other.point)),
+            'a call that gives $names beside went to $more');
+      }
+      print('call: ${pairs.length} call(s) went to the endpoint that asks for more, '
+          'and ${pairs.length} to their own without it');
     });
   });
 
@@ -518,6 +622,17 @@ void tests() {
       deepEqual(['v2'], await volume.ids('update', {'shelf_id': 'b', 'title': 'new'}));
       await volume.ids('remove', {'shelf_id': 'b'});
       deepEqual(['v1', 'v3'], await volume.ids('list', {}));
+    });
+
+    test('a null that an update gives clears its field', (t) async {
+      final volume = _Volume.seeded({
+        'v1': {'title': 'one', 'size': 2}
+      });
+      final cleared = [
+        {'id': 'v1', 'title': null, 'size': 2}
+      ];
+      deepEqual(cleared, await volume.records('update', {'id': 'v1', 'title': null}));
+      deepEqual(cleared, await volume.make().records('load', {'id': 'v1'}));
     });
 
     test('a parameter the entity holds counts as one the call gives', (t) async {
@@ -818,7 +933,7 @@ void tests() {
       return all[0];
     }
 
-    test('a call comes back at once, and refuses it as a body', (t) async {
+    test('a call comes back at once, and refuses it', (t) async {
       final point = <String, dynamic>{
         'method': 'POST',
         'orig': '/moon',
@@ -826,7 +941,6 @@ void tests() {
       };
       final watch = Stopwatch()..start();
       var refused = 0;
-      var sent = 0;
       for (final count in [6, 9, 12, 40]) {
         for (final op in ['create', 'update', 'patch', 'direct']) {
           final calls = _Calls(op, point);
@@ -853,11 +967,231 @@ void tests() {
           refused++;
         }
         final calls = _Calls('load', {...point, 'method': 'GET'});
-        await calls.call({'reqmatch': linked(count)});
-        sent += calls.sent.length;
+        for (final (where, ask) in <(String, Future<dynamic> Function())>[
+          ('a query', () => calls.call({'reqmatch': linked(count)})),
+          (
+            'a header',
+            () => calls.call({}, {
+                  'headers': {'x-a': linked(count)}
+                })
+          ),
+          (
+            'a raw query',
+            () async => throw (await calls.client
+                .direct({'path': '/moon', 'query': linked(count)}))['err']
+          ),
+        ]) {
+          final said = await _refusal(ask);
+          ok(
+              said.startsWith('request_param_encode ') &&
+                  said.contains('near.0" has no text (a circular reference)'),
+              '$where of $count: $said');
+          refused++;
+        }
+        deepEqual([], calls.sent, 'load of $count');
       }
       ok(watch.elapsed < Duration(seconds: 5), '${watch.elapsed}');
-      print('linked: $refused call(s) refused, $sent sent');
+      print('linked: $refused call(s) refused');
+    });
+  });
+
+  // What a path, a query, a header and a cookie send of a value.
+  describe('call:argument-text', () {
+    final day = DateTime.utc(2026, 1, 2, 3, 4, 5);
+    const dayText = '2026-01-02T03:04:05Z';
+
+    _Calls moon([Map<String, dynamic> style = const {}]) => _Calls('load', {
+          'orig': '/moon/{id}',
+          'parts': ['moon', '{id}'],
+          'params': ['id'],
+          'alias': {'id': 'moon_id'},
+          'args': {
+            'params': <dynamic>[
+              {'name': 'id', 'orig': 'moonId'}
+            ],
+            'query': <dynamic>[
+              {'name': 'filter', 'orig': 'f', ...style}
+            ],
+            'header': <dynamic>[
+              {'name': 'trace', 'orig': 'X-Trace'}
+            ],
+            'cookie': <dynamic>[
+              {'name': 'mark', 'orig': 'MARK'}
+            ],
+          },
+        });
+
+    test('a list or a map inside another goes out as its JSON text', (t) async {
+      final calls = moon();
+      for (final (given, simple, pairs) in <(dynamic, String, List<String>)>[
+        ({'a': {'b': 1}, 'c': 2}, 'a,{"b":1},c,2', ['a={"b":1}', 'c=2']),
+        ([{'a': 1}, 2], '{"a":1},2', ['{"a":1}', '2']),
+        ([[1, 2], [3]], '[1,2],[3]', ['[1,2]', '[3]']),
+        ({'a': [1, 2.5]}, 'a,[1,2.5]', ['a=[1,2.5]']),
+        ([[], {}], '[],{}', ['[]', '{}']),
+        (
+          [{'t': 'a"b, c', 'n': null, 'at': day}],
+          '{"t":"a\\"b, c","n":null,"at":"$dayText"}',
+          ['{"t":"a\\"b, c","n":null,"at":"$dayText"}']
+        ),
+        ([_Key('r2'), 2], 'r2,2', ['r2', '2']),
+        ({'a': _Key('r2')}, 'a,r2', ['a=r2']),
+      ]) {
+        String named(String name, String join) =>
+            (given is Map ? pairs : pairs.map((one) => '$name=$one')).join(join);
+        final req = await calls.call({
+          'reqmatch': {'id': given, 'filter': given, 'trace': given, 'mark': given}
+        });
+        equal('GET http://api.test/moon/$simple?${named('f', '&')}',
+            Uri.decodeComponent(req['line']));
+        equal(simple, calls.headers.last['x-trace']);
+        equal(named('MARK', '; '), Uri.decodeComponent(calls.headers.last['cookie']));
+      }
+      equal(
+          'GET http://api.test/moon/a,%7B%22b%22%3A1%7D,c,2?a=%7B%22b%22%3A1%7D&c=2',
+          calls.sent.first['line']);
+    });
+
+    test('so it does under each style, and a deepObject sends a flat list as its items',
+        (t) async {
+      for (final (style, given, want) in <(Map<String, dynamic>, dynamic, String)>[
+        ({'explode': false}, {'a': [1], 'c': 1}, 'f=a,[1],c,1'),
+        ({'explode': false}, [{'a': 1}, 2], 'f={"a":1},2'),
+        ({'style': 'spaceDelimited'}, [[1], 2], 'f=[1] 2'),
+        ({'style': 'pipeDelimited'}, [[1], 2], 'f=[1]|2'),
+        ({'style': 'tabDelimited'}, [[1], 2], 'f=[1]\t2'),
+        (
+          {'style': 'deepObject'},
+          {
+            'at': {'b': 1},
+            'empty': [],
+            'gone': [null],
+            'hp': [500, 1000],
+            'key': [_Key('r 2'), day],
+            'mix': [5, {'b': 1}],
+            'name': ['Brand', 'a, b'],
+            'none': null,
+            'on': [1, null, true],
+          },
+          'f[at]={"b":1}&f[hp]=500,1000&f[key]=r 2,$dayText&f[mix]=[5,{"b":1}]'
+              '&f[name]=Brand,a, b&f[none]=&f[on]=1,true'
+        ),
+      ]) {
+        final req = await moon(style).call({
+          'reqmatch': {'id': 'm1', 'filter': given}
+        });
+        equal('GET http://api.test/moon/m1?$want', Uri.decodeComponent(req['line']),
+            '$style');
+      }
+    });
+
+    test('a value without a text is refused by its place, and nothing is sent',
+        (t) async {
+      final loop = <String, dynamic>{};
+      loop['self'] = loop;
+      final ring = <dynamic>[1];
+      ring.add(ring);
+      final calls = moon();
+      for (final (given, at) in <(dynamic, String)>[
+        (() => 1, ''),
+        (Object(), ''),
+        (String, ''),
+        (Stream<int>.empty(), ''),
+        (File('none'), ''),
+        ((name: 1), ''),
+        (loop, '.self'),
+        (ring, '.1'),
+        ([loop], '.0.self'),
+        ([1, () => 1], '.1'),
+        ({Object()}, '.0'),
+        ({'a': Object()}, '.a'),
+        ({'a': [{'b': () => 1}]}, '.a.0.b'),
+        ([[_Key('r1')]], '.0.0'),
+        ({'a': {'b': double.nan}}, '.a.b'),
+      ]) {
+        for (final name in ['id', 'filter', 'trace', 'mark']) {
+          final said = await _refusal(() => calls.call({
+                'reqmatch': {'id': 'm1', name: given}
+              }));
+          ok(
+              said.startsWith('request_param_encode ') &&
+                  said.contains('the value of "$name$at" has no text ('),
+              said);
+        }
+      }
+      final said = await _refusal(() => moon({'style': 'deepObject'}).call({
+            'reqmatch': {
+              'id': 'm1',
+              'filter': {'a': [1, Object()]}
+            }
+          }));
+      ok(said.endsWith('the value of "filter.a.1" has no text (Object)'), said);
+      deepEqual([], calls.sent);
+
+      final req = await calls.call({
+        'reqmatch': {
+          'id': double.nan,
+          'filter': [double.infinity, double.negativeInfinity]
+        }
+      });
+      equal('GET http://api.test/moon/NaN?f=Infinity&f=-Infinity', req['line']);
+    });
+
+    test('so is one of the entity, of the control or of a hook, by the name it has there',
+        (t) async {
+      Future<void> refused(
+          _Calls calls, String place, Map<String, dynamic> args,
+          [Map<String, dynamic>? ctrl]) async {
+        final said = await _refusal(() => calls.call(args, ctrl));
+        ok(said.endsWith('the value of "$place" has no text (Object)'), said);
+        deepEqual([], calls.sent, place);
+      }
+
+      final calls = moon();
+      calls.entity.match({'id': Object()});
+      await refused(calls, 'id', {});
+      calls.entity.match({'id': 'm1'});
+      for (final name in ['moon_id', 'f']) {
+        await refused(calls, name, {
+          'reqmatch': {name: Object()}
+        });
+      }
+      await refused(calls, 'X-A.0', {}, {
+        'headers': {'X-A': [Object()]}
+      });
+      for (final (place, write) in <(String, void Function(dynamic))>[
+        ('id', (spec) => spec.params['id'] = Object()),
+        ('filter', (spec) => spec.query['f'] = Object()),
+        ('x-b', (spec) => spec.headers['x-b'] = Object()),
+      ]) {
+        final hooked = moon();
+        hooked.client.utility().featureAdd(hooked.client.rootctx, _Sets(write));
+        await refused(hooked, place, {
+          'reqmatch': {'id': 'm1'}
+        });
+      }
+    });
+
+    test('what a hook sets goes out by the form a call\'s own value has', (t) async {
+      final calls = moon();
+      calls.client.utility().featureAdd(calls.client.rootctx, _Sets((spec) {
+        spec.params['id'] = _Key('r1');
+        spec.query['f'] = {day};
+        spec.headers['x-b'] = day;
+      }));
+      final req = await calls.call({
+        'reqmatch': {'id': 'm1'}
+      });
+      equal('GET http://api.test/moon/r1?f=$dayText', Uri.decodeComponent(req['line']));
+      equal(dayText, calls.headers.last['x-b']);
+    });
+
+    test('test mode refuses it too, and finds the record a text names', (t) async {
+      final volume = _Volume.seeded();
+      final said = await _refusal(() => volume.ids('load', {'id': Object()}));
+      ok(said.endsWith('the value of "id" has no text (Object)'), said);
+      deepEqual(['v1'], await volume.make().ids('load', {'id': _Key('v1')}));
+      deepEqual(['v2'], await volume.make().ids('load', {'shelf_id': _Key('b')}));
     });
   });
 

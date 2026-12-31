@@ -32,7 +32,7 @@ import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), emptyList, emptyMap, mkList
   , getprop, setprop, delprop, keysof, listItems, mapEntries
   , clone, merge, transform, select, size, isempty, ismap, isnode, isNoval, isNullish
-  , vint, walk )
+  , stringify, vint, walk )
 import SdkTypes
 import SdkHelpers
 import SdkJson (jsonRead)
@@ -1303,7 +1303,9 @@ pagingSame opts ctx part v
   | part == "next" = do spec <- readIORef (cSpec ctx); pagingRepeats opts spec (vstring v)
   | otherwise = do
       was <- pagingAsked opts ctx part
-      if isNullish was then pure False else (==) <$> wireText was <*> wireText v
+      -- A cursor that is a map is the same one in any order of its names.
+      let text x = if isnode x then stringify x else wireText x
+      if isNullish was then pure False else (==) <$> text was <*> text v
 
 -- The walk goes on with the first part that asks for something new, else with
 -- the cursor of a scroll. A part that comes before it leaves the record.
@@ -2118,9 +2120,7 @@ testFeature = do
       recordOf fctx = do
         rd <- readIORef (cReqdata fctx)
         case rd of VMap _ -> withoutKeys ["$body", "$action"] rd; _ -> emptyMap
-      writeInto held record = do
-        ks <- keysof record
-        forM_ ks $ \k -> getp record k >>= setp held k
+      writeInto held record = mapEntries record >>= mapM_ (uncurry (setp held))
       makeMock entity = \fctx _url _fd -> withMVar answering $ \() -> do
         op <- readIORef (cOp fctx)
         entmapV <- getp entity (opEntity op)

@@ -104,7 +104,7 @@ describe('sdkgen-langpack: dart', () => {
     const section = /^### Values a call takes\n([\s\S]*?)^#/m.exec(String(files['dart/REFERENCE.md']))?.[1]
     ok(null != section, 'dart: REFERENCE.md has no such section')
     for (const name of ['`DateTime`', '`Duration`', 'an enum', '`Uri`', '`BigInt`', '`Set`', '`toJson`',
-      'an entity', '`request_body_encode`', '`request_args_invalid`', '`direct()`']) {
+      '`toString`', 'an entity', '`request_body_encode`', '`request_args_invalid`', '`direct()`']) {
       ok(section.includes(name), 'dart: ' + name + ' is not named:\n' + section)
     }
   })

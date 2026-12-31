@@ -13,8 +13,9 @@ holds only what is still pending.
 ### `sdks-pair-basic.patch`
 
 Adds the `pair`, `basic`, `bare` and `graphql` models to the matrix of the
-`sdks` workflow, `.github/workflows/sdks.yml`, so each target runs all
-eighteen models that `test/sdks.js` generates, in place of fourteen.
+`sdks` workflow, `.github/workflows/sdks.yml`, so each target runs
+eighteen models in place of fourteen. `test/sdks.js` generates three more,
+`argued`, `acts` and `keyed`, which are in neither list and are run by hand.
 
 `pair` and `basic` put the API under HTTP Basic alone: `basic` sends the
 username and the password as one encoded pair, and `pair` also requires

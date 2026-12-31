@@ -199,20 +199,14 @@ describe('sdkgen-langpack: haskell', () => {
       ok(held.length <= 20, 'haskell: ' + file + ' holds the tests of ' + held.length + ' entities')
     }
 
-    const parts = (dir) => modules.filter((f) => f.startsWith('haskell/test/' + dir + '/'))
-      .map((f) => dir + '.' + Path.basename(f, '.hs')).sort()
-    const text = (dir) => parts(dir).map((m) => String(files['haskell/test/' + m.replace('.', '/') + '.hs']))
+    const parts = modules.filter((f) => f.startsWith('haskell/test/SdkGenTests/'))
     const gen = String(files['haskell/test/SdkGenTests.hs'])
     deepStrictEqual([...gen.matchAll(/^  (SdkGenTests\.Part\d+)\.tests c$/gm)].map((m) => m[1]).sort(),
-      parts('SdkGenTests'), 'haskell: SdkGenTests.hs does not run every part')
-    const clean = String(files['haskell/test/TClean.hs'])
-    deepStrictEqual([...(/<- concat \[(.*)\]\]$/m.exec(clean)?.[1] ?? '').matchAll(/(TClean\.Ops\d+)\.ops/g)]
-      .map((m) => m[1]).sort(), parts('TClean'), 'haskell: TClean.hs does not sweep every part')
+      parts.map((f) => 'SdkGenTests.' + Path.basename(f, '.hs')).sort(),
+      'haskell: SdkGenTests.hs does not run every part')
     for (const name of names) {
-      ok(text('SdkGenTests').some((src) => src.includes('"' + name + '.instance"')),
+      ok(parts.some((f) => String(files[f]).includes('"' + name + '.instance"')),
         'haskell: no generated module tests ' + name)
-      ok(text('TClean').some((src) => src.includes('( "' + name + '.list", []')),
-        'haskell: no generated module offers the sweep ' + name + '.list')
     }
   })
 

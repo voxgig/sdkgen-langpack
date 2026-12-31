@@ -50,7 +50,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   -- eDataGet reads its mock record.
   ${eFn} <- Sdk.e${primaryOp.charAt(0).toUpperCase() + primaryOp.slice(1)} ent arg ctrl
   putStrLn =<< stringify =<< Sdk.eDataGet ${eFn}`
-    : `  args <- jo [("path", Str ${hsString(dx.path)}), ("method", Str ${hsString(dx.method)})]
+    : `${route(dx.method)}
   result <- F.direct sdk args
   putStrLn =<< stringify result`
 

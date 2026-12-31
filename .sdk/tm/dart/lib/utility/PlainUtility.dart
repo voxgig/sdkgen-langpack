@@ -9,6 +9,10 @@ import 'voxgig_struct.dart' as vs;
 // for stays.
 dynamic plain(dynamic val) => _plainIn(val, _Walk());
 
+// A value as the server that gets it in a URL reads it, where an object with a
+// text of its own is that text.
+dynamic sentForm(dynamic val) => _plainIn(val, _Walk(texts: true));
+
 // Stands where a value holds itself, so that no later walk runs on and on.
 class _Loop {
   const _Loop();
@@ -23,6 +27,9 @@ const _loop = _Loop();
 // and from then on where that form holds one, so that what a walk gives never
 // outgrows what it was given.
 class _Walk {
+  _Walk({this.texts = false});
+
+  final bool texts;
   late final forms = Map<Object, dynamic>.identity()..[_loop] = _loop;
   int loops = 0;
 
@@ -100,7 +107,10 @@ dynamic _formOf(dynamic val, _Walk walk) {
     return val.name;
   }
   final items = val is Iterable ? <dynamic>[...val] : _fieldsOf(val);
-  return null == items ? walk.leave(val) : _plainList(items, walk);
+  if (null != items) {
+    return _plainList(items, walk);
+  }
+  return walk.texts && val is! num && _hasText(val) ? '$val' : walk.leave(val);
 }
 
 dynamic _plainMap(Map val, _Walk walk) {
@@ -266,12 +276,34 @@ String _withQuery(String path, String given) {
 bool _hasForm(dynamic val) =>
     _isScalar(val) || val is BigInt || val is Map || val is List;
 
+String _kindOf(dynamic val) =>
+    val is num || val is _Loop ? '$val' : '${val.runtimeType}';
+
+// The first value that JSON has no form for, with its place.
+(String, dynamic)? _firstFormless(dynamic val, String at) {
+  if (!_hasForm(val)) {
+    return (at, val);
+  }
+  for (final (name, item) in _itemsOf(val)) {
+    final found = _firstFormless(item, '' == at ? name : '$at.$name');
+    if (null != found) {
+      return found;
+    }
+  }
+  return null;
+}
+
+// What a map or a list holds, by the names or the positions it has there.
+Iterable<(String, dynamic)> _itemsOf(dynamic val) => val is Map
+    ? val.entries.map((entry) => ('${entry.key}', entry.value))
+    : val is List && val is! List<int>
+        ? val.indexed.map((item) => ('${item.$1}', item.$2))
+        : const [];
+
 String formless(dynamic val, [String at = '']) =>
     'request body: the value' +
     ('' == at ? '' : ' of "$at"') +
-    ' has no JSON form (' +
-    (val is num || val is _Loop ? '$val' : '${val.runtimeType}') +
-    ')';
+    ' has no JSON form (${_kindOf(val)})';
 
 // A body's JSON text. Where the point declares no JSON body, a text stays as it
 // is, and so does a value JSON has no form for, which is the transport's to
@@ -282,18 +314,21 @@ dynamic jsonBody(dynamic body, {bool declared = true}) {
   if (!declared && (val is String || !_hasForm(val))) {
     return val;
   }
-  return walk.foreign ? _written(val) : vs.jsonEncode(val);
+  if (!walk.foreign) {
+    return vs.jsonEncode(val);
+  }
+  final found = _firstFormless(val, '');
+  if (null != found) {
+    throw FormatException(formless(found.$2, found.$1));
+  }
+  return _written(val);
 }
 
 // As struct writes it, with every digit of a BigInt.
 String _written(dynamic body) {
   final out = StringBuffer();
-  final at = <String>[];
 
   void write(dynamic val) {
-    if (!_hasForm(val)) {
-      throw FormatException(formless(val, at.join('.')));
-    }
     if (val is! Map && val is! List) {
       out.write(val is BigInt ? '$val' : vs.jsonEncode(val));
       return;
@@ -305,9 +340,7 @@ String _written(dynamic body) {
       if (val is Map) {
         out.write('${vs.jsonEncode('${entry.key}')}:');
       }
-      at.add('${entry.key}');
       write(entry.value);
-      at.removeLast();
       next = ',';
     }
     out.write(val is Map ? '}' : ']');
@@ -330,18 +363,71 @@ dynamic copied(dynamic val) {
 }
 
 // The names and values of a call's own headers, each value as the text that
-// goes out. A null stays, since it drops the client's header of its name.
+// goes out. A null stays, since it drops the client's header of its name, and
+// so does a value without a text, for the call to refuse.
 Map<String, dynamic>? headerMap(dynamic val) => nameMap(val)?.map((name, item) =>
-    MapEntry(name, null == item ? null : headerText(name, item)));
+    MapEntry(name, null == item || null != textless(item, name) ? item : headerText(name, item)));
 
 String headerText(String name, dynamic val) => simpleItems(val)
     .map(wireText)
     .join('cookie' == name.toLowerCase() ? '; ' : ',');
 
-// The text that goes out. Struct ends a whole double from 1e16 on with a .0.
+// The text that goes out: a value's own, or the JSON text of a list or a map.
+// Struct ends a whole double from 1e16 on with a .0.
 String wireText(dynamic val) {
-  final text = vs.stringify(val);
+  if (val is Map || val is List) {
+    try {
+      return jsonBody(val);
+    } on FormatException {
+      return '';
+    }
+  }
+  final text = val is num ? vs.stringify(val) : '$val';
   return val is double && text.endsWith('.0')
       ? text.substring(0, text.length - 2)
       : text;
 }
+
+// Whether a value has a text of its own. The one Dart gives any object, a
+// record or a file tells its type.
+bool _hasText(dynamic val) =>
+    val is! _Loop &&
+    val is! Function &&
+    val is! Type &&
+    val is! Record &&
+    !RegExp(r"^(Instance of|File:|Directory:|Link:) '").hasMatch('$val');
+
+// What of an argument a path, a query, a header or a cookie has no text for, in
+// the words of the call's refusal. Null where it has one for all of it. An item
+// goes out by its own text, what is deeper as JSON. In a deepObject's map, so
+// does an item of a flat list.
+String? textless(dynamic given, String name, [bool deep = false]) {
+  final val = plain(given);
+  if (val is! Map && val is! List) {
+    return _textlessItem(val, name);
+  }
+  for (final (key, item) in _itemsOf(val)) {
+    final at = '$name.$key';
+    final found = deep && val is Map && isFlat(item)
+        ? textless(item, at)
+        : _textlessItem(item, at);
+    if (null != found) {
+      return found;
+    }
+  }
+  return null;
+}
+
+String? _textlessItem(dynamic val, String at) {
+  if (!_hasForm(val) && _hasText(val)) {
+    return null;
+  }
+  final found = _firstFormless(val, at);
+  return null == found
+      ? null
+      : 'the value of "${found.$1}" has no text (${_kindOf(found.$2)})';
+}
+
+// Whether a value is a list that holds no list or map.
+bool isFlat(dynamic val) =>
+    val is List && !val.any((item) => item is Map || item is List);

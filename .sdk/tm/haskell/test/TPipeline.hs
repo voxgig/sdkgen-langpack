@@ -681,6 +681,23 @@ tests c = do
     r2 <- sequence [two, one] >>= \ps -> pickPoint "load" ps (put cReqmatch [("id", Str "x")])
     pure ([r1, r2] == ["one", "two"])
 
+  runTest c "make_point.steps_aside_for_one_that_asks_for_more" $ do
+    let own = do
+          pt <- mkPt "own" ["payments", "{id}"] ["id"] ["id"] []
+          sel <- getp pt "select"
+          setp sel "unless" =<< ja =<< mapM strList [["kind", "page"], ["type"]]
+          pure pt
+        typed = mkPt "typed" ["reconcile"] [] ["id", "type"] []
+        paged = mkPt "paged" ["pages"] [] ["id", "kind", "page"] []
+        called kvs = put cReqmatch (("id", Str "p") : kvs)
+        kind = ("kind", Str "k")
+        invoice = ("type", Str "invoice")
+    picks <- forM [[own, typed, paged], [paged, typed, own]] $ \points ->
+      forM [ called [], called [invoice], called [kind], called [kind, ("page", vint 2)]
+           , \ctx -> do called [] ctx; put cMatch [("id", Str "p"), invoice] ctx ] $ \fill ->
+        sequence points >>= \ps -> pickPoint "remove" ps fill
+    pure (all (== ["own", "typed", "own", "paged", "own"]) picks)
+
   -- What the entity holds satisfies a point but does not draw the call to it.
   runTest c "make_point.entity_state_does_not_outrank_the_call" $ do
     let points = sequence [mkPt "all" ["planet"] [] ["x"] [], mkPt "byid" ["system", "{id}", "planet"] ["id"] ["id", "x"] []]
@@ -1282,6 +1299,76 @@ tests c = do
       got <- filled at
       ensure (got == want) ("expected " ++ want ++ ", got " ++ got)
 
+  let json = jsonRead . T.pack
+      -- The one argument a point declares, named q.
+      onePoint kind more = do
+        own <- jo ([("name", Str "q"), ("orig", Str "q")] ++ more)
+        declared <- ja [own]; args <- jo [(kind, declared)]
+        jo [("args", args)]
+      -- The path and the query of a request that sends a value in both.
+      askedWith val point = do
+        cl <- client; ctx <- mkCtx cl "load"
+        params <- jo [("id", val)]; query <- jo [("q", val)]
+        writeIORef (cPoint ctx) point
+        writeIORef (cSpec ctx) =<< newSpec =<< jo [("base", Str "http://h"), ("path", Str "/x/{id}"), ("params", params), ("query", query)]
+        writeIORef (cResult ctx) =<< newResult =<< emptyMap
+        (url, merr) <- makeUrlUtil ctx
+        maybe (pure (vstring url)) errCode merr
+      askedQuery val style explode = do
+        point <- onePoint "query" [("style", Str style), ("explode", explode)]
+        drop 1 . dropWhile (/= '?') <$> askedWith val point
+      same want got = ensure (got == want) ("expected " ++ want ++ ", got " ++ got)
+
+  runAction c "make_url.a_list_or_a_map_inside_another_goes_out_as_its_json_text" $ do
+    let one = "{\"t\":\"a\\\"b, c\",\"n\":null,\"d\":[1,2.5]}"
+    forM_ [ ("{\"a\":{\"b\":1}}", ["a", "{\"b\":1}"], ["a"]), ("[{\"a\":1},2]", ["{\"a\":1}", "2"], ["q", "q"])
+          , ("[[1,2],[3]]", ["[1,2]", "[3]"], ["q", "q"]), ("{\"a\":[1,2]}", ["a", "[1,2]"], ["a"])
+          , ("[[],{}]", ["[]", "{}"], ["q", "q"]), ("[" ++ one ++ "]", [one], ["q"]) ] $ \(text, items, names) -> do
+      val <- json text
+      path <- mapM escurlS items
+      -- The names of a map stand beside its values.
+      let pairs = zipWith (\name part -> name ++ "=" ++ part) names (drop (length items - length names) path)
+      same ("http://h/x/" ++ intercalate "," path ++ "?" ++ intercalate "&" pairs) =<< askedWith val VNoval
+
+      cl <- client; ctx <- mkCtx cl "load"
+      writeIORef (cPoint ctx) =<< onePoint "cookie" []
+      writeIORef (cReqmatch ctx) =<< jo [("q", val)]
+      own <- jo [("x-a", val)]
+      writeIORef (cCtrl ctx) =<< jo [("headers", own)]
+      headers <- prepareHeadersUtil ctx
+      same (intercalate "," items) . vstring =<< getp headers "x-a"
+      same (intercalate "; " pairs) . vstring =<< getp headers "cookie"
+
+  runAction c "make_url.a_list_or_a_map_inside_another_goes_out_so_under_each_style_of_a_query" $ do
+    names <- json "{\"a\":{\"b\":1},\"c\":[1,2]}"
+    items <- json "[{\"b\":1},[1,2],3]"
+    let (one, two) = ("%7B%22b%22%3A1%7D", "%5B1%2C2%5D")
+    forM_ [ (names, "form", VNull, "a=" ++ one ++ "&c=" ++ two)
+          , (names, "form", VBool False, "q=a," ++ one ++ ",c," ++ two)
+          , (items, "form", VBool False, "q=" ++ one ++ "," ++ two ++ ",3")
+          , (items, "spaceDelimited", VBool False, "q=" ++ one ++ "%20" ++ two ++ "%203")
+          , (items, "pipeDelimited", VBool False, "q=" ++ one ++ "%7C" ++ two ++ "%7C3")
+          , (items, "tabDelimited", VBool False, "q=" ++ one ++ "%09" ++ two ++ "%093") ] $ \(val, style, explode, want) ->
+      same want =<< askedQuery val style explode
+
+  runAction c "make_url.under_deep_object_a_list_of_plain_values_in_a_map_is_its_items" $ do
+    let sent text = do
+          val <- json ("{\"a\":" ++ text ++ ",\"z\":1}")
+          askedQuery val "deepObject" VNoval
+    forM_ [ ("[500,1000]", "500,1000"), ("[\"Brand\",\"a, b\"]", "Brand,a, b"), ("[1,null,true]", "1,true")
+          , ("{\"b\":1}", "{\"b\":1}"), ("[5,{\"b\":1}]", "[5,{\"b\":1}]"), ("[[1],2]", "[[1],2]"), ("null", "") ] $ \(text, want) -> do
+      held <- escurlS want
+      same ("q%5Ba%5D=" ++ held ++ "&q%5Bz%5D=1") =<< sent text
+    forM_ ["[]", "[null]"] $ \text -> same "q%5Bz%5D=1" =<< sent text
+
+  -- It would never end in the JSON writer.
+  runAction c "make_url.a_list_that_holds_itself_still_goes_out" $ do
+    held <- newIORef [VNum 1]
+    let ring = VList held
+    modifyIORef held (++ [ring])
+    got <- askedWith ring VNoval
+    ensure ("http://h/x/1," `isPrefixOf` got) got
+
   runTest c "make_request.guard_no_spec" $ do
     cl <- client; ctx <- mkCtx cl "load"
     writeIORef (cSpec ctx) VNoval
@@ -1476,13 +1563,11 @@ tests c = do
         Left e -> do t <- failureText e; pure ("options_invalid: " `isPrefixOf` t && "zzretires" `isInfixOf` t)
         Right _ -> pure False
 
-  runTest c "pipeline.predone_once_on_every_exit" $ do
-    cfg <- makeConfig
-    ents <- getp cfg "entity"
-    names <- case ents of VMap _ -> keysof ents; _ -> pure []
-    case names of
-      [] -> pure True
-      (name : _) -> fmap and $ forM [True, False] $ \refuse -> do
+  asked <- sdkCalls
+  case asked of
+    [] -> skipTest c "pipeline.predone_once_on_every_exit" uncalledReason
+    (call : _) -> runTest c "pipeline.predone_once_on_every_exit" $
+      fmap and $ forM [True, False] $ \refuse -> do
         counts <- newIORef ([] :: [String])
         active <- newIORef True; fopts <- newIORef VNoval
         let probe = Feature { fName = "hookprobe", fVersion = "0.0.1", fActive = active, fOptions = fopts
@@ -1496,9 +1581,7 @@ tests c = do
         fm <- jo [("test", topts)]
         -- The probe is a feature of the test's own, which no option names.
         sdk <- flip extendedClient [probe] =<< jo [("feature", fm)]
-        ent <- F.makeEntity sdk name VNoval
-        args <- emptyMap; ctrl <- emptyMap
-        r <- try (eLoad ent args ctrl) :: IO (Either SomeException Entity)
+        r <- try (runCall sdk call =<< emptyMap) :: IO (Either SomeException Value)
         cs <- readIORef counts
         let n s = length (filter (== s) cs)
         pure (n "PreDone" == 1 && n "PreUnexpected" == either (const 1) (const 0) r)

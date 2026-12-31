@@ -14,6 +14,7 @@ const {
 } = require('./sdks')
 
 const SET_MODELS = ['two-required', 'two-served', 'signing', 'signing-required', 'client', 'refresh', 'bound']
+const SHAPE_MODELS = ['argued', 'acts', 'keyed']
 
 
 // No lake reports this, so a suite run with it never passes.
@@ -104,7 +105,7 @@ const COVERED_LINES = {
     'answers: 6 whole and 22 cut short, 0 misread',
     'numbers: 4 sent back in 16 place(s)',
     'plain: read 18 value(s)',
-    'linked: 16 call(s) refused, 4 sent',
+    'linked: 28 call(s) refused',
   ],
   haskell: [
     'paging: 60 case(s) walked',
@@ -487,7 +488,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('only the models that require the credential refuse a keyless client', () => {
     deepStrictEqual(Object.keys(MODELS),
       ['open', 'required', 'public', 'pair', 'basic', 'query', 'cookie', 'moved', 'few', 'bare', 'graphql',
-        ...SET_MODELS])
+        ...SET_MODELS, ...SHAPE_MODELS])
     ok(!MODELS.open.auth.includes('required'))
     ok(MODELS.moved.auth.startsWith(MODELS.open.auth))
     ok(!MODELS.moved.keyless.some((line) => line.startsWith('keyless: refused')))
@@ -643,7 +644,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('generate refuses a model it does not know, before writing anything', async () => {
     const out = Path.join(tmp, 'unknown-model')
     await rejects(generate(out, env(), 'closed'),
-      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, bare, graphql, two-required, two-served, signing, signing-required, client, refresh, bound\)/)
+      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, bare, graphql, two-required, two-served, signing, signing-required, client, refresh, bound, argued, acts, keyed\)/)
     ok(!Fs.existsSync(out))
   })
 })

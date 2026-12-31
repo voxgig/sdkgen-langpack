@@ -1,3 +1,5 @@
+import 'ParamUtility.dart' show argList;
+import 'PlainUtility.dart' show sentForm;
 import 'voxgig_struct.dart' as vs;
 
 // GraphQL transport. API-INDEPENDENT: every GraphQL SDK this generator
@@ -83,6 +85,9 @@ dynamic graphqlBody(dynamic ctx) {
   final varlist = vs.getprop(gql, 'vars');
   if (varlist is List) {
     final taken = {r'$action', for (final spec in varlist) vs.getprop(spec, 'from')};
+    final args = {
+      for (final arg in argList(ctx.point, 'params')) vs.getprop(arg, 'name')
+    };
     for (final spec in varlist) {
       if (spec is! Map) {
         continue;
@@ -111,7 +116,11 @@ dynamic graphqlBody(dynamic ctx) {
       // explicit null would clear a field on many APIs.
       final val = vs.getprop(reqsrc, from) ?? vs.getprop(datasrc, from);
       if (null != val) {
-        variables[name.toString()] = val;
+        // An argument is its text, as in a URL; an input object keeps its JSON form.
+        variables[name.toString()] =
+            args.contains(from) && true != vs.getprop(spec, 'json')
+                ? sentForm(val)
+                : val;
       }
     }
   }

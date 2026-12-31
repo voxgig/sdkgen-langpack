@@ -1,24 +1,20 @@
 
 import {
   cmp,
-  each,
-  Folder,
   File,
   Content,
-  entityCollection,
   fact,
 } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { hsString, hsVarName, testGroups } from './utility_haskell'
+import { hsString } from './utility_haskell'
 
 
 // The canary sweep (port of the ts TestClean component): canaries in every
 // credential slot, every diagnostic feature capturing into a sink, a real
 // operation through every outcome, and every emitted string searched for the
-// canaries and their encoded forms. The client has no reflection, so the
-// candidate operations are listed at generation time.
+// canaries and their encoded forms.
 const TestClean = cmp(function TestClean(props: any) {
   const { model } = props.ctx$
   const { target } = props
@@ -31,78 +27,11 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  const rank: Record<string, number> = { list: 0, load: 1 }
-  const opsOf = (ent: any): string[] => {
-    const fn = hsVarName(ent.name)
-    return Object.keys(ent.op || {})
-      .filter((op) => ['list', 'load', 'create', 'update', 'patch', 'remove'].includes(op))
-      .sort((a, b) => (rank[a] ?? 2) - (rank[b] ?? 2))
-      .map((op) => {
-        const call = 'list' === op
-          ? `es <- eList ent m ctrl; pure (vint (length es))`
-          : `en <- e${op.charAt(0).toUpperCase() + op.slice(1)} ent m ctrl; eDataGet en`
-        const params = pointParams(ent.op[op]).map((p) => hsString(p)).join(', ')
-        return `( "${ent.name}.${op}", [${params}]\n` +
-          `    , (\\sdk m ctrl -> do ent <- C.${fn} sdk VNoval; ${call})\n` +
-          `    , (\\sdk m co -> do ent <- C.${fn} sdk VNoval; eStream ent "${op}" m co) )`
-      })
-  }
-
-  const parts = testGroups<string[]>(each(entityCollection(model))
-    .filter((e: any) => false !== e.active)
-    .map(opsOf))
-    .map((group) => ([] as string[]).concat(...group))
-
-  if (0 < parts.length) {
-    Folder({ name: 'TClean' }, () => {
-      parts.forEach((ops, i) => {
-        File({ name: 'Ops' + (i + 1) + '.' + target.ext }, () => Content(opsModule(i + 1, ops)))
-      })
-    })
-  }
-
-  File({ name: 'TClean.' + target.ext }, () => Content(render(auth, parts.length)))
+  File({ name: 'TClean.' + target.ext }, () => Content(render(auth)))
 })
 
 
-// The operations of a group of entities, for the sweep to call.
-function opsModule(n: number, ops: string[]): string {
-  return `-- Generated: the operations of a group of entities, for TClean's sweep.
-module TClean.Ops${n} (ops) where
-
-import VoxgigStruct (Value (..), vint)
-import SdkTypes
-import qualified SdkClient as C
-
-ops :: [(String, [String], Client -> Value -> Value -> IO Value, Client -> Value -> Value -> IO [Value])]
-ops =
-${0 === ops.length ? '  []' : '  [ ' + ops.join('\n  , ') + '\n  ]'}
-`
-}
-
-
-// Every path parameter an operation's points declare, as the generated
-// config carries them (point.args.params[].name).
-function pointParams(op: any): string[] {
-  const vals = (x: any): any[] => null == x ? [] : Array.isArray(x) ? x : Object.values(x)
-  const names: string[] = []
-  for (const pt of vals(op?.points)) {
-    if (null == pt || false === pt.a) continue
-    for (const p of vals(pt.g?.params)) {
-      if (null != p && false !== p.a && 'string' === typeof p.n && !names.includes(p.n)) {
-        names.push(p.n)
-      }
-    }
-  }
-  return names
-}
-
-
-function render(
-  auth: { suppressed: boolean, where: string, name: string, basic: boolean },
-  parts: number,
-): string {
-  const groups = Array.from({ length: parts }, (_, i) => 'TClean.Ops' + (i + 1))
+function render(auth: { suppressed: boolean, where: string, name: string, basic: boolean }): string {
   return `-- Generated secret-redaction sweep. Every credential slot holds a canary,
 -- every diagnostic feature this SDK generates captures into a sink, a real
 -- operation runs through every outcome, and every string that leaves the SDK
@@ -120,7 +49,7 @@ import Control.Monad (filterM, forM, forM_, when)
 import Data.Char (isAlphaNum, isSpace, toLower)
 import Data.Either (isLeft)
 import Data.IORef
-import Data.List (intercalate, isInfixOf, isSuffixOf, nub)
+import Data.List (intercalate, isInfixOf, isSuffixOf)
 import Data.Maybe (isJust)
 import Numeric (showHex)
 
@@ -129,10 +58,9 @@ import SdkTypes
 import SdkHelpers
 import SdkRuntime (base64Encode, escurlS, contextToValue, utf8Bytes)
 import SdkOption (optionEntries, splitPath, walkKeys)
-import qualified SdkClient as C
 import qualified SdkFeatures as F
 import Testutil hiding (signs)
-${groups.map((g) => 'import qualified ' + g + '\n').join('')}
+
 -- Generated: the credential's wire placement is fixed when the SDK is built.
 authSuppressed :: Bool
 authSuppressed = ${auth.suppressed ? 'True' : 'False'}
@@ -365,76 +293,43 @@ streamOkFeature = hookFeature "streamok" (\\name ctx ->
       items <- case rd of VList _ -> pure rd; VNoval -> ja []; v -> ja [v]
       setp rv "stream" (vfunc1 (\\_ -> pure items)))
 
-data Candidate = Candidate
-  { cdName :: String, cdParams :: [String], cdRun :: Client -> Value -> Value -> IO Value
-  , cdStream :: Client -> Value -> Value -> IO [Value] }
+-- The first call that completes against a plain 200, a list or a load before
+-- a write.
+usableCall :: IO (Maybe Call)
+usableCall = do
+  reads' <- endpoints ["list", "load"]
+  writes <- endpoints ["create", "update", "patch", "remove"]
+  let go [] = pure Nothing
+      go (call : rest) = do
+        d <- jo [("id", Str "i1")]
+        sys <- jo [("fetch", vfunc1 (\\_ -> response 200 d []))]
+        keys <- credentialPairs Nothing (Str canaryApikey) (Str canarySecret)
+        opts <- jo =<< withCredential canaryApikey (keys ++ [("system", sys)])
+        sdk <- newSdkAt =<< sweepable opts
+        r <- try (runCall sdk call =<< emptyMap) :: IO (Either SomeException Value)
+        case r of
+          Right _ -> pure (Just call)
+          Left _ -> go rest
+  go (map fst (reads' ++ writes))
 
--- An operation and the match it completes with.
-type Target = (Candidate, [(String, Value)])
-
--- Every entity operation this SDK offers, list and load first.
-candidates :: [Candidate]
-candidates =
-  Candidate "_.none" [] (\\_ _ _ -> ioError (userError "no candidate"))
-      (\\_ _ _ -> ioError (userError "no candidate"))
-    : [Candidate n ps run str | (n, ps, run, str) <- concat [${groups.map((g) => g + '.ops').join(', ')}]]
-
--- The first operation that completes against a plain 200: with no
--- arguments, else with every path parameter its points declare filled in.
-usableOp :: IO (Maybe Target)
-usableOp = go [(c, m) | c <- drop 1 candidates, m <- [[], [(p, Str "p1") | p <- cdParams c]]]
+-- The first call that sends a raw body the model marks binary, and the media
+-- type its endpoint declares.
+binaryCall :: IO (Maybe (Call, Maybe String))
+binaryCall = go =<< endpoints ["list", "load", "create", "update", "patch", "remove"]
   where
     go [] = pure Nothing
-    go ((c, m) : rest) = do
-      d <- jo [("id", Str "i1")]
-      let fetch = vfunc1 (\\_ -> response 200 d [])
-      sys <- jo [("fetch", fetch)]
-      keys <- credentialPairs Nothing (Str canaryApikey) (Str canarySecret)
-      opts <- jo =<< withCredential canaryApikey (keys ++ [("system", sys)])
-      sdk <- newSdkAt =<< sweepable opts
-      ctrl <- emptyMap
-      mv <- jo m
-      r <- try (cdRun c sdk mv ctrl) :: IO (Either SomeException Value)
-      case r of
-        Right _ -> pure (Just (c, m))
-        Left _ -> go rest
+    go ((call, point) : more) = do
+      body <- getp point "body"
+      kind <- getStrD body "kind" ""
+      binary <- getp body "binary"
+      media <- getp body "media"
+      if kind == "raw" && isTrueV binary
+        then pure (Just (call, case media of Str t -> Just t; _ -> Nothing))
+        else go more
 
--- The first operation with a point that sends a raw body the model marks
--- binary, with all that a call on that point needs filled in and the action
--- that selects it; with it, the media type the point declares.
-binaryOp :: IO (Maybe (Target, Maybe String))
-binaryOp = do
-  keys <- credentialPairs Nothing (Str canaryApikey) (Str canarySecret)
-  opts <- jo =<< withCredential canaryApikey keys
-  sdk <- newSdkAt =<< sweepable opts
-  let pointsOf cand = do
-        let (entname, opname) = break (== '.') (cdName cand)
-        ent <- flip getp entname =<< getp (clConfig sdk) "entity"
-        flip getp "points" =<< flip getp (drop 1 opname) =<< getp ent "op"
-      sendsBytes point = do
-        body <- getp point "body"
-        kind <- getStrD body "kind" ""
-        binary <- getp body "binary"
-        pure (kind == "raw" && isTrueV binary)
-      go [] = pure Nothing
-      go (cand : more) = do
-        pointsV <- pointsOf cand
-        points <- case pointsV of VList _ -> listItems pointsV; _ -> pure []
-        found <- filterM sendsBytes points
-        case found of
-          [] -> go more
-          (point : _) -> do
-            paramsV <- flip getp "params" =<< getp point "args"
-            params <- case paramsV of VList _ -> listItems paramsV; _ -> pure []
-            names <- mapM (\\p -> getStrD p "name" "") params
-            existV <- flip getp "exist" =<< getp point "select"
-            exist <- case existV of VList _ -> listItems existV; _ -> pure []
-            action <- flip getp "$action" =<< getp point "select"
-            media <- flip getp "media" =<< getp point "body"
-            let needs = nub (filter (not . null) names ++ [n | Str n <- exist])
-                m = [(n, Str "p1") | n <- needs] ++ [("$action", action) | Str _ <- [action]]
-            pure (Just ((cand, m), case media of Str t -> Just t; _ -> Nothing))
-  go (drop 1 candidates)
+-- The call with a body beside what it gives.
+sending :: Value -> Call -> Call
+sending body call = call { callGiven = callGiven call ++ [("$body", body)] }
 
 noBinary :: String
 noBinary = "no operation of this SDK sends a binary body; nothing to sweep"
@@ -453,12 +348,11 @@ sameNode :: Value -> Value -> Bool
 sameNode (VMap a) (VMap b) = a == b
 sameNode _ _ = False
 
-drive :: Client -> Target -> Value -> Sinks -> IO (Maybe Value)
-drive sdk (c, m) ctrl sinks = do
+drive :: Client -> Call -> Value -> Sinks -> IO (Maybe Value)
+drive sdk call ctrl sinks = do
   -- A caller may keep the record it passed rather than read ctrl.explain.
   held <- getp ctrl "explain"
-  mv <- jo m
-  r <- try (cdRun c sdk mv ctrl) :: IO (Either SomeException Value)
+  r <- try (runCall sdk call ctrl) :: IO (Either SomeException Value)
   err <- case r of
     Right out -> do pushValue sinks "result" out; pure Nothing
     Left e -> Just <$> pushException sinks "error" e
@@ -480,17 +374,17 @@ skipLine = "SKIP clean: no operation of this SDK completes against a plain 200; 
 tests :: Counters -> IO ()
 tests c = do
   runAction c "clean.sweep" $ do
-    mtarget <- usableOp
-    case mtarget of
+    usable <- usableCall
+    case usable of
       Nothing -> putStrLn skipLine
-      Just target -> do
+      Just call -> do
         sinks <- newIORef []
         errors <- newIORef ([] :: [(String, Value)])
         explains <- newIORef ([] :: [(String, Value)])
         forM_ scenarios $ \\sc -> forM_ variants $ \\(vname, mkCtrl) -> do
           sdk <- makeSdk sc sinks (Just []) []
           ctrl <- mkCtrl
-          merr <- drive sdk target ctrl sinks
+          merr <- drive sdk call ctrl sinks
           let key = scName sc ++ "/" ++ vname
           case merr of Just e -> modifyIORef errors (++ [(key, e)]); Nothing -> pure ()
           ex <- getp ctrl "explain"
@@ -520,7 +414,7 @@ tests c = do
           thrower <- throwFeature stages
           hooked <- makeSdk sc sinks (Just []) [thrower]
           hctrl <- do ex <- emptyMap; jo [("explain", ex)]
-          hookerr <- drive hooked target hctrl sinks
+          hookerr <- drive hooked call hctrl sinks
           hookmsg <- maybe (pure "") (\\e -> getStrD e "message" "") hookerr
           check c ("clean.throwing_hook_fails_the_op " ++ unwords stages) ("hook saw" \`isInfixOf\` hookmsg)
 
@@ -530,11 +424,10 @@ tests c = do
           \\(name, mkFeatures) -> do
             extra <- sequence mkFeatures
             streamed <- makeSdk (scenarios !! 0) sinks (Just []) extra
-            smatch <- jo (snd target)
             explain <- emptyMap
             sctrl <- jo [("explain", explain)]
             callopts <- jo [("ctrl", sctrl)]
-            streamerr <- try (cdStream (fst target) streamed smatch callopts) :: IO (Either SomeException [Value])
+            streamerr <- try (streamCall streamed call callopts) :: IO (Either SomeException [Value])
             either (\\e -> () <$ pushException sinks name e) (const (pure ())) streamerr
             check c ("clean." ++ name ++ " throws only when it fails") ((name == "stream") == isLeft streamerr)
             filled <- keysof explain
@@ -545,7 +438,7 @@ tests c = do
         forM_ [scenarios !! 1, scenarios !! 3] $ \\sc -> do
           bare <- makeSdk sc sinks Nothing []
           bctrl <- do ex <- emptyMap; jo [("explain", ex)]
-          drive bare target bctrl sinks
+          drive bare call bctrl sinks
 
         -- The raw path returns its failure rather than throwing it. The key
         -- rides in the query, as a caller of an endpoint wanting it there sends it.
@@ -620,20 +513,20 @@ tests c = do
         check c "clean.response_token_masked" (session == mask)
 
   runAction c "clean.sensitivity" $ do
-    mtarget <- usableOp
-    case mtarget of
+    usable <- usableCall
+    case usable of
       Nothing -> putStrLn skipLine
-      Just target -> do
+      Just call -> do
         sinks <- newIORef []
         sdk <- makeSdk (scenarios !! 1) sinks (Just [("active", VBool False)]) []
         ctrl <- emptyMap
-        merr <- drive sdk target ctrl sinks
+        merr <- drive sdk call ctrl sinks
 
         -- Explaining a failure must not cost it its error.
         quiet <- newIORef []
         esdk <- makeSdk (scenarios !! 1) quiet (Just [("active", VBool False)]) []
         ectrl <- do ex <- emptyMap; jo [("explain", ex)]
-        explained <- drive esdk target ectrl quiet
+        explained <- drive esdk call ectrl quiet
         let message = maybe (pure "") (\\e -> getStrD e "message" "")
         plainMsg <- message merr
         explainedMsg <- message explained
@@ -655,10 +548,10 @@ tests c = do
                 || any ((\`isInfixOf\` text) . snd) recs)
 
   runAction c "clean.content" $ do
-    mbinary <- binaryOp
-    case mbinary of
+    binary <- binaryCall
+    case binary of
       Nothing -> putStrLn ("SKIP clean.content: " ++ noBinary)
-      Just ((cand, m), media) -> do
+      Just (call, media) -> do
         sinks <- newIORef []
         sent <- newIORef ([] :: [(String, Value)])
         errors <- newIORef ([] :: [(String, Value)])
@@ -673,7 +566,7 @@ tests c = do
                   scRespond sc url fd }
             sdk <- makeSdk seen sinks (Just []) []
             ctrl <- mkCtrl
-            merr <- drive sdk (cand, m ++ [("$body", carried)]) ctrl sinks
+            merr <- drive sdk (sending carried call) ctrl sinks
             case merr of Just e -> modifyIORef errors (++ [(key, e)]); Nothing -> pure ()
             ex <- getp ctrl "explain"
             case ex of VMap _ -> modifyIORef explains (++ [(key, ex)]); _ -> pure ()
@@ -706,30 +599,30 @@ tests c = do
           check c ("clean.content " ++ cname ++ ": the explain record holds " ++ explained) (explained == want)
 
   runAction c "clean.content_sensitivity" $ do
-    mbinary <- binaryOp
-    case mbinary of
+    binary <- binaryCall
+    case binary of
       Nothing -> putStrLn ("SKIP clean.content_sensitivity: " ++ noBinary)
-      Just ((cand, m), _) -> forM_ carriers $ \\(cname, carried) -> do
+      Just (call, _) -> forM_ carriers $ \\(cname, carried) -> do
         sinks <- newIORef []
         sdk <- makeSdk (scenarios !! 1) sinks (Just [("active", VBool False)]) []
         ctrl <- emptyMap
-        merr <- drive sdk (cand, m ++ [("$body", carried)]) ctrl sinks
+        merr <- drive sdk (sending carried call) ctrl sinks
         check c ("clean.off_content " ++ cname ++ ": the 404 scenario throws") (isJust merr)
         swept <- readIORef sinks
         check c ("clean.off_content " ++ cname ++ ": with clean off, the bytes show")
           (any (not . null . contentLeaks canaryContent . snd) swept)
 
   runAction c "clean.response" $ do
-    mtarget <- usableOp
-    case mtarget of
+    usable <- usableCall
+    case usable of
       Nothing -> putStrLn skipLine
-      Just target -> do
+      Just call -> do
         sinks <- newIORef []
         errors <- newIORef ([] :: [(String, Value)])
         forM_ [200, 404, 500] $ \\status -> forM_ variants $ \\(vname, mkCtrl) -> do
           sdk <- makeSdk (Scenario "bytes" (\\_ _ -> bytesResponse status "audio/wav")) sinks (Just []) []
           ctrl <- mkCtrl
-          merr <- drive sdk target ctrl sinks
+          merr <- drive sdk call ctrl sinks
           case merr of Just e -> modifyIORef errors (++ [(show status ++ "/" ++ vname, e)]); Nothing -> pure ()
 
         swept <- readIORef sinks
@@ -747,15 +640,15 @@ tests c = do
         check c ("clean.response: the error names the type: " ++ message) ("audio/wav" \`isInfixOf\` message)
 
   runAction c "clean.response_sensitivity" $ do
-    mtarget <- usableOp
-    case mtarget of
+    usable <- usableCall
+    case usable of
       Nothing -> putStrLn skipLine
-      Just target -> do
+      Just call -> do
         sinks <- newIORef []
         sdk <- makeSdk (Scenario "bytes" (\\_ _ -> bytesResponse 200 "audio/wav")) sinks
                  (Just [("active", VBool False)]) []
         ctrl <- emptyMap
-        merr <- drive sdk target ctrl sinks
+        merr <- drive sdk call ctrl sinks
         check c "clean.off_response: a response of bytes fails the operation" (isJust merr)
         swept <- readIORef sinks
         check c "clean.off_response: with clean off, the response shows"
