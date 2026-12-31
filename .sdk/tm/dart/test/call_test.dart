@@ -13,6 +13,7 @@ import 'utility.dart' show atPath, live;
 import '../lib/ProjectNameSDK.dart'
     show BaseFeature, ProjectNameEntityBase, ProjectNameSDK, config;
 import '../lib/Spec.dart';
+import '../lib/utility/voxgig_struct.dart' as vs;
 
 // A client whose config holds one entity with one operation, and whose
 // transport keeps each request and answers an empty list, once it has thrown
@@ -626,6 +627,38 @@ void tests() {
       deepEqual(['v2'], await volume.ids('update', {'shelf_id': 'b', 'title': 'new'}));
       await volume.ids('remove', {'shelf_id': 'b'});
       deepEqual(['v1', 'v3'], await volume.ids('list', {}));
+    });
+
+    test('probe', (t) async {
+      final loop = <String, dynamic>{'title': 'late'};
+      loop['self'] = loop;
+      void tell(String name, Object? e) => print('probe: dart $name: '
+          '${null == e ? 'returned' : e is StackOverflowError ? 'stack overflow' : '${e.runtimeType} $e'}');
+      final acts = <String, dynamic Function()>{
+        'merge of a record with a value that holds itself': () =>
+            vs.merge([<String, dynamic>{'title': 'one'}, loop]),
+        'clone of a value that holds itself': () => vs.clone(loop),
+      };
+      for (final act in acts.entries) {
+        Object? thrown;
+        try {
+          act.value();
+        } catch (e) {
+          thrown = e;
+        }
+        tell(act.key, thrown);
+      }
+      for (final name in ['update', 'create', 'load', 'list']) {
+        Object? thrown;
+        try {
+          await _Volume.seeded({
+            'v1': {'title': 'one'}
+          }).records(name, {'id': 'v1', 'self': loop});
+        } catch (e) {
+          thrown = e;
+        }
+        tell('$name in test mode', thrown);
+      }
     });
 
     test('a null that an update gives clears its field', (t) async {

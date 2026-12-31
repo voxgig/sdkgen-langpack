@@ -18,7 +18,7 @@ import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO
 import System.Timeout (timeout)
 
-import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, isNullish, jsonify, keysof, listItems, mapEntries)
+import VoxgigStruct (Value (..), pattern Str, select, clone, emptyMap, isNullish, jsonify, keysof, listItems, mapEntries)
 import SdkTypes
 import SdkHelpers
 import SdkConfig (makeConfig, makeFeature)
@@ -915,6 +915,21 @@ seededRecords c = do
         [("id", Str moon), ("title", Str "two"), ("$body", Str "a text")]
       sort <$> keysof record
     pure (written == replicate 2 ["id", "title"])
+
+  runTest c "call.probe" $ do
+    a <- jo [("id", Str "a"), ("part", VNoval)]
+    held <- jo [("a", a)]
+    alt <- jo [("id", Str "a")]
+    ors <- ja [alt]
+    o <- jo [("`$OR`", ors)]
+    ands <- ja [o]
+    q <- jo [("`$AND`", ands)]
+    nested <- select held q >>= listItems
+    plain <- jo [("id", Str "a")] >>= select held >>= listItems
+    putStrLn ("probe: haskell select of a record with a name given no value: " ++ show (length nested)
+      ++ " under $AND and $OR, " ++ show (length plain) ++ " by the id alone")
+    putStrLn . ("probe: haskell JSON " ++) =<< jsonifyCompact =<< jo [("note", VNoval), ("title", Str "x")]
+    pure True
 
   runTest c "call.test_mode_finds_a_record_that_was_given_a_name_without_a_value" $ do
     sdk <- seeded ["id"] [("m1", [("title", Str "one")])]
