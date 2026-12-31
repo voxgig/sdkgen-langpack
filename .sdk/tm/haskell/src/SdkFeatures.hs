@@ -2139,10 +2139,12 @@ testFeature = do
                 pure (null texts || text `elem` texts)
           filterM (\ent -> and <$> mapM (agrees ent) needs) found
       -- The record the mock keeps, without `$body`, which is for the wire
-      -- alone, and `$action`.
+      -- alone, `$action`, and a name given no value, under which `select`
+      -- finds no record.
       recordOf fctx = do
         rd <- readIORef (cReqdata fctx)
-        case rd of VMap _ -> withoutKeys ["$body", "$action"] rd; _ -> emptyMap
+        given <- case rd of VMap _ -> mapEntries rd; _ -> pure []
+        jo [(key, val) | (key, val) <- given, key `notElem` ["$body", "$action"], not (isNoval val)]
       -- Writes what a call gives into a stored record: a map name by name, a list whole.
       takeOver held given = mapEntries given >>= mapM_ (\(key, val) -> do
         old <- getp held key
