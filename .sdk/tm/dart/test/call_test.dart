@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File;
+import 'dart:isolate' show Isolate, ReceivePort, SendPort;
 import 'dart:typed_data' show Uint8List;
 
 import 'calls.dart' show Call, endpoints;
@@ -13,6 +14,15 @@ import 'utility.dart' show atPath, live;
 import '../lib/ProjectNameSDK.dart'
     show BaseFeature, ProjectNameEntityBase, ProjectNameSDK, config;
 import '../lib/Spec.dart';
+import '../lib/utility/voxgig_struct.dart' as vs;
+
+void _probeTwice(SendPort port) {
+  final loop = <String, dynamic>{'title': 'late'};
+  loop['a'] = loop;
+  loop['b'] = loop;
+  vs.merge([<String, dynamic>{'title': 'one'}, loop]);
+  port.send('returned');
+}
 
 // A client whose config holds one entity with one operation, and whose
 // transport keeps each request and answers an empty list, once it has thrown
@@ -626,6 +636,59 @@ void tests() {
       deepEqual(['v2'], await volume.ids('update', {'shelf_id': 'b', 'title': 'new'}));
       await volume.ids('remove', {'shelf_id': 'b'});
       deepEqual(['v1', 'v3'], await volume.ids('list', {}));
+    });
+
+    test('probe', (t) async {
+      Map<String, dynamic> loop() {
+        final out = <String, dynamic>{'title': 'late'};
+        out['self'] = out;
+        return out;
+      }
+
+      String shown(Object? v, [int depth = 0]) => v is Map
+          ? (3 < depth ? '...' : '{${[for (final e in v.entries) '${e.key}: ${shown(e.value, depth + 1)}'].join(', ')}}')
+          : '$v';
+      void tell(String name, Object? e, [Object? given]) => print('probe: dart $name: '
+          '${null == e ? 'returned' : e is StackOverflowError ? 'stack overflow' : '${e.runtimeType} $e'}'
+          '${null == given ? '' : ', which leaves the given value as ${shown(given)}'}');
+      final acts = <String, dynamic Function(dynamic)>{
+        'merge of a record with a value that holds itself': (v) =>
+            vs.merge([<String, dynamic>{'title': 'one'}, v]),
+        'clone of a value that holds itself': (v) => vs.clone(v),
+      };
+      for (final act in acts.entries) {
+        final given = loop();
+        Object? thrown;
+        try {
+          act.value(given);
+        } catch (e) {
+          thrown = e;
+        }
+        tell(act.key, thrown, given);
+      }
+      for (final name in ['update', 'create', 'load', 'list']) {
+        final given = loop();
+        Object? thrown;
+        try {
+          await _Volume.seeded({
+            'v1': {'title': 'one'}
+          }).records(name, {'id': 'v1', 'self': given});
+        } catch (e) {
+          thrown = e;
+        }
+        tell('$name in test mode', thrown, given);
+      }
+      final port = ReceivePort();
+      final isolate = await Isolate.spawn(_probeTwice, port.sendPort);
+      print('probe: dart merge of a value that holds itself under two names: '
+          '${await port.first.timeout(Duration(seconds: 10), onTimeout: () => 'no end in ten seconds')}');
+      isolate.kill(priority: Isolate.immediate);
+      dynamic deep(int n) => 0 == n ? 'bottom' : <String, dynamic>{'in': deep(n - 1)};
+      int depthOf(dynamic v) => v is Map ? 1 + depthOf(v['in']) : 0;
+      final given = <String, dynamic>{'in': deep(39)};
+      final merged = vs.merge([<String, dynamic>{'title': 'one'}, given]);
+      print('probe: dart merge of a map 40 deep: the result is ${depthOf(merged)} deep, '
+          'and the given map ${depthOf(given)} deep');
     });
 
     test('a null that an update gives clears its field', (t) async {

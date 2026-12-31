@@ -20,16 +20,7 @@ build: ffi
 # on a broken engine would prove nothing. When the model ships the secrets
 # feature, `secrets` (test/feature/secrets/TSecrets.lean) runs last.
 test: ffi
-	lake exe corpus omnismoke
-	lake exe runner
-	lake exe clean
-	lake exe feature
-	lake exe pipeline
-	lake exe call
-	lake exe construction
-	lake exe memory
-	lake exe corpus primary
-	lake exe corpus structcorpus
+	@status=0; for exe in 'corpus omnismoke' 'runner' 'clean' 'feature' 'pipeline' 'call' 'construction' 'memory' 'corpus primary' 'corpus structcorpus'; do echo "lake exe $$exe"; lake exe $$exe || status=1; done; exit $$status
 # #SecretsTest
 
 corpus: ffi
