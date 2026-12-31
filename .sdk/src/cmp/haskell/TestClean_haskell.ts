@@ -1,5 +1,6 @@
 
 import {
+  cleanSkips,
   cmp,
   File,
   Content,
@@ -27,11 +28,14 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'TClean.' + target.ext }, () => Content(render(auth)))
+  File({ name: 'TClean.' + target.ext }, () => Content(render(auth, cleanSkips(model))))
 })
 
 
-function render(auth: { suppressed: boolean, where: string, name: string, basic: boolean }): string {
+function render(
+  auth: { suppressed: boolean, where: string, name: string, basic: boolean },
+  skips: { body: string, answer: string },
+): string {
   return `-- Generated secret-redaction sweep. Every credential slot holds a canary,
 -- every diagnostic feature this SDK generates captures into a sink, a real
 -- operation runs through every outcome, and every string that leaves the SDK
@@ -294,11 +298,15 @@ streamOkFeature = hookFeature "streamok" (\\name ctx ->
       setp rv "stream" (vfunc1 (\\_ -> pure items)))
 
 -- The first call that completes against a plain 200, a list or a load before
--- a write.
-usableCall :: IO (Maybe Call)
-usableCall = do
+-- a write. With data asked for, the first whose answer the SDK reads.
+usableCall :: Bool -> IO (Maybe Call)
+usableCall wanted = do
   reads' <- endpoints ["list", "load"]
   writes <- endpoints ["create", "update", "patch", "remove"]
+  answering <- filterM (\\(_, point) -> do
+    response' <- getp point "response"
+    kind <- getStrD response' "kind" ""
+    pure (not wanted || "raw" /= kind)) (reads' ++ writes)
   let go [] = pure Nothing
       go (call : rest) = do
         d <- jo [("id", Str "i1")]
@@ -310,12 +318,12 @@ usableCall = do
         case r of
           Right _ -> pure (Just call)
           Left _ -> go rest
-  go (map fst (reads' ++ writes))
+  go (map fst answering)
 
--- The first call that sends a raw body the model marks binary, and the media
+-- The first write that sends a raw body the model marks binary, and the media
 -- type its endpoint declares.
 binaryCall :: IO (Maybe (Call, Maybe String))
-binaryCall = go =<< endpoints ["list", "load", "create", "update", "patch", "remove"]
+binaryCall = go =<< endpoints ["create", "update", "patch"]
   where
     go [] = pure Nothing
     go ((call, point) : more) = do
@@ -331,8 +339,17 @@ binaryCall = go =<< endpoints ["list", "load", "create", "update", "patch", "rem
 sending :: Value -> Call -> Call
 sending body call = call { callGiven = callGiven call ++ [("$body", body)] }
 
-noBinary :: String
-noBinary = "no operation of this SDK sends a binary body; nothing to sweep"
+-- Generated: why no body of bytes is swept, "" where a write sends one, and why
+-- no answer is.
+noBody, noAnswer :: String
+noBody = ${hsString(skips.body)}
+noAnswer = ${hsString(skips.answer)}
+
+-- Skips a sweep of a body of bytes, where no write sends one.
+skipBody :: Counters -> String -> IO ()
+skipBody c name
+  | null noBody = check c (name ++ ": a write of this SDK sends a binary body, and a call reaches it") False
+  | otherwise = putStrLn ("SKIP " ++ name ++ ": " ++ noBody)
 
 -- Every surface of a caught exception: its print and, for the SDK's own
 -- error, the value it carries.
@@ -374,7 +391,7 @@ skipLine = "SKIP clean: no operation of this SDK completes against a plain 200; 
 tests :: Counters -> IO ()
 tests c = do
   runAction c "clean.sweep" $ do
-    usable <- usableCall
+    usable <- usableCall False
     case usable of
       Nothing -> putStrLn skipLine
       Just call -> do
@@ -513,7 +530,7 @@ tests c = do
         check c "clean.response_token_masked" (session == mask)
 
   runAction c "clean.sensitivity" $ do
-    usable <- usableCall
+    usable <- usableCall False
     case usable of
       Nothing -> putStrLn skipLine
       Just call -> do
@@ -543,14 +560,15 @@ tests c = do
             text <- jsonifyCompact sp
             signed <- signs
             recs <- records
+            -- Of two schemes that share a place, the last one's value goes out.
             check c "clean.off_raw_spec_carries_credential"
-              (authSuppressed || signed || canaryApikey \`isInfixOf\` text || basicPair \`isInfixOf\` text
+              (authSuppressed || signed || any (\`isInfixOf\` text) [canaryApikey, canarySecret, basicPair]
                 || any ((\`isInfixOf\` text) . snd) recs)
 
   runAction c "clean.content" $ do
     binary <- binaryCall
     case binary of
-      Nothing -> putStrLn ("SKIP clean.content: " ++ noBinary)
+      Nothing -> skipBody c "clean.content"
       Just (call, media) -> do
         sinks <- newIORef []
         sent <- newIORef ([] :: [(String, Value)])
@@ -601,7 +619,7 @@ tests c = do
   runAction c "clean.content_sensitivity" $ do
     binary <- binaryCall
     case binary of
-      Nothing -> putStrLn ("SKIP clean.content_sensitivity: " ++ noBinary)
+      Nothing -> skipBody c "clean.content_sensitivity"
       Just (call, _) -> forM_ carriers $ \\(cname, carried) -> do
         sinks <- newIORef []
         sdk <- makeSdk (scenarios !! 1) sinks (Just [("active", VBool False)]) []
@@ -613,9 +631,9 @@ tests c = do
           (any (not . null . contentLeaks canaryContent . snd) swept)
 
   runAction c "clean.response" $ do
-    usable <- usableCall
+    usable <- usableCall True
     case usable of
-      Nothing -> putStrLn skipLine
+      Nothing -> putStrLn ("SKIP clean.response: " ++ noAnswer)
       Just call -> do
         sinks <- newIORef []
         errors <- newIORef ([] :: [(String, Value)])
@@ -640,9 +658,9 @@ tests c = do
         check c ("clean.response: the error names the type: " ++ message) ("audio/wav" \`isInfixOf\` message)
 
   runAction c "clean.response_sensitivity" $ do
-    usable <- usableCall
+    usable <- usableCall True
     case usable of
-      Nothing -> putStrLn skipLine
+      Nothing -> putStrLn ("SKIP clean.response: " ++ noAnswer)
       Just call -> do
         sinks <- newIORef []
         sdk <- makeSdk (Scenario "bytes" (\\_ _ -> bytesResponse 200 "audio/wav")) sinks
