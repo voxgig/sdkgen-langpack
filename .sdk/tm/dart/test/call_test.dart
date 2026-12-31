@@ -671,7 +671,7 @@ void tests() {
 
   describe('call:followed-link', () {
     // `lines` are the requests of a walk after its first, where the server
-    // answers with `links` in turn.
+    // answers with `links` in turn. The list declares `range` in brackets.
     void walk(String name, String base, List<String> links, List<String> lines) =>
         test(name, (t) async {
           if (!config.hasFeature('paging')) {
@@ -681,6 +681,11 @@ void tests() {
           final calls = _Calls('list', {
             'orig': '/moon',
             'parts': ['moon'],
+            'args': {
+              'query': [
+                {'name': 'range', 'orig': 'range', 'style': 'deepObject'}
+              ],
+            },
           }, {
             'base': base,
             'feature': {
@@ -710,6 +715,14 @@ void tests() {
 
     walk('names no host where the base has none', '/api',
         ['/.//other.test/items?page=2'], ['GET /other.test/items?page=2']);
+
+    walk('keeps each value of a name it repeats', 'http://api.test',
+        ['/page?cursor=n5&tag=a&tag=b%20c&tag=d'],
+        ['GET http://api.test/page?cursor=n5&tag=a&tag=b%20c&tag=d']);
+
+    walk('repeats an argument as it stands there', 'http://api.test',
+        ['/page?cursor=n6&range=a&range=b'],
+        ['GET http://api.test/page?cursor=n6&range=a&range=b']);
   });
 
   describe('call:log-level', () {

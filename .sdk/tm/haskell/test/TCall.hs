@@ -538,10 +538,12 @@ trailingSlash c = do
 followedLinks :: Counters -> IO ()
 followedLinks c = do
   -- The requests of a walk after its first, where the server answers with
-  -- these links in turn.
+  -- these links in turn. The list declares `range` in brackets.
   let walk base links = do
         sent <- newIORef []
-        point <- moonPoint
+        range <- jo [("name", Str "range"), ("orig", Str "range"), ("style", Str "deepObject")]
+        args <- ja [range] >>= \declared -> jo [("query", declared)]
+        point <- (++ [("args", args)]) <$> moonPoint
         on <- jo [("active", VBool True)]
         feature <- jo [("paging", on)]
         ent <- entityOf "list" point [("base", Str base), ("feature", feature)] $ \sdk ->
@@ -568,6 +570,16 @@ followedLinks c = do
   runWith c ["paging"] "call.a_followed_link_names_no_host_where_the_base_has_none" $ do
     urls <- walk "/api" ["/.//other.test/items?page=2"]
     pure (urls == ["/other.test/items?page=2"])
+
+  runWith c ["paging"] "call.a_followed_link_keeps_each_value_of_a_name_it_repeats" $ do
+    let links = ["/page?cursor=n5&tag=a&tag=b%20c&tag=d"]
+    urls <- walk "http://api.test" links
+    pure (urls == map ("http://api.test" ++) links)
+
+  runWith c ["paging"] "call.a_followed_link_repeats_an_argument_as_it_stands_there" $ do
+    let links = ["/page?cursor=n6&range=a&range=b"]
+    urls <- walk "http://api.test" links
+    pure (urls == map ("http://api.test" ++) links)
 
 logLevels :: Counters -> IO ()
 logLevels c = do

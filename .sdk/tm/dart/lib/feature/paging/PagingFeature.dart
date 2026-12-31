@@ -606,15 +606,22 @@ class PagingFeature extends BaseFeature {
     }
   }
 
-  // The request goes to the link's path and query, on the SDK's own origin.
+  // The request goes to the link's path and query, on the SDK's own origin. A
+  // name that the link repeats holds a list.
   void _follow(dynamic spec, String next) {
     final link = _split(next);
     final origin = RegExp(r'^[a-z][a-z0-9+.-]*://[^/?#]*', caseSensitive: false)
         .firstMatch((spec.base ?? '').toString());
 
-    final query = <String, dynamic>{
-      for (final pair in link.query) pair[0]: pair[1],
-    };
+    final query = <String, dynamic>{};
+    for (final [name, text] in link.query) {
+      final held = query[name];
+      query[name] = held is List
+          ? [...held, text]
+          : null == held
+              ? text
+              : [held, text];
+    }
     final authquery = spec.authquery;
     if (authquery is List) {
       for (final key in authquery) {

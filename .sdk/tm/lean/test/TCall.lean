@@ -382,10 +382,12 @@ def trailingSlashCases : SIO Unit := do
 
 def followedLinkCases : SIO Unit := do
   -- The requests of a walk after its first, where the server answers with
-  -- these links in turn.
+  -- these links in turn. The list declares `range` in brackets.
+  let point := moonPoint.replace "\"args\": {}"
+    "\"args\": {\"query\": [{\"name\": \"range\", \"orig\": \"range\", \"style\": \"deepObject\"}]}"
   let walk (base : String) (links : Array String) : SIO (Array String) := do
     let sent ← IO.mkRef #[]
-    let client ← clientOver (action := "list") (point := moonPoint)
+    let client ← clientOver (action := "list") (point := point)
       (options := #[("base", .str base), ("feature.paging.active", .bool true)]) fun _ url _ => do
         let headers := match links[(← sent.get).size]? with
           | some link => #[("link", Value.str s!"<{link}>; rel=\"next\"")]
@@ -405,7 +407,13 @@ def followedLinkCases : SIO Unit := do
       ("http://api.test", #["/.//other.test/items?page=2"],
         #["http://api.test//other.test/items?page=2"], "that starts with two slashes stays on the host"),
       ("/api", #["/.//other.test/items?page=2"], #["/other.test/items?page=2"],
-        "names no host where the base has none")] do
+        "names no host where the base has none"),
+      ("http://api.test", #["/page?cursor=n5&tag=a&tag=b%20c&tag=d"],
+        #["http://api.test/page?cursor=n5&tag=a&tag=b%20c&tag=d"],
+        "keeps each value of a name it repeats"),
+      ("http://api.test", #["/page?cursor=n6&range=a&range=b"],
+        #["http://api.test/page?cursor=n6&range=a&range=b"],
+        "repeats an argument as it stands there")] do
     let sent ← walk base links
     check (sent == want) s!"a followed link {msg} ({sent})"
 

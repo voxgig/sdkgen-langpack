@@ -1507,13 +1507,19 @@ authNames spec = do
   case names of VList _ -> (\its -> [x | Str x <- its]) <$> listItems names; _ -> pure []
 
 -- The request goes to the link's path and query, on the SDK's own origin,
--- keeping the credential's query parameters.
+-- keeping the credential's query parameters. A name that the link repeats holds
+-- a list.
 followLink :: Value -> String -> IO ()
 followLink spec link = do
   let (path, pairs) = splitLink link
   base <- getStrD spec "base" ""
   query <- emptyMap
-  forM_ pairs $ \(k, v) -> setp query k (Str v)
+  forM_ pairs $ \(k, v) -> do
+    held <- getp query k
+    setp query k =<< case held of
+      VNoval -> pure (Str v)
+      VList _ -> listItems held >>= \before -> ja (before ++ [Str v])
+      _ -> ja [held, Str v]
   was <- getp spec "query"
   auth <- authNames spec
   forM_ auth $ \k -> getp was k >>= setp query k

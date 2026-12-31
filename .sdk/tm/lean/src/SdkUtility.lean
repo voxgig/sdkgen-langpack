@@ -2405,7 +2405,8 @@ def makeUrl (ctx : Value) : SIO (Value × Option Value) := do
       let v ← gp query k
       if !(isNov v) then do
         if !(authq.contains k) then sp resmatch k v
-        for pair in (← queryPairs point k v) do
+        -- A followed link's names go out as it holds them, declared or not.
+        for pair in (← queryPairs (if followed then .noval else point) k v) do
           url := url ++ qsep ++ pair
           qsep := "&"
     let resultV ← gp ctx "result"

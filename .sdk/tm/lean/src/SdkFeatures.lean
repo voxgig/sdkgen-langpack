@@ -807,11 +807,17 @@ def splitLink (url : String) : String × Array (String × String) :=
     | [] => ("", "")).toArray)
 
 /-- The request goes to the link's path and query, on the SDK's own origin,
-    keeping the credential's query parameters. -/
+    keeping the credential's query parameters. A name that the link repeats
+    holds a list. -/
 def pagingFollow (spec : Value) (next : String) : SIO Unit := do
   let (path, pairs) := splitLink next
   let query ← emptyMap
-  for (k, v) in pairs do sp query k (.str v)
+  for (k, v) in pairs do
+    let held ← gp query k
+    sp query k (← match held with
+      | .noval => pure (.str v)
+      | .list _ => do newList ((← listItemsOf held).push (.str v))
+      | _ => newList #[held, .str v])
   let oldq ← gp spec "query"
   for k in (← listItemsOf (← gp spec "authquery")) do
     sp query (vs k) (← gp oldq (vs k))

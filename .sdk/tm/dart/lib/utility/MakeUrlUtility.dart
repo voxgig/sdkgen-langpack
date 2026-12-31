@@ -148,11 +148,12 @@ String _esc(dynamic val) => null == val ? '' : vs.escurl(wireText(val));
 // A query value as its parameter's style and explode send it, where OpenAPI's
 // default is form and exploded. An empty list or map sends nothing. A list in a
 // deepObject's map goes out as its items, unless one of them is a list or a map.
+// A followed link's names go out as it holds them, declared or not.
 List<String> queryPairs(dynamic ctx, dynamic key, dynamic val) {
   final isList = vs.islist(val);
   final isMap = vs.ismap(val);
   if (!isList && !isMap) return [_esc(key) + '=' + _esc(val)];
-  final arg = queryArg(ctx.point, key);
+  final arg = true == ctx.spec.followed ? null : queryArg(ctx.point, key);
   final style = vs.getprop(arg, 'style');
   final styleName = style is String ? style : 'form';
   final flag = vs.getprop(arg, 'explode');

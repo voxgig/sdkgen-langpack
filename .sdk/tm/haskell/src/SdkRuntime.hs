@@ -2485,7 +2485,8 @@ makeUrlUtil ctx = do
               v <- getp query k
               if isNoval v then pure (u, qsep)
               else do
-                pairs <- queryPairs point k v
+                -- A followed link's names go out as it holds them, declared or not.
+                pairs <- queryPairs (if followed then VNoval else point) k v
                 when (k `notElem` authq) (setp resmatch k v)
                 pure (foldl (\(acc, sep) p -> (acc ++ sep ++ p, "&")) (u, qsep) pairs)
             setp resultV "resmatch" resmatch
