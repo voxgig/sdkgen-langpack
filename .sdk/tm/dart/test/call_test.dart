@@ -1230,6 +1230,28 @@ void tests() {
       }
     });
 
+    test('so is a whole argument that holds no names, such as one given without its await',
+        (t) async {
+      for (final (place, args, ctrl)
+          in <(String, Map<String, dynamic>, Map<String, dynamic>?)>[
+        ('match', {'reqmatch': Future.value({'id': 'm1'})}, null),
+        ('data', {'reqdata': Future.value({'id': 'm1'})}, null),
+        (
+          'headers',
+          {'reqmatch': {'id': 'm1'}},
+          {'headers': Future.value({'X-A': 'one'})}
+        ),
+      ]) {
+        final calls = moon();
+        final said = await _refusal(() => calls.call(args, ctrl));
+        ok(
+            said.startsWith('request_param_encode ') &&
+                said.contains('the value of "$place" has no text (Future<'),
+            said);
+        deepEqual([], calls.sent, place);
+      }
+    });
+
     test('what a hook sets goes out by the form a call\'s own value has', (t) async {
       final calls = moon();
       calls.client.utility().featureAdd(calls.client.rootctx, _Sets((spec) {

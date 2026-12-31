@@ -190,7 +190,7 @@ Close the connections the client keeps open between requests. Idle ones close at
         ['an object with a `toString` method of its own, in a path, a query, a header or a cookie', 'its text'],
         ['an entity of this SDK', 'its data'],
       ],
-      formless: 'a function or an object of a class without a `toJson` method',
+      formless: 'a `Future` without its `await`, a function or an object of a class without a `toJson` method',
       direct: '`direct()`',
       names: 'a map or a list of pairs',
     })
