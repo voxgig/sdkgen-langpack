@@ -287,6 +287,14 @@ alike :: At -> At -> Bool
 alike one two = fold one == fold two
   where fold (at, name) = (at, if "header" == at then map toLower name else name)
 
+-- Which of these places a set sends a credential at: of those alike, the last.
+sending :: [At] -> [Int]
+sending places = [i | (i, at) <- zip [0 ..] places, not (any (alike at) (drop (1 + i) places))]
+
+-- Which of these places are alike to no other.
+unshared :: [At] -> [Int]
+unshared places = [i | i <- sending places, not (any (alike (places !! i)) (take i places))]
+
 queryParam :: String -> String -> Maybe String
 queryParam name url = case break (== '?') url of
   (_, '?' : q) -> lookup name
@@ -378,7 +386,7 @@ tests c = do
     then skipTest c "construction.keyed" "this SDK's config sets a credential or no scheme reads one"
     else if signs then skipTest c "construction.keyed" signsWhy
     else runAction c "construction.keyed" (keyedClient auth required)
-  keylessly "construction.keyless_401" (keyless401 auth lone required needs)
+  keylessly "construction.keyless_401" (keyless401 firstSchemes auth required needs)
   runAction c "construction.moved" movedTest
   runAction c "construction.retyped" retypedTest
   runAction c "construction.retired" retiredTest
@@ -665,28 +673,39 @@ keyedClient auth required = do
   ensure (not (null what)) ("no credential was sent: " ++ show (head reqs))
   putStrLn ("keyed: " ++ intercalate ", " set ++ " set, sent 1 request with " ++ what)
 
+-- What an unauthorized answer says where these schemes lack these options, and
+-- the feature that would place a credential for one of them.
+unsetSaid :: [Value] -> [String] -> IO String
+unsetSaid schemes names = do
+  lacking <- filterM (fmap (any ((`elem` names) . optionPath)) . slotIds) schemes
+  features <- mapM (`getp` "feature") lacking
+  let many = 1 < length names
+      listed = if many then intercalate ", " (init names) ++ " and " ++ last names else concat names
+      inactive = case [f | Str f <- features] of
+        (f : _) -> (if many then ", and" else " and") ++ " the " ++ f ++ " feature is not active"
+        [] -> ""
+  pure (": the " ++ listed ++ (if many then " options are" else " option is") ++ " not set" ++ inactive)
+
 -- The keyless client's request answered 401, through the steps an operation
 -- takes from its point to its response: the error names the options the
 -- scheme takes that the client has not set, and only those. With auth
 -- switched off it says that, and with a credential it reads as it always has.
-keyless401 :: Value -> Bool -> [String] -> [String] -> IO ()
-keyless401 auth lone required needs = do
+keyless401 :: [Value] -> Value -> [String] -> [String] -> IO ()
+keyless401 schemes auth required needs = do
   authoff <- pairsOf =<< off
   let respond pairs = (\(_, _, said) -> said) <$> answer401 pairs Nothing []
       bare = "request: 401: Unauthorized"
-      unset ns = ": the " ++ intercalate " and " ns
-        ++ (if 1 < length ns then " options are" else " option is") ++ " not set"
       expect got want = ensure (got == want) ("expected: " ++ want ++ "\n  actual:   " ++ got)
       k1 names = pairsOf =<< holding names (Str "k1")
 
   when (null required) $ do
     got <- respond []
-    expect got (if null needs then bare else bare ++ unset needs)
+    expect got . (bare ++) =<< if null needs then pure "" else unsetSaid schemes needs
     putStrLn ("keyless: 401 names " ++ (if null needs then "no option" else intercalate " and " needs))
     when (1 < length needs) $ do
       let set = drop 1 needs
       partly <- respond =<< k1 set
-      expect partly (bare ++ unset (take 1 needs))
+      expect partly . (bare ++) =<< unsetSaid schemes (take 1 needs)
       putStrLn ("keyless: 401 with " ++ intercalate " and " set ++ " set names " ++ head needs)
   unless (null needs) $ do
     got <- respond authoff
@@ -703,7 +722,7 @@ keyless401 auth lone required needs = do
   when (null required) $ do
     declares <- not . null <$> givenOf auth
     under <- authAt auth
-    if not lone || (not declares && null needs)
+    if 1 < length schemes || (not declares && null needs)
       then putStrLn "keyless: 401 with the caller's own credential: none, the first set has no one name"
       else do
         own <- ways under "OWN01"
@@ -1305,11 +1324,16 @@ setTests c sets firstSet declared why = do
   if null several
     then skipTest c "construction.sets_placement" "every set of this SDK holds one scheme"
     else runAction c "construction.sets_placement" (severalPlaced several)
-  unrequired <- filterM (\s -> do
-      kinds <- mapM (fmap vstring . (`getp` "kind")) =<< setSchemesOf s
-      credential <- setCredential s
-      pure (null credential && all (`elem` placingKinds) kinds)) sets
-  together <- filterM (fmap ((1 <) . length) . setSchemesOf) unrequired
+  placing <- filterM (\s -> all (`elem` placingKinds) <$>
+      (mapM (fmap vstring . (`getp` "kind")) =<< setSchemesOf s)) sets
+  joined <- filterM (fmap ((1 <) . length) . setSchemesOf) placing
+  if null joined
+    then skipTest c "construction.sets_places" "this SDK declares no set of several schemes that each place a credential"
+    else runAction c "construction.sets_places" (placesEach joined)
+  unrequired <- filterM (fmap null . setCredential) placing
+  together <- filterM (\s -> do
+      places <- mapM atOf =<< setSchemesOf s
+      pure (1 < length places && not (null (unshared places)))) unrequired
   apart <- filterM (\s -> do
       name <- setName s
       theirs <- placersOf =<< setSchemesOf s
@@ -1446,8 +1470,44 @@ severalPlaced several = do
   putStrLn ("sets: refused auth.name and auth.prefix for " ++ show (length several)
     ++ " set(s) of several schemes")
 
--- In a set of several, what the caller sets stands in for the scheme it names
--- and goes out beside the credentials of the others. Under the first set's
+-- What a scheme sends for a value: under its prefix in a header.
+formed :: Value -> String -> IO String
+formed scheme value = do
+  (at, _) <- atOf scheme
+  prefix <- vstring <$> getpathS scheme "auth.prefix"
+  pure (if "header" == at && not (null prefix) then prefix ++ " " ++ value else value)
+
+-- With no feature placing it, each scheme of a set of several sends its own
+-- options where the API declares it, whether the set is named or chosen by its
+-- values. Of schemes that share a place the last one's credential is there.
+placesEach :: [Value] -> IO ()
+placesEach joined = do
+  placed <- fmap concat $ forM joined $ \set -> do
+    sname <- setName set
+    schemes <- setSchemesOf set
+    places <- mapM atOf schemes
+    let key i n = "ZZSET" ++ show (i :: Int) ++ show (n :: Int)
+    keys <- emptyMap
+    forM_ (zip [0 ..] schemes) $ \(i, scheme) -> do
+      ids <- slotIds scheme
+      forM_ (zip [0 ..] ids) $ \(n, oid) -> place keys (optionPath oid) (Str (key i n)) False
+    named <- clone keys
+    place named (pathOf "auth.scheme") (Str sname) False
+    chosen <- choseSet keys
+    fmap concat $ forM (named : [keys | sname == chosen]) $ \given -> do
+      (_, wire) <- (`directly` []) =<< quietly given
+      seen <- showWire wire
+      forM (sending places) $ \i -> do
+        let scheme = schemes !! i
+        kind <- vstring <$> getp scheme "kind"
+        want <- formed scheme (if "basic" == kind then base64Encode (key i 0 ++ ":" ++ key i 1) else key i 0)
+        got <- carriesAt wire (places !! i)
+        ensure ([want] == got) (sname ++ ", " ++ snd (places !! i) ++ ": " ++ seen)
+  putStrLn ("sets: placed " ++ show (length placed) ++ " credential(s) of " ++ show (length joined)
+    ++ " set(s) of several schemes, each where its scheme declares it")
+
+-- In a set of several, what the caller sets stands in for the one scheme it
+-- names and goes out beside the credentials of the others. Under the first set's
 -- name it gives way to another set, and goes out where that one sends nothing.
 callerBeside :: [Value] -> [Value] -> [At] -> IO ()
 callerBeside together apart declared = do
@@ -1460,11 +1520,11 @@ callerBeside together apart declared = do
         pure (name ++ ", " ++ snd under ++ ": " ++ shown ++ ": " ++ said, said, values, wire)
   beside <- fmap concat $ forM together $ \set -> do
     schemes <- setSchemesOf set
-    fmap concat $ forM (zip [0 :: Int ..] schemes) $ \(i, scheme) -> do
-      under <- atOf scheme
-      let rest = [s | (j, s) <- zip [0 ..] schemes, i /= j]
-      ids <- concat <$> mapM slotIds rest
-      others <- mapM atOf rest
+    places <- mapM atOf schemes
+    fmap concat $ forM (unshared places) $ \i -> do
+      let under = places !! i
+          others = [at | (j, at) <- zip [0 ..] places, i /= j]
+      ids <- concat <$> mapM slotIds [s | (j, s) <- zip [0 ..] schemes, i /= j]
       own <- ways under "CALLER01"
       forM own $ \way -> do
         (seen, said, values, wire) <- send set under way ids

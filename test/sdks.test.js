@@ -10,11 +10,13 @@ const Path = require('node:path')
 
 const {
   run, install, toolchain, compare, leanRelease, generate, libcurl, FEATURES, MODELS, RECORD, SUITES,
-  UNRAW_REASON,
+  UNPLACED,
 } = require('./sdks')
 
-const SET_MODELS = ['two-required', 'two-served', 'signing', 'signing-required', 'client', 'refresh', 'bound']
-const SHAPE_MODELS = ['argued', 'acts', 'keyed']
+const SECRETS_SETS = ['two-required', 'two-served', 'signing', 'signing-required', 'client', 'refresh', 'bound',
+  'together']
+const SET_MODELS = [...SECRETS_SETS, 'alike', 'three', 'grant', 'login']
+const SHAPE_MODELS = ['argued', 'acts', 'keyed', 'shapes', 'files']
 
 
 // No lake reports this, so a suite run with it never passes.
@@ -98,7 +100,7 @@ const CONTRACT_LINES = [
 // What the suites print of the changes in sdkgen 5.7.0 to 5.9.0, by target.
 const COVERED_LINES = {
   dart: [
-    'paging: 60 case(s) walked',
+    'paging: 68 case(s) walked',
     'features: a client held 31 setting(s) of the model',
     'event stream: let go past 64 byte(s), at chunk 3 of 2000',
     'methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused',
@@ -108,13 +110,13 @@ const COVERED_LINES = {
     'linked: 28 call(s) refused',
   ],
   haskell: [
-    'paging: 60 case(s) walked',
+    'paging: 68 case(s) walked',
     'features: a client held 31 setting(s) of the model',
     'methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused',
     'numbers: 4 sent back in 32 place(s)',
   ],
   lean: [
-    'paging: 60 case(s) walked',
+    'paging: 68 case(s) walked',
     'features: a client held 31 setting(s) of the model',
     'event stream: let go past 64 byte(s), at chunk 7 of 2000',
     'numbers: 4 sent back in 32 place(s)',
@@ -619,18 +621,21 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     }
   })
 
-  test('the set models are sdkgen\'s, each generating the secrets feature alone', () => {
+  test('the set models are sdkgen\'s, each generating the secrets feature alone, or none', () => {
     deepStrictEqual(Object.keys(MODELS).filter((n) => MODELS[n].sets), SET_MODELS)
     for (const name of SET_MODELS) {
-      deepStrictEqual(MODELS[name].features, ['secrets'], name)
+      deepStrictEqual(MODELS[name].features, SECRETS_SETS.includes(name) ? ['secrets'] : [], name)
       match(MODELS[name].auth, /^main: kit: config: auth: (active: true|\{\n {2}active: true)$/m, name)
       ok(MODELS[name].keyless.length > 0, name)
     }
-    deepStrictEqual(SET_MODELS.filter((n) => MODELS[n].unraw), ['signing', 'signing-required'])
+    const unplaced = (reason) => SET_MODELS.filter((n) => reason === MODELS[n].unplaced)
+    deepStrictEqual([unplaced('unraw'), unplaced('unkeyed')], [['signing', 'signing-required'], ['alike', 'three']])
+    deepStrictEqual(SET_MODELS.filter((n) => MODELS[n].keyless.some((line) => line.startsWith('sets: placed '))),
+      ['two-required', 'two-served', 'bound', 'together', 'alike', 'three', 'login'])
     for (const name of ['two-required', 'signing-required']) {
       match(MODELS[name].auth, /^main: kit: config: auth: required: true$/m, name)
     }
-    for (const name of ['two-served', 'signing', 'client', 'refresh', 'bound']) {
+    for (const name of SET_MODELS.filter((n) => !n.endsWith('-required'))) {
       ok(!MODELS[name].auth.includes('required'), name)
     }
     ok(MODELS['two-served'].auth.startsWith(MODELS['two-required'].auth.replace(/^.*required: true\n/m, '')))
@@ -644,7 +649,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('generate refuses a model it does not know, before writing anything', async () => {
     const out = Path.join(tmp, 'unknown-model')
     await rejects(generate(out, env(), 'closed'),
-      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, bare, graphql, two-required, two-served, signing, signing-required, client, refresh, bound, argued, acts, keyed\)/)
+      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, bare, graphql, two-required, two-served, signing, signing-required, client, refresh, bound, together, alike, three, grant, login, argued, acts, keyed, shapes, files\)/)
     ok(!Fs.existsSync(out))
   })
 })
@@ -699,11 +704,7 @@ describe('sdks.js holds a set model\'s suites to the skips sdkgen\'s set lanes a
     haskell: 'skip: secrets sets: Basic alone (no set of this SDK sends HTTP Basic alone)',
     lean: 'skip: secrets sets: signs alone (no set of this SDK signs alone with the hmac feature generated)',
   }
-  const UNRAW_SKIPPED = {
-    dart: 'skip: PrimaryUtility > auth-basic (' + UNRAW_REASON + ')',
-    haskell: 'skip: prepareAuth (' + UNRAW_REASON + ')',
-    lean: 'skip: prepareAuth (' + UNRAW_REASON + ')',
-  }
+  const UNPLACED_CASE = { dart: 'PrimaryUtility > auth-basic', haskell: 'prepareAuth', lean: 'prepareAuth' }
 
   function setSdk(name, target, rec, lines) {
     const out = suiteSdk(name, target, [...PRIMARY_LINES, ...lines])
@@ -729,25 +730,28 @@ describe('sdks.js holds a set model\'s suites to the skips sdkgen\'s set lanes a
         strictEqual((await run(target, setSdk('unset-skip', target, {}, [line]), env())).note, null)
       })
 
-    test(target + ' requires the prepareAuth section of a set model, or its UNRAW skip where unraw',
+    test(target + ' requires the prepareAuth section of a set model, or the skip that its model names',
       async () => {
         await rejects(run(target, setSdk('set-noprep', target, { sets: true }, []), env()), {
           message: target + ': the suite printed no "primary.prepareAuth: ran N of M case(s)" line',
         })
-        await rejects(run(target, setSdk('set-unraw-ran', target, { sets: true },
-          [PREPARE_LINE, UNRAW_SKIPPED[target]]), env()), {
-          message: target + ': the primary corpus skipped prepareAuth saying "' + UNRAW_REASON + '"',
-        })
-
-        const unraw = setSdk('set-unraw', target, { sets: true, unraw: true }, [UNRAW_SKIPPED[target]])
-        strictEqual((await run(target, unraw, env())).note, null)
-        await rejects(run(target, setSdk('set-unraw-none', target, { sets: true, unraw: true },
-          [PREPARE_LINE]), env()), {
-          message: target + ': the primary corpus did not skip prepareAuth saying "' + UNRAW_REASON + '"',
-        })
+        const skips = Object.fromEntries(Object.entries(UNPLACED)
+          .map(([name, reason]) => [name, 'skip: ' + UNPLACED_CASE[target] + ' (' + reason + ')']))
         const other = 'skip: prepareAuth (this SDK\'s config declares no auth, so it places no credential)'
-        await rejects(run(target, setSdk('set-unraw-other', target, { sets: true, unraw: true }, [other]),
-          env()), /the primary corpus did not skip prepareAuth/)
+
+        for (const [unplaced, reason] of Object.entries(UNPLACED)) {
+          const sdk = (name, rec, lines) => setSdk('set-' + unplaced + '-' + name, target, { sets: true, ...rec }, lines)
+          const missed = { message: target + ': the primary corpus did not skip prepareAuth saying "' + reason + '"' }
+
+          strictEqual((await run(target, sdk('ok', { unplaced }, [skips[unplaced]]), env())).note, null)
+          await rejects(run(target, sdk('ran', {}, [PREPARE_LINE, skips[unplaced]]), env()), {
+            message: target + ': the primary corpus skipped prepareAuth saying "' + reason + '"',
+          })
+          await rejects(run(target, sdk('none', { unplaced }, [PREPARE_LINE]), env()), missed)
+          await rejects(run(target, sdk('other', { unplaced }, [other]), env()), missed)
+          await rejects(run(target, sdk('both', { unplaced }, Object.values(skips)), env()),
+            /the primary corpus skipped prepareAuth saying /)
+        }
       })
   }
 
@@ -886,8 +890,8 @@ describe('sdks.js requires the lines the secrets suites print of refreshed token
   }
 
   test('a model that refreshes no token asks for none of them', async () => {
-    for (const name of Object.keys(MODELS)) {
-      strictEqual(MODELS[name].keyless.includes(ROTATED), !['public', 'bare'].includes(name), name)
+    for (const [name, { features, keyless }] of Object.entries(MODELS)) {
+      strictEqual(keyless.includes(ROTATED), 'public' !== name && 0 !== features?.length, name)
     }
     strictEqual((await run('haskell', refreshSdk('none', 'haskell', [], []), env())).tallies.length, 1)
   })

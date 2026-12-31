@@ -20,6 +20,7 @@ import 'utility.dart'
         pathOf,
         place,
         setIds,
+        settingPath,
         slotIds,
         spellings,
         unsetOptions,
@@ -481,6 +482,25 @@ bool _buildable(dynamic set) =>
 List<String> _credentialPaths(dynamic set) =>
     (set['credential'] as List).map((id) => _idPath('$id')).toList();
 
+// What an unauthorized answer says where the first set lacks these options, and
+// the feature that would place a credential for one of its schemes.
+String _unset(List<String> names) {
+  final last = names.length - 1;
+  final many = 0 < last;
+  final listed = many
+      ? names.sublist(0, last).join(', ') + ' and ' + names[last]
+      : names.join('');
+  final feature = _FIRSTSCHEMES
+      .where((x) => slotIds(x).any((id) => names.contains(_idPath(id))))
+      .map((x) => vs.getprop(x, 'feature'))
+      .where((name) => null != name)
+      .firstOrNull;
+  return ': the $listed ${many ? 'options are' : 'option is'} not set' +
+      (null == feature
+          ? ''
+          : '${many ? ', and' : ' and'} the $feature feature is not active');
+}
+
 String _whereOf(dynamic scheme) => _where(vs.getprop(scheme, 'auth'));
 
 // The config omits the name where it is the default.
@@ -502,6 +522,31 @@ bool _alike(dynamic one, dynamic two) {
 // The schemes that place a credential, where a signer signs.
 List<dynamic> _placers(List<dynamic> schemes) =>
     schemes.where((s) => 'hmac' != vs.getprop(s, 'kind')).toList();
+
+// The schemes of a set whose credential goes out: of those alike, the last.
+List<dynamic> _sending(dynamic set) {
+  final schemes = _schemesOf(set);
+  return [
+    for (var i = 0; i < schemes.length; i++)
+      if (!schemes.skip(1 + i).any((y) => _alike(schemes[i], y))) schemes[i]
+  ];
+}
+
+// The schemes of a set that no other scheme of it is alike to.
+List<dynamic> _unshared(dynamic set) => _schemesOf(set)
+    .where((x) =>
+        !_schemesOf(set).any((y) => !identical(x, y) && _alike(x, y)))
+    .toList();
+
+// Whether each scheme of a set places its credential by itself.
+bool _places(dynamic set) =>
+    _schemesOf(set).every((x) => PLACING.contains(vs.getprop(x, 'kind')));
+
+// What a scheme sends for a value: under its prefix in a header.
+String _formed(dynamic scheme, String value) {
+  final prefix = vs.getpath(scheme, 'auth.prefix') ?? '';
+  return 'header' == _whereOf(scheme) && '' != prefix ? '$prefix $value' : value;
+}
 
 // The options that set a value under a scheme's name for every call: a header
 // or a cookie, in each spelling of the header, or a parameter's default.
@@ -1009,19 +1054,14 @@ void tests() {
           (await _answer401(options)).said;
 
       const bare = 'request: 401: Unauthorized';
-      String unset(List<String> names) =>
-          ': the ' +
-          names.join(' and ') +
-          (1 < names.length ? ' options are' : ' option is') +
-          ' not set';
       if (required.isEmpty) {
-        equal(await answer({}), needs.isEmpty ? bare : bare + unset(needs));
+        equal(await answer({}), needs.isEmpty ? bare : bare + _unset(needs));
         print('keyless: 401 names ' +
             (needs.isEmpty ? 'no option' : needs.join(' and ')));
         if (1 < needs.length) {
           final set = needs.sublist(1);
           equal(await answer(_holding(set, 'k1')),
-              bare + unset(needs.sublist(0, 1)));
+              bare + _unset(needs.sublist(0, 1)));
           print('keyless: 401 with ' +
               set.join(' and ') +
               ' set names ' +
@@ -1763,6 +1803,57 @@ void tests() {
           'set(s) of several schemes');
     });
 
+    // With no feature placing it, each scheme of a set of several sends its own
+    // options where the API declares it, whether the set is named or chosen by
+    // its values. Of schemes that share a place the last one's credential is
+    // there.
+    test(
+        'a set of several schemes places each credential where its scheme '
+        'declares it', (t) async {
+      final several =
+          _SETS.where((s) => 1 < _schemesOf(s).length && _places(s)).toList();
+      if (several.isEmpty) {
+        t.skip('this SDK declares no set of several schemes that each place a '
+            'credential');
+        return;
+      }
+      var count = 0;
+      for (final set in several) {
+        final schemes = _schemesOf(set);
+        Map<String, dynamic> given({required bool named}) {
+          final out = <String, dynamic>{};
+          for (var i = 0; i < schemes.length; i++) {
+            final ids = slotIds(schemes[i]);
+            for (var n = 0; n < ids.length; n++) {
+              place(out, settingPath(ids[n]), 'ZZSET$i$n');
+            }
+          }
+          if (named) {
+            place(out, settingPath('auth.scheme'), set['name']);
+          }
+          return out;
+        }
+
+        final chosen =
+            vs.getpath(_chose(given(named: false)), 'auth.scheme');
+        for (final named in [true, if (set['name'] == chosen) false]) {
+          final (client: _, :wire) =
+              await _directly(_quietly(given(named: named)));
+          for (final scheme in _sending(set)) {
+            final key = 'ZZSET${schemes.indexOf(scheme)}';
+            final value = 'basic' == scheme['kind']
+                ? base64Encode(utf8.encode('${key}0:${key}1'))
+                : '${key}0';
+            deepEqual([_formed(scheme, value)], _carries(wire, scheme),
+                '${set['name']}: ${scheme['name']}: $wire');
+            count++;
+          }
+        }
+      }
+      print('sets: placed $count credential(s) of ${several.length} set(s) of '
+          'several schemes, each where its scheme declares it');
+    });
+
     // auth.name moves the credential of a set of one scheme. What the caller
     // sets under either name goes out where the client places none, and is a
     // value to clean; both names give way to a credential the client places.
@@ -1888,16 +1979,17 @@ void tests() {
           '$replaced time(s)');
     });
 
-    // In a set of several, what the caller sets stands in for the scheme it
+    // In a set of several, what the caller sets stands in for the one scheme it
     // names and goes out beside the credentials of the others. Under the first
     // set's name it gives way to another set, and goes out where that one sends
     // nothing.
     test('what a caller sets beside a set', (t) async {
       bool raw(dynamic set) =>
-          (set['credential'] as List).isEmpty &&
-          _schemesOf(set).every((x) => PLACING.contains(vs.getprop(x, 'kind')));
-      final several =
-          _SETS.where((s) => 1 < _schemesOf(s).length && raw(s)).toList();
+          (set['credential'] as List).isEmpty && _places(set);
+      final several = _SETS
+          .where((s) =>
+              1 < _schemesOf(s).length && raw(s) && _unshared(s).isNotEmpty)
+          .toList();
       final first = _placers(_FIRSTSCHEMES);
       final others = _SETS
           .skip(1)
@@ -1928,7 +2020,7 @@ void tests() {
 
       var beside = 0;
       for (final set in several) {
-        for (final scheme in _schemesOf(set)) {
+        for (final scheme in _unshared(set)) {
           final rest =
               _schemesOf(set).where((x) => !identical(scheme, x)).toList();
           final keys = <String, dynamic>{

@@ -807,11 +807,17 @@ def splitLink (url : String) : String × Array (String × String) :=
     | [] => ("", "")).toArray)
 
 /-- The request goes to the link's path and query, on the SDK's own origin,
-    keeping the credential's query parameters. -/
+    keeping the credential's query parameters. A name that the link repeats
+    holds a list. -/
 def pagingFollow (spec : Value) (next : String) : SIO Unit := do
   let (path, pairs) := splitLink next
   let query ← emptyMap
-  for (k, v) in pairs do sp query k (.str v)
+  for (k, v) in pairs do
+    let held ← gp query k
+    sp query k (← match held with
+      | .noval => pure (.str v)
+      | .list _ => do newList ((← listItemsOf held).push (.str v))
+      | _ => newList #[held, .str v])
   let oldq ← gp spec "query"
   for k in (← listItemsOf (← gp spec "authquery")) do
     sp query (vs k) (← gp oldq (vs k))
@@ -832,10 +838,17 @@ def pagingIsGraphql (point : Value) : SIO Bool := do pure ((← gpS point "kind"
 /-- Where the model says a list on this point puts the parts of a page. -/
 def pagingForm (point : Value) : SIO Value := getpath point (.str "transform.page")
 
-/-- What a node holds at a path the model writes, between backticks or bare. -/
+/-- What a node holds at a path the model writes, between backticks or bare. The
+    last name can hold dots, as `@odata.nextLink` does. -/
 def pagingAt (node path : Value) : SIO Value := do
-  let bare := (vs path).replace "`" ""
-  if bare == "" then pure .noval else getpath node (.str bare)
+  let names := (((vs path).replace "`" "").splitOn ".").toArray
+  if names == #[""] then return .noval
+  let mut held := node
+  for i in [0:names.size] do
+    let found ← gp held (".".intercalate (names.toList.drop i))
+    if !(isNullish found) then return found
+    held ← gp held names[i]!
+  pure .noval
 
 def pagingInBody (point : Value) (name : String) : SIO Bool := do
   pure ((← listItemsOf (← gp point "fields")).contains (.str name))
@@ -847,11 +860,16 @@ def pagingDeclares (point : Value) (name : String) : SIO Bool := do
     pure ((← gpS arg "name") == name || (← gpS arg "orig") == name)
   pure (named || (← pagingInBody point name))
 
-/-- The name a cursor or a page number travels under. -/
+/-- What a route calls a part: an option's name for it, else the model's. -/
 def pagingParam (o point : Value) (part : String) : SIO String := do
-  if part == "nextPage" then pagingName o "pageParam" "page"
-  else if (← pagingIsGraphql point) then pagingName o "afterVar" "after"
-  else pagingName o "cursorParam" "cursor"
+  if part == "cursor" && (← pagingIsGraphql point) then
+    return (← pagingName o "afterVar" "after")
+  let kind := if part == "nextPage" then "page" else part
+  let named ← pagingName (← gp (← pagingForm point) "param") kind kind
+  pagingName o (kind ++ "Param") named
+
+def pagingStart (o point : Value) : SIO Float := do
+  optNum o "startPage" (← optNum (← pagingForm point) "start" 1.0)
 
 /-- The link a value holds. HAL writes one as an object. -/
 def pagingLink (mode : String) (v : Value) : SIO Value := do
@@ -890,11 +908,11 @@ def pagingOrder (o point : Value) : SIO (Array String) := do
 
 /-- Whether following a link would send the request just answered once more.
     One that names no origin is on the base's own. -/
-def pagingRepeats (o spec : Value) (link : String) : SIO Bool := do
+def pagingRepeats (o point spec : Value) (link : String) : SIO Bool := do
   let url ← gpS spec "url"
   if url == "" then return false
   let limit ← gp o "limit"
-  let limitParam ← pagingName o "limitParam" "limit"
+  let limitParam ← pagingParam o point "limit"
   let size ← jsString limit
   let auth := (← listItemsOf (← gp spec "authquery")).map vs
   let asked (text : String) : String × String × Array (String × String) :=
@@ -921,7 +939,8 @@ def pagingAsked (o ctx : Value) (part : String) : SIO Value := do
 /-- Whether a part holds what the request just answered was asked for with. -/
 def pagingSame (o ctx : Value) (part : String) (v : Value) : SIO Bool := do
   if isNullish v then return false
-  if part == "next" then return (← pagingRepeats o (← gp ctx "spec") (vs v))
+  if part == "next" then
+    return (← pagingRepeats o (← gp ctx "point") (← gp ctx "spec") (vs v))
   let was ← pagingAsked o ctx part
   if isNullish was then return false
   pure ((← stringify was) == (← stringify v))
@@ -959,7 +978,8 @@ def pagingPageAfter (o ctx : Value) : SIO (Option Float) := do
     pages, else a page's size and the total. -/
 def pagingCounts (o ctx answer total : Value) : SIO Bool := do
   let some after ← pagingPageAfter o ctx | return false
-  let form ← pagingForm (← gp ctx "point")
+  let point ← gp ctx "point"
+  let form ← pagingForm point
   let headers ← gp answer "headers"
   let body ← gp answer "body"
   for part in #["cursor", "next", "more"] do
@@ -972,7 +992,7 @@ def pagingCounts (o ctx answer total : Value) : SIO Bool := do
     let vals ← if isNullish path then names.mapM (gp body) else do
       pure #[← pagingAt answer path]
     pure ((vals.filterMap pagingWhole)[0]?)
-  let asked := after - (← optNum o "startPage" 1.0)
+  let asked := after - (← pagingStart o point)
   let pages ← count "pages" PAGING_PAGES
   let size ← count "size" PAGING_SIZES
   match pages, size, total with
@@ -980,13 +1000,16 @@ def pagingCounts (o ctx answer total : Value) : SIO Bool := do
   | none, some n, .num t => pure (decide (0.0 < n) && decide (asked * n < t))
   | _, _, _ => pure false
 
-/-- A route that takes or answers a cursor and declares no page number starts
-    without one, since its server may refuse a parameter it does not declare. -/
-def pagingByCursor (point : Value) (cursorParam pageParam : String) : SIO Bool := do
-  let paged ← pagingDeclares point pageParam
-  let cursored ← pagingDeclares point cursorParam
+/-- The number that asks for the first page, where the route declares one or an
+    option does. Else none, as a server may refuse what it does not declare. -/
+def pagingFirst (o point : Value) : SIO Value := do
+  let paged ← pagingDeclares point (← pagingParam o point "nextPage")
+  let cursored ← pagingDeclares point (← pagingParam o point "cursor")
   let answered ← gp (← pagingForm point) "cursor"
-  pure (!paged && (cursored || !(isNullish answered)))
+  let byOption := !(isNullish (firstGiven #[← gp o "pageParam", ← gp o "startPage"]))
+  if paged || (byOption && !cursored && isNullish answered) then
+    return .num (← pagingStart o point)
+  pure .noval
 
 /-- Where a name travels: in the body where the route's body declares it, else
     in the query. -/
@@ -1024,26 +1047,22 @@ def pagingAsk (o ctx spec : Value) : SIO Unit := do
     pagingVars o spec point paging
     return
   let base ← gpS spec "base"
-  let pageParam ← pagingName o "pageParam" "page"
-  let limitParam ← pagingName o "limitParam" "limit"
-  let cursorParam ← pagingName o "cursorParam" "cursor"
   let asked ← (← pagingOrder o point).findM? fun part => do
     let v ← gp paging part
     pure (match v with
       | .str link => part != "next" || !(linkForeign link base)
       | _ => part != "next" && !(isNullish v))
   if asked == some "cursor" then
-    sp (← pagingPlace spec point cursorParam) cursorParam (← gp paging "cursor")
+    let name ← pagingParam o point "cursor"
+    sp (← pagingPlace spec point name) name (← gp paging "cursor")
   else if asked == some "next" then
     pagingFollow spec (← gpS paging "next")
   else
     -- A record written back by PreResult holds the page just fetched as `page`
     -- and the one to fetch as `nextPage`.
-    let start ← if (← pagingByCursor point cursorParam pageParam) then pure Value.noval else do
-      pure (firstGiven #[← gp o "startPage", .num 1.0])
-    pagingFill spec point pageParam
-      (firstGiven #[← gp paging "nextPage", ← gp paging "page", start])
-  pagingFill spec point limitParam (← gp o "limit")
+    let page := firstGiven #[← gp paging "nextPage", ← gp paging "page", ← pagingFirst o point]
+    pagingFill spec point (← pagingParam o point "nextPage") page
+  pagingFill spec point (← pagingParam o point "limit") (← gp o "limit")
 
 def pagingBucket : SIO Value := newMap #[("pages", .num 0.0), ("items", .num 0.0)]
 

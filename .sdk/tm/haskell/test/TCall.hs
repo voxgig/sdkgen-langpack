@@ -225,7 +225,7 @@ tests :: Counters -> IO ()
 tests c = do
   pathArguments c >> outdone c >> dotSegments c >> contentTypes c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
-  failedStream c >> proxies c >> seededRecords c >> onePath c >> largeNumbers c >> numberTexts c
+  failedStream c >> proxies c >> seededRecords c >> onePath c >> largeNumbers c >> numberTexts c >> absentName c
 
 -- An endpoint of this SDK's own config names in `select.unless` what a call
 -- gives for another one.
@@ -302,17 +302,17 @@ pathArguments c = do
     (reqs, _) <- update Nothing (Str "`reqdata`")
     pure (reqs == [(line, whole)])
 
-  runTest c "call.a_graphql_input_object_leaves_out_what_another_variable_takes" $ do
+  forM_ ["m1", "."] $ \ident -> runTest c ("call.a_graphql_input_object_leaves_out_what_another_variable_takes: " ++ ident) $ do
     vars <- ja =<< mapM (\(name, from) -> jo [("name", Str name), ("from", Str from)]) [("id", "id"), ("input", "")]
     gql <- jo [("doc", Str "q"), ("vars", vars)]
     parts <- ja []
     (ent, sent) <- calls "update" [ ("kind", Str "graphql"), ("method", Str "POST"), ("orig", Str "moonUpdate")
                                   , ("parts", parts), ("graphql", gql) ] []
-    given <- jo [("id", Str "m1"), ("title", Str "T")]
+    given <- jo [("id", Str ident), ("title", Str "T")]
     ctrl <- emptyMap
     _ <- eUpdate ent given ctrl
     bodies <- map snd <$> readIORef sent
-    pure (bodies == ["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
+    pure (bodies == ["{\"query\":\"q\",\"variables\":{\"id\":\"" ++ ident ++ "\",\"input\":{\"title\":\"T\"}}}"])
 
   runTest c "call.a_failed_raw_graphql_request_gives_its_kind_and_status" $ do
     point <- moonPoint
@@ -391,6 +391,17 @@ largeNumbers c = runAction c "call.a_large_whole_number_goes_out_as_the_double_t
                      , "mark=" ++ digits, "{\"at\":" ++ inBody ++ "}" ]) (text ++ ", " ++ how ++ ": " ++ show got)
       pure (length got)
   putStrLn ("numbers: " ++ show (length rows) ++ " sent back in " ++ show (sum (concat places)) ++ " place(s)")
+
+absentName :: Counters -> IO ()
+absentName c = runAction c "call.a_request_leaves_out_a_name_without_a_value" $ do
+  point <- moonPoint
+  (ent, sent) <- calls "update" (("method", Str "PUT") : point) []
+  box <- jo [("a", VNoval), ("b", VNull)]
+  rows <- ja [VNoval, box]
+  given <- jo [("box", box), ("note", VNoval), ("rows", rows), ("title", Str "one")]
+  _ <- eUpdate ent given =<< emptyMap
+  bodies <- map snd <$> readIORef sent
+  ensure (bodies == ["{\"box\":{\"b\":null},\"rows\":[null,{\"b\":null}],\"title\":\"one\"}"]) (show bodies)
 
 dotSegments :: Counters -> IO ()
 dotSegments c = do
@@ -538,10 +549,12 @@ trailingSlash c = do
 followedLinks :: Counters -> IO ()
 followedLinks c = do
   -- The requests of a walk after its first, where the server answers with
-  -- these links in turn.
+  -- these links in turn. The list declares `range` in brackets.
   let walk base links = do
         sent <- newIORef []
-        point <- moonPoint
+        range <- jo [("name", Str "range"), ("orig", Str "range"), ("style", Str "deepObject")]
+        args <- ja [range] >>= \declared -> jo [("query", declared)]
+        point <- (++ [("args", args)]) <$> moonPoint
         on <- jo [("active", VBool True)]
         feature <- jo [("paging", on)]
         ent <- entityOf "list" point [("base", Str base), ("feature", feature)] $ \sdk ->
@@ -568,6 +581,16 @@ followedLinks c = do
   runWith c ["paging"] "call.a_followed_link_names_no_host_where_the_base_has_none" $ do
     urls <- walk "/api" ["/.//other.test/items?page=2"]
     pure (urls == ["/other.test/items?page=2"])
+
+  runWith c ["paging"] "call.a_followed_link_keeps_each_value_of_a_name_it_repeats" $ do
+    let links = ["/page?cursor=n5&tag=a&tag=b%20c&tag=d"]
+    urls <- walk "http://api.test" links
+    pure (urls == map ("http://api.test" ++) links)
+
+  runWith c ["paging"] "call.a_followed_link_repeats_an_argument_as_it_stands_there" $ do
+    let links = ["/page?cursor=n6&range=a&range=b"]
+    urls <- walk "http://api.test" links
+    pure (urls == map ("http://api.test" ++) links)
 
 logLevels :: Counters -> IO ()
 logLevels c = do
@@ -875,6 +898,27 @@ seededRecords c = do
     titles <- forM [changed, loaded] $ \ent -> lookup "title" <$> (mapEntries =<< eDataGet ent)
     pure (all (\held -> case held of Just VNull -> True; _ -> False) titles)
 
+  runAction c "call.test_mode_replaces_a_list_that_a_call_gives_and_merges_a_map_by_name" $ do
+    own <- pointAt ["moon", "{id}"] [] Nothing
+    lend <- pointAt ["moon", "{id}", "lend"] [] (Just "lend")
+    let json = jsonRead . T.pack
+    forM_ [(eUpdate, []), (eCreate, [("$action", Str "lend")])] $ \(op, action) -> do
+      held <- json "{\"codes\":[\"p\"],\"deep\":{\"kept\":true,\"rows\":[[1,2],{\"a\":1,\"b\":2}]},\"name\":\"n\"}"
+      old <- json "[\"x\",\"y\",\"z\"]"
+      sdk <- mockOf [("load", [own]), ("update", [own]), ("create", [own, lend])]
+        [("m1", [("tags", old), ("box", held)])]
+      tags <- json "[\"u\"]"
+      box <- json "{\"codes\":[],\"deep\":{\"rows\":[[3],{\"a\":4}]}}"
+      written <- call sdk op ([("id", Str "m1"), ("tags", tags), ("box", box)] ++ action)
+      setp tags "0" (Str "late")
+      loaded <- call sdk eLoad [("id", Str "m1")]
+      forM_ [written, loaded] $ \ent -> do
+        record <- eDataGet ent
+        got <- forM ["tags", "box"] $ \name -> getp record name >>= jsonifyCompact
+        ensure (got == [ "[\"u\"]"
+                       , "{\"codes\":[],\"deep\":{\"kept\":true,\"rows\":[[3],{\"a\":4}]},\"name\":\"n\"}" ])
+          (show got)
+
   runTest c "call.test_mode_keeps_no_raw_body_in_a_record" $ do
     sdk <- seeded ["id"] [("m1", [("title", Str "one")])]
     written <- forM [(eCreate, "m2"), (eUpdate, "m1")] $ \(op, moon) -> do
@@ -882,6 +926,13 @@ seededRecords c = do
         [("id", Str moon), ("title", Str "two"), ("$body", Str "a text")]
       sort <$> keysof record
     pure (written == replicate 2 ["id", "title"])
+
+  runTest c "call.test_mode_finds_a_record_that_was_given_a_name_without_a_value" $ do
+    sdk <- seeded ["id"] [("m1", [("title", Str "one")])]
+    made <- ident =<< call sdk eCreate [("id", Str "m2"), ("title", Str "new"), ("note", VNoval)]
+    _ <- call sdk eUpdate [("id", Str "m1"), ("title", VNoval), ("note", Str "kept")]
+    found <- forM [made, "m1"] $ \moon -> title sdk [("id", Str moon)]
+    pure (found == ["new", "one"])
 
   runTest c "call.test_mode_finds_a_record_created_for_an_entity_nothing_seeded" $ do
     own <- forM ["load", "remove"] $ \action -> (,) action . (: []) <$> pointAt ["moon", "{id}"] [] Nothing
