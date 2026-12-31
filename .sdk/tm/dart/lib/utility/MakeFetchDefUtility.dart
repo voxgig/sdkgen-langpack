@@ -73,7 +73,17 @@ String? _refusedText(dynamic ctx, dynamic spec) {
       held.forEach((name, val) => read('$name', val));
     }
   }
+  // One given without its await would pass as an argument that holds nothing.
+  void whole(String name, dynamic given) {
+    final val = plain(given);
+    if (val is! Map && val is! List) {
+      check(name, val);
+    }
+  }
 
+  whole('match', ctx.reqmatch);
+  whole('data', ctx.reqdata);
+  whole('headers', vs.getprop(ctx.ctrl, 'headers'));
   each(graphql ? null : spec.params, (name, val) {
     final alias = vs.getprop(pointProp(point, 'alias'), name);
     check(givenName(ctx, name, alias), val);
