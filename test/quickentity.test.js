@@ -150,6 +150,12 @@ describe('sdkgen-langpack: the entity the root README calls', () => {
   }
 
 
+  test('each tutorial starts at the first entity that a plain call reaches', async () => {
+    const told = calls(await ownPrograms(ACTS + entity('zone', ['list', 'load']), /^## Tutorial.*$/m))
+    deepStrictEqual(told, { ...all(['Zone.list', 'Zone.load']), lean: ['Zone.list'] })
+  })
+
+
   // Lean has no raw request, so its README shows none.
   test('a raw request in test mode fills its route, where the API has actions alone', async () => {
     const shown = await ownPrograms(ACTS, '### Use test mode\n')

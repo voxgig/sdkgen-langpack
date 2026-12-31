@@ -1,16 +1,15 @@
-import { cmp, Content, entityIdField, entityOps, exampleParts } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, exampleParts, fact } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { leanClientOptions } from './utility_lean'
 
 import { LANG } from './Language_lean'
 
-// The first entity with an operation: its list, or else its first operation.
+// The entity's list, or else its first operation.
 function firstCall(model: any): string | null {
-  const ents: any[] = Object.values(getModelPath(model, `main.${KIT}.entity`) || {})
-  const ent = ents.find((e: any) => false !== e.active && 0 < entityOps(e).length)
-  if (null == ent) return null
+  const ent = getModelPath(model, `main.${KIT}.entity`)[fact(model.main[KIT], 'quick').readme.entity]
   const ops = entityOps(ent)
+  if (0 === ops.length) return null
   const op = ops.includes('list') ? 'list' : ops[0]
   const { factory, arg } = exampleParts(LANG, { model, ent, op, idF: entityIdField(ent) })
   return `${factory}.${op} sdk ${'update' === op || 'patch' === op ? '(← emptyMap) ' : ''}${arg}`
