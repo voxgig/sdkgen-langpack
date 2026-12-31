@@ -15,8 +15,8 @@ const { cmp, Project } = require('@voxgig/sdkgen')
 
 const { OFFLINE, OWN_DOCUMENT, documentExamples, offlineExamples, runExamples } = require('./examples')
 const {
-  PKG, TARGETS, CHILD, SHAPES, OWNID, TAKEN, BINARY, GRAPHQL, NUMBERED, ARGUED, ACTS, KEYED, REQUIRED_OPTIONS,
-  compile, consumerModel, docsRoot, only,
+  PKG, TARGETS, CHILD, SHAPES, OWNID, TAKEN, BINARY, GRAPHQL, NUMBERED, ARGUED, ACTS, KEYED, DECLARED,
+  REQUIRED_OPTIONS, compile, consumerModel, docsRoot, only,
 } = require('./stage')
 
 
@@ -631,6 +631,7 @@ Object.assign(MODELS, {
       'call: 3 call(s) went to the endpoint that asks for more, and 3 to their own without it',
     ],
   },
+  shapes: { ...MODELS.open, entity: DECLARED, prints: null },
 })
 
 // The lines lean's memory suite prints for its three parts, each with its
