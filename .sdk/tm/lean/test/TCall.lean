@@ -80,6 +80,52 @@ def pathArgumentCases : SIO Unit := do
   let (unnamed, _) ← update "" "\"`reqdata`\""
   check (unnamed == #[(line, whole)]) s!"a config that names none leaves the record whole ({unnamed})"
 
+/-- Whether a request went to an endpoint. -/
+def reached (line : String) (point : Value) : SIO Bool := do
+  let route := "http://api.test" ++ (← SdkUtility.gpS point "orig")
+  let want := ((← SdkUtility.gpS point "method") ++ " " ++ route).splitOn "/"
+  let got := ((line.splitOn "?").headD "").splitOn "/"
+  pure (want.length == got.length &&
+    (want.zip got).all fun (w, g) => (w.splitOn "{").length > 1 || w == g)
+
+/-- An endpoint of this SDK's own config names in `select.unless` what a call
+    gives for another one. -/
+def outdoneCases : SIO Unit := do
+  let asked ← TestUtility.endpoints #["list", "load", "create", "update", "patch", "remove"]
+  let mut pairs : Array (TestUtility.Call × Value × Array String) := #[]
+  for (call, point) in asked do
+    for names in (← listItemsOf (← SdkUtility.gp (← SdkUtility.gp point "select") "unless")) do
+      pairs := pairs.push (call, point, (← listItemsOf names).map SdkUtility.vs)
+  if pairs.isEmpty then
+    IO.println "skip - call: no endpoint of this SDK gives way to another"
+    return
+  let sent ← IO.mkRef ""
+  let opts ← TestUtility.nested #[("base", .str "http://api.test"), ("auth", ← newMap #[("active", .bool false)])]
+  let client ← TestUtility.mkClientWith opts SdkConfig.configJson fun ctx url fetchdef => do
+    sent.set ((← SdkUtility.gpS fetchdef "method") ++ " " ++ url)
+    let listed := (← SdkUtility.gpS (← SdkUtility.gp ctx "op") "name") == "list"
+    pure (← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
+      ("body", ← (if listed then emptyList else emptyMap)), ("headers", ← emptyMap)], none)
+  let request (call : TestUtility.Call) (more : Array String) : SIO String := do
+    let given := call.given ++ more.map (fun name => (name, Value.str "x01"))
+    let _ ← TestUtility.runCall client { call with given := given } (← emptyMap)
+    sent.get
+  let mut missed : Array String := #[]
+  for (call, point, names) in pairs do
+    let own ← request call #[]
+    if !(← reached own point) then missed := missed.push own
+    let line ← request call names
+    let mut other := false
+    for (beside, p) in asked do
+      if beside.entity == call.entity && beside.op == call.op then
+        let held := (← listItemsOf (← SdkUtility.gp (← SdkUtility.gp p "select") "exist")).map SdkUtility.vs
+        if names.all held.contains && (← reached line p) then other := true
+    if !other || (← reached line point) then missed := missed.push line
+  check missed.isEmpty s!"a call goes to the endpoint that asks for more of what it gives ({missed})"
+  if missed.isEmpty then
+    IO.println (s!"call: {pairs.size} call(s) went to the endpoint that asks for more, " ++
+      s!"and {pairs.size} to their own without it")
+
 def graphqlCases : SIO Unit := do
   let (client, sent) ← calls "update" ("{\"kind\": \"graphql\", \"method\": \"POST\", " ++
     "\"orig\": \"moonUpdate\", \"parts\": [], \"args\": {}, \"graphql\": {\"doc\": \"q\", \"vars\": [" ++
@@ -666,6 +712,7 @@ def main (args : List String) : IO UInt32 := do
     (proxyProbe options).run sctx
     return 0
   pathArgumentCases.run sctx
+  outdoneCases.run sctx
   graphqlCases.run sctx
   dotSegmentCases.run sctx
   contentTypeCases.run sctx

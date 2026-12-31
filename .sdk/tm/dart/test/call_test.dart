@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File;
 
+import 'calls.dart' show Call, endpoints;
 import 'harness.dart';
 import 'utility.dart' show atPath, live;
 
@@ -380,6 +381,68 @@ void tests() {
         deepEqual([false, code, status, missing, 'ProjectNameSDK: graphql: Refused'],
             [res['ok'], err.code, err.status, err.notFound, err.message]);
       }
+    });
+  });
+
+  describe('call:endpoint', () {
+    // An endpoint of this SDK's own config names in `select.unless` what a
+    // call gives for another one.
+    test('a call goes to the endpoint that asks for more of what it gives', (t) async {
+      final pairs = [
+        for (final call
+            in endpoints(const ['list', 'load', 'create', 'update', 'patch', 'remove']))
+          for (final names in call.point['select']?['unless'] ?? const <dynamic>[])
+            (call, names as List<dynamic>)
+      ];
+      if (pairs.isEmpty) {
+        t.skip('no endpoint of this SDK gives way to another');
+        return;
+      }
+
+      final sent = <String>[];
+      dynamic reply;
+      final client = ProjectNameSDK(live(<String, dynamic>{
+        'base': 'http://api.test',
+        'auth': {'active': false},
+      }));
+      client.utility().fetcher = (dynamic _ctx, dynamic url, dynamic fetchdef) async {
+        sent.add('${fetchdef['method']} $url');
+        return <String, dynamic>{
+          'status': 200,
+          'statusText': 'OK',
+          'headers': <String, dynamic>{},
+          'body': jsonEncode(reply),
+          'json': () => reply,
+        };
+      };
+      Future<String> request(Call call, List<dynamic> names) async {
+        reply = 'list' == call.op ? <dynamic>[] : <String, dynamic>{};
+        await call.run(client, {}, {for (final name in names) '$name': 'x01'});
+        return sent.last;
+      }
+
+      bool reached(String line, dynamic point) => RegExp('^' +
+              RegExp.escape('${point['method']} http://api.test') +
+              '${point['orig']}'
+                  .split(RegExp(r'\{[^}]*\}'))
+                  .map(RegExp.escape)
+                  .join('[^/?]+') +
+              r'(\?|$)')
+          .hasMatch(line);
+
+      for (final (call, names) in pairs) {
+        final own = await request(call, const <dynamic>[]);
+        ok(reached(own, call.point), 'the endpoint ${call.point['orig']} got no $own');
+        final more = await request(call, names);
+        final others = endpoints([call.op]).where((other) =>
+            other.entity == call.entity &&
+            !reached(more, call.point) &&
+            names.every((name) => (other.point['select']?['exist'] ?? const []).contains(name)));
+        ok(others.any((other) => reached(more, other.point)),
+            'a call that gives $names beside went to $more');
+      }
+      print('call: ${pairs.length} call(s) went to the endpoint that asks for more, '
+          'and ${pairs.length} to their own without it');
     });
   });
 

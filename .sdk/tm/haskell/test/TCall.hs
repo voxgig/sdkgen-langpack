@@ -23,6 +23,7 @@ import SdkTypes
 import SdkHelpers
 import SdkConfig (makeConfig, makeFeature)
 import SdkJson (jsonRead)
+import SdkRuntime (valueList)
 import qualified SdkFeatures as F
 import Testutil
 
@@ -222,9 +223,56 @@ stderrLines act = do
 
 tests :: Counters -> IO ()
 tests c = do
-  pathArguments c >> dotSegments c >> contentTypes c >> trailingSlash c >> followedLinks c
+  pathArguments c >> outdone c >> dotSegments c >> contentTypes c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
   failedStream c >> proxies c >> seededRecords c >> onePath c >> largeNumbers c >> numberTexts c
+
+-- An endpoint of this SDK's own config names in `select.unless` what a call
+-- gives for another one.
+outdone :: Counters -> IO ()
+outdone c = do
+  let name = "call.goes_to_the_endpoint_that_asks_for_more_of_what_it_gives"
+      exists point = map vstring <$> (valueList =<< flip getp "exist" =<< getp point "select")
+  asked <- endpoints ["list", "load", "create", "update", "patch", "remove"]
+  pairs <- fmap concat $ forM asked $ \(call, point) -> do
+    unless' <- valueList =<< flip getp "unless" =<< getp point "select"
+    forM unless' $ \names -> (,,) call point . map vstring <$> valueList names
+  if null pairs then skipTest c name "no endpoint of this SDK gives way to another" else
+    runTest c name $ do
+      sent <- newIORef ""
+      cfg <- clone =<< makeConfig
+      off <- authOff
+      opts <- jo [("base", Str "http://api.test"), ("auth", off)]
+      sdk <- F.makeClientBase cfg makeFeature =<< withRequired =<< atPath opts
+      writeIORef (uFetcher (clUtility sdk)) $ \ctx url fetchdef -> do
+        method <- getStrD fetchdef "method" ""
+        writeIORef sent (method ++ " " ++ url)
+        op <- opName <$> readIORef (cOp ctx)
+        headers <- emptyMap
+        item <- if op == "list" then ja [] else emptyMap
+        res <- jo [ ("status", VNum 200), ("statusText", Str "OK"), ("headers", headers)
+                  , ("body", Str (if op == "list" then "[]" else "{}")), ("json", jsonThunk item) ]
+        pure (res, Nothing)
+      let request call more = do
+            _ <- runCall sdk call { callGiven = callGiven call ++ [(n, Str "x01") | n <- more] } =<< emptyMap
+            splitOnChar '/' . takeWhile (/= '?') <$> readIORef sent
+          reached route point = do
+            method <- getStrD point "method" ""
+            orig <- getStrD point "orig" ""
+            let want = splitOnChar '/' (method ++ " http://api.test" ++ orig)
+            pure (length want == length route && and (zipWith (\w got -> '{' `elem` w || w == got) want route))
+      went <- forM pairs $ \(call, point, names) -> do
+        own <- request call [] >>= flip reached point
+        route <- request call names
+        still <- reached route point
+        others <- forM [p | (other, p) <- asked, callEntity other == callEntity call, callOp other == callOp call] $ \p -> do
+          held <- exists p
+          if all (`elem` held) names then reached route p else pure False
+        pure (own && not still && or others)
+      let told = show (length pairs)
+      when (and went) $ putStrLn ("call: " ++ told ++ " call(s) went to the endpoint that asks for more, and "
+        ++ told ++ " to their own without it")
+      pure (and went)
 
 pathArguments :: Counters -> IO ()
 pathArguments c = do
