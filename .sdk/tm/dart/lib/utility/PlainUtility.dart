@@ -399,8 +399,8 @@ bool _hasText(dynamic val) =>
 
 // What of an argument a path, a query, a header or a cookie has no text for, in
 // the words of the call's refusal. Null where it has one for all of it. An item
-// goes out by its own text, what is deeper as JSON, or in a deepObject by its
-// own text too.
+// goes out by its own text, what is deeper as JSON. In a deepObject's map, so
+// does an item of a flat list.
 String? textless(dynamic given, String name, [bool deep = false]) {
   final val = plain(given);
   if (val is! Map && val is! List) {
@@ -408,8 +408,8 @@ String? textless(dynamic given, String name, [bool deep = false]) {
   }
   for (final (key, item) in _itemsOf(val)) {
     final at = '$name.$key';
-    final found = deep && (item is Map || item is List)
-        ? textless(item, at, true)
+    final found = deep && val is Map && isFlat(item)
+        ? textless(item, at)
         : _textlessItem(item, at);
     if (null != found) {
       return found;
