@@ -302,17 +302,17 @@ pathArguments c = do
     (reqs, _) <- update Nothing (Str "`reqdata`")
     pure (reqs == [(line, whole)])
 
-  runTest c "call.a_graphql_input_object_leaves_out_what_another_variable_takes" $ do
+  forM_ ["m1", "."] $ \ident -> runTest c ("call.a_graphql_input_object_leaves_out_what_another_variable_takes: " ++ ident) $ do
     vars <- ja =<< mapM (\(name, from) -> jo [("name", Str name), ("from", Str from)]) [("id", "id"), ("input", "")]
     gql <- jo [("doc", Str "q"), ("vars", vars)]
     parts <- ja []
     (ent, sent) <- calls "update" [ ("kind", Str "graphql"), ("method", Str "POST"), ("orig", Str "moonUpdate")
                                   , ("parts", parts), ("graphql", gql) ] []
-    given <- jo [("id", Str "m1"), ("title", Str "T")]
+    given <- jo [("id", Str ident), ("title", Str "T")]
     ctrl <- emptyMap
     _ <- eUpdate ent given ctrl
     bodies <- map snd <$> readIORef sent
-    pure (bodies == ["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
+    pure (bodies == ["{\"query\":\"q\",\"variables\":{\"id\":\"" ++ ident ++ "\",\"input\":{\"title\":\"T\"}}}"])
 
   runTest c "call.a_failed_raw_graphql_request_gives_its_kind_and_status" $ do
     point <- moonPoint
