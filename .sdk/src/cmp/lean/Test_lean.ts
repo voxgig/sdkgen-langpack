@@ -108,6 +108,7 @@ const Test = cmp(async function Test(props: any) {
     .filter((e: any) => false !== e.active)
 
   const offline: string[] = []
+  const unchecked: string[] = []
   let offlineDefs = ''
   each(entity, (e: any) => {
     const ns = leanNamespace(e)
@@ -193,7 +194,10 @@ ${fill(e, 'patch', 'm', 'created', '  ')}  let d ← newMap #[("id", Value.str c
 `)
     }
 
-    if (0 === checks.length) return
+    if (0 === checks.length) {
+      unchecked.push(leanString(e.name))
+      return
+    }
 
     offlineDefs += `/-- ${e.name}: offline (test-mode) entity behaviour. -/
 def offline${ns} : SIO Unit := do
@@ -302,8 +306,15 @@ def newRefData (seed : Value) (entName : String) : SIO Value := do
 def stored (tclient : Value) (entName id : String) : SIO Value := do
   SdkRuntime.gp (← SdkRuntime.gp (← SdkRuntime.gp tclient "store") entName) id
 
+/-- A client in test mode, which every SDK has, whatever its entities offer. -/
+def testClientCheck : SIO Unit := runTest "test client" do
+  check ((← SdkRuntime.gpS (← Sdk.testSdk0 (← emptyMap)) "mode") == "test") "a client is made in test mode"
+
 ${offlineDefs}${liveDefs}/-- Each entity's offline checks, run by main. -/
 def entityOfflineSuites : Array (SIO Unit) := #[${offline.join(', ')}]
+
+/-- The entities that have none. -/
+def uncheckedEntities : Array String := #[${unchecked.join(', ')}]
 
 /-- Each entity's live checks, run by main over one live client. -/
 def entityLiveSuites : Array (Value → SIO Unit) := #[${live.join(', ')}]
@@ -313,8 +324,10 @@ def defaultBase : String := "http://localhost:8901"
 def main : IO UInt32 := do
   let liveBase ← IO.getEnv "SDK_TEST_BASE"
   -- A context of its own for each entity: nothing a context holds is freed.
-  for suite in entityOfflineSuites do
+  for suite in #[testClientCheck] ++ entityOfflineSuites do
     suite.run (← mkCtx)
+  for name in uncheckedEntities do
+    IO.println s!"skip - {name}: no operation of this entity has an offline check"
   let ctx ← mkCtx
   match liveBase with
   | none => IO.println "skip - live lane (set SDK_TEST_BASE to enable)"

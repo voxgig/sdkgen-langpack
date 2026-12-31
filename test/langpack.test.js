@@ -30,7 +30,7 @@ const { ReadmeRefEvents, isCallerArg, requiredOptions } = require('@voxgig/sdkge
 
 const { OFFLINE, codeBlocks, documentExamples, offlineExamples, runExamples } = require('./examples')
 const {
-  PKG, TARGETS, BINARY, CHILD, GRAPHQL, SHAPES, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS, compile,
+  PKG, TARGETS, ACTS, BINARY, CHILD, GRAPHQL, SHAPES, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS, compile,
   consumerModel, docsRoot, named, only,
 } = require('./stage')
 
@@ -873,6 +873,25 @@ describe('sdkgen-langpack', () => {
     ]) {
       ok(lean.includes(line), 'lean: the star test lacks:\n' + line)
     }
+  })
+
+
+  // A tally that shrinks says nothing of what it left out.
+  test('haskell and lean name an entity that the offline tests check nothing of', async () => {
+    const { files } = await generateInto(consumer, { model: consumerModel(consumer.sdk, ACTS) })
+
+    const lean = String(files['lean/test/Runner.lean'])
+    for (const line of [
+      '\ndef uncheckedEntities : Array String := #["depot", "label", "parcel"]\n',
+      '\n  for suite in #[testClientCheck] ++ entityOfflineSuites do\n',
+    ]) {
+      ok(lean.includes(line), 'lean: the runner lacks:' + line)
+    }
+
+    const hs = Object.keys(files).filter((f) => f.startsWith('haskell/test/SdkGenTests'))
+      .map((f) => String(files[f])).join('\n')
+    deepStrictEqual([...hs.matchAll(/^  skipTest c "(\w+)\.basic" /gm)].map((m) => m[1]),
+      ['depot', 'label', 'parcel'], 'haskell: the entities named without a check')
   })
 
 
