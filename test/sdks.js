@@ -677,7 +677,7 @@ function dartDeadline(rec) {
 // that hold each other.
 const COVERED = [
   {
-    line: /^paging: 60 case\(s\) walked$/,
+    line: /^paging: 68 case\(s\) walked$/,
     where: (features) => features.includes('paging'),
     targets: ['dart', 'haskell', 'lean']
   },

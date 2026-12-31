@@ -98,7 +98,7 @@ const CONTRACT_LINES = [
 // What the suites print of the changes in sdkgen 5.7.0 to 5.9.0, by target.
 const COVERED_LINES = {
   dart: [
-    'paging: 60 case(s) walked',
+    'paging: 68 case(s) walked',
     'features: a client held 31 setting(s) of the model',
     'event stream: let go past 64 byte(s), at chunk 3 of 2000',
     'methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused',
@@ -108,13 +108,13 @@ const COVERED_LINES = {
     'linked: 28 call(s) refused',
   ],
   haskell: [
-    'paging: 60 case(s) walked',
+    'paging: 68 case(s) walked',
     'features: a client held 31 setting(s) of the model',
     'methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused',
     'numbers: 4 sent back in 32 place(s)',
   ],
   lean: [
-    'paging: 60 case(s) walked',
+    'paging: 68 case(s) walked',
     'features: a client held 31 setting(s) of the model',
     'event stream: let go past 64 byte(s), at chunk 7 of 2000',
     'numbers: 4 sent back in 32 place(s)',

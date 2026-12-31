@@ -109,3 +109,35 @@ describe('parity tiers are true, not just declared', () => {
   }
 
 })
+
+
+// Each suite's paging cases, parsed out of its source: JSON text in dart and
+// lean, JSON with single quotes over string gaps in haskell.
+const PAGING_CASES = {
+  dart: (source) => JSON.parse(/_pagingCases = jsonDecode\(r'''([\s\S]*?)'''\)/.exec(source)[1]),
+  haskell: (source) => JSON.parse(/\npagingCases =\s*"([\s\S]*?)"\n/.exec(source)[1]
+    .replace(/\\\n\s*\\/g, '').replaceAll("'", '"')),
+  lean: (source) => ['pagingTable', 'pagingTableRest'].flatMap((name) =>
+    JSON.parse(new RegExp(`def ${name} : String := r#"([\\s\\S]*?)"#`).exec(source)[1])),
+}
+
+const FEATURE_SUITE = {
+  dart: 'dart/test/feature_test.dart',
+  haskell: 'haskell/test/TFeature.hs',
+  lean: 'lean/test/TFeature.lean',
+}
+
+
+describe('the suites walk the same paging cases', () => {
+  const held = TARGETS.map((name) => {
+    const source = Fs.readFileSync(Path.join(TM, FEATURE_SUITE[name]), 'utf8')
+    return [name, PAGING_CASES[name](source)]
+  })
+
+  for (const [name, cases] of held) {
+    test(name, () => {
+      ok(0 < cases.length)
+      deepStrictEqual(cases, held[0][1])
+    })
+  }
+})

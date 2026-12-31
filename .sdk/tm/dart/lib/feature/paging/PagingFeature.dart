@@ -61,9 +61,6 @@ class PagingFeature extends BaseFeature {
     }
     spec.query ??= <String, dynamic>{};
 
-    final pageParam = _named('pageParam', 'page');
-    final cursorParam = _named('cursorParam', 'cursor');
-
     // A per-call cursor/page from ctrl takes priority (used by auto-iteration).
     final given = ctx.ctrl is Map ? ctx.ctrl['paging'] : null;
     final paging = given is Map ? given : const {};
@@ -83,23 +80,18 @@ class PagingFeature extends BaseFeature {
         (part) => 'next' == part ? linked : null != paging[part]);
 
     if ('cursor' == part) {
-      _place(ctx, cursorParam)[cursorParam] = paging['cursor'];
+      final name = _nameOf(point, 'cursor');
+      _place(ctx, name)[name] = paging['cursor'];
     } else if ('next' == part) {
       _follow(spec, next);
     } else {
       // A record written back by PreResult holds the page just fetched as
       // `page` and the one to fetch as `nextPage`, so nextPage wins.
-      _fill(
-          ctx,
-          pageParam,
-          paging['nextPage'] ??
-              paging['page'] ??
-              (_byCursor(point, cursorParam, pageParam)
-                  ? null
-                  : options['startPage'] ?? 1));
+      _fill(ctx, _nameOf(point, 'nextPage'),
+          paging['nextPage'] ?? paging['page'] ?? _first(point));
     }
 
-    _fill(ctx, _named('limitParam', 'limit'), options['limit']);
+    _fill(ctx, _nameOf(point, 'limit'), options['limit']);
     return null;
   }
 
@@ -315,17 +307,27 @@ class PagingFeature extends BaseFeature {
     return form is Map ? form : const {};
   }
 
-  // What the answer holds at a path the model writes between backticks.
+  // What the answer holds at a path the model writes between backticks. The
+  // last name can hold dots, as `@odata.nextLink` does.
   dynamic _at(dynamic ctx, dynamic path) {
+    if (path is! String) {
+      return null;
+    }
     final result = ctx.result;
-    return path is! String
-        ? null
-        : vs.getpath({
-            'status': result.status,
-            'headers': result.headers,
-            'body': result.body,
-            'resdata': result.resdata,
-          }, path.replaceAll('`', ''));
+    dynamic held = {
+      'status': result.status,
+      'headers': result.headers,
+      'body': result.body,
+      'resdata': result.resdata,
+    };
+    var rest = path.replaceAll('`', '');
+    for (var at = rest.indexOf('.');
+        null == vs.getprop(held, rest) && 0 <= at;
+        at = rest.indexOf('.')) {
+      held = vs.getprop(held, rest.substring(0, at));
+      rest = rest.substring(at + 1);
+    }
+    return vs.getprop(held, rest);
   }
 
   // A last page often holds blank text where the others hold a cursor.
@@ -408,11 +410,18 @@ class PagingFeature extends BaseFeature {
     return [..._parts.where((part) => !loose(part)), ..._parts.where(loose)];
   }
 
-  String _nameOf(dynamic point, String part) => 'nextPage' == part
-      ? _named('pageParam', 'page')
-      : _graphql(point)
-          ? _named('afterVar', 'after')
-          : _named('cursorParam', 'cursor');
+  // What a route calls a part: an option's name for it, else the model's.
+  String _nameOf(dynamic point, String part) {
+    if ('cursor' == part && _graphql(point)) {
+      return _named('afterVar', 'after');
+    }
+    final kind = 'nextPage' == part ? 'page' : part;
+    final name = vs.getprop(_form(point)['param'], kind);
+    return _named('${kind}Param', name is String && '' != name ? name : kind);
+  }
+
+  num _start(dynamic point) =>
+      options['startPage'] ?? _form(point)['start'] ?? 1;
 
   // Whether a part holds what the request just answered was asked for with.
   bool _same(dynamic ctx, String part, dynamic val) {
@@ -471,7 +480,7 @@ class PagingFeature extends BaseFeature {
       return _num(_firstVal(vals.where(_whole)));
     }
 
-    final num asked = after - (options['startPage'] ?? 1);
+    final asked = after - _start(ctx.point);
     final pages = count('pages', _pages);
     final size = count('size', _sizes) ?? 0;
     return null == pages
@@ -488,7 +497,7 @@ class PagingFeature extends BaseFeature {
       return false;
     }
     final limit = options['limit'];
-    final limitParam = _named('limitParam', 'limit');
+    final limitParam = _nameOf(ctx.point, 'limit');
     final authquery =
         spec.authquery is List ? spec.authquery as List : const [];
     String asked(String text) {
@@ -541,11 +550,14 @@ class PagingFeature extends BaseFeature {
             name == vs.getprop(arg, 'name') || name == vs.getprop(arg, 'orig'));
   }
 
-  // A route that takes or answers a cursor and declares no page number starts
-  // without one, since its server may refuse a parameter it does not declare.
-  bool _byCursor(dynamic point, String cursorParam, String pageParam) =>
-      !_declares(point, pageParam) &&
-      (null != _form(point)['cursor'] || _declares(point, cursorParam));
+  // The number that asks for the first page, where the route declares one or an
+  // option does. Else none, as a server may refuse what it does not declare.
+  num? _first(dynamic point) {
+    bool declares(String part) => _declares(point, _nameOf(point, part));
+    final cursor = null != _form(point)['cursor'] || declares('cursor');
+    final set = null != options['pageParam'] || null != options['startPage'];
+    return declares('nextPage') || (set && !cursor) ? _start(point) : null;
+  }
 
   // Under the `next` option's default, a URL or an absolute path is a link
   // and anything else a cursor; `cursor` and `url` pin the reading.

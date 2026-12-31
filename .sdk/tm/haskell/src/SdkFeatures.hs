@@ -1042,9 +1042,6 @@ pagingAsk opts ctx spec = do
   graphql <- pagingGraphql point
   if graphql then graphqlPreRequest opts spec point paging else do
     base <- getStrD spec "base" ""
-    pageParam <- pagingName opts "pageParam" "page"
-    limitParam <- pagingName opts "limitParam" "limit"
-    cursorParam <- pagingName opts "cursorParam" "cursor"
     order <- pagingOrder opts point
     asked <- flip filterM order $ \part -> do
       v <- getp paging part
@@ -1053,17 +1050,18 @@ pagingAsk opts ctx spec = do
         _ -> part /= "next" && not (isNullish v))
     case take 1 asked of
       ["cursor"] -> do
-        place <- pagingPlace spec point cursorParam
-        getp paging "cursor" >>= setp place cursorParam
+        name <- pagingParam opts point "cursor"
+        place <- pagingPlace spec point name
+        getp paging "cursor" >>= setp place name
       ["next"] -> getp paging "next" >>= followLink spec . vstring
       _ -> do
         -- A record written back by PreResult holds the page just fetched as
         -- `page` and the one to fetch as `nextPage`, so nextPage wins.
         held <- mapM (getp paging) ["nextPage", "page"]
-        byCursor <- pagingByCursor point cursorParam pageParam
-        start <- getp opts "startPage"
-        pagingFill spec point pageParam
-          (firstGiven (held ++ (if byCursor then [] else [start, VNum 1])))
+        start <- pagingFirst opts point
+        name <- pagingParam opts point "nextPage"
+        pagingFill spec point name (firstGiven (held ++ [start]))
+    limitParam <- pagingParam opts point "limit"
     getp opts "limit" >>= pagingFill spec point limitParam
 
 pagingRead :: Value -> Context -> Value -> Bool -> IO ()
@@ -1180,11 +1178,17 @@ pagingGraphql point = (== "graphql") <$> getStrD point "kind" ""
 pagingForm :: Value -> IO Value
 pagingForm point = getpathS point "transform.page"
 
--- What a node holds at a path the model writes, between backticks or bare.
+-- What a node holds at a path the model writes, between backticks or bare. The
+-- last name can hold dots, as `@odata.nextLink` does.
 pagingAt :: Value -> Value -> IO Value
-pagingAt node path = case filter (/= '`') (vstring path) of
-  "" -> pure VNoval
-  p -> getpathS node p
+pagingAt node path = go node (filter (/= '`') (vstring path))
+  where
+    go _ "" = pure VNoval
+    go held rest = do
+      found <- getp held rest
+      case break (== '.') rest of
+        (name, '.' : beneath) | isNullish found -> do sub <- getp held name; go sub beneath
+        _ -> pure found
 
 firstGiven :: [Value] -> Value
 firstGiven = fromMaybe VNoval . find (not . isNullish)
@@ -1223,13 +1227,19 @@ pagingDeclares point name = do
   names <- forM args $ \arg -> mapM (getp arg) ["name", "orig"]
   pure (inBody || name `elem` [n | Str n <- concat names])
 
--- The name a cursor or a page number travels under.
+-- What a route calls a part: an option's name for it, else the model's.
 pagingParam :: Value -> Value -> String -> IO String
-pagingParam opts point part
-  | part == "nextPage" = pagingName opts "pageParam" "page"
-  | otherwise = do
-      graphql <- pagingGraphql point
-      if graphql then pagingName opts "afterVar" "after" else pagingName opts "cursorParam" "cursor"
+pagingParam opts point part = do
+  graphql <- pagingGraphql point
+  if graphql && part == "cursor" then pagingName opts "afterVar" "after" else do
+    let kind = if part == "nextPage" then "page" else part
+    param <- pagingForm point >>= flip getp "param"
+    pagingName param kind kind >>= pagingName opts (kind ++ "Param")
+
+pagingStart :: Value -> Value -> IO Double
+pagingStart opts point = do
+  form <- pagingForm point
+  optNum form "start" 1 >>= optNum opts "startPage"
 
 -- The link a value holds. HAL writes one as an object.
 pagingLink :: String -> Value -> IO Value
@@ -1269,11 +1279,11 @@ pagingOrder opts point = do
 
 -- Whether following a link would send the request just answered once more. One
 -- that names no origin is on the base's own.
-pagingRepeats :: Value -> Value -> String -> IO Bool
-pagingRepeats opts spec link = do
+pagingRepeats :: Value -> Value -> Value -> String -> IO Bool
+pagingRepeats opts point spec link = do
   url <- getStrD spec "url" ""
   limit <- getp opts "limit"
-  limitParam <- pagingName opts "limitParam" "limit"
+  limitParam <- pagingParam opts point "limit"
   auth <- authNames spec
   let asked text =
         let (path, pairs) = splitLink text
@@ -1300,7 +1310,10 @@ pagingAsked opts ctx part = do
 pagingSame :: Value -> Context -> String -> Value -> IO Bool
 pagingSame opts ctx part v
   | isNullish v = pure False
-  | part == "next" = do spec <- readIORef (cSpec ctx); pagingRepeats opts spec (vstring v)
+  | part == "next" = do
+      point <- readIORef (cPoint ctx)
+      spec <- readIORef (cSpec ctx)
+      pagingRepeats opts point spec (vstring v)
   | otherwise = do
       was <- pagingAsked opts ctx part
       -- A cursor that is a map is the same one in any order of its names.
@@ -1334,14 +1347,15 @@ pagingPageAfter opts ctx = do
 -- pages, else a page's size and the total.
 pagingCounts :: Value -> Context -> Value -> Value -> IO Bool
 pagingCounts opts ctx answer total = do
-  form <- pagingForm =<< readIORef (cPoint ctx)
+  point <- readIORef (cPoint ctx)
+  form <- pagingForm point
   headers <- getp answer "headers"
   body <- getp answer "body"
   keys <- case body of VMap _ -> map fst <$> mapEntries body; _ -> pure []
   named <- mapM (getp form) ["cursor", "next", "more"]
   sent <- mapM (getp headers) ["link", "x-next-page"]
   after <- pagingPageAfter opts ctx
-  start <- optNum opts "startPage" 1
+  start <- pagingStart opts point
   let stated = any (not . isNullish) (named ++ sent) || any (`elem` keys) pagingPlaces
       count part names = do
         path <- getp form part
@@ -1355,14 +1369,17 @@ pagingCounts opts ctx answer total = do
     (Just asked, _, Just n, VNum t) -> 0 < n && asked * n < t
     _ -> False)
 
--- A route that takes or answers a cursor and declares no page number starts
--- without one, since its server may refuse a parameter it does not declare.
-pagingByCursor :: Value -> String -> String -> IO Bool
-pagingByCursor point cursorParam pageParam = do
-  paged <- pagingDeclares point pageParam
-  cursored <- pagingDeclares point cursorParam
+-- The number that asks for the first page, where the route declares one or an
+-- option does. Else none, as a server may refuse what it does not declare.
+pagingFirst :: Value -> Value -> IO Value
+pagingFirst opts point = do
+  paged <- pagingDeclares point =<< pagingParam opts point "nextPage"
+  cursored <- pagingDeclares point =<< pagingParam opts point "cursor"
   answered <- pagingForm point >>= flip getp "cursor"
-  pure (not paged && (cursored || not (isNullish answered)))
+  set <- mapM (getp opts) ["pageParam", "startPage"]
+  start <- pagingStart opts point
+  let byOption = any (not . isNullish) set && not cursored && isNullish answered
+  pure (if paged || byOption then VNum start else VNoval)
 
 -- Where a name travels: in the body where the route's body declares it, else in
 -- the query.
