@@ -219,10 +219,10 @@ void tests() {
       }
 
       try {
+        // Options of the context's own would hide the set that the client chose.
         await _sec('prepareAuth.basic', (dynamic ctx) {
           ctx.client = authClient;
           ctx.config = cfg;
-          _fixctx(ctx);
           return _utility.prepareAuth(ctx);
         });
       } finally {
