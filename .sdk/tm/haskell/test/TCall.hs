@@ -916,6 +916,13 @@ seededRecords c = do
       sort <$> keysof record
     pure (written == replicate 2 ["id", "title"])
 
+  runTest c "call.test_mode_finds_a_record_that_was_given_a_name_without_a_value" $ do
+    sdk <- seeded ["id"] [("m1", [("title", Str "one")])]
+    made <- ident =<< call sdk eCreate [("id", Str "m2"), ("title", Str "new"), ("note", VNoval)]
+    _ <- call sdk eUpdate [("id", Str "m1"), ("title", VNoval), ("note", Str "kept")]
+    found <- forM [made, "m1"] $ \moon -> title sdk [("id", Str moon)]
+    pure (found == ["new", "one"])
+
   runTest c "call.test_mode_finds_a_record_created_for_an_entity_nothing_seeded" $ do
     own <- forM ["load", "remove"] $ \action -> (,) action . (: []) <$> pointAt ["moon", "{id}"] [] Nothing
     all' <- forM ["create", "list"] $ \action -> (,) action . (: []) <$> pointAt ["moon"] [] Nothing
