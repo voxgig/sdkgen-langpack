@@ -2799,6 +2799,55 @@ void tests() {
     });
   });
 
+    test('a list that a call gives replaces the stored one, and a map is merged by name',
+        (t) async {
+      final lend = <String, dynamic>{
+        'parts': ['star', '{id}', 'lend'],
+        'args': {
+          'params': [
+            {'name': 'id', 'reqd': true}
+          ]
+        },
+        'select': {r'$action': 'lend'},
+      };
+      for (final (op, point) in [('update', null), ('patch', null), ('create', lend)]) {
+        final call = mock({
+          'star': <String, Map<String, dynamic>>{
+            's1': {
+              'tags': ['x', 'y', 'z'],
+              'box': {
+                'codes': ['p'],
+                'name': 'n',
+                'deep': {'rows': [[1, 2], {'a': 1, 'b': 2}], 'kept': true}
+              }
+            }
+          }
+        }, null, point);
+        final tags = ['u'];
+        final res = await call(op, reqdata: {
+          'id': 's1',
+          'tags': tags,
+          'box': {
+            'codes': [],
+            'deep': {'rows': [[3], {'a': 4}]}
+          }
+        });
+        tags.add('late');
+        final want = {
+          'tags': ['u'],
+          'box': {
+            'codes': [],
+            'name': 'n',
+            'deep': {'rows': [[3], {'a': 4}], 'kept': true}
+          },
+          'id': 's1',
+          'star_id': 's1',
+        };
+        deepEqual(want, res['data'], op);
+        deepEqual(want, (await call('load', reqmatch: {'id': 's1'}))['data'], op);
+      }
+    });
+
   describe('pipeline:the GET-only guard', () {
     test('a GET-only run refuses every method but GET before it is sent',
         (t) async {

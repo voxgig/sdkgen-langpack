@@ -887,6 +887,27 @@ seededRecords c = do
     titles <- forM [changed, loaded] $ \ent -> lookup "title" <$> (mapEntries =<< eDataGet ent)
     pure (all (\held -> case held of Just VNull -> True; _ -> False) titles)
 
+  runAction c "call.test_mode_replaces_a_list_that_a_call_gives_and_merges_a_map_by_name" $ do
+    own <- pointAt ["moon", "{id}"] [] Nothing
+    lend <- pointAt ["moon", "{id}", "lend"] [] (Just "lend")
+    let json = jsonRead . T.pack
+    forM_ [(eUpdate, []), (eCreate, [("$action", Str "lend")])] $ \(op, action) -> do
+      held <- json "{\"codes\":[\"p\"],\"deep\":{\"kept\":true,\"rows\":[[1,2],{\"a\":1,\"b\":2}]},\"name\":\"n\"}"
+      old <- json "[\"x\",\"y\",\"z\"]"
+      sdk <- mockOf [("load", [own]), ("update", [own]), ("create", [own, lend])]
+        [("m1", [("tags", old), ("box", held)])]
+      tags <- json "[\"u\"]"
+      box <- json "{\"codes\":[],\"deep\":{\"rows\":[[3],{\"a\":4}]}}"
+      written <- call sdk op ([("id", Str "m1"), ("tags", tags), ("box", box)] ++ action)
+      setp tags "0" (Str "late")
+      loaded <- call sdk eLoad [("id", Str "m1")]
+      forM_ [written, loaded] $ \ent -> do
+        record <- eDataGet ent
+        got <- forM ["tags", "box"] $ \name -> getp record name >>= jsonifyCompact
+        ensure (got == [ "[\"u\"]"
+                       , "{\"codes\":[],\"deep\":{\"kept\":true,\"rows\":[[3],{\"a\":4}]},\"name\":\"n\"}" ])
+          (show got)
+
   runTest c "call.test_mode_keeps_no_raw_body_in_a_record" $ do
     sdk <- seeded ["id"] [("m1", [("title", Str "one")])]
     written <- forM [(eCreate, "m2"), (eUpdate, "m1")] $ \(op, moon) -> do

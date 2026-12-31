@@ -2143,7 +2143,10 @@ testFeature = do
       recordOf fctx = do
         rd <- readIORef (cReqdata fctx)
         case rd of VMap _ -> withoutKeys ["$body", "$action"] rd; _ -> emptyMap
-      writeInto held record = mapEntries record >>= mapM_ (uncurry (setp held))
+      -- Writes what a call gives into a stored record: a map name by name, a list whole.
+      takeOver held given = mapEntries given >>= mapM_ (\(key, val) -> do
+        old <- getp held key
+        if ismap val && ismap old then takeOver old val else setp held key val)
       makeMock entity = \fctx _url _fd -> withMVar answering $ \() -> do
         op <- readIORef (cOp fctx)
         entmapV <- getp entity (opEntity op)
@@ -2164,12 +2167,12 @@ testFeature = do
             respondM fctx 200 c Nothing
           opn | opn `elem` ["update", "patch"] -> do
             -- Found as a load finds its record, never another one.
-            record <- recordOf fctx
+            record <- clone =<< recordOf fctx
             found <- matching fctx op entmap record
             case found of
               [] -> missed fctx
               (ent : _) -> do
-                writeInto ent record
+                takeOver ent record
                 delp ent "$KEY"; c <- clone ent; respondM fctx 200 c Nothing
           "remove" -> do
             found <- readIORef (cReqmatch fctx) >>= matching fctx op entmap
@@ -2185,7 +2188,7 @@ testFeature = do
             eid <- if isNullish eidV then Str <$> randomHex 16 else pure eidV
             action <- readIORef (cPoint fctx) >>= actionOf
             stored <- if isNullish action then pure VNoval else getp entmap (vstring eid)
-            ent <- case stored of VMap _ -> stored <$ writeInto stored made; _ -> pure made
+            ent <- case stored of VMap _ -> stored <$ takeOver stored made; _ -> pure made
             setp ent "id" eid
             -- A record created during the run is found by the same keys the
             -- seeded ones are.
