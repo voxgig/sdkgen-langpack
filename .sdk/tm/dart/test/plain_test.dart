@@ -196,6 +196,7 @@ void tests() {
         ({'items': [{'v': Object()}]}, 'the value of "items.0.v" has no JSON form (Object)'),
         ({'file': File('none')}, 'the value of "file" has no JSON form ('),
         ({'n': double.nan}, 'the value of "n" has no JSON form (NaN)'),
+        ({'later': Future.value(1)}, 'the value of "later" has no JSON form (_Future<int>)'),
         (
           {'a': [{'b': [{'c': [double.infinity]}]}]},
           'the value of "a.0.b.0.c.0" has no JSON form (Infinity)'
@@ -360,6 +361,8 @@ void tests() {
         {'headers': 'X-A: 1'},
         {'query': 5},
         {'params': ['id']},
+        Future.value({'path': 'x'}),
+        {'headers': Future.value({'x-a': 'one'})},
       ]) {
         equal('request_args_invalid', await _asked(args), '$args');
         equal('request_args_invalid',
