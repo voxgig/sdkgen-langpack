@@ -26,7 +26,7 @@ import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileE
 import System.Environment (setEnv, unsetEnv)
 import System.IO.Unsafe (unsafePerformIO)
 
-import VoxgigStruct (Value (..), pattern Str, clone, emptyList, emptyMap, isNullish, keysof, listItems, stringify)
+import VoxgigStruct (Value (..), pattern Str, clone, emptyList, emptyMap, keysof, listItems, stringify)
 import SdkTypes
 import SdkHelpers
 import SdkRuntime (base64Encode, cleanAddUtil, cleanUtil, options, lowerS, utf8Bytes)
@@ -358,35 +358,12 @@ memoryOf values name = do
 xActive :: [(String, Value)] -> IO Value
 xActive extra = jo (("active", VBool True) : extra)
 
--- The first entity whose list op takes no path parameter.
-findListEntity :: IO (Maybe String)
-findListEntity = do
-  cfg <- Cfg.makeConfig
-  ents <- getp cfg "entity"
-  names <- case ents of VMap _ -> keysof ents; _ -> pure []
-  found <- forM names $ \n -> do
-    e <- getp ents n
-    lst <- getpathS e "op.list"
-    case lst of
-      VMap _ -> do
-        pts <- getp lst "points"
-        its <- case pts of VList _ -> listItems pts; _ -> pure []
-        counts <- forM its $ \pt -> do
-          ps <- getpathS pt "args.params"
-          graphql <- getp pt "graphql"
-          -- A path needs each of its parameters, a GraphQL field those it requires.
-          let needed p = if isNullish graphql then pure True else isTrueV <$> getp p "reqd"
-          case ps of VList _ -> length <$> (filterM needed =<< listItems ps); _ -> pure 0
-        pure [n | all (0 ==) counts]
-      _ -> pure []
-  pure (case concat found of (n : _) -> Just n; [] -> Nothing)
-
--- Run a list op: the error when it refused, Nothing when it went.
-attempt :: Client -> String -> IO (Maybe String)
-attempt cl ent = do
-  r <- try (do e <- F.makeEntity cl ent VNoval; m <- emptyMap; o <- emptyMap; _ <- eList e m o; pure ())
+-- Makes the call: the error when it refused, Nothing when it went.
+attempt :: Client -> Call -> IO (Maybe String)
+attempt cl call = do
+  r <- try (runCall cl call =<< emptyMap)
   case r of
-    Right () -> pure Nothing
+    Right _ -> pure Nothing
     Left (ex :: SomeException) -> Just <$> failureText ex
 
 refreshes :: Client -> IO Double
@@ -447,40 +424,41 @@ noAuth = do
 
 tests :: Counters -> IO ()
 tests c = do
-  ment <- findListEntity
   noauth <- noAuth
-  case ment of
-    Nothing -> check c "secrets: no entity with a parameterless list op to drive" False
-    Just ent -> do
-      if noauth
-        then putStrLn "skip: secrets with auth on (this SDK's config declares no auth, so it places no credential)"
-        else if isNothing (sPinned scheme)
-        then putStrLn ("skip: secrets with auth on (" ++ unkeyedReason ++ ")")
-        else do
-          chainCases c ent
-          exchangeCases c ent
-          exchangeTransportCases c ent
-          expiryCases c ent
-          urlCases c ent
-          placementCases c ent
-          rotationCases c ent
-          sharingCases c ent
-          grantCases c ent
-          bareCases c ent
-          ownCases c
-          setCases c ent
-          setResolveCases c ent
-      authOffCases c ent noauth
+  asked <- sdkCalls
+  let calling run = case asked of
+        [] -> skipTest c "secrets: the cases that call an operation" uncalledReason
+        (call : _) -> run call
+  if noauth
+    then putStrLn "skip: secrets with auth on (this SDK's config declares no auth, so it places no credential)"
+    else if isNothing (sPinned scheme)
+    then putStrLn ("skip: secrets with auth on (" ++ unkeyedReason ++ ")")
+    else do
+      ownCases c
+      calling $ \call -> do
+        chainCases c call
+        exchangeCases c call
+        exchangeTransportCases c call
+        expiryCases c call
+        urlCases c call
+        placementCases c call
+        rotationCases c call
+        sharingCases c call
+        grantCases c call
+        bareCases c call
+        setCases c call
+        setResolveCases c call
+  calling $ \call -> authOffCases c call noauth
 
-chainCases :: Counters -> String -> IO ()
-chainCases c ent = do
+chainCases :: Counters -> Call -> IO ()
+chainCases c call = do
   cf <- credForm
   do
     w <- mkWire 200 Nothing
     top <- schemeCredential "PLAINKEY01" =<< cred (Str "PLAINKEY01") VNoval
     secret <- secretOf top
     cl <- liveClient w =<< optsWith top =<< unstarted
-    _ <- attempt cl ent
+    _ <- attempt cl call
     n <- readIORef (wSent w); a <- lastAuth w
     check c "inactive: the credential option behaves exactly as before" (1 == n && credentialWith cf a "PLAINKEY01" secret)
 
@@ -495,7 +473,7 @@ chainCases c ent = do
         check c "inactive: no credential where it is required means no client"
           (required && "auth_required" == code)
       Right cl -> do
-        _ <- attempt cl ent
+        _ <- attempt cl call
         n <- readIORef (wSent w); a <- lastAuth w
         check c "inactive: no credential option means no credential placed" (not required && 1 == n && isNothing a)
 
@@ -505,7 +483,7 @@ chainCases c ent = do
     top <- schemeCredential "PLAINKEY01" =<< cred (Str "PLAINKEY01") VNoval
     secret <- secretOf top
     cl <- liveClient w =<< optsWith top off
-    _ <- attempt cl ent
+    _ <- attempt cl call
     i <- installed cl "secrets"; a <- lastAuth w
     check c "inactive: a declared-off feature is not installed and touches nothing" (not i && credentialWith cf a "PLAINKEY01" secret)
 
@@ -516,7 +494,7 @@ chainCases c ent = do
       viaChain label top expect = do
         w <- mkWire 200 Nothing
         cl <- liveClient w =<< optsWith top =<< chain
-        _ <- attempt cl ent
+        _ <- attempt cl call
         n <- readIORef (wSent w); a <- lastAuth w
         check c label (1 == n && maybe (isNothing a) (credentialIs cf a) expect)
   viaChain "active: the credential option still wins over the chain" explicit (Just "explicit")
@@ -528,7 +506,7 @@ chainCases c ent = do
   do
     w <- mkWire 200 Nothing
     cl <- liveClient w =<< optsWith [] =<< flip secretsOpts [] . (: []) =<< memoryOf [] "vault"
-    err <- attempt cl ent
+    err <- attempt cl call
     n <- readIORef (wSent w); a <- lastAuth w
     check c "active: a miss everywhere leaves the header off, and the op proceeds" (isNothing err && 1 == n && isNothing a)
 
@@ -536,7 +514,7 @@ chainCases c ent = do
     w <- mkWire 200 Nothing
     m <- memoryOf [("CUSTOM_KEY", Str "named01")] "vault"
     cl <- liveClient w =<< optsWith [] =<< secretsOpts [m] [("name", Str "custom.key")]
-    _ <- attempt cl ent
+    _ <- attempt cl call
     a <- lastAuth w
     check c "active: secret name is configurable" (credentialIs cf a "named01")
 
@@ -548,12 +526,12 @@ chainCases c ent = do
         cerr <- runWith (liveClient cw) =<< optsWith [] =<< secretsOpts [working] []
         n <- readIORef (wSent cw); a <- lastAuth cw
         check c label (isNothing cerr && 1 == n && credentialIs cf a "RAWKEY01")
-      runWith mk x = mk x >>= \cl -> attempt cl ent
+      runWith mk x = mk x >>= \cl -> attempt cl call
       refused label providers needle = do
         w <- mkWire 200 Nothing
         cl <- liveClient w =<< optsWith [] =<< secretsOpts providers []
         i <- installed cl "secrets"
-        err <- attempt cl ent
+        err <- attempt cl call
         n <- readIORef (wSent w); seen <- onwire w
         check c (label ++ " (went out: " ++ seen ++ ")") (0 == n)
         check c (label ++ ": the feature stays installed") i
@@ -573,10 +551,10 @@ chainCases c ent = do
     createDirectoryIfMissing True (scratch ++ "/" ++ credKey)
     w <- mkWire 200 Nothing
     cl <- liveClient w =<< optsWith [] =<< secretsOpts [] [] `withProviders` [fileSpec]
-    first <- attempt cl ent
+    first <- attempt cl call
     dropSecret credKey
     writeSecret credKey "RECOVERED01"
-    second <- attempt cl ent
+    second <- attempt cl call
     n <- readIORef (wSent w); a <- lastAuth w
     check c "active: a provider recovers after a transient failure"
       (isJust first && isNothing second && 1 == n && credentialIs cf a "RECOVERED01")
@@ -588,13 +566,13 @@ chainCases c ent = do
     w <- mkWire 200 Nothing
     fs <- fileSpec
     cl <- liveClient w =<< optsWith [] =<< secretsOpts [fs] [("cache", VBool False)]
-    _ <- attempt cl ent
+    _ <- attempt cl call
     a1 <- lastAuth w
     writeSecret credKey "two"
-    _ <- attempt cl ent
+    _ <- attempt cl call
     a2 <- lastAuth w
     dropSecret credKey
-    e3 <- attempt cl ent
+    e3 <- attempt cl call
     a3 <- lastAuth w
     n <- readIORef (wSent w)
     check c "active: cache false asks the chain on every resolve" (credentialIs cf a1 "one" && credentialIs cf a2 "two")
@@ -606,9 +584,9 @@ chainCases c ent = do
     w <- mkWire 200 Nothing
     fs <- fileSpec
     cl <- liveClient w =<< optsWith [] =<< secretsOpts [fs] []
-    _ <- attempt cl ent
+    _ <- attempt cl call
     writeSecret credKey "two"
-    _ <- attempt cl ent
+    _ <- attempt cl call
     a <- lastAuth w
     check c "active: cache true keeps the first answer" (credentialIs cf a "one")
     dropSecret credKey
@@ -638,7 +616,7 @@ chainCases c ent = do
       vault <- jo [("kind", Str "hashicorp"), ("addr", Str "http://127.0.0.1:9"), ("auth", creds)]
       err <- getonly (do
         cl <- keyedSdk =<< optsWith [("base", Str "http://127.0.0.1:9")] =<< secretsOpts [vault] []
-        attempt cl ent)
+        attempt cl call)
       check c ("active: a GET-only run refuses a vault provider's login with the guard's own error ("
           ++ show err ++ ")")
         (maybe False (\t -> "fetch_getonly_block: " `isPrefixOf` t
@@ -657,8 +635,8 @@ refreshOpts base top xextra = do
   x <- xActive xextra
   optsWith (("base", Str base) : top) =<< secretsOpts [chain] [("name", Str "refresh_token"), ("exchange", x)]
 
-exchangeCases :: Counters -> String -> IO ()
-exchangeCases c ent = do
+exchangeCases :: Counters -> Call -> IO ()
+exchangeCases c call = do
   cf <- credForm
   ep <- mkEndpoint
   let base = "http://api.test"
@@ -686,7 +664,7 @@ exchangeCases c ent = do
     resetEndpoint ep
     w <- mkWire 200 Nothing
     cl <- endpointClient ep w =<< refreshOpts base [] []
-    forM_ [1 :: Int .. 3] (const (attempt cl ent))
+    forM_ [1 :: Int .. 3] (const (attempt cl call))
     b <- readIORef (epRefreshes ep); n <- readIORef (wSent w)
     check c "exchange: one refresh serves many requests" (1 == length b && 3 == n)
 
@@ -694,7 +672,7 @@ exchangeCases c ent = do
     resetEndpoint ep
     w <- mkWire 401 (Just 200)
     cl <- endpointClient ep w =<< refreshOpts base [] []
-    err <- attempt cl ent
+    err <- attempt cl call
     auths <- readIORef (wAuth w); n <- readIORef (wSent w); b <- readIORef (epRefreshes ep)
     check c "exchange: a 401 refreshes the token and retries the SAME request with it"
       (isNothing err && 2 == n && 2 == length b && 2 == length auths
@@ -784,18 +762,18 @@ exchangeCases c ent = do
 
   do
     resetEndpoint ep
-    seed <- emptyMap
+    seed <- seedFor call
     cl <- C.testSdk seed =<< pin =<< refreshOpts base [] []
-    err <- attempt cl ent
+    err <- attempt cl call
     b <- readIORef (epRefreshes ep); p <- refreshes cl
     check c ("exchange: test mode refreshes nothing and needs no token endpoint (" ++ show err ++ ")")
       (isNothing err && null b && 1 == p)
   where
-    runWith mk x = mk x >>= \cl -> attempt cl ent
+    runWith mk x = mk x >>= \cl -> attempt cl call
     pinned = ("url", Str "http://api.test/auth/token")
 
-exchangeTransportCases :: Counters -> String -> IO ()
-exchangeTransportCases c ent = do
+exchangeTransportCases :: Counters -> Call -> IO ()
+exchangeTransportCases c call = do
   cf <- credForm
   ep <- mkEndpoint
   let base = "http://api.test"
@@ -803,7 +781,7 @@ exchangeTransportCases c ent = do
   do
     w <- mkWire 200 Nothing
     cl <- endpointClient ep w =<< refreshOpts base [] []
-    err <- attempt cl ent
+    err <- attempt cl call
     fds <- readIORef (epFetchdefs ep)
     ok <- case fds of
       [f] -> do
@@ -814,7 +792,7 @@ exchangeTransportCases c ent = do
       (isNothing err && ok)
 
   do
-    err <- getonly (do cl <- keyedSdk =<< refreshOpts base [] []; attempt cl ent)
+    err <- getonly (do cl <- keyedSdk =<< refreshOpts base [] []; attempt cl call)
     check c ("exchange: a GET-only run refuses the refresh with the guard's own error (" ++ show err ++ ")")
       (maybe False (`hasText` "[GET-ONLY GUARD] blocked POST /auth/token") err)
 
@@ -823,7 +801,7 @@ exchangeTransportCases c ent = do
         writeIORef (epRedirect ep) (Just (st, loc))
         w <- mkWire 200 Nothing
         cl <- endpointClient ep w =<< refreshOpts base [] [("redirect", Str "same-origin") | opt]
-        err <- attempt cl ent
+        err <- attempt cl call
         asked <- refreshUrls ep
         a <- lastAuth w
         pure (err, asked, a)
@@ -868,25 +846,25 @@ exchangeTransportCases c ent = do
       idpOpts = refreshOpts base [] [("url", Str idp), ("redirect", Str "same-origin")]
   resetEndpoint ep
   writeIORef (epRedirect ep) (Just (307, "/auth/token2"))
-  err <- flip attempt ent =<< clientOf ep 200 idpOpts
+  err <- flip attempt call =<< clientOf ep 200 idpOpts
   asked <- refreshUrls ep
   resetEndpoint ep
   writeIORef (epRedirect ep) (Just (307, base ++ "/auth/token2"))
-  err2 <- flip attempt ent =<< clientOf ep 200 idpOpts
+  err2 <- flip attempt call =<< clientOf ep 200 idpOpts
   asked2 <- refreshUrls ep
   check c ("exchange: with exchange.url, the own origin is that url's, not the base's " ++ show (asked, asked2, err2))
     (isNothing err && asked == [idp, "http://idp.test/auth/token2"] && asked2 == [idp]
       && maybe False (`hasText` ("token exchange failed: 307 from " ++ idp)) err2)
 
-expiryCases :: Counters -> String -> IO ()
-expiryCases c ent = do
+expiryCases :: Counters -> Call -> IO ()
+expiryCases c call = do
   cf <- credForm
   ep <- mkEndpoint
   let base = "http://api.test"
   writeIORef (epExpires ep) (Just 3600)
   lasting <- clientOf ep 200 (refreshOpts base [] [])
-  _ <- attempt lasting ent
-  _ <- attempt lasting ent
+  _ <- attempt lasting call
+  _ <- attempt lasting call
   b1 <- readIORef (epRefreshes ep)
   check c "expiry: a token still in its life is not refreshed again" (1 == length b1)
 
@@ -894,10 +872,10 @@ expiryCases c ent = do
   writeIORef (epExpires ep) (Just 1)
   w <- mkWire 200 Nothing
   cl <- endpointClient ep w =<< refreshOpts base [] []
-  _ <- attempt cl ent
+  _ <- attempt cl call
   before <- length <$> readIORef (epRefreshes ep)
   threadDelay 1100000
-  _ <- attempt cl ent
+  _ <- attempt cl call
   b <- readIORef (epRefreshes ep)
   auths <- readIORef (wAuth w)
   let renewed = length b - before
@@ -907,14 +885,14 @@ expiryCases c ent = do
       && all (\(_, _, body) -> hasText body "\"refresh_token\":\"r1\"") b)
   putStrLn ("secrets: refresh grant renewed " ++ show renewed ++ " token(s) on expiry")
 
-urlCases :: Counters -> String -> IO ()
-urlCases c ent = do
+urlCases :: Counters -> Call -> IO ()
+urlCases c call = do
   cf <- credForm
   ep <- mkEndpoint
   let url = "https://auth.example.com/auth/token"
       opts u extra = refreshOpts "http://api.test" [] (("url", Str u) : extra)
   w <- mkWire 200 Nothing
-  err <- flip attempt ent =<< endpointClient ep w =<< opts url [("path", Str "not/here")]
+  err <- flip attempt call =<< endpointClient ep w =<< opts url [("path", Str "not/here")]
   asked <- refreshUrls ep
   n <- readIORef (wSent w); a <- lastAuth w
   check c ("exchange: exchange.url is the token endpoint, and path is not read " ++ show (asked, err))
@@ -932,14 +910,14 @@ urlCases c ent = do
   putStrLn ("secrets: exchange.url refreshed " ++ show (length asked) ++ " token(s) at its endpoint, and construction refused "
     ++ show refused ++ " url(s)")
 
-placementCases :: Counters -> String -> IO ()
-placementCases c ent = do
+placementCases :: Counters -> Call -> IO ()
+placementCases c call = do
   cf <- credForm
   ep <- mkEndpoint
   let base = "http://api.test"
   w <- mkWire 401 (Just 200)
   second <- cred VNoval (Str "PASS01")
-  _ <- flip attempt ent =<< endpointClient ep w =<< refreshOpts base second []
+  _ <- flip attempt call =<< endpointClient ep w =<< refreshOpts base second []
   auths <- readIORef (wAuth w)
   check c ("exchange: a token refreshed on a refusal is placed as prepareAuth places it, the secret kept " ++ show auths)
     (2 == length auths && credentialWith cf (head auths) "AT1" "PASS01" && credentialWith cf (auths !! 1) "AT2" "PASS01")
@@ -964,7 +942,7 @@ placementCases c ent = do
     keys <- credentialPairs (Just chosen) VNoval (Str "PASS01")
     resetEndpoint ep
     rw <- mkWire 401 (Just 200)
-    _ <- flip attempt ent =<< endpointClient ep rw =<< refreshOpts base (keys ++ [("auth", auth)]) []
+    _ <- flip attempt call =<< endpointClient ep rw =<< refreshOpts base (keys ++ [("auth", auth)]) []
     access <- credentialPairs (Just chosen) (Str "AT2") (Str "PASS01")
     auth' <- clone auth
     testopts <- emptyMap
@@ -1002,7 +980,7 @@ placementCases c ent = do
   w2 <- mkWire 401 (Just 200)
   c2 <- endpointClient ep w2 =<< optsWith [("base", Str "http://api.test")]
     =<< secretsOpts [fs] [("name", Str "refresh_token"), ("exchange", x)]
-  _ <- attempt c2 ent
+  _ <- attempt c2 call
   dropSecret "REFRESH_TOKEN"
   held <- optionsText c2
   said <- cleaned c2 "refreshed ACCESS01, then ACCESS02, with REFRESH01"
@@ -1010,8 +988,8 @@ placementCases c ent = do
   check c ("exchange: a refreshed token is held by the feature and registered, never written into the options (" ++ said ++ ")")
     (credentialIs cf a "ACCESS02" && all (\v -> not (hasText held v) && not (hasText said v)) ["REFRESH01", "ACCESS01", "ACCESS02"])
 
-rotationCases :: Counters -> String -> IO ()
-rotationCases c ent = do
+rotationCases :: Counters -> Call -> IO ()
+rotationCases c call = do
   ep <- mkEndpoint
   let base = "http://api.test"
       asks name token = "{\"" ++ name ++ "\":\"" ++ token ++ "\"}"
@@ -1028,9 +1006,9 @@ rotationCases c ent = do
     w <- mkWire 401 (Just 200)
     cl <- endpointClient ep w =<< optsWith [("base", Str base)]
       =<< secretsOpts [fs] [("name", Str "refresh_token"), ("cache", VBool cache), ("exchange", x)]
-    let call = do writeIORef (wStatus w) 401; attempt cl ent
+    let refusedOnce = do writeIORef (wStatus w) 401; attempt cl call
 
-    outs <- replicateM 2 call
+    outs <- replicateM 2 refusedOnce
     bodies <- sent
     let next = all isNothing outs && bodies == map (asks "refresh_token") ["REFRESH01", "ROTATED01", "ROTATED02"]
     check c ("exchange: a new refresh token an answer gives is the one sent next, cache " ++ show cache ++ " " ++ show (outs, bodies)) next
@@ -1040,7 +1018,7 @@ rotationCases c ent = do
     dropSecret "REFRESH_TOKEN"
     writeSecret "REFRESH_TOKEN" "REFRESH02"
     changed <- if cache then pure False else do
-      out <- call
+      out <- refusedOnce
       bodies' <- drop 3 <$> sent
       let taken = isNothing out && bodies' == [asks "refresh_token" "REFRESH02"]
       check c ("exchange: a store that changes its refresh token has the new one sent " ++ show (out, bodies')) taken
@@ -1058,7 +1036,7 @@ rotationCases c ent = do
     resetEndpoint ep
     writeIORef (epBeside ep) (const [(name, Str token) | (name, token) <- answer])
     w <- mkWire 401 (Just 200)
-    _ <- flip attempt ent =<< endpointClient ep w =<< refreshOpts base [] [("request", Str request)]
+    _ <- flip attempt call =<< endpointClient ep w =<< refreshOpts base [] [("request", Str request)]
     bodies <- sent
     let ok = bodies == map (asks request) ["r1", next]
     check c ("exchange: " ++ request ++ " answered " ++ show answer ++ " sends " ++ next ++ " next " ++ show bodies) ok
@@ -1068,8 +1046,8 @@ rotationCases c ent = do
     ++ " of 1, another kind's kept " ++ show (length (filter id kept)) ++ " of 2")
 
 -- Requests on several threads of one client.
-sharingCases :: Counters -> String -> IO ()
-sharingCases c ent = do
+sharingCases :: Counters -> Call -> IO ()
+sharingCases c call = do
   cf <- credForm
   stale <- cred (Str "STALE01") VNoval
   let base = "http://api.test"
@@ -1101,7 +1079,7 @@ sharingCases c ent = do
       calls cl gap = do
         outs <- forM [0 .. width - 1] $ \n -> do
           out <- newEmptyMVar
-          _ <- forkIO (paused (n * gap) >> attempt cl ent >>= putMVar out)
+          _ <- forkIO (paused (n * gap) >> attempt cl call >>= putMVar out)
           pure out
         mapM takeMVar outs
       went outs = length (filter isNothing outs)
@@ -1112,7 +1090,7 @@ sharingCases c ent = do
       (const (pure ())) []
     outs <- calls cl 0
     first <- refreshed
-    next <- attempt cl ent
+    next <- attempt cl call
     total <- refreshed
     let shared = length [m | Just m <- outs, hasText m "token exchange failed: 503"]
     putStrLn ("refresh: " ++ show shared ++ " of " ++ show width ++ " first requests shared " ++ show first
@@ -1144,7 +1122,7 @@ sharingCases c ent = do
 
   do
     (cl, refreshed, _) <- clientFor (const (token [("expires_in", VNum 1)])) (const (pure ())) []
-    first <- attempt cl ent
+    first <- attempt cl call
     paused 1100
     outs <- calls cl 5
     n <- subtract 1 <$> refreshed
@@ -1158,13 +1136,13 @@ sharingCases c ent = do
     (cl, refreshed, _) <- clientFor (\n -> do when (1 == n) (putMVar begun () >> paused 5000); token [])
       (const (pure ())) []
     out <- newEmptyMVar
-    thread <- forkIO (() <$ attempt cl ent)
+    thread <- forkIO (() <$ attempt cl call)
     takeMVar begun
-    _ <- forkIO (attempt cl ent >>= putMVar out)
+    _ <- forkIO (attempt cl call >>= putMVar out)
     paused 300
     killThread thread
     waited <- takeMVar out
-    next <- attempt cl ent
+    next <- attempt cl call
     n <- refreshed
     check c ("sharing: a refresh whose thread is killed ends for the request that waits for it " ++ show (waited, next, n))
       (maybe False (`hasText` "the token refresh ended without a result") waited && isNothing next && 2 == n)
@@ -1182,8 +1160,8 @@ sharingCases c ent = do
     check c "sharing: a value registered by one thread is masked, whatever the others register meanwhile"
       (length every == masked)
 
-grantCases :: Counters -> String -> IO ()
-grantCases c ent = do
+grantCases :: Counters -> Call -> IO ()
+grantCases c call = do
   cf <- credForm
   ep <- mkEndpoint
   let base = "http://grant.test/api"
@@ -1217,7 +1195,7 @@ grantCases c ent = do
     w <- mkWire 200 Nothing
     cs <- clients
     scope <- client [("scope", Str "payments:read accounts")]
-    err <- flip attempt ent =<< endpointClient ep w =<< grantOpts [cs] scope
+    err <- flip attempt call =<< endpointClient ep w =<< grantOpts [cs] scope
     form <- granted (grantBody ++ "&scope=payments%3Aread+accounts") pair
     n <- length <$> readIORef (epFetchdefs ep); s <- readIORef (wSent w); a <- lastAuth w
     check c ("grant: the refresh posts a form body with Basic client authentication, and the request carries the token (" ++ show err ++ ")")
@@ -1229,8 +1207,8 @@ grantCases c ent = do
     w <- mkWire 200 Nothing
     cs <- clients
     cl <- endpointClient ep w =<< grantOpts [cs] []
-    _ <- attempt cl ent
-    _ <- attempt cl ent
+    _ <- attempt cl call
+    _ <- attempt cl call
     form <- granted grantBody pair
     n <- length <$> readIORef (epFetchdefs ep); s <- readIORef (wSent w); a <- lastAuth w
     check c "grant: without a scope the body is the grant alone, and a token with a life serves the next request"
@@ -1249,7 +1227,7 @@ grantCases c ent = do
           _ -> pure Nothing
     url <- declared "url"
     scope <- declared "scope"
-    err <- flip attempt ent =<< endpointClientAt (tokenPathOf url) ep w =<< grantOpts [cs] given
+    err <- flip attempt call =<< endpointClientAt (tokenPathOf url) ep w =<< grantOpts [cs] given
     form <- granted (grantBody ++ maybe "" (("&scope=" ++) . formEncoded) scope)
       (base64Encode "EXPLICITID01:EXPLICITSECRET01")
     refreshed <- refreshUrls ep
@@ -1260,7 +1238,7 @@ grantCases c ent = do
     resetEndpoint ep
     w <- mkWire 401 (Just 200)
     cs <- clients
-    err <- flip attempt ent =<< endpointClient ep w =<< grantOpts [cs] []
+    err <- flip attempt call =<< endpointClient ep w =<< grantOpts [cs] []
     form <- granted grantBody pair
     n <- length <$> readIORef (epFetchdefs ep); auths <- readIORef (wAuth w)
     let renewed = isNothing err && 2 == n && form && 2 == length auths && credentialIs cf (auths !! 1) "AT2"
@@ -1273,9 +1251,9 @@ grantCases c ent = do
     w <- mkWire 200 Nothing
     cs <- clients
     cl <- endpointClient ep w =<< grantOpts [cs] []
-    _ <- attempt cl ent
+    _ <- attempt cl call
     threadDelay 1100000
-    _ <- attempt cl ent
+    _ <- attempt cl call
     form <- granted grantBody pair
     n <- length <$> readIORef (epFetchdefs ep); auths <- readIORef (wAuth w)
     let renewed = 2 == n && form && 2 == length auths && credentialIs cf (auths !! 1) "AT2"
@@ -1287,14 +1265,14 @@ grantCases c ent = do
     resetEndpoint ep
     w <- mkWire 200 Nothing
     only <- memoryOf [("CLIENT_ID", Str clientid)] "vault"
-    err <- flip attempt ent =<< endpointClient ep w =<< grantOpts [only] []
+    err <- flip attempt call =<< endpointClient ep w =<< grantOpts [only] []
     s <- readIORef (wSent w); n <- length <$> readIORef (epFetchdefs ep)
     check c ("grant: no client credentials anywhere is an error, not an unauthenticated call (" ++ show err ++ ")")
       (0 == s && 0 == n && maybe False (`hasText` "no client credentials: the provider chain has no 'client.secret'") err)
 
   do
     cs <- clients
-    err <- getonly (do cl <- keyedSdk =<< grantOpts [cs] []; attempt cl ent)
+    err <- getonly (do cl <- keyedSdk =<< grantOpts [cs] []; attempt cl call)
     let refused = maybe False (`hasText` "[GET-ONLY GUARD] blocked POST /api/auth/token") err
     when refused (modifyIORef' getonlyR (+ 1))
     check c ("grant: a GET-only run refuses the refresh before anything is sent (" ++ show err ++ ")") refused
@@ -1306,11 +1284,11 @@ grantCases c ent = do
     resetEndpoint ep
     writeIORef (epOkFor ep) (Just 1)
     cl <- clientOf ep 401 (grantOpts [fs] [])
-    failed <- attempt cl ent
+    failed <- attempt cl call
     twice <- (2 ==) . length <$> readIORef (epFetchdefs ep)
     resetEndpoint ep
     writeIORef (epOkFor ep) (Just 0)
-    broken <- flip attempt ent =<< clientOf ep 200 (grantOpts [fs] [])
+    broken <- flip attempt call =<< clientOf ep 200 (grantOpts [fs] [])
     dropSecret "CLIENT_ID"
     dropSecret "CLIENT_SECRET"
     held <- optionsText cl
@@ -1328,8 +1306,8 @@ grantCases c ent = do
 
 -- With the feature active the auth step leaves no mark, since the credential
 -- is placed later, at the transport: a refusal reads as the server sent it.
-bareCases :: Counters -> String -> IO ()
-bareCases c ent = do
+bareCases :: Counters -> Call -> IO ()
+bareCases c call = do
   cf <- credForm
   let marker = "request: 401: "
       bare err = case err of
@@ -1342,7 +1320,7 @@ bareCases c ent = do
   resolved <- do
     w <- mkWire 401 Nothing
     m <- memoryOf [(credKey, Str "BAREKEY01")] "vault"
-    err <- flip attempt ent =<< liveClient w =<< optsWith [] =<< secretsOpts [m] []
+    err <- flip attempt call =<< liveClient w =<< optsWith [] =<< secretsOpts [m] []
     a <- lastAuth w
     let ok = bare err && credentialIs cf a "BAREKEY01"
     check c ("bare: a 401 with a credential the chain resolved reads as sent (" ++ show err ++ ")") ok
@@ -1351,7 +1329,7 @@ bareCases c ent = do
   refreshed <- do
     ep <- mkEndpoint
     w <- mkWire 401 Nothing
-    err <- flip attempt ent =<< endpointClient ep w =<< refreshOpts "http://api.test" [] []
+    err <- flip attempt call =<< endpointClient ep w =<< refreshOpts "http://api.test" [] []
     b <- readIORef (epRefreshes ep); n <- readIORef (wSent w); a <- lastAuth w
     let ok = bare err && 2 == length b && 2 == n && credentialIs cf a "AT2"
     check c ("bare: a 401 after a refresh reads as sent (" ++ show err ++ ")") ok
@@ -1360,7 +1338,7 @@ bareCases c ent = do
   none <- do
     w <- mkWire 401 Nothing
     m <- memoryOf [] "empty"
-    err <- flip attempt ent =<< liveClient w =<< optsWith [] =<< secretsOpts [m] []
+    err <- flip attempt call =<< liveClient w =<< optsWith [] =<< secretsOpts [m] []
     a <- lastAuth w
     let ok = bare err && isNothing a
     check c ("bare: a 401 with nothing resolved reads as sent (" ++ show err ++ ")") ok
@@ -1503,8 +1481,8 @@ setClient w ep path opts = do
   setp opts "system" sys
   C.newSdk =<< withRequired opts
 
-setCases :: Counters -> String -> IO ()
-setCases c ent = do
+setCases :: Counters -> Call -> IO ()
+setCases c call = do
   sets <- configSets
   schemesOf <- mapM (\set -> (,) set <$> setSchemesOf set) sets
   let kindOfScheme sch = vstring <$> getp sch "kind"
@@ -1537,7 +1515,7 @@ setCases c ent = do
       chainL <- ja [chain]
       ep <- mkEndpoint
       w <- mkWire 200 Nothing
-      err <- flip attempt ent =<< setClient w ep "auth/token" =<< setOptions set [] [("providers", chainL)]
+      err <- flip attempt call =<< setClient w ep "auth/token" =<< setOptions set [] [("providers", chainL)]
       (urls, hss) <- api w
       results <- forM schemes $ \sch -> do
         sids <- slotIds sch
@@ -1582,7 +1560,7 @@ setCases c ent = do
           chainL <- ja [chain]
           ep <- mkEndpoint
           w <- mkWire 200 Nothing
-          err <- flip attempt ent =<< setClient w ep "auth/token" =<< setOptions set [] [("providers", chainL)]
+          err <- flip attempt call =<< setClient w ep "auth/token" =<< setOptions set [] [("providers", chainL)]
           (urls, hss) <- api w
           want <- formed sch (base64Encode "CHAINUSER01:CHAINPASS01")
           got <- case (urls, hss) of (u : _, h : _) -> carried u h sch; _ -> pure Nothing
@@ -1621,7 +1599,7 @@ setCases c ent = do
       w <- mkWire 401 (Just 200)
       none <- emptyList
       xon <- xActive []
-      err <- flip attempt ent =<< setClient w ep (tokenPathOf url)
+      err <- flip attempt call =<< setClient w ep (tokenPathOf url)
         =<< setOptions set [(tokenId, Str "CALLER01"), (idId, Str "CLIENT01"), (secretId, Str "SECRET01")]
           [("providers", none), ("exchange", xon)]
       (urls, hss) <- api w
@@ -1664,7 +1642,7 @@ setCases c ent = do
             ep <- mkEndpoint
             writeIORef (epPrefix ep) "ACCESS0"
             w <- mkWire 401 (Just 200)
-            err <- flip attempt ent =<< setClient w ep (tokenPathOf url)
+            err <- flip attempt call =<< setClient w ep (tokenPathOf url)
               =<< setOptions set [(tokenId, Str "CALLER01")] [("providers", chainL), ("exchange", xon)]
             (urls, hss) <- api w
             sent <- mapM (\(u, h) -> carried u h sch) (zip urls hss)
@@ -1703,7 +1681,7 @@ setCases c ent = do
           xon <- xActive []
           ep <- mkEndpoint
           w <- mkWire 200 Nothing
-          err <- flip attempt ent =<< setClient w ep "auth/token"
+          err <- flip attempt call =<< setClient w ep "auth/token"
             =<< setOptions set (("refresh", Str "REFRESH01") : held) [("providers", none), ("exchange", xon)]
           sent <- readIORef (wSent w)
           refreshed <- length <$> readIORef (epRefreshes ep)
@@ -1729,8 +1707,8 @@ refreshingKinds = ["client", "refresh"]
 -- Values given in code reach their own schemes where two records meet as
 -- environment names; a client scheme asks for the scope its own exchange
 -- declares; a set the chain resolves in part is asked again.
-setResolveCases :: Counters -> String -> IO ()
-setResolveCases c ent = do
+setResolveCases :: Counters -> Call -> IO ()
+setResolveCases c call = do
   sets <- configSets
   schemesOf <- mapM (\set -> (,) set <$> setSchemesOf set) sets
   let kindsOf = mapM (\sch -> vstring <$> getp sch "kind")
@@ -1755,7 +1733,7 @@ setResolveCases c ent = do
       ids <- setIds set
       ep <- mkEndpoint
       w <- mkWire 200 Nothing
-      err <- flip attempt ent =<< setClient w ep "auth/token"
+      err <- flip attempt call =<< setClient w ep "auth/token"
         =<< setOptions set [(oid, Str ("GIVEN0" ++ show i)) | (i, oid) <- zip [0 :: Int ..] ids] [("providers", none)]
       results <- forM schemes $ \sch -> do
         sids <- slotIds sch
@@ -1785,7 +1763,7 @@ setResolveCases c ent = do
     name <- vstring <$> getp set "name"
     ep <- mkEndpoint
     w <- mkWire 200 Nothing
-    err <- flip attempt ent =<< setClient w ep (tokenPathOf url)
+    err <- flip attempt call =<< setClient w ep (tokenPathOf url)
       =<< setOptions set [(idId, Str "CLIENT01"), (secretId, Str "SECRET01")] [("providers", none), ("exchange", xon)]
     refreshed <- readIORef (epRefreshes ep)
     let field body = [ pctDecode (map (\ch -> if '+' == ch then ' ' else ch) (drop 1 v))
@@ -1823,9 +1801,9 @@ setResolveCases c ent = do
     writeIORef (epPrefix ep) "ACCESS0"
     w <- mkWire 200 Nothing
     cl <- setClient w ep (tokenPathOf url) =<< setOptions set held [("providers", disks), ("exchange", xon)]
-    firstErr <- attempt cl ent
+    firstErr <- attempt cl call
     writeSecret keyFile "LATEKEY01"
-    secondErr <- attempt cl ent
+    secondErr <- attempt cl call
     dropSecret keyFile
     keySent <- sentUnder w key
     refresherSent <- sentUnder w refresher
@@ -1900,8 +1878,8 @@ setResolveCases c ent = do
 -- Off by the config where it declares no auth, else by the auth.active
 -- option: either way the feature places no credential, refreshes no token and
 -- retries nothing.
-authOffCases :: Counters -> String -> Bool -> IO ()
-authOffCases c ent byConfig = do
+authOffCases :: Counters -> Call -> Bool -> IO ()
+authOffCases c call byConfig = do
   ep <- mkEndpoint
   let secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01"]
   sentR <- newIORef (0 :: Int)
@@ -1923,7 +1901,7 @@ authOffCases c ent byConfig = do
   do
     w <- mkWire 200 Nothing
     m <- memoryOf [(credKey, Str "OFFKEY01")] "vault"
-    _ <- flip attempt ent =<< endpointClient ep w =<< off [] =<< secretsOpts [m] []
+    _ <- flip attempt call =<< endpointClient ep w =<< off [] =<< secretsOpts [m] []
     tally w
     n <- readIORef (wSent w)
     check c "auth off: a key the chain resolves is not placed" (1 == n)
@@ -1933,9 +1911,9 @@ authOffCases c ent byConfig = do
   unless byConfig $ do
     broken <- jo [("kind", Str "dotenv"), ("name", Str "broken"), ("file", Str ".")]
     cw <- mkWire 200 Nothing
-    control <- flip attempt ent =<< endpointClient ep cw =<< optsWith [("base", Str "http://api.test")] =<< secretsOpts [broken] []
+    control <- flip attempt call =<< endpointClient ep cw =<< optsWith [("base", Str "http://api.test")] =<< secretsOpts [broken] []
     w <- mkWire 200 Nothing
-    err <- flip attempt ent =<< endpointClient ep w =<< off [] =<< secretsOpts [broken] []
+    err <- flip attempt call =<< endpointClient ep w =<< off [] =<< secretsOpts [broken] []
     tally w
     cn <- readIORef (wSent cw); n <- readIORef (wSent w)
     check c ("auth off: the chain is not asked for a credential nothing will place (" ++ show err ++ ")")
@@ -1944,7 +1922,7 @@ authOffCases c ent byConfig = do
   do
     w <- mkWire 200 Nothing
     given <- credentialPairs Nothing (Str "OFFKEY02") VNoval
-    _ <- flip attempt ent =<< endpointClient ep w =<< off given =<< secretsOpts [] []
+    _ <- flip attempt call =<< endpointClient ep w =<< off given =<< secretsOpts [] []
     tally w
     n <- readIORef (wSent w)
     check c "auth off: an explicit credential is not placed" (1 == n)
@@ -1954,7 +1932,7 @@ authOffCases c ent byConfig = do
     w <- mkWire 401 Nothing
     m <- memoryOf [("REFRESH_TOKEN", Str "OFFREFRESH01")] "vault"
     x <- xActive []
-    _ <- flip attempt ent =<< endpointClient ep w =<< off [] =<< secretsOpts [m] [("name", Str "refresh_token"), ("exchange", x)]
+    _ <- flip attempt call =<< endpointClient ep w =<< off [] =<< secretsOpts [m] [("name", Str "refresh_token"), ("exchange", x)]
     tally w
     b <- readIORef (epRefreshes ep); n <- readIORef (wSent w)
     check c "auth off: a refusal refreshes no token and is not retried" (null b && 1 == n)
@@ -1974,7 +1952,7 @@ authOffCases c ent byConfig = do
       case built of
         Left (e :: SomeException) -> check c ("auth off: an unnamed exchange builds a client (" ++ show e ++ ")") False
         Right cl -> do
-          err <- attempt cl ent
+          err <- attempt cl call
           tally w
           modifyIORef' unnamedR (+ 1)
           b <- readIORef (epRefreshes ep); n <- readIORef (wSent w); after <- readIORef carried

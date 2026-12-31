@@ -1563,13 +1563,11 @@ tests c = do
         Left e -> do t <- failureText e; pure ("options_invalid: " `isPrefixOf` t && "zzretires" `isInfixOf` t)
         Right _ -> pure False
 
-  runTest c "pipeline.predone_once_on_every_exit" $ do
-    cfg <- makeConfig
-    ents <- getp cfg "entity"
-    names <- case ents of VMap _ -> keysof ents; _ -> pure []
-    case names of
-      [] -> pure True
-      (name : _) -> fmap and $ forM [True, False] $ \refuse -> do
+  asked <- sdkCalls
+  case asked of
+    [] -> skipTest c "pipeline.predone_once_on_every_exit" uncalledReason
+    (call : _) -> runTest c "pipeline.predone_once_on_every_exit" $
+      fmap and $ forM [True, False] $ \refuse -> do
         counts <- newIORef ([] :: [String])
         active <- newIORef True; fopts <- newIORef VNoval
         let probe = Feature { fName = "hookprobe", fVersion = "0.0.1", fActive = active, fOptions = fopts
@@ -1583,9 +1581,7 @@ tests c = do
         fm <- jo [("test", topts)]
         -- The probe is a feature of the test's own, which no option names.
         sdk <- flip extendedClient [probe] =<< jo [("feature", fm)]
-        ent <- F.makeEntity sdk name VNoval
-        args <- emptyMap; ctrl <- emptyMap
-        r <- try (eLoad ent args ctrl) :: IO (Either SomeException Entity)
+        r <- try (runCall sdk call =<< emptyMap) :: IO (Either SomeException Value)
         cs <- readIORef counts
         let n s = length (filter (== s) cs)
         pure (n "PreDone" == 1 && n "PreUnexpected" == either (const 1) (const 0) r)

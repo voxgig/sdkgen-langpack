@@ -23,16 +23,16 @@ import System.IO (IOMode (ReadMode), hGetContents, hSetEncoding, utf8, withFile)
 import System.IO.Unsafe (unsafePerformIO)
 import Text.Read (readMaybe)
 
-import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, delprop, emptyMap, getpropRaw, isNoval, isNullish, keysof, listItems, mkList, stringify)
+import VoxgigStruct (Value (..), pattern Str, clone, deepEqual, delprop, emptyMap, getpropRaw, isNoval, isNullish, keysof, listItems, mkList, stringify, vint)
 import SdkHelpers (CV (..), OptionEarlier (..), OptionEntry (..), buildCV, errCode, errMsg, getp, getpathS, isTrueV, jo, setp, splitOnChar, vstring)
-import SdkTypes (Client (..), Context (..), CtxSpec (..), Feature (..), SdkException (..), defaultCtxSpec)
+import SdkTypes (Client (..), Context (..), CtxSpec (..), Entity (..), Feature (..), SdkException (..), defaultCtxSpec)
 import SdkConfig (makeConfig)
-import SdkFeatures (seedKey)
+import SdkFeatures (makeEntity, seedKey)
 import SdkJson (jsonRead)
 import SdkOption (featurePath, kindOf, optionEntries, optionEntry, placeAt, splitPath, walkKeys)
 import SdkRuntime
   ( cleanUtil, featureAddUtil, makeContextImpl, makeRequestUtil, makeResponseUtil, makeSpecUtil, options
-  , percentDecode )
+  , percentDecode, valueList )
 import SdkSchema (optSpec)
 import qualified SdkClient as C
 
@@ -386,6 +386,84 @@ spellings :: String -> [String]
 spellings name = case map toLower name of
   [] -> []
   low@(first : rest) -> [low, toUpper first : rest]
+
+-- ---- what this SDK can be asked ----
+
+-- An operation of an entity, and what one of its endpoints needs to be given.
+data Call = Call { callEntity :: String, callOp :: String, callGiven :: [(String, Value)] }
+
+-- Why a test that calls an operation skips.
+uncalledReason :: String
+uncalledReason = "this SDK declares no operation to call"
+
+-- What a call has to give an endpoint: each argument it requires, by its
+-- type, any other name that chooses the endpoint but one the client sends,
+-- and its action.
+neededArgs :: Value -> IO [(String, Value)]
+neededArgs point = do
+  args <- getp point "args"
+  select <- getp point "select"
+  params <- valueList =<< getp args "params"
+  routed <- concat <$> mapM (\kind -> valueList =<< getp args kind) ["query", "header", "cookie"]
+  sent <- mapM (`getp` "name") routed
+  chosen <- valueList =<< getp select "exist"
+  asked <- filterM' (fmap isTrueV . (`getp` "reqd")) (params ++ routed)
+  typed <- forM asked $ \arg -> (,) <$> (vstring <$> getp arg "name") <*> (sample . vstring <$> getp arg "type")
+  action <- getp select "$action"
+  pure ([(n, Str "x01") | Str n <- chosen, n `notElem` ([s | Str s <- sent] ++ map fst typed)]
+        ++ typed ++ [("$action", action) | Str _ <- [action]])
+  where
+    sample kind = case filter isUpper kind of
+      "INTEGER" -> VNum 1
+      "NUMBER" -> VNum 1
+      "BOOLEAN" -> VBool True
+      _ -> Str "x01"
+
+-- Every endpoint of these operations, each with the call that reaches it.
+endpoints :: [String] -> IO [(Call, Value)]
+endpoints ops = do
+  ents <- (`getp` "entity") =<< makeConfig
+  names <- case ents of VMap _ -> keysof ents; _ -> pure []
+  fmap concat $ forM [(name, op) | name <- names, op <- ops] $ \(name, op) -> do
+    declared <- flip getp op =<< flip getp "op" =<< getp ents name
+    points <- valueList =<< getp declared "points"
+    forM points $ \point -> (\args -> (Call name op args, point)) <$> neededArgs point
+
+-- What this SDK can be asked: its lists and loads, or its writes where it
+-- declares neither.
+sdkCalls :: IO [Call]
+sdkCalls = do
+  asked <- endpoints ["list", "load"]
+  map fst <$> if null asked then endpoints ["remove", "update", "patch", "create"] else pure asked
+
+-- Makes a call on a new entity of this client: the record it answers, or how
+-- many a list does.
+runCall :: Client -> Call -> Value -> IO Value
+runCall cl call ctrl = do
+  ent <- makeEntity cl (callEntity call) VNoval
+  args <- jo (callGiven call)
+  case callOp call of
+    "list" -> vint . length <$> eList ent args ctrl
+    "load" -> eDataGet =<< eLoad ent args ctrl
+    "create" -> eDataGet =<< eCreate ent args ctrl
+    "update" -> eDataGet =<< eUpdate ent args ctrl
+    "patch" -> eDataGet =<< ePatch ent args ctrl
+    _ -> eDataGet =<< eRemove ent args ctrl
+
+-- Streams a call on a new entity of this client.
+streamCall :: Client -> Call -> Value -> IO [Value]
+streamCall cl call callopts = do
+  ent <- makeEntity cl (callEntity call) VNoval
+  args <- jo (callGiven call)
+  eStream ent (callOp call) args callopts
+
+-- Test options holding one record of what a call gives, which answers it.
+seedFor :: Call -> IO Value
+seedFor call = do
+  record <- jo [(k, v) | (k, v) <- callGiven call, k /= "$action"]
+  records <- jo [(maybe "x01" vstring (lookup "id" (callGiven call)), record)]
+  entities <- jo [(callEntity call, records)]
+  jo [("entity", entities)]
 
 -- ---- where a credential travels ----
 
