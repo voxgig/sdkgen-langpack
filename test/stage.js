@@ -532,9 +532,15 @@ main: kit: flow: BasicScanFlow: {
 `
 
 
+// The entities every model has are left out of an SDK with this beside its own.
+const ALONE = [API, CHILD, SHAPES, OWNID, BINARY]
+  .flatMap((src) => [...src.matchAll(/^main: kit: entity: (\w+): \{$/gm)])
+  .map((m) => 'main: kit: entity: ' + m[1] + ': active: false\n').join('')
+
+
 // An entity of a GraphQL schema with an operation of each kind, as apidef
 // writes one: a create and an update that take an input object, and a list in
-// pages. The entities of the REST models are left out of its SDK.
+// pages.
 const GRAPHQL = (() => {
   const RECORD = '{ ...TierFields }'
   const FRAGMENT = ' fragment TierFields on Tier { archivedAt displayName id position }'
@@ -599,8 +605,7 @@ main: kit: flow: BasicTierFlow: {
   ]
 }
 
-` + [API, CHILD, SHAPES, OWNID, BINARY].flatMap((src) => [...src.matchAll(/^main: kit: entity: (\w+): \{$/gm)])
-    .map((m) => 'main: kit: entity: ' + m[1] + ': active: false\n').join('')
+` + ALONE
 })()
 
 
@@ -672,6 +677,119 @@ main: kit: flow: BasicCometFlow: {
   ]
 }
 `
+
+
+const needed = (k, n, type = 'STRING') => ({ k, n, or: n, r: true, t: '`$' + type + '`' })
+
+// An endpoint with the arguments it requires, an action where it is given one's name.
+function endpoint(route, action, args = [], more = {}) {
+  const [m, o] = route.split(' ')
+  const placed = (k) => args.filter((arg) => k === arg.k)
+  return {
+    g: { params: placed('param'), query: placed('query'), header: placed('header') }, m, o,
+    s: o.slice(1).split('/').map((part) => part.startsWith('{') ? { var: part.slice(1, -1) } : { lit: part }),
+    q: { ...('' === action ? {} : { $action: action }), exist: args.map((arg) => arg.n) },
+    t: { req: '`reqdata`', res: '`body`' },
+    ...more,
+  }
+}
+
+
+// Entities of these endpoints by operation, each with a title and an id. The id
+// is a text named `id`, and the flow has no step, where `own` says no other.
+function entitiesOf(entities, own = {}) {
+  const field = (n, type = 'STRING') => ({ h: n, n, r: false, t: '`$' + type + '`' })
+  return Object.entries(entities).map(([name, ops]) => {
+    const flow = 'Basic' + name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()) + 'Flow'
+    const { type, id = 'id', step = [] } = own[name] || {}
+    return `
+main: kit: entity: ${name}: ${JSON.stringify({
+      alias: { field: {} }, name, id: { field: id, name: 'id' },
+      fields: { [id]: field(id, type), title: field('title') },
+      op: Object.fromEntries(Object.entries(ops).map(([op, points]) => [op, { name: op, points }])),
+    })}
+main: kit: flow: ${flow}: ${JSON.stringify({ entity: name, kind: 'basic', name: flow, step })}
+`
+  }).join('')
+}
+
+
+const BYTES = { rb: { kind: 'raw', media: 'image/png', binary: true } }
+
+// An API shaped as Petstore's. Every list and load needs an argument, and none
+// an `id` alone: `pet` lists through an action and loads by a number beneath
+// its shop, and `pet_owner` loads by a `username`.
+const ARGUED = entitiesOf({
+  pet: {
+    create: [
+      endpoint('POST /pet/{id}/uploadImage', 'upload_image', [needed('param', 'id', 'INTEGER')], BYTES),
+      endpoint('POST /pet', ''),
+    ],
+    list: [endpoint('GET /pet/findByStatus', 'find_by_status', [needed('query', 'status')])],
+    load: [endpoint('GET /shop/{shop_id}/pet/{id}', '', [needed('param', 'shop_id'), needed('param', 'id', 'INTEGER')])],
+  },
+  pet_owner: { load: [endpoint('GET /owner/{username}', '', [needed('param', 'username')])] },
+}, { pet: { type: 'INTEGER' } }) + ALONE
+
+
+// An API of actions alone, which no call without one reaches.
+const ACTS = entitiesOf({
+  depot: { load: [endpoint('GET /depot/inventory', 'inventory')] },
+  label: { create: [endpoint('POST /label/{id}/image', 'image', [needed('param', 'id')], BYTES)] },
+  parcel: {
+    list: [endpoint('GET /parcel/track', 'track', [needed('query', 'code'), needed('header', 'X-Area')])],
+    remove: [endpoint('DELETE /parcel/{id}/hold', 'release', [needed('param', 'id')])],
+  },
+}) + ALONE
+
+
+// Records kept under another name than `id`, whose routes have one more for it,
+// and operations of two endpoints where one asks for more: a call that gives
+// what both need goes to that one.
+const BOX = [{ ...needed('param', 'id'), or: 'boxId' }]
+const BOXED = { o: '/box/{boxId}', r: { param: { boxId: 'id' } } }
+const KEYED = entitiesOf({
+  box: {
+    create: [endpoint('POST /box', '', [], { bf: ['_id', 'title'] })],
+    list: [endpoint('GET /box', '')],
+    load: [endpoint('GET /box/{id}', '', BOX, BOXED)],
+    remove: [endpoint('DELETE /box/{id}', '', BOX, BOXED)],
+    update: [endpoint('PUT /box/{id}', '', BOX, { ...BOXED, bf: ['_id', 'title'] })],
+  },
+  stock: {
+    load: [
+      endpoint('GET /stock/{id}', '', [needed('param', 'id')]),
+      endpoint('GET /audit', '', [needed('query', 'sku'), needed('query', 'at')]),
+    ],
+    remove: [
+      endpoint('DELETE /stock/{id}', '', [needed('param', 'id')]),
+      endpoint('DELETE /stray', '', [needed('query', 'id'), needed('query', 'reason')]),
+    ],
+    update: [
+      endpoint('PUT /stock/{id}', '', [needed('param', 'id')], { bf: ['title'] }),
+      endpoint('PUT /audit', '', [needed('query', 'sku'), needed('query', 'at')], { bf: ['title'] }),
+    ],
+  },
+}, {
+  box: {
+    id: '_id',
+    step: [
+      { o: 'create', i: { ref: 'box_ref01' } },
+      { o: 'list', v: [{ apply: 'ItemExists', def: { ref: 'box_ref01' } }] },
+      {
+        o: 'update', i: { ref: 'box_ref01', srcdatavar: 'box_ref01_data', suffix: '_up0', textfield: 'title' },
+        s: [{ apply: 'TextFieldMark', def: { mark: 'Mark01-box_ref01' } }],
+      },
+      {
+        o: 'load', m: { id: 'box01' }, i: { ref: 'box_ref01', srcdatavar: 'box_ref01_data', suffix: '_dt0' },
+        v: [{ apply: 'TextFieldMark', def: { mark: 'Mark01-box_ref01' } }],
+      },
+      { o: 'remove', m: { id: 'box01' }, i: { ref: 'box_ref01', suffix: '_rm0' } },
+      { o: 'list', i: { suffix: '_rt0' }, v: [{ apply: 'ItemNotExists', def: { ref: 'box_ref01' } }] },
+    ],
+  },
+  stock: { id: 'sku' },
+})
 
 
 // sdkgen's own model of required options, one of each kind of value.
@@ -761,6 +879,6 @@ function docsRoot() {
 
 
 module.exports = {
-  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, OWNID, TAKEN, BINARY, GRAPHQL, NUMBERED, PLANET_PARENT,
-  REQUIRED_OPTIONS, compile, consumerModel, docsRoot, named, only,
+  PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, OWNID, TAKEN, BINARY, GRAPHQL, NUMBERED, ARGUED, ACTS,
+  KEYED, PLANET_PARENT, REQUIRED_OPTIONS, compile, consumerModel, docsRoot, named, only,
 }

@@ -15,8 +15,8 @@ const { cmp, Project } = require('@voxgig/sdkgen')
 
 const { OFFLINE, OWN_DOCUMENT, documentExamples, offlineExamples, runExamples } = require('./examples')
 const {
-  PKG, TARGETS, CHILD, SHAPES, OWNID, TAKEN, BINARY, GRAPHQL, NUMBERED, REQUIRED_OPTIONS, compile,
-  consumerModel, docsRoot, only,
+  PKG, TARGETS, CHILD, SHAPES, OWNID, TAKEN, BINARY, GRAPHQL, NUMBERED, ARGUED, ACTS, KEYED, REQUIRED_OPTIONS,
+  compile, consumerModel, docsRoot, only,
 } = require('./stage')
 
 
@@ -298,8 +298,9 @@ const ROTATED = 'secrets: rotated refresh tokens: sent next 2 of 2, with cache o
 // `keyless` is what its SDK's construction and secrets tests print once they
 // have passed, which a run requires, since a skipped test exits cleanly too.
 // A run builds and runs the offline examples of each model's README, which
-// print the record `test01`. `required` numbers the records of one entity more,
-// and `shown` adds an example of each call.
+// print the record `test01`, or what `prints` names, null where the README shows
+// none. `required` numbers the records of one entity more, and `shown` adds an
+// example of each call.
 // `pair` needs both options, and `basic` neither. `moved` is `open` with every
 // option a caller sets moved and `option` added to it, options its project
 // requires, as sdkgen's whole-suite moved-options lane moves and requires them.
@@ -618,6 +619,13 @@ const MODELS = {
   },
 }
 
+// `open` over other entities.
+Object.assign(MODELS, {
+  argued: { ...MODELS.open, entity: ARGUED, prints: 'id: 1' },
+  acts: { ...MODELS.open, entity: ACTS, prints: null },
+  keyed: { ...MODELS.open, entity: KEYED },
+})
+
 // The lines lean's memory suite prints for its three parts, each with its
 // count of operations and what they grew, for the features its record says
 // the SDK generates. Part A makes a cache hit and a retried call where it
@@ -833,7 +841,7 @@ async function generate(out, env = process.env, name = 'open') {
       model: name, features, keyless: spec.keyless, swept: spec.swept || SWEPT, without,
       ...(spec.sets ? { sets: true } : {}), ...(spec.unraw ? { unraw: true } : {}),
       ...(spec.started ? { started: spec.started } : {}), ...(spec.documents ? { documents: true } : {}),
-      examples: [{ dir: '.', prints: 'id: test01' },
+      examples: [...(null === spec.prints ? [] : [{ dir: '.', prints: spec.prints || 'id: test01' }]),
         ...(spec.shown || []).map(([entity, op, prints]) =>
           ({ dir: Path.join(PAGES, entity + '-' + op), prints }))],
     }, null, 2) + '\n')
