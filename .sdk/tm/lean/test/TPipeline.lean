@@ -820,6 +820,9 @@ def bodyCases : SIO Unit := do
     let list ← newList #[.str "x  y", ← newMap #[("c", .null)]]
     check ((← SdkUtility.bodyText json list) == some "[\"x  y\",{\"c\":null}]")
       "bodyText: a list is JSON with no white space outside its strings"
+    let gaps ← newMap #[("a", .noval), ("b", .null), ("c", ← newList #[.noval])]
+    check ((← SdkUtility.bodyText json gaps) == some "{\"b\":null,\"c\":[null]}")
+      "bodyText: a name without a value is left out, and such an item of a list is a null"
     check ((← SdkUtility.bodyText json (.str "x  y")) == some "\"x  y\""
         && (← SdkUtility.bodyText json .noval) == none)
       "bodyText: a string keeps its two spaces, and no body is none")

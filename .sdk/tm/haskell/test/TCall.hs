@@ -225,7 +225,7 @@ tests :: Counters -> IO ()
 tests c = do
   pathArguments c >> outdone c >> dotSegments c >> contentTypes c >> trailingSlash c >> followedLinks c
   logLevels c >> thrownErrors c >> quietErrors c
-  failedStream c >> proxies c >> seededRecords c >> onePath c >> largeNumbers c >> numberTexts c
+  failedStream c >> proxies c >> seededRecords c >> onePath c >> largeNumbers c >> numberTexts c >> absentName c
 
 -- An endpoint of this SDK's own config names in `select.unless` what a call
 -- gives for another one.
@@ -391,6 +391,17 @@ largeNumbers c = runAction c "call.a_large_whole_number_goes_out_as_the_double_t
                      , "mark=" ++ digits, "{\"at\":" ++ inBody ++ "}" ]) (text ++ ", " ++ how ++ ": " ++ show got)
       pure (length got)
   putStrLn ("numbers: " ++ show (length rows) ++ " sent back in " ++ show (sum (concat places)) ++ " place(s)")
+
+absentName :: Counters -> IO ()
+absentName c = runAction c "call.a_request_leaves_out_a_name_without_a_value" $ do
+  point <- moonPoint
+  (ent, sent) <- calls "update" (("method", Str "PUT") : point) []
+  box <- jo [("a", VNoval), ("b", VNull)]
+  rows <- ja [VNoval, box]
+  given <- jo [("box", box), ("note", VNoval), ("rows", rows), ("title", Str "one")]
+  _ <- eUpdate ent given =<< emptyMap
+  bodies <- map snd <$> readIORef sent
+  ensure (bodies == ["{\"box\":{\"b\":null},\"rows\":[null,{\"b\":null}],\"title\":\"one\"}"]) (show bodies)
 
 dotSegments :: Counters -> IO ()
 dotSegments c = do
