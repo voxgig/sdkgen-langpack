@@ -1039,6 +1039,33 @@ def askedQuery (val : Value) (style : String) (explode : Value) : SIO String := 
   let point ← newMap #[("args", ← newMap #[("query", ← newList #[own])])]
   pure ("?".intercalate (((← askedWith val point).splitOn "?").drop 1))
 
+/-- A list or a map under deepObject, and the pairs that a query sends for it. -/
+def bracketCases : SIO Unit := do
+  let escaped (pair : String) : SIO String := do
+    let sides := pair.splitOn "="
+    pure ((← SdkUtility.escurlS (sides.headD "")) ++ "=" ++ (← SdkUtility.escurlS (sides.getD 1 "")))
+  let rows : Array (String × List String) := #[
+    ("'x y'", ["q=x y"]), ("{'b':1,'c d':'x y'}", ["q[b]=1", "q[c d]=x y"]),
+    ("{'b':{'d':{'e':true},'c':2}}", ["q[b][d][e]=true", "q[b][c]=2"]),
+    ("['x y',2,false]", ["q[]=x y", "q[]=2", "q[]=false"]),
+    ("[{'b':'p','c':2},{'b':'r'}]", ["q[0][b]=p", "q[0][c]=2", "q[1][b]=r"]),
+    ("[1,{'b':2},'c']", ["q[0]=1", "q[1][b]=2", "q[2]=c"]),
+    ("[[1,2],[3]]", ["q[0][]=1", "q[0][]=2", "q[1][]=3"]),
+    ("{'b':[1,'x y']}", ["q[b]=1,x y"]), ("{'b':{'c':[1,2]}}", ["q[b][c][]=1", "q[b][c][]=2"]),
+    ("{'b':[{'c':1,'d':[2,3]},4]}", ["q[b][0][c]=1", "q[b][0][d][]=2", "q[b][0][d][]=3", "q[b][1]=4"]),
+    ("{'b':[[1],2]}", ["q[b][0][]=1", "q[b][1]=2"]),
+    ("[null,1]", ["q[]=1"]), ("[null,{'b':1,'c':null}]", ["q[1][b]=1"]),
+    ("{'b':null,'c':{'d':null},'e':[null]}", ["q[b]="]),
+    ("{}", []), ("[]", []), ("{'b':{},'c':[],'d':[{}]}", []),
+    ("{'b':'','c':['']}", ["q[b]=", "q[c]="]),
+    ("{'b':2.50,'c':[{'d':9007199254740993}]}", ["q[b]=2.5", "q[c][0][d]=9007199254740992"])]
+  for (text, pairs) in rows do
+    let val ← SdkJson.jsonRead (text.replace "'" "\"")
+    let want := "&".intercalate (← pairs.mapM escaped)
+    for explode in #[Value.noval, .bool false] do
+      let got ← askedQuery val "deepObject" explode
+      check (got == want) s!"makeUrl: under deepObject a list or a map goes out in brackets ({text}: {got})"
+
 def nestedCases : SIO Unit := do
   let one := "{\"t\":\"a\\\"b, c\",\"n\":null,\"d\":[1,2.5]}"
   let given : Array (String × Array String × Array String) := #[
@@ -1076,8 +1103,7 @@ def nestedCases : SIO Unit := do
   let deep (text : String) : SIO String := do
     askedQuery (← SdkJson.jsonRead ("{\"a\":" ++ text ++ ",\"z\":1}")) "deepObject" .noval
   let held : Array (String × String) := #[("[500,1000]", "500,1000"), ("[\"Brand\",\"a, b\"]", "Brand,a, b"),
-    ("[1,null,true]", "1,true"), ("{\"b\":1}", "{\"b\":1}"), ("[5,{\"b\":1}]", "[5,{\"b\":1}]"),
-    ("[[1],2]", "[[1],2]"), ("null", "")]
+    ("[1,null,true]", "1,true"), ("null", "")]
   for (text, want) in held do
     let got ← deep text
     check (got == "q%5Ba%5D=" ++ (← SdkUtility.escurlS want) ++ "&q%5Bz%5D=1")
@@ -1085,12 +1111,15 @@ def nestedCases : SIO Unit := do
   let bare := #[← deep "[]", ← deep "[null]"]
   check (bare == #["q%5Bz%5D=1", "q%5Bz%5D=1"])
     s!"makeUrl: under deepObject a list with no item sends nothing ({bare})"
+  bracketCases
 
   -- It would never end in the JSON writer.
   let ring ← newList #[.num 1.0]
   let _ ← setprop ring (.num 1.0) ring
   let url ← askedWith ring .noval
-  check (url.startsWith "http://h/x/1,") s!"makeUrl: a list that holds itself still goes out ({url})"
+  let deep ← askedQuery (← newMap #[("a", ring)]) "deepObject" .noval
+  check (url.startsWith "http://h/x/1," && deep.startsWith "q%5Ba%5D=")
+    s!"makeUrl: a list that holds itself still goes out ({url}, {deep})"
 
 /-- What a transform of a response reads of an answer, and the answer's body. -/
 def readAs (form : Value) : SIO (Value × Value) := do
