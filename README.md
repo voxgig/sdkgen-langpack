@@ -295,6 +295,62 @@ a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
 
+## Moving a project from 0.22 to 0.23
+
+0.23.0 needs `@voxgig/sdkgen` 5.13.0 or later, so update sdkgen first. It gives the
+three targets what sdkgen's own targets do from that version. The first three entries
+change what a call sends, and can ask you for an edit. Each entry names its targets:
+
+- **`dart`, `haskell` and `lean`: a call that fits two endpoints goes to the one that
+  asks for more.** An accounting API, for example, deletes a payment with
+  `DELETE /payments/{id}`, and undoes the match of a payment and an invoice with
+  `DELETE /reconcile`, which requires an `id` and a `type` in its query. A `remove`
+  that gave both deleted the payment. It now undoes the match. The same holds where a
+  call names a record by the field that holds its identity, such as `sku`, and another
+  endpoint requires that field in its query. Few APIs have such a pair of endpoints. To
+  see whether yours does, search the generated config for the word `unless`: it is in
+  `lib/Config.dart`, `src/SdkConfig.hs` or `src/SdkConfig.lean`. If a program of yours
+  gives the further argument and means the other endpoint, leave that argument out.
+- **`dart`, `haskell` and `lean`: a list or a map inside another goes out as its JSON
+  text.** In a path, a query, a header and a cookie, the inner one went out as a text
+  such as `{b:1}` or `[x,y]`, and in a query of `lean` as `[object Object]` or `x,y`. No
+  server can read those back. It now goes out as `{"b":1}` or `["x","y"]`. Where the API
+  declares a query parameter as a `deepObject`, a list of plain values under one of its
+  names goes out as its items: `range[hp]=500,1000`, where `dart` and `haskell` sent
+  `range[hp]=[500,1000]`. If a server of yours takes the old text apart, let it read the
+  new one.
+- **`dart`: a call fails for a value that has no text.** A function, a file, a stream
+  or an object of a class with neither a `toJson` nor a `toString` of its own went out
+  in a path, a query, a header or a cookie as what Dart prints for it, such as
+  `Instance of 'Money'`. The call now fails before it sends anything, with the code
+  `request_param_encode`, and its message names the place and the type:
+  `the value of "id" has no text (Money)`. So does a raw request, and `retry` repeats
+  neither. Look for an object given as an id, and pass its text or give its class a
+  `toString`. Look also for a function among the arguments of a call, such as a
+  callback that the API ignores, and leave it out. `haskell` and `lean` take only
+  values of the SDK's own type, so nothing changes there.
+- **`dart`: an object with a `toString` of its own is that text in more places.** It
+  was so in a URL and in a header. Test mode now finds the record that such an id
+  names, and the client's `params` option and an argument of a GraphQL operation read
+  it so.
+- **`lean`: a header whose value is blanks alone goes out with an empty value.** `curl`
+  left it out of the request.
+- **`dart` and `haskell`: in test mode, a null that an `update` gives clears the
+  field**, as on a server. `dart` kept the stored value, so a test that expects it has
+  to expect a null. In `haskell`, a `load` after such an `update` did not find the
+  record.
+- **`dart`, `haskell` and `lean`: the README of an API with custom actions.** In `dart`
+  and `haskell` the tutorial took the first entity, and stopped at the client where
+  each call of that one names an action. It now takes the first that a plain call
+  reaches. Where the API has custom actions alone, the tutorials of `haskell` and
+  `lean` showed a program that does not compile, and the raw request that `dart` and
+  `haskell` show for test mode left a name in its path without a value. Both are
+  repaired.
+- **`dart`, `haskell` and `lean`: the generated tests find an operation to call in any
+  API.** Where each operation needs a query argument or an action, the secrets tests of
+  `haskell` and `lean` failed, and in all three the sweep for leaked credentials could
+  call nothing. A suite that still finds nothing to call says so by name.
+
 ## Moving a project from 0.22.0 to 0.22.1
 
 Generate a `dart` or `haskell` SDK again to get one correction to its test mode. It
@@ -1225,10 +1281,15 @@ cookie, where each secrets suite re-places a refreshed token; `moved`, `open`
 with every option a caller sets moved to a path of the model's own, and a
 variable without a default in the address of its server; `few`, `open` with only `debug`,
 `idempotency`, `metrics`, `paging`, `ratelimit`, `retry`, `secrets` and
-`timeout` on, and `secrets` started for every client; or `bare`, `open` with no
-feature beside `test`. A client that switches on a feature its SDK does not
+`timeout` on, and `secrets` started for every client; `bare`, `open` with no
+feature beside `test`; or `graphql`, `open` over the one entity of a GraphQL
+schema. A client that switches on a feature its SDK does not
 generate is refused, so under `few` and `bare` each test that would do so skips,
-naming the feature. Seven more are sdkgen's set models, each generating the
+naming the feature. Three more have shapes that many APIs have, for the tests that
+look for an operation to call: `argued`, where every list and load needs an
+argument, `acts`, where every call names an action, and `keyed`, `open` with an
+entity whose key is not called `id` and with one whose operations each have two
+endpoints. Seven more are sdkgen's set models, each generating the
 `secrets` feature alone: `two-required`, a token, a pair of keys sent together
 and a key of its own, each a set, that the project requires; `two-served`, the
 same API without the requirement and with servers naming two of its sets;
@@ -1239,8 +1300,8 @@ refreshes its token with the client's credentials or with a refresh token; and
 client schemes that each declare a scope, a key beside each kind of scheme that
 refreshes its token, and a scheme whose name is another's with a `+` after it. Under
 these, a secrets case whose set the model lacks skips by name, and any other
-secrets skip fails the run. The workflow runs all but `pair`, `basic` and
-`bare`.
+secrets skip fails the run. The workflow runs all but `pair`, `basic`, `bare`,
+`graphql`, `argued`, `acts` and `keyed`.
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`
