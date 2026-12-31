@@ -698,7 +698,8 @@ function endpoint(route, action, args = [], more = {}) {
 
 // Entities of these endpoints by operation, each with a title and an id. The id
 // is a text named `id`, no field is required or added, the flow has no step and
-// none moves a file, where `own` says no other.
+// none moves a file, where `own` says no other. An `id` of null leaves an entity
+// without fields.
 function entitiesOf(entities, own = {}) {
   const field = (n, type = 'STRING', r = false) => ({ h: n, n, r, t: '`$' + type + '`' })
   return Object.entries(entities).map(([name, ops]) => {
@@ -707,10 +708,10 @@ function entitiesOf(entities, own = {}) {
       const called = [kind, name, 'flow'].join('_').replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())
       return `main: kit: flow: ${called}: ${JSON.stringify({ entity: name, kind, name: called, step })}\n`
     }
-    const types = { [id]: type, title: undefined, ...fields }
+    const types = null == id ? {} : { [id]: type, title: undefined, ...fields }
     return `
 main: kit: entity: ${name}: ${JSON.stringify({
-      alias: { field: {} }, name, id: { field: id, name: 'id' },
+      alias: { field: {} }, name, ...(null == id ? {} : { id: { field: id, name: 'id' } }),
       fields: Object.fromEntries(Object.entries(types).map(([n, t]) => [n, field(n, t, required.includes(n))])),
       op: Object.fromEntries(Object.entries(ops).map(([op, points]) => [op, { name: op, points }])),
     })}
@@ -883,6 +884,119 @@ const DECLARED = (() => {
 })()
 
 
+// sdkgen's API that serves and takes files: the one plain load without an
+// argument answers a file, a file goes up and a text comes back, another file is
+// kept below two parents, a record's file is all that can be loaded of it, an
+// export names no record, and a file that one operation makes another replaces.
+const FILED = (() => {
+  const JSON_ANSWER = { rs: { kind: 'json', media: 'application/json' } }
+  const FILE = { kind: 'raw', media: 'application/octet-stream', binary: true }
+  const TEXT = { kind: 'raw', media: 'text/plain' }
+  const NAMED = { assetId: 'id', boxId: 'box_id', crateId: 'id', paperId: 'id', roomId: 'room_id', stampId: 'id' }
+
+  // An endpoint whose path names its parameters as the API does.
+  const at = (route, sides = JSON_ANSWER, action = '') => {
+    const named = [...route.matchAll(/\{(\w+)\}/g)].map((m) => m[1])
+      .sort((a, b) => NAMED[a].localeCompare(NAMED[b]))
+    const param = Object.fromEntries(named.map((name) => [name, NAMED[name]]))
+    return endpoint(route.replace(/\{(\w+)\}/g, (_m, name) => '{' + NAMED[name] + '}'), action,
+      named.map((name) => ({ ...needed('param', NAMED[name]), or: name })),
+      { o: route.split(' ')[1], ...(0 === named.length ? {} : { r: { param } }), ...sides })
+  }
+
+  const entities = {
+    asset: {
+      create: [at('POST /assets', { ...JSON_ANSWER, bf: ['id', 'title'] })],
+      list: [at('GET /assets')],
+      load: [at('GET /assets/{assetId}'), at('GET /assets/summary', { rs: TEXT }, 'summary')],
+    },
+    crate: { list: [at('GET /crates')], load: [at('GET /crates/{crateId}/label', { rs: FILE }, 'label')] },
+    paper: {
+      list: [at('GET /rooms/{roomId}/boxes/{boxId}/papers')],
+      load: [
+        at('GET /rooms/{roomId}/boxes/{boxId}/papers/{paperId}'),
+        at('GET /rooms/{roomId}/boxes/{boxId}/papers/{paperId}/content', { rs: FILE }, 'content'),
+      ],
+    },
+    report: {
+      create: [at('POST /report', { rb: FILE })],
+      load: [at('GET /report', { rs: FILE })],
+      update: [at('PUT /report', { rb: TEXT })],
+    },
+    scroll: {
+      create: [at('POST /scrolls', { ...JSON_ANSWER, bf: ['id', 'title'] })],
+      list: [at('GET /scrolls')],
+      load: [at('GET /scrolls/export', { rs: FILE }, 'export')],
+    },
+    stamp: {
+      create: [at('POST /stamps', { rb: FILE, ...JSON_ANSWER })],
+      load: [at('GET /stamps/{stampId}', { rs: FILE })],
+      update: [at('PUT /stamps/{stampId}', { rb: FILE, ...JSON_ANSWER })],
+    },
+  }
+
+  const marked = (name) => [{ apply: 'TextFieldMark', def: { mark: 'Mark01-' + name + '_ref01' } }]
+  const create = (name, more = {}) => ({ o: 'create', i: { ref: name + '_ref01' }, ...more })
+  const list = (name, more = {}) =>
+    ({ o: 'list', v: [{ apply: 'ItemExists', def: { ref: name + '_ref01' } }], ...more })
+  const held = (o, name, suffix, more) =>
+    ({ o, i: { ref: name + '_ref01', srcdatavar: name + '_ref01_data', suffix }, ...more })
+  const moved = (o, name, suffix, f, m) =>
+    ({ o, i: { ref: name + '_ref01', ...('' === suffix ? {} : { suffix }) }, ...(null == m ? {} : { m }), f: [f] })
+  const got = (action, more = {}) => ({ via: 'slot', action, dir: 'get', content: 'bytes', ...more })
+  const put = (seed) => ({ via: 'slot', action: '', dir: 'put', content: 'bytes', size: 512, seed })
+
+  const BOXED = { box_id: 'box01', room_id: 'room01' }
+  const PAPER = { ...BOXED, id: 'paper01' }
+  const STAMP = { id: 'stamp01' }
+  const off = { a: false }
+
+  return entitiesOf(entities, {
+    asset: {
+      step: [create('asset'), list('asset'), held('load', 'asset', '_dt0', { m: { id: 'asset01' }, v: marked('asset') })],
+      files: [create('asset'), moved('load', 'asset', '_tf0', { via: 'body', action: 'summary', dir: 'get', content: 'text' })],
+    },
+    crate: {
+      step: [list('crate'), held('load', 'crate', '_dt0', { ...off, m: { id: 'crate01' }, v: marked('crate') })],
+      files: [moved('load', 'crate', '_tf0', got('label'), { id: 'crate01' })],
+    },
+    paper: {
+      step: [list('paper', { m: BOXED }), held('load', 'paper', '_dt0', { m: PAPER, v: marked('paper') })],
+      files: [moved('load', 'paper', '_tf0', got('content'), PAPER)],
+    },
+    report: {
+      id: null,
+      step: [
+        create('report', off), held('update', 'report', '_up0', { ...off, s: marked('report') }),
+        held('load', 'report', '_dt0', off),
+      ],
+      files: [
+        moved('create', 'report', '', put(1)), moved('load', 'report', '_tf0', got('', { size: 512, seed: 1 })),
+        moved('update', 'report', '_tf1', { via: 'body', action: '', dir: 'put', content: 'text', size: 192, seed: 2 }),
+      ],
+    },
+    scroll: {
+      step: [create('scroll'), list('scroll'), held('load', 'scroll', '_dt0', { ...off, v: marked('scroll') })],
+      files: [create('scroll'), moved('load', 'scroll', '_tf0', got('export'))],
+    },
+    stamp: {
+      step: [
+        create('stamp', off), {
+          o: 'update', i: { ref: 'stamp_ref01', srcdatavar: 'stamp_ref01_data', suffix: '_up0', textfield: 'title' },
+          ...off, s: marked('stamp'),
+        },
+        held('load', 'stamp', '_dt0', { ...off, m: STAMP }),
+      ],
+      files: [
+        moved('create', 'stamp', '', put(1)), moved('load', 'stamp', '_tf0', got('', { size: 512, seed: 1 }), STAMP),
+        moved('update', 'stamp', '_tf1', put(2), STAMP),
+        moved('load', 'stamp', '_tf2', got('', { size: 512, seed: 2 }), STAMP),
+      ],
+    },
+  }) + ALONE
+})()
+
+
 // Records kept under another name than `id`, whose routes have one more for it,
 // and operations of two endpoints where one asks for more: a call that gives
 // what both need goes to that one.
@@ -1020,5 +1134,5 @@ function docsRoot() {
 
 module.exports = {
   PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, OWNID, TAKEN, BINARY, GRAPHQL, NUMBERED, ARGUED, ACTS,
-  DECLARED, KEYED, PLANET_PARENT, REQUIRED_OPTIONS, compile, consumerModel, docsRoot, named, only,
+  DECLARED, FILED, KEYED, PLANET_PARENT, REQUIRED_OPTIONS, compile, consumerModel, docsRoot, named, only,
 }
