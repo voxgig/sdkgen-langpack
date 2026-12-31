@@ -77,6 +77,13 @@ dynamic paramValue(dynamic ctx, dynamic point, dynamic key) {
   return val;
 }
 
+// The name a call gives an argument: the model's, unless only the other is given.
+String givenName(dynamic ctx, String name, dynamic other) {
+  bool gives(String key) => [ctx.reqmatch, ctx.reqdata, ctx.match, ctx.data]
+      .any((held) => null != vs.getprop(held, key));
+  return other is String && !gives(name) && gives(other) ? other : name;
+}
+
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 dynamic paramDefault(dynamic ctx, dynamic name, [dynamic orig]) {
@@ -202,6 +209,16 @@ dynamic pointProp(dynamic point, String key) {
 List<dynamic> argList(dynamic point, String kind) {
   final args = vs.getprop(pointProp(point, 'args'), kind);
   return args is List ? args : [];
+}
+
+// The query argument sent under a name, else the one the model calls so.
+dynamic queryArg(dynamic point, dynamic name) {
+  for (final key in const ['orig', 'name']) {
+    for (final arg in argList(point, 'query')) {
+      if (name == vs.getprop(arg, key)) return arg;
+    }
+  }
+  return null;
 }
 
 // A declared header, cookie or query argument of the point, with the name it

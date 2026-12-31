@@ -104,7 +104,7 @@ const COVERED_LINES = {
     'answers: 6 whole and 22 cut short, 0 misread',
     'numbers: 4 sent back in 16 place(s)',
     'plain: read 18 value(s)',
-    'linked: 16 call(s) refused, 4 sent',
+    'linked: 28 call(s) refused',
   ],
   haskell: [
     'paging: 60 case(s) walked',

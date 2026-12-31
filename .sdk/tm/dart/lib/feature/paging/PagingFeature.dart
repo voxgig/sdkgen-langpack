@@ -422,8 +422,10 @@ class PagingFeature extends BaseFeature {
     if ('next' == part) {
       return _repeats(ctx, val.toString());
     }
+    // A cursor that is a map is the same one in any order of its names.
+    String text(dynamic one) => vs.isnode(one) ? vs.stringify(one) : wireText(one);
     final asked = _asked(ctx, part);
-    return null != asked && wireText(asked) == wireText(val);
+    return null != asked && text(asked) == text(val);
   }
 
   dynamic _asked(dynamic ctx, String part) {

@@ -5,6 +5,7 @@ import 'dart:math';
 
 import '../../utility/MediaUtility.dart' show RAW_BODY;
 import '../../utility/ParamUtility.dart' show argList, paramValue, pointProp;
+import '../../utility/PlainUtility.dart' show sentForm, wireText;
 import '../../utility/voxgig_struct.dart' as vs;
 
 import '../base/BaseFeature.dart';
@@ -132,7 +133,8 @@ String routeIdField(dynamic config, String entname) {
 }
 
 // An id is compared as text: the call or the record may hold it as a number.
-List<dynamic> _idForms(dynamic val) {
+List<dynamic> _idForms(dynamic given) {
+  final val = sentForm(given);
   final text = vs.stringify(val);
   if (RegExp(r'^[0-9]+$').hasMatch(text)) {
     return [
@@ -148,7 +150,7 @@ Map<String, dynamic> _recordOf(dynamic reqdata) => <String, dynamic>{
       if (reqdata is Map)
         for (final entry in reqdata.entries)
           if (RAW_BODY != entry.key && r'$action' != entry.key)
-            '${entry.key}': entry.value
+            '${entry.key}': sentForm(entry.value)
     };
 
 class TestFeature extends BaseFeature {
@@ -277,7 +279,7 @@ class TestFeature extends BaseFeature {
       } else if ('create' == op.name) {
         final record = _recordOf(fctx.reqdata);
         self.buildArgs(fctx, op, record);
-        dynamic id = param(fctx, 'id');
+        dynamic id = sentForm(param(fctx, 'id'));
         if (null == id) {
           final rng = Random();
           final h = () => rng.nextInt(0x10000).toRadixString(16);
@@ -393,7 +395,7 @@ class TestFeature extends BaseFeature {
             ? vs.getprop(args, name)
             : paramValue(ctx, point, name);
         if (true == vs.getprop(arg, 'reqd') && 'id' != name && null != val) {
-          needs[name] = vs.stringify(val);
+          needs[name] = wireText(val);
         }
       }
     }
@@ -406,7 +408,7 @@ class TestFeature extends BaseFeature {
                 vs.getpath(ent, vs.getprop(idfrom, need.key)),
               ]
                   .where((one) => null != one && !vs.isnode(one))
-                  .map((one) => vs.stringify(one));
+                  .map(wireText);
               return held.isEmpty || held.contains(need.value);
             }))
         .toList();

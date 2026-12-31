@@ -679,7 +679,7 @@ const COVERED = [
   { line: /^answers: [1-9]\d* whole and 22 cut short, 0 misread$/, targets: ['dart'] },
   { line: /^numbers: 4 sent back in [1-9]\d* place\(s\)$/, targets: ['dart', 'haskell', 'lean'] },
   { line: /^plain: read [1-9]\d* value\(s\)$/, targets: ['dart'] },
-  { line: /^linked: 16 call\(s\) refused, 4 sent$/, targets: ['dart'] },
+  { line: /^linked: 28 call\(s\) refused$/, targets: ['dart'] },
 ]
 
 function covered(target, rec) {

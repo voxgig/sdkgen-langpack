@@ -8,7 +8,7 @@ import 'ErrUtility.dart';
 import 'FetcherUtility.dart';
 import 'OptionUtility.dart' hide secretsActive;
 import 'OptionUtility.dart' as option_utility show secretsActive;
-import 'PlainUtility.dart' show nameMap;
+import 'PlainUtility.dart' show nameMap, sentForm;
 import 'PrepareHeadersUtility.dart' show dropHeaders;
 
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
@@ -36,7 +36,7 @@ dynamic makeOptions(dynamic ctx) {
 
   dynamic opts = vs.clone(given);
   for (final id in _NAMED) {
-    final names = nameMap(_read(given, id));
+    final names = sentForm(nameMap(_read(given, id)));
     if (null != names) {
       _place(opts, optionPath(id), vs.clone(names));
     }
@@ -242,7 +242,7 @@ dynamic makeOptions(dynamic ctx) {
       _place(opts, optionPath('base'), vs.getprop(found, 'url'));
     }
     variables = _overlay(vs.clone(vs.getprop(found, 'variables') ?? {}),
-        nameMap(_read(given, 'server.variable')));
+        sentForm(nameMap(_read(given, 'server.variable'))));
     _place(opts, optionPath('server.variable'), variables);
   }
 

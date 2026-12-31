@@ -1,6 +1,6 @@
 import 'voxgig_struct.dart' as vs;
 import 'ParamUtility.dart';
-import 'PlainUtility.dart' show wireText;
+import 'PlainUtility.dart' show isFlat, wireText;
 
 dynamic makeUrl(dynamic ctx) {
   final spec = ctx.spec;
@@ -146,15 +146,13 @@ List<dynamic> simpleItems(dynamic val) {
 String _esc(dynamic val) => null == val ? '' : vs.escurl(wireText(val));
 
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 List<String> queryPairs(dynamic ctx, dynamic key, dynamic val) {
   final isList = vs.islist(val);
   final isMap = vs.ismap(val);
   if (!isList && !isMap) return [_esc(key) + '=' + _esc(val)];
-  final args = argList(ctx.point, 'query');
-  final arg = args.firstWhere((a) => key == vs.getprop(a, 'orig'),
-      orElse: () =>
-          args.firstWhere((a) => key == vs.getprop(a, 'name'), orElse: () => null));
+  final arg = queryArg(ctx.point, key);
   final style = vs.getprop(arg, 'style');
   final styleName = style is String ? style : 'form';
   final flag = vs.getprop(arg, 'explode');
@@ -165,7 +163,10 @@ List<String> queryPairs(dynamic ctx, dynamic key, dynamic val) {
     final k = item[0].toString();
     final v = item[1];
     if (isMap && 'deepObject' == styleName) {
-      pairs.add(_esc(key.toString() + '[' + k + ']') + '=' + _esc(v));
+      final held = isFlat(v) ? simpleItems(v) : [v];
+      if (held.isNotEmpty) {
+        pairs.add(_esc('$key[$k]') + '=' + held.map(_esc).join('%2C'));
+      }
     } else if (explode) {
       pairs.add(_esc(isList ? key : k) + '=' + _esc(v));
     } else if (isList) {

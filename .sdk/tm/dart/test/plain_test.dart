@@ -24,6 +24,14 @@ class _Home {
   Map<String, dynamic> toJson() => {'street': street, 'since': since};
 }
 
+class _Key {
+  final String text;
+  _Key(this.text);
+
+  @override
+  String toString() => text;
+}
+
 final _day = DateTime.utc(2026, 1, 2, 3, 4, 5);
 const _dayText = '2026-01-02T03:04:05Z';
 
@@ -269,6 +277,65 @@ void tests() {
       }
     });
 
+    test('sends a list or a map inside another as its JSON text', (t) async {
+      final sent = await _asked({
+        'path': 'x/{id}',
+        'headers': {
+          'x-a': [
+            {'b': 1},
+            2
+          ]
+        },
+        'query': {
+          'q': {
+            'a': {'b': 1}
+          },
+          'r': [
+            [1, 2],
+            _day
+          ]
+        },
+        'params': {
+          'id': {
+            'a': [1]
+          }
+        },
+      });
+      final url = Uri.decodeComponent('${sent[1]}');
+      ok(url.contains('x/a,[1]?a={"b":1}&r=[1,2]&r=$_dayText'), url);
+      equal('{"b":1},2', sent[2]);
+    });
+
+    test('is refused for a value that has no text, by its place', (t) async {
+      final loop = <String, dynamic>{};
+      loop['self'] = loop;
+      for (final (args, place) in <(Map<String, dynamic>, String)>[
+        ({'params': {'id': print}}, 'id'),
+        ({'query': {'q': {'a': Object()}}}, 'q.a'),
+        ({'query': {'q': loop}}, 'q.self'),
+        ({'headers': {'x-a': [1, File('none')]}}, 'x-a.1'),
+        ({'ctrl': {'headers': {'x-a': loop}}}, 'x-a.self'),
+      ]) {
+        final sent = <dynamic>[];
+        final client = _client(sent);
+        final given = <String, dynamic>{
+          'path': 'x/{id}',
+          'params': {'id': 1},
+          ...args
+        };
+        final res = await client.direct(given);
+        equal(false, res['ok'], place);
+        for (final err in [res['err'], await client.prepare(given)]) {
+          final said = '${errcode(err)} ${errmsg(err)}';
+          ok(
+              said.startsWith('request_param_encode ') &&
+                  said.contains('the value of "$place" has no text ('),
+              said);
+        }
+        deepEqual([], sent, place);
+      }
+    });
+
     test('puts a query given as text after the one in the path', (t) async {
       final url = '${(await _asked({'path': 'x?z=0#end', 'query': 'q=1'}))[1]}';
       ok(url.contains('x?z=0&q=1') && url.endsWith('#end'), url);
@@ -319,6 +386,10 @@ void tests() {
             'headers': [('x-a', 'one')],
             'params': {'id': BigInt.from(7)}.entries,
           }));
+      final sent = await _asked(args, {
+        'params': {'id': _Key('r1')}
+      });
+      ok('${sent[1]}'.contains('x/r1'), '$sent');
     });
 
     test('a server variable takes an enum', (t) async {
