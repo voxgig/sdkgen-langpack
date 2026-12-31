@@ -51,10 +51,10 @@ dynamic makeUrl(dynamic ctx) {
     final key = item[0];
     final sent = simpleItems(item[1]);
     if (sent.isNotEmpty) {
-      // A whole . or .. is a dot segment, which moves the request to another
-      // route.
+      // A whole . or .. in the route is a dot segment, which moves the request
+      // to another one.
       final text = sent.map(_esc).join(',');
-      if ('.' == text || '..' == text) {
+      if (url.contains('{$key}') && ('.' == text || '..' == text)) {
         return ctx.error('url_param_invalid',
             'URL path parameter $key cannot be "$text".');
       }
