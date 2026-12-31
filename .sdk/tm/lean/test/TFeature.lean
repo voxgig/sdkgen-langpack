@@ -119,15 +119,18 @@ def slotValue (place name url : String) (f : Value) : SIO (Option String) := do
     | _ => pure none
 
 /-- Is `h` the credential `token` in the form prepareAuth writes in `place`:
-    in a header, behind the prefix a default client resolves and, under the
-    first scheme's HTTP Basic, as the encoded `token:secret` pair. -/
+    in a header, behind the prefix a default client resolves, or the first
+    scheme's own where its set holds several, and, under that scheme's HTTP
+    Basic, as the encoded `token:secret` pair. -/
 def credentialIs (place : String) (h : Option String) (token : String) (secret : String := "") :
     SIO Bool := do
   if place != "header" then return h == some token
-  let held ← Sdk.options (← TestUtility.testSdk (← emptyMap) (← emptyMap))
-  let pfx := SdkUtility.vs (← SdkOption.walkKeys held
-    (TestUtility.keysOf (TestUtility.pathOf "auth.prefix")))
-  let value := if (← gpS (← TestUtility.firstScheme) "kind") == "basic" then
+  let scheme ← TestUtility.firstScheme
+  let held ← SdkOption.walkKeys (← Sdk.options (← TestUtility.testSdk (← emptyMap) (← emptyMap)))
+    (TestUtility.keysOf (TestUtility.pathOf "auth.prefix"))
+  let pfx := SdkUtility.vs (← if SdkRuntime.isNv held then gp (← gp scheme "auth") "prefix"
+    else pure held)
+  let value := if (← gpS scheme "kind") == "basic" then
     SdkUtility.base64Encode (token ++ ":" ++ secret) else token
   pure (h == some (if pfx == "" then value else pfx ++ " " ++ value))
 
