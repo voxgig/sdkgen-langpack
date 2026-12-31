@@ -6,10 +6,10 @@ import { leanClientOptions } from './utility_lean'
 import { LANG } from './Language_lean'
 
 // The first entity with an operation: its list, or else its first operation.
-function firstCall(model: any): string {
+function firstCall(model: any): string | null {
   const ents: any[] = Object.values(getModelPath(model, `main.${KIT}.entity`) || {})
   const ent = ents.find((e: any) => false !== e.active && 0 < entityOps(e).length)
-  if (null == ent) return 'Entity.list sdk (← emptyMap)'
+  if (null == ent) return null
   const ops = entityOps(ent)
   const op = ops.includes('list') ? 'list' : ops[0]
   const { factory, arg } = exampleParts(LANG, { model, ent, op, idF: entityIdField(ent) })
@@ -18,8 +18,9 @@ function firstCall(model: any): string {
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$: { model } } = props
+  const call = firstCall(model)
 
-  Content(`Construct a client with \`Sdk.newSdk\` and call an entity op. Everything runs
+  Content(`Construct a client with \`Sdk.newSdk\`${null == call ? '' : ' and call an entity op'}. Everything runs
 in struct's \`SIO\` monad, so wrap your calls and \`.run\` them on a fresh \`mkCtx\`:
 
 \`\`\`lean
@@ -31,8 +32,8 @@ def main : IO Unit := do
   let ctx ← mkCtx
   (do
     let sdk ← Sdk.newSdk ${leanClientOptions(model, target, '    ')}
-    let result ← ${firstCall(model)} (← emptyMap)
-    IO.println s!"result: {← stringify result}"
+${null == call ? '    IO.println "client ready"' : `    let result ← ${call} (← emptyMap)
+    IO.println s!"result: {← stringify result}"`}
   ).run ctx
 \`\`\`
 

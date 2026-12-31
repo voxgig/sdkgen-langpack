@@ -37,6 +37,10 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const client = hsClient(model, target)
 
+  // A do block can't end at a binding, so one that no call follows ends here.
+  const ready = exampleEntity && (nestedEntity || 0 < entityOps(exampleEntity).length)
+    ? '' : '  putStrLn "client ready"\n'
+
   Content(`### ${++step}. Create a client
 
 \`\`\`haskell
@@ -47,7 +51,7 @@ import SdkHelpers (jo${client.helpers})
 
 main :: IO ()
 main = do
-${client.lines}\`\`\`
+${client.lines}${ready}\`\`\`
 
 Entity operations return the entity, whose record \`eDataGet\` reads, and
 raise on error (via \`Control.Exception.throwIO\`). Wrap a call in

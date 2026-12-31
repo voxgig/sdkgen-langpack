@@ -49,7 +49,9 @@ for (final item in ${entityListVar(eVar, LANG)}) {
 // data() reads its mock record.
 final ${eVar} = await client.${dartAccessor(eName)}().${primaryOp}(${testArg});
 print(${eVar}.data());`
-    : `final result = await client.direct({'path': ${dartString(dx.path)}, 'method': ${dartString(dx.method)}});
+    : `final result = await client.direct({
+  ${directArgs}
+});
 print(result);`
 
   // What the live tests read: the key, the Basic secret, the server variables.

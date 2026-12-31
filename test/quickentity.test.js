@@ -1,6 +1,6 @@
 // The root README's quick starts call the entity that the generator's
 // `quick.top.entity` fact names: its list and load, or else its primary
-// operation.
+// operation. Each target's tutorial calls an entity with an operation too.
 
 const { test, describe, before, after } = require('node:test')
 const { deepStrictEqual, ok, strictEqual } = require('node:assert')
@@ -8,7 +8,8 @@ const { deepStrictEqual, ok, strictEqual } = require('node:assert')
 const { cmp, names, Project, ReadmeTop } = require('@voxgig/sdkgen')
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 
-const { PKG, TARGETS, compile, consumerModel } = require('./stage')
+const { codeBlocks } = require('./examples')
+const { ACTS, PKG, TARGETS, compile, consumerModel, docsRoot } = require('./stage')
 
 
 const ROUTES = {
@@ -87,6 +88,17 @@ describe('sdkgen-langpack: the entity the root README calls', () => {
     }))
   }
 
+  // The programs of each target's own README, the tutorial's or a how-to's.
+  async function ownPrograms(extra, heading) {
+    const { files } = await generateInto(consumer, {
+      model: consumerModel(consumer.sdk, extra), root: docsRoot(),
+    })
+    return Object.fromEntries(TARGETS.map((t) => {
+      const part = String(files[t + '/README.md']).split(heading)[1] ?? ''
+      return [t, codeBlocks(part.split(/^##+ (?!\d)/m)[0], t).join('\n')]
+    }))
+  }
+
   const calls = (starts) => Object.fromEntries(TARGETS.map((t) => [t, CALLS[t](starts[t])]))
   const all = (want) => Object.fromEntries(TARGETS.map((t) => [t, want]))
   const OFF = 'main: kit: entity: planet: active: false\n'
@@ -124,4 +136,30 @@ describe('sdkgen-langpack: the entity the root README calls', () => {
       deepStrictEqual(programs.filter((code) => code.split('\n').at(-1).includes(' <- ')), [])
     })
   }
+
+
+  for (const [name, extra] of [['no active entity', OFF], ['no operation', OFF + entity('acid', [])],
+    ['actions alone', ACTS]]) {
+    test('each tutorial ends at the client, where the API has ' + name, async () => {
+      const told = await ownPrograms(extra, /^## Tutorial.*$/m)
+      deepStrictEqual(calls(told), all([]))
+      ok(told.dart.endsWith('\nfinal client = DemoSDK();\n'), told.dart)
+      ok(told.haskell.endsWith('\n  putStrLn "client ready"\n'), told.haskell)
+      ok(told.lean.endsWith('\n    IO.println "client ready"\n  ).run ctx\n'), told.lean)
+    })
+  }
+
+
+  // Lean has no raw request, so its README shows none.
+  test('a raw request in test mode fills its route, where the API has actions alone', async () => {
+    const shown = await ownPrograms(ACTS, '### Use test mode\n')
+    ok(shown.dart.includes(`client.direct({
+  'path': '/label/{id}/image',
+  'method': 'POST',
+  'params': {'id': 'example'},
+});`), shown.dart)
+    ok(shown.haskell.includes(`  params <- jo [("id", Str "example")]
+  args <- jo [("path", Str "/label/{id}/image"), ("method", Str "POST"), ("params", params)]
+  result <- F.direct sdk args`), shown.haskell)
+  })
 })
