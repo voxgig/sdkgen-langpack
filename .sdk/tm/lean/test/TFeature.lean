@@ -1709,7 +1709,8 @@ def probeAwkwardBody : String := "@say \"hi\" \\ back\nslash\r\ttab é"
 def sendThrough (s : Std.Async.TCP.Socket.Server) (url body : String) :
     IO (Nat × String × String × ByteArray) := do
   let served ← (serveOne s).toIO
-  let r ← SdkRuntime.curlFetch "POST" url #[("x-probe", "say \"hi\""), ("x-empty", "")]
+  let r ← SdkRuntime.curlFetch "POST" url
+    #[("x-probe", "say \"hi\""), ("x-empty", ""), ("x-blank", " \t")]
     (some body) 10.0 ""
   let (head, got) ← served.block
   pure (r.status, r.body, head, got)
@@ -1914,8 +1915,9 @@ def realCurlCases : SIO Unit := do
     let (status, answer, head, got) ← sendThrough s url probeAwkwardBody
     check (head.startsWith "POST /widget/a%20b?q=x%20y&tag=k HTTP/1.1\r\n")
       s!"transport: curl sends the method, path and query its config names ({(head.take 60).toString})"
-    check (hasSub head "\r\nx-probe: say \"hi\"\r\n" && hasSub head "\r\nx-empty:\r\n")
-      "transport: curl sends a quoted header value and an empty header from its config"
+    check (hasSub head "\r\nx-probe: say \"hi\"\r\n" && hasSub head "\r\nx-empty:\r\n" &&
+      hasSub head "\r\nx-blank:\r\n")
+      s!"transport: curl sends a quoted header value and a header without a text from its config ({repr head})"
     check (got.toList == probeAwkwardBody.toUTF8.toList)
       s!"transport: curl sends quotes, a backslash, line breaks, a tab, a leading @ and non-ASCII from its config byte for byte ({String.fromUTF8? got})"
     check (status == 201 && answer == s!"\{\"size\":{got.size}}")
@@ -2040,13 +2042,12 @@ def transportCases : SIO Unit := do
     check (sent.statusText == "Nope")
       s!"transport: a reason phrase the server sent is kept ({sent.statusText})")
 
-  -- transport: an empty header value reaches the wire. REGRESSION PIN:
-  -- `name: ` with nothing after it is curl's REMOVE-this-header syntax, so
-  -- a header the pipeline prepared empty was suppressed rather than sent.
+  -- transport: a header without a text reaches the wire. `name: ` with blanks
+  -- alone after it is curl's syntax for removing that header.
   (do
-    let lines := SdkRuntime.curlHeaderLines #[("x-full", "v"), ("x-empty", "")]
-    check (lines == #["header = \"x-full: v\"", "header = \"x-empty;\""])
-      s!"transport: an empty header value is sent, not removed ({lines})"
+    let lines := SdkRuntime.curlHeaderLines #[("x-full", "v"), ("x-empty", ""), ("x-blank", " \t")]
+    check (lines == #["header = \"x-full: v\"", "header = \"x-empty;\"", "header = \"x-blank;\""])
+      s!"transport: a header value without a text is sent, not removed ({lines})"
     let quoted := SdkRuntime.curlQuote "a\"b\\c\nd"
     check (quoted == "\"a\\\"b\\\\c\\nd\"")
       s!"transport: a config value keeps its quotes, backslashes and line breaks ({quoted})")

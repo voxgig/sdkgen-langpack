@@ -140,14 +140,12 @@ def curlQuote (s : String) : String :=
     | c => acc.push c) ""
   "\"" ++ inner ++ "\""
 
-/-- One `header` line of curl's config per header. `name: ` with nothing after
-    it is curl's syntax for REMOVING a header it would otherwise send, not for
-    sending an empty one; the empty value takes the `name;` form instead.
-    Without that an empty header the pipeline prepared never reached the
-    wire, where in ts it does. -/
+/-- One `header` line of curl's config per header. `name: ` with blanks alone
+    after it is curl's syntax for REMOVING a header it would otherwise send, so
+    a value without a text takes the `name;` form, which sends the header. -/
 def curlHeaderLines (headers : Array (String × String)) : Array String :=
   headers.map fun kv =>
-    "header = " ++ curlQuote (if kv.2 == "" then kv.1 ++ ";" else kv.1 ++ ": " ++ kv.2)
+    "header = " ++ curlQuote (if kv.2.all Char.isWhitespace then kv.1 ++ ";" else kv.1 ++ ": " ++ kv.2)
 
 /-- Where a request's body travels: in curl's config, or in a file the config
     names. -/
