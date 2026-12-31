@@ -153,24 +153,6 @@ Map<String, dynamic> _recordOf(dynamic reqdata) => <String, dynamic>{
             '${entry.key}': sentForm(entry.value)
     };
 
-// Merges what a call gives into a stored record. A list takes the stored one's
-// place, where struct's merge joins the two item by item.
-dynamic _takeOver(dynamic held, dynamic given) {
-  void clear(dynamic had, dynamic sent) {
-    for (final item in vs.items(sent)) {
-      final old = vs.getprop(had, item[0]);
-      if (vs.islist(item[1]) && vs.islist(old)) {
-        vs.setprop(had, item[0], []);
-      } else if (vs.ismap(item[1]) && vs.ismap(old)) {
-        clear(old, item[1]);
-      }
-    }
-  }
-
-  clear(held, given);
-  return vs.merge([held, given]);
-}
-
 class TestFeature extends BaseFeature {
   dynamic _client;
   int _netcalls = 0;
@@ -276,7 +258,7 @@ class TestFeature extends BaseFeature {
         if (null == ent) {
           return respond(fctx, 404, null, {'statusText': S_NOT_FOUND});
         } else {
-          _takeOver(ent, record);
+          vs.merge([ent, record]);
           vs.delprop(ent, r'$KEY');
           final out = vs.clone(ent);
           return respond(fctx, 200, out);
@@ -303,7 +285,7 @@ class TestFeature extends BaseFeature {
 
         final held =
             null == _actionOf(fctx.point) ? null : vs.getprop(entmap, id);
-        final ent = held is Map ? _takeOver(held, record) : vs.clone(record);
+        final ent = held is Map ? vs.merge([held, record]) : vs.clone(record);
         vs.setprop(ent, 'id', id);
 
         // A record created during the run is found by the same keys as seed
