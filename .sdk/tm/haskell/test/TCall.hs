@@ -18,7 +18,7 @@ import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO
 import System.Timeout (timeout)
 
-import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, isNullish, jsonify, keysof, listItems)
+import VoxgigStruct (Value (..), pattern Str, clone, emptyMap, isNullish, jsonify, keysof, listItems, mapEntries)
 import SdkTypes
 import SdkHelpers
 import SdkConfig (makeConfig, makeFeature)
@@ -819,6 +819,13 @@ seededRecords c = do
     sdk <- seeded ["id"] [("a", [("size", VNum 2)]), ("b", [("size", Str "2")]), ("c", [("size", VNum 3)])]
     found <- forM [VNum 2, Str "2", VNum 4] $ \size -> mapM ident =<< call sdk eList [("size", size)]
     pure (found == [["a", "b"], ["a", "b"], []])
+
+  runTest c "call.test_mode_clears_a_field_that_an_update_gives_as_null" $ do
+    sdk <- seeded ["id"] [("m1", [("title", Str "one")])]
+    changed <- call sdk eUpdate [("id", Str "m1"), ("title", VNull)]
+    loaded <- call sdk eLoad [("id", Str "m1")]
+    titles <- forM [changed, loaded] $ \ent -> lookup "title" <$> (mapEntries =<< eDataGet ent)
+    pure (all (\held -> case held of Just VNull -> True; _ -> False) titles)
 
   runTest c "call.test_mode_keeps_no_raw_body_in_a_record" $ do
     sdk <- seeded ["id"] [("m1", [("title", Str "one")])]

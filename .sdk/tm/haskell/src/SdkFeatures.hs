@@ -2120,9 +2120,7 @@ testFeature = do
       recordOf fctx = do
         rd <- readIORef (cReqdata fctx)
         case rd of VMap _ -> withoutKeys ["$body", "$action"] rd; _ -> emptyMap
-      writeInto held record = do
-        ks <- keysof record
-        forM_ ks $ \k -> getp record k >>= setp held k
+      writeInto held record = mapEntries record >>= mapM_ (uncurry (setp held))
       makeMock entity = \fctx _url _fd -> withMVar answering $ \() -> do
         op <- readIORef (cOp fctx)
         entmapV <- getp entity (opEntity op)

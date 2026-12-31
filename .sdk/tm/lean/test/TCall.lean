@@ -633,6 +633,11 @@ def keptRecordCases : SIO Unit := do
   SdkUtility.sp made "title" (.str "changed")
   let held ← titleOf sdk "id" (.str "m2")
   check (held == "two") s!"and a change to an answer does not reach it ({held})"
+  let cleared ← SdkRuntime.opUpdate sdk "zzmoon" (← emptyMap)
+    (← newMap #[("id", .str "m2"), ("title", .null)]) ctrl
+  let loaded ← SdkRuntime.opLoad sdk "zzmoon" (← newMap #[("id", .str "m2")]) ctrl
+  let titles ← #[cleared, loaded].mapM (lookupRaw · (.str "title"))
+  check (titles == (#[.null, .null] : Array Value)) "and a null that an update gives clears its field"
 
 /-- A call that names an action acts on the record its id names. The action
     stands first, as in a GraphQL API whose fields it is read from. -/

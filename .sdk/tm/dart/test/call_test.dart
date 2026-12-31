@@ -159,16 +159,19 @@ class _Volume extends ProjectNameEntityBase {
 
   _Volume make() => _Volume(client);
 
-  // The ids of the records one call answers.
-  Future<List<dynamic>> ids(String action, Map<String, dynamic> args) async {
+  // The records one call answers.
+  Future<List<dynamic>> records(String action, Map<String, dynamic> args) async {
     final found = await stream(action, {
       ['create', 'update'].contains(action) ? 'reqdata' : 'reqmatch': args
     }).toList();
     return [
-      for (final item in found)
-        (item is ProjectNameEntityBase ? item.data() : item)['id']
+      for (final item in found) item is ProjectNameEntityBase ? item.data() : item
     ];
   }
+
+  // The ids of those records.
+  Future<List<dynamic>> ids(String action, Map<String, dynamic> args) async =>
+      [for (final record in await records(action, args)) record['id']];
 }
 
 // Throws at the hooks named, and keeps the last context it was handed.
@@ -556,6 +559,17 @@ void tests() {
       deepEqual(['v2'], await volume.ids('update', {'shelf_id': 'b', 'title': 'new'}));
       await volume.ids('remove', {'shelf_id': 'b'});
       deepEqual(['v1', 'v3'], await volume.ids('list', {}));
+    });
+
+    test('a null that an update gives clears its field', (t) async {
+      final volume = _Volume.seeded({
+        'v1': {'title': 'one', 'size': 2}
+      });
+      final cleared = [
+        {'id': 'v1', 'title': null, 'size': 2}
+      ];
+      deepEqual(cleared, await volume.records('update', {'id': 'v1', 'title': null}));
+      deepEqual(cleared, await volume.make().records('load', {'id': 'v1'}));
     });
 
     test('a parameter the entity holds counts as one the call gives', (t) async {

@@ -258,9 +258,6 @@ class TestFeature extends BaseFeature {
         if (null == ent) {
           return respond(fctx, 404, null, {'statusText': S_NOT_FOUND});
         } else {
-          // Dart's single null stands in for the donor's undefined: merge
-          // must not overwrite stored values with absent ones.
-          record.removeWhere((key, val) => null == val);
           vs.merge([ent, record]);
           vs.delprop(ent, r'$KEY');
           final out = vs.clone(ent);
@@ -288,9 +285,6 @@ class TestFeature extends BaseFeature {
 
         final held =
             null == _actionOf(fctx.point) ? null : vs.getprop(entmap, id);
-        if (held is Map) {
-          record.removeWhere((key, val) => null == val);
-        }
         final ent = held is Map ? vs.merge([held, record]) : vs.clone(record);
         vs.setprop(ent, 'id', id);
 
