@@ -14,7 +14,7 @@ import Numeric (showEFloat)
 
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), condenseGuard, dummyInj, emptyList, emptyMap, mkList, mkMap, opPut
-  , getprop, getpropAlt, getpropRaw, setprop, delprop, getpath, getelem, keysof, listItems, mapEntries
+  , getprop, getpropAlt, getpropRaw, setprop, delprop, getpath, getelem, keysof, listItems
   , clone, isnode, ismap, islist, isfunc, iskey, isNoval, isNullish, vint
   , vIsTrue, vStrEq, jsonEncode )
 
@@ -265,17 +265,8 @@ hasBody res = do
 
 -- ----- JSON compact encode (for request bodies) -----
 
--- A name without a value is left out, as it has no form in JSON. A list keeps
--- the place of such an item as a null.
 jsonifyCompact :: Value -> IO String
-jsonifyCompact v = present v >>= jsonEncode False Nothing
-  where
-    present val = case val of
-      VMap _ -> do
-        held <- mapEntries val
-        jo =<< sequence [(,) name <$> present item | (name, item) <- held, not (isNoval item)]
-      VList _ -> listItems val >>= mapM present >>= ja
-      _ -> pure val
+jsonifyCompact v = jsonEncode False Nothing v
 
 -- ----- pipeline-object constructors (Value maps) -----
 
