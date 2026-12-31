@@ -470,14 +470,6 @@ def matching (ctx entmap : Value) (given : Array String) : SIO (Array (String ×
     if means then out := out.push (key, ent)
   pure out
 
-/-- Writes what a call gives into a stored record: a map name by name, a list
-    whole. -/
-partial def takeOver (held given : Value) : SIO Unit := do
-  for (key, val) in (← mapEntriesOf given) do
-    let old ← gp held key
-    if SdkUtility.isMapV val && SdkUtility.isMapV old then takeOver old val
-    else SdkUtility.sp held key val
-
 /-- What the store answers a call with, or none where it holds no record the
     call means. A record keeps no `$body`, which is for the wire alone, and no
     `$action`. An action has an endpoint of its own: it writes into the record
@@ -513,7 +505,7 @@ def mockOp (ctx : Value) : SIO (Option Value) := do
     SdkUtility.sp sent "id" eid
     let held ← if isNv action then pure Value.noval else gp entmap (idText eid)
     if SdkUtility.isMapV held then
-      takeOver held sent
+      for (k, v) in (← mapEntriesOf sent) do SdkUtility.sp held k v
       return some (← clone held)
     for f in (← ownIdFields (← gp client "config") entityName) do
       if isNv (← gp sent f) then SdkUtility.sp sent f eid
@@ -523,7 +515,7 @@ def mockOp (ctx : Value) : SIO (Option Value) := do
     let found ← matching ctx entmap given
     match found[0]? with
     | some (_, ent) => do
-      takeOver ent sent
+      for (k, v) in (← mapEntriesOf sent) do SdkUtility.sp ent k v
       return some (← clone ent)
     | none => return none
   | _ => return none

@@ -1282,30 +1282,21 @@ tests c = do
     codes <- mapM (\path -> asked "http://h" "" path []) ["/x?user={name}", "/x#{name}"]
     pure (codes == ["url_param_missing", "url_param_missing"])
 
-  -- The URL of a path whose parameter holds this value, or the refusal's code.
-  let filled path at = do
-        cl <- client; ctx <- mkCtx cl "load"
-        params <- jo [("id", at)]
-        writeIORef (cSpec ctx) =<< newSpec =<< jo [("base", Str "http://h"), ("path", Str path), ("params", params)]
-        writeIORef (cResult ctx) =<< newResult =<< emptyMap
-        (url, merr) <- makeUrlUtil ctx
-        maybe (pure (vstring url)) errCode merr
-
-  runAction c "make_url.a_whole_dot_or_two_are_refused_only_where_the_route_holds_the_parameter" $
-    forM_ [".", ".."] $ \ident ->
-      forM_ [("/graphql", "http://h/graphql"), ("/x?q={id}", "http://h/x?q=" ++ ident), ("/x/{id}", "url_param_invalid")] $
-        \(path, want) -> do
-          got <- filled path (Str ident)
-          ensure (got == want) ("expected " ++ want ++ ", got " ++ got)
-
   runAction c "make_url.a_list_or_a_map_in_a_path_goes_out_in_the_simple_style_and_an_empty_one_fills_nothing" $ do
     words' <- ja [Str "a", Str "b c"]; mixed <- ja [VNum 1, VNull, VBool True]
     named <- jo [("r", VNum 1), ("g", VBool True), ("n", VNull)]
     none <- emptyList; bare <- emptyMap; nulls <- ja [VNull]; up <- ja [Str ".."]
+    let filled at = do
+          cl <- client; ctx <- mkCtx cl "load"
+          params <- jo [("id", at)]
+          writeIORef (cSpec ctx) =<< newSpec =<< jo [("base", Str "http://h"), ("path", Str "/x/{id}"), ("params", params)]
+          writeIORef (cResult ctx) =<< newResult =<< emptyMap
+          (url, merr) <- makeUrlUtil ctx
+          maybe (pure (vstring url)) errCode merr
     forM_ [ (words', "http://h/x/a,b%20c"), (mixed, "http://h/x/1,true"), (named, "http://h/x/g,true,r,1")
           , (Str "a,b", "http://h/x/a%2Cb"), (none, "url_param_missing"), (bare, "url_param_missing")
           , (nulls, "url_param_missing"), (up, "url_param_invalid") ] $ \(at, want) -> do
-      got <- filled "/x/{id}" at
+      got <- filled at
       ensure (got == want) ("expected " ++ want ++ ", got " ++ got)
 
   let json = jsonRead . T.pack
@@ -1365,34 +1356,10 @@ tests c = do
           val <- json ("{\"a\":" ++ text ++ ",\"z\":1}")
           askedQuery val "deepObject" VNoval
     forM_ [ ("[500,1000]", "500,1000"), ("[\"Brand\",\"a, b\"]", "Brand,a, b"), ("[1,null,true]", "1,true")
-          , ("null", "") ] $ \(text, want) -> do
+          , ("{\"b\":1}", "{\"b\":1}"), ("[5,{\"b\":1}]", "[5,{\"b\":1}]"), ("[[1],2]", "[[1],2]"), ("null", "") ] $ \(text, want) -> do
       held <- escurlS want
       same ("q%5Ba%5D=" ++ held ++ "&q%5Bz%5D=1") =<< sent text
     forM_ ["[]", "[null]"] $ \text -> same "q%5Bz%5D=1" =<< sent text
-
-  runAction c "make_url.under_deep_object_a_list_or_a_map_goes_out_in_brackets" $ do
-    let quoted = map (\ch -> if ch == '\'' then '"' else ch)
-        escaped pair = let (name, held) = break (== '=') pair in
-          (\key text -> key ++ "=" ++ text) <$> escurlS name <*> escurlS (drop 1 held)
-    -- A value, and the pairs that a query sends for it.
-    forM_ [ ("'x y'", ["q=x y"]), ("{'b':1,'c d':'x y'}", ["q[b]=1", "q[c d]=x y"])
-          , ("{'b':{'d':{'e':true},'c':2}}", ["q[b][d][e]=true", "q[b][c]=2"])
-          , ("['x y',2,false]", ["q[]=x y", "q[]=2", "q[]=false"])
-          , ("[{'b':'p','c':2},{'b':'r'}]", ["q[0][b]=p", "q[0][c]=2", "q[1][b]=r"])
-          , ("[1,{'b':2},'c']", ["q[0]=1", "q[1][b]=2", "q[2]=c"])
-          , ("[[1,2],[3]]", ["q[0][]=1", "q[0][]=2", "q[1][]=3"])
-          , ("{'b':[1,'x y']}", ["q[b]=1,x y"]), ("{'b':{'c':[1,2]}}", ["q[b][c][]=1", "q[b][c][]=2"])
-          , ("{'b':[{'c':1,'d':[2,3]},4]}", ["q[b][0][c]=1", "q[b][0][d][]=2", "q[b][0][d][]=3", "q[b][1]=4"])
-          , ("{'b':[[1],2]}", ["q[b][0][]=1", "q[b][1]=2"])
-          , ("[null,1]", ["q[]=1"]), ("[null,{'b':1,'c':null}]", ["q[1][b]=1"])
-          , ("{'b':null,'c':{'d':null},'e':[null]}", ["q[b]="])
-          , ("{}", []), ("[]", []), ("{'b':{},'c':[],'d':[{}]}", [])
-          , ("{'b':'','c':['']}", ["q[b]=", "q[c]="])
-          , ("{'b':2.50,'c':[{'d':9007199254740993}]}", ["q[b]=2.5", "q[c][0][d]=9007199254740992"])
-          ] $ \(text, pairs) -> do
-      val <- json (quoted text)
-      want <- intercalate "&" <$> mapM escaped pairs
-      forM_ [VNoval, VBool False] $ \explode -> same want =<< askedQuery val "deepObject" explode
 
   -- It would never end in the JSON writer.
   runAction c "make_url.a_list_that_holds_itself_still_goes_out" $ do
@@ -1401,8 +1368,6 @@ tests c = do
     modifyIORef held (++ [ring])
     got <- askedWith ring VNoval
     ensure ("http://h/x/1," `isPrefixOf` got) got
-    deep <- jo [("a", ring)] >>= \val -> askedQuery val "deepObject" VNoval
-    ensure ("q%5Ba%5D=" `isPrefixOf` deep) deep
 
   runTest c "make_request.guard_no_spec" $ do
     cl <- client; ctx <- mkCtx cl "load"

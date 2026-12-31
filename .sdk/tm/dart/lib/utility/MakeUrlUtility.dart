@@ -51,10 +51,10 @@ dynamic makeUrl(dynamic ctx) {
     final key = item[0];
     final sent = simpleItems(item[1]);
     if (sent.isNotEmpty) {
-      // A whole . or .. in the route is a dot segment, which moves the request
-      // to another one.
+      // A whole . or .. is a dot segment, which moves the request to another
+      // route.
       final text = sent.map(_esc).join(',');
-      if (url.contains('{$key}') && ('.' == text || '..' == text)) {
+      if ('.' == text || '..' == text) {
         return ctx.error('url_param_invalid',
             'URL path parameter $key cannot be "$text".');
       }
@@ -145,55 +145,29 @@ List<dynamic> simpleItems(dynamic val) {
 
 String _esc(dynamic val) => null == val ? '' : vs.escurl(wireText(val));
 
-// A value as the pairs that brackets send: a map's under each name, a list's
-// under [] where every item is plain, else under its position. A null sends
-// nothing.
-List<(String, dynamic)> deepPairs(String name, dynamic val) {
-  if (null == val) return const [];
-  if (val is! Map && val is! List) return [(name, val)];
-  final flat = isFlat(val);
-  final held = val is Map ? val : (val as List).asMap();
-  return [
-    for (final item in held.entries)
-      ...deepPairs('$name[${flat ? '' : item.key}]', item.value),
-  ];
-}
-
-// What a name of a deepObject's map holds: a list of plain values is one text,
-// with commas, and a null an empty one.
-dynamic _deepHeld(dynamic val) {
-  if (null == val || !isFlat(val)) return val ?? '';
-  final sent = simpleItems(val).map(wireText);
-  return sent.isEmpty ? null : sent.join(',');
-}
-
 // A query value as its parameter's style and explode send it, where OpenAPI's
-// default is form and exploded. An empty list or map sends nothing. A followed
-// link's names go out as it holds them, declared or not.
+// default is form and exploded. An empty list or map sends nothing. A list in a
+// deepObject's map goes out as its items, unless one of them is a list or a map.
 List<String> queryPairs(dynamic ctx, dynamic key, dynamic val) {
   final isList = vs.islist(val);
   final isMap = vs.ismap(val);
   if (!isList && !isMap) return [_esc(key) + '=' + _esc(val)];
-  final arg = true == ctx.spec.followed ? null : queryArg(ctx.point, key);
+  final arg = queryArg(ctx.point, key);
   final style = vs.getprop(arg, 'style');
   final styleName = style is String ? style : 'form';
   final flag = vs.getprop(arg, 'explode');
   final explode = flag is bool ? flag : 'form' == styleName;
-  if ('deepObject' == styleName) {
-    final held = isList
-        ? deepPairs('$key', val)
-        : [
-            for (final item in vs.items(val))
-              ...deepPairs('$key[${item[0]}]', _deepHeld(item[1])),
-          ];
-    return [for (final (name, item) in held) _esc(name) + '=' + _esc(item)];
-  }
   final pairs = <String>[];
   final parts = <String>[];
   for (final item in vs.items(val)) {
     final k = item[0].toString();
     final v = item[1];
-    if (explode) {
+    if (isMap && 'deepObject' == styleName) {
+      final held = isFlat(v) ? simpleItems(v) : [v];
+      if (held.isNotEmpty) {
+        pairs.add(_esc('$key[$k]') + '=' + held.map(_esc).join('%2C'));
+      }
+    } else if (explode) {
       pairs.add(_esc(isList ? key : k) + '=' + _esc(v));
     } else if (isList) {
       parts.add(_esc(v));

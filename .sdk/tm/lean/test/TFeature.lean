@@ -118,19 +118,16 @@ def slotValue (place name url : String) (f : Value) : SIO (Option String) := do
     | .str a => pure (some a)
     | _ => pure none
 
-/-- Is `h` the credential `token` in the form prepareAuth writes for `scheme` in
-    `place`: in a header, behind the prefix a default client resolves, or the
-    scheme's own where its set holds several, and, under HTTP Basic, as the
-    encoded `token:secret` pair. -/
-def credentialIs (scheme : Value) (lone : Bool) (place : String) (h : Option String)
-    (token secret : String) : SIO Bool := do
+/-- Is `h` the credential `token` in the form prepareAuth writes in `place`:
+    in a header, behind the prefix a default client resolves and, under the
+    first scheme's HTTP Basic, as the encoded `token:secret` pair. -/
+def credentialIs (place : String) (h : Option String) (token : String) (secret : String := "") :
+    SIO Bool := do
   if place != "header" then return h == some token
-  let held ← if lone then do
-      let options ← Sdk.options (← TestUtility.testSdk (← emptyMap) (← emptyMap))
-      SdkOption.walkKeys options (TestUtility.keysOf (TestUtility.pathOf "auth.prefix"))
-    else gp (← gp scheme "auth") "prefix"
-  let pfx := SdkUtility.vs held
-  let value := if (← gpS scheme "kind") == "basic" then
+  let held ← Sdk.options (← TestUtility.testSdk (← emptyMap) (← emptyMap))
+  let pfx := SdkUtility.vs (← SdkOption.walkKeys held
+    (TestUtility.keysOf (TestUtility.pathOf "auth.prefix")))
+  let value := if (← gpS (← TestUtility.firstScheme) "kind") == "basic" then
     SdkUtility.base64Encode (token ++ ":" ++ secret) else token
   pure (h == some (if pfx == "" then value else pfx ++ " " ++ value))
 
@@ -796,8 +793,8 @@ def pagingCases : SIO Unit := do
     answer 200.0 "OK" (← newMap kvs) hdrs
   let link (l : String) : SIO (Value × Option Value) := body #[] #[("Link", .str l)]
   let (cur, _) ← pagingWalk #[("limit", .num 5.0)] #[body #[("next_cursor", .str "c2")], okReply]
-  check (cur.size == 2 && hasSub cur[0]! "limit=5" && hasSub cur[1]! "cursor=c2" &&
-      hasSub cur[1]! "limit=5" && !cur.any (hasSub · "page="))
+  check (cur.size == 2 && hasSub cur[0]! "page=1" && hasSub cur[0]! "limit=5" &&
+      hasSub cur[1]! "cursor=c2" && hasSub cur[1]! "limit=5" && !hasSub cur[1]! "page=")
     s!"paging: a body cursor is sent as the next request's cursor ({cur})"
   let (fol, _) ← pagingWalk #[] #[link "<http://api.test/widget?page=2&q=x%20y>; rel=\"next\"", okReply]
   check (fol.size == 2 && fol[1]! == "http://api.test/widget?page=2&q=x%20y")
@@ -1062,25 +1059,25 @@ def pagingTable : String := r#"[
     "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
   {"name": "a total", "page": {"total": "body.meta.count"},
     "res": {"meta": {"count": 240}},
-    "urls": ["/w"], "paging": {"totalCount": 240, "hasMore": false}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
   {"name": "a total the header states", "page": {"total": "body.meta.count"},
     "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
-    "urls": ["/w"], "paging": {"totalCount": 5, "hasMore": false}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
   {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
     "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
-    "urls": ["/w", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
   {"name": "a route that takes a cursor", "query": ["cursor"],
     "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
   {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
     "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
   {"name": "a blank cursor",
     "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
-    "urls": ["/w", "/w?cursor=c2"],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
     "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
   {"name": "a blank header",
     "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
       {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
-    "urls": ["/w", "/w?page=2"],
+    "urls": ["/w?page=1", "/w?page=2"],
     "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
   {"name": "a cursor of 0", "query": ["cursor"],
     "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
@@ -1088,10 +1085,10 @@ def pagingTable : String := r#"[
   {"name": "a next page of 0",
     "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
       {"res": {}, "headers": {"x-next-page": "0"}}],
-    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
   {"name": "a next page of false",
     "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
-    "urls": ["/w", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
   {"name": "more pages by their number", "query": ["page"],
     "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
       {"res": {"has_more": false}}],
@@ -1103,19 +1100,19 @@ def pagingTable : String := r#"[
     "bodies": [{"page": 1}, {"page": 2}]},
   {"name": "more pages and nothing to ask with",
     "answers": [{"res": {"has_more": true}}],
-    "urls": ["/w"],
+    "urls": ["/w?page=1"],
     "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
-  {"name": "a link to the page just asked for", "query": ["page"], "options": {"limit": 5},
+  {"name": "a link to the page just asked for", "options": {"limit": 5},
     "answers": [{"res": {"next": "/w?page=1"}}],
     "urls": ["/w?limit=5&page=1"],
     "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
-  {"name": "the page number just asked for", "query": ["page"],
+  {"name": "the page number just asked for",
     "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
     "urls": ["/w?page=1", "/w?page=2"],
     "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
   {"name": "a cursor that comes back",
     "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
-    "urls": ["/w", "/w?cursor=c2"],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
     "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
   {"name": "a scroll until a page is empty", "query": ["cursor"],
     "page": {"cursor": "headers.x-cursor"},
@@ -1138,21 +1135,21 @@ def pagingTable : String := r#"[
     "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
   {"name": "a cursor beside an empty next cursor",
     "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
-    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
   {"name": "a link to another origin",
     "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
-    "urls": ["/w"],
+    "urls": ["/w?page=1"],
     "paging": {"next": null, "foreign": "https://other.test/w?page=2",
       "hasMore": false, "unreachable": true}},
   {"name": "a URL for the next page",
     "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
-    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
   {"name": "a path for the next page",
     "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
-    "urls": ["/w", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
   {"name": "a page number where a next is a link", "options": {"next": "url"},
     "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
-    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "hasMore": false}}
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}}
 ]"#
 
 /-- The rest of that table. -/
@@ -1173,11 +1170,11 @@ def pagingTableRest : String := r#"[
   {"name": "a link inside a next",
     "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
       {"res": {"next": {"page": 4}}}],
-    "urls": ["/w", "/w?after=2", "/w?after=3"],
+    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
     "paging": {"next": null, "cursor": null, "hasMore": false}},
   {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
     "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
-    "urls": ["/w", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
   {"name": "a next that is a flag", "query": ["page"],
     "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
     "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
@@ -1244,7 +1241,7 @@ def pagingTableRest : String := r#"[
     "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
   {"name": "a page count on a route that takes no page",
     "answers": [{"res": {"totalPages": 3}}],
-    "urls": ["/w"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
   {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
     "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
       {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
@@ -1254,36 +1251,6 @@ def pagingTableRest : String := r#"[
     "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
       {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
     "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
-  {"name": "a cursor under the name the model records", "query": ["marker"],
-    "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
-    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": ""}}],
-    "urls": ["/w", "/w?marker=m2"], "paging": {"cursor": null, "hasMore": false}},
-  {"name": "a page number and a size under the names the model records", "options": {"limit": 2},
-    "query": ["pageNumber", "perPage"],
-    "page": {"param": {"page": "pageNumber", "limit": "perPage"}, "start": 0},
-    "answers": [{"res": {"totalPages": 2}}, {"res": {"totalPages": 2}}],
-    "urls": ["/w?pageNumber=0&perPage=2", "/w?pageNumber=1&perPage=2"],
-    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
-  {"name": "a name an option sets over the one the model records", "query": ["after", "marker"],
-    "options": {"cursorParam": "after"},
-    "page": {"cursor": "body.next_marker", "param": {"cursor": "marker"}},
-    "answers": [{"res": {"next_marker": "m2"}}, {"res": {"next_marker": null}}],
-    "urls": ["/w", "/w?after=m2"], "paging": {"cursor": null, "hasMore": false}},
-  {"name": "a first page an option sets over the one the model records", "query": ["page"],
-    "options": {"startPage": 1}, "page": {"start": 0}, "answers": [{"res": {"totalPages": 1}}],
-    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
-  {"name": "a place whose name holds a dot", "page": {"next": "body.@odata.nextLink"},
-    "answers": [{"res": {"@odata.nextLink": "http://api.test/w?skip=2"}}, {"res": {}}],
-    "urls": ["/w", "/w?skip=2"], "paging": {"next": null, "hasMore": false}},
-  {"name": "a place inside another whose name holds a dot", "page": {"cursor": "body.meta.next.id"},
-    "query": ["cursor"], "answers": [{"res": {"meta": {"next.id": "c2"}}}, {"res": {"meta": {}}}],
-    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
-  {"name": "a first page an option sets on a route that declares no page", "options": {"startPage": 1},
-    "answers": [{"res": {"next_page": 2}}, {"res": {}}],
-    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
-  {"name": "a first page an option sets on a route that takes a cursor", "options": {"startPage": 1},
-    "query": ["cursor"], "answers": [{"res": {}}], "urls": ["/w"],
-    "paging": {"cursor": null, "hasMore": false}},
   {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
     "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
       {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
@@ -1312,8 +1279,8 @@ def pagingPoint (row : Value) : SIO Value := do
   let query ← (← listItemsOf (← gp row "query")).mapM fun n =>
     newMap #[("name", n), ("orig", n), ("kind", .str "query")]
   let fields ← listItemsOf (← gp row "fields")
-  let page := (← mapEntriesOf (← gp row "page")).map fun (part, held) =>
-    (part, match held with | .str path => Value.str ("`" ++ path ++ "`") | _ => held)
+  let page := (← mapEntriesOf (← gp row "page")).map fun (part, path) =>
+    (part, Value.str ("`" ++ SdkUtility.vs path ++ "`"))
   let transform ← newMap #[("req", .str "`reqdata`"), ("res", .str "`body`"), ("page", ← newMap page)]
   newMap #[("kind", .str "http"), ("method", .str (if fields.isEmpty then "GET" else "POST")),
     ("parts", parts), ("args", ← newMap #[("query", ← newList query)]), ("fields", ← newList fields),
@@ -1332,8 +1299,8 @@ def pagingRow (row : Value) : SIO (Array String) := do
   SdkUtility.sp config "entity" (← newMap #[("w", ent)])
   let w ← mkWire
   let options := (← mapEntriesOf (← gp row "options")).map fun (name, v) =>
-    (match name with | "startPage" => "start" | "cursorParam" => "param.cursor" | _ => name, v)
-  let opts ← liveOpts #[("paging", ← TestUtility.nested (#[("active", .bool true)] ++ options))]
+    (if name == "startPage" then "start" else name, v)
+  let opts ← liveOpts #[("paging", ← onOpts options)]
   let c ← TestUtility.mkClientWith opts (← jsonEncode config) (recording w (do
     let sent ← w.calls.get
     let given := answers[min sent answers.size - 1]!
@@ -1525,8 +1492,7 @@ def apikeyWireCases : SIO Unit := do
   match (← TestUtility.sdkCalls)[0]? with
   | none => IO.println s!"skip - pipeline credential: {TestUtility.uncalledReason}"
   | some call =>
-    let first ← TestUtility.firstScheme
-    if (← gpS first "kind") == "hmac" then
+    if (← gpS (← TestUtility.firstScheme) "kind") == "hmac" then
       IO.println "skip - pipeline credential: the first scheme signs, which the hmac feature does"
       return
     let holder ← newMap #[("config", ← SdkJson.jsonRead SdkConfig.configJson)]
@@ -1539,25 +1505,14 @@ def apikeyWireCases : SIO Unit := do
       let resp ← newMap #[("status", .num 200.0), ("statusText", .str "OK"),
                           ("body", ← emptyMap), ("headers", ← emptyMap)]
       pure (resp, none)
-    let mut schemes := #[first]
-    if let some set := (← TestUtility.configSets)[0]? then schemes ← TestUtility.setSchemesOf set
-    let slotOf (scheme : Value) : SIO (String × String) := do
-      pure (SdkUtility.credentialPlace (← SdkOption.schemeIn scheme) (← gp (← gp scheme "auth") "name"))
-    -- Of schemes that share a place, the last one's credential is sent.
-    let mut given : Array (String × Value) := #[]
-    let mut placed := first
-    for scheme in schemes do
-      let ids ← TestUtility.setIds (← TestUtility.loneSet scheme)
-      for i in [0:ids.size] do
-        given := given.push (TestUtility.settingPath ids[i]!,
-          .str (if i == 0 then "WIREKEY01" else "WIRESECRET02"))
-      if (← slotOf scheme) == (← slotOf first) then placed := scheme
+    let given ← TestUtility.credentialPairs none (.str "WIREKEY01") (.str "WIRESECRET02")
+    let secret := if 1 < given.size then "WIRESECRET02" else ""
     let opts ← TestUtility.nested given
     let c ← TestUtility.mkClientWith opts SdkConfig.configJson stub
     let _ ← TestUtility.runCall c call (← emptyMap)
     check ((← sent.get) == 1) "pipeline: the live client reached the transport exactly once"
     if (← SdkUtility.authDeclared c) then
-      check (← credentialIs placed (schemes.size == 1) place (← seen.get) "WIREKEY01" "WIRESECRET02")
+      check (← credentialIs place (← seen.get) "WIREKEY01" secret)
         "pipeline: the credential reaches the wire in the slot its scheme names"
     else
       check ((← seen.get).isNone)

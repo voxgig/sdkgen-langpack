@@ -130,12 +130,10 @@ def graphqlCases : SIO Unit := do
   let (client, sent) ← calls "update" ("{\"kind\": \"graphql\", \"method\": \"POST\", " ++
     "\"orig\": \"moonUpdate\", \"parts\": [], \"args\": {}, \"graphql\": {\"doc\": \"q\", \"vars\": [" ++
     "{\"name\": \"id\", \"from\": \"id\"}, {\"name\": \"input\", \"from\": \"\"}]}}")
-  for id in #["m1", "."] do
-    let given ← newMap #[("id", .str id), ("title", .str "T")]
-    let _ ← SdkRuntime.opUpdate client "zzmoon" (← emptyMap) given (← emptyMap)
+  let given ← newMap #[("id", .str "m1"), ("title", .str "T")]
+  let _ ← SdkRuntime.opUpdate client "zzmoon" (← emptyMap) given (← emptyMap)
   let bodies := (← sent.get).map (·.2)
-  check (bodies == #["m1", "."].map fun id =>
-      "{\"query\":\"q\",\"variables\":{\"id\":\"" ++ id ++ "\",\"input\":{\"title\":\"T\"}}}")
+  check (bodies == #["{\"query\":\"q\",\"variables\":{\"id\":\"m1\",\"input\":{\"title\":\"T\"}}}"])
     s!"a GraphQL input object leaves out what another variable takes ({bodies})"
   for (named, status, code, missing) in
       [("\"type\": \"NOT_FOUND\", ", 200.0, "request_notfound", true),
@@ -384,12 +382,10 @@ def trailingSlashCases : SIO Unit := do
 
 def followedLinkCases : SIO Unit := do
   -- The requests of a walk after its first, where the server answers with
-  -- these links in turn. The list declares `range` in brackets.
-  let point := moonPoint.replace "\"args\": {}"
-    "\"args\": {\"query\": [{\"name\": \"range\", \"orig\": \"range\", \"style\": \"deepObject\"}]}"
+  -- these links in turn.
   let walk (base : String) (links : Array String) : SIO (Array String) := do
     let sent ← IO.mkRef #[]
-    let client ← clientOver (action := "list") (point := point)
+    let client ← clientOver (action := "list") (point := moonPoint)
       (options := #[("base", .str base), ("feature.paging.active", .bool true)]) fun _ url _ => do
         let headers := match links[(← sent.get).size]? with
           | some link => #[("link", Value.str s!"<{link}>; rel=\"next\"")]
@@ -409,13 +405,7 @@ def followedLinkCases : SIO Unit := do
       ("http://api.test", #["/.//other.test/items?page=2"],
         #["http://api.test//other.test/items?page=2"], "that starts with two slashes stays on the host"),
       ("/api", #["/.//other.test/items?page=2"], #["/other.test/items?page=2"],
-        "names no host where the base has none"),
-      ("http://api.test", #["/page?cursor=n5&tag=a&tag=b%20c&tag=d"],
-        #["http://api.test/page?cursor=n5&tag=a&tag=b%20c&tag=d"],
-        "keeps each value of a name it repeats"),
-      ("http://api.test", #["/page?cursor=n6&range=a&range=b"],
-        #["http://api.test/page?cursor=n6&range=a&range=b"],
-        "repeats an argument as it stands there")] do
+        "names no host where the base has none")] do
     let sent ← walk base links
     check (sent == want) s!"a followed link {msg} ({sent})"
 
@@ -695,31 +685,6 @@ def keptRecordCases : SIO Unit := do
   let titles ← #[cleared, loaded].mapM (lookupRaw · (.str "title"))
   check (titles == (#[.null, .null] : Array Value)) "and a null that an update gives clears its field"
 
-/-- A list that a call gives takes the stored one's place, and a map is merged
-    name by name. -/
-def replacedListCases : SIO Unit := do
-  let own := pointOf ["moon", "{id}"] []
-  let ctrl ← emptyMap
-  for action in #["", "lend"] do
-    let sdk ← mockOf [("load", [own]), ("update", [own]),
-      ("create", [own, pointOf ["moon", "{id}", "lend"] [] "lend"])]
-      ("{\"m1\": {\"tags\": [\"x\", \"y\", \"z\"], \"box\": {\"codes\": [\"p\"], \"name\": \"n\", " ++
-        "\"deep\": {\"rows\": [[1, 2], {\"a\": 1, \"b\": 2}], \"kept\": true}}}}")
-    let given ← SdkJson.jsonRead ("{\"id\": \"m1\", \"tags\": [\"u\"], " ++
-      "\"box\": {\"codes\": [], \"deep\": {\"rows\": [[3], {\"a\": 4}]}}}")
-    let written ← if action == "" then SdkRuntime.opUpdate sdk "zzmoon" (← emptyMap) given ctrl
-      else do
-        SdkUtility.sp given "$action" (.str action)
-        SdkRuntime.opCreate sdk "zzmoon" given ctrl
-    let _ ← setprop (← SdkUtility.gp given "tags") (.num 0.0) (.str "late")
-    let loaded ← SdkRuntime.opLoad sdk "zzmoon" (← newMap #[("id", .str "m1")]) ctrl
-    for record in #[written, loaded] do
-      let tags ← jsonEncode (← SdkUtility.gp record "tags")
-      let box ← jsonEncode (← SdkUtility.gp record "box")
-      check (tags == "[\"u\"]" && box ==
-          "{\"codes\":[],\"name\":\"n\",\"deep\":{\"rows\":[[3],{\"a\":4}],\"kept\":true}}")
-        s!"test mode: a list that a call gives replaces the stored one ({action} {tags} {box})"
-
 /-- A call that names an action acts on the record its id names. The action
     stands first, as in a GraphQL API whose fields it is read from. -/
 def actedRecordCases : SIO Unit := do
@@ -765,7 +730,6 @@ def main (args : List String) : IO UInt32 := do
   seededRecordCases.run sctx
   routedRecordCases.run sctx
   keptRecordCases.run sctx
-  replacedListCases.run sctx
   actedRecordCases.run sctx
   let p ← npass.get
   let f ← nfail.get

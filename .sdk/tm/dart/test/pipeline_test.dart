@@ -1878,15 +1878,6 @@ void tests() {
       }
     });
 
-    test('a whole . or .. is refused only where the route holds the parameter', (t) {
-      for (final id in ['.', '..']) {
-        final given = {'params': {'id': id}};
-        equal('http://h/graphql', asked('/graphql', {}, given));
-        equal('http://h/x?q=$id', asked('/x?q={id}', {}, given));
-        equal('url_param_invalid', errcode(asked('/x/{id}', {}, given)), id);
-      }
-    });
-
     test('a list or a map in a path goes out in the simple style, and an empty one fills nothing',
         (t) {
       for (final (id, route) in <(dynamic, String)>[
@@ -2797,55 +2788,6 @@ void tests() {
       equal(404, (await call('update', reqdata: {...sent, 'id': 's9'}))['status']);
       equal(200, (await call('remove', reqmatch: sent))['status']);
       equal(7, (await call('load', reqmatch: sent))['data']?['page']);
-    });
-
-    test('a list that a call gives replaces the stored one, and a map is merged by name',
-        (t) async {
-      final lend = <String, dynamic>{
-        'parts': ['star', '{id}', 'lend'],
-        'args': {
-          'params': [
-            {'name': 'id', 'reqd': true}
-          ]
-        },
-        'select': {r'$action': 'lend'},
-      };
-      for (final (op, point) in [('update', null), ('patch', null), ('create', lend)]) {
-        final call = mock({
-          'star': <String, Map<String, dynamic>>{
-            's1': {
-              'tags': ['x', 'y', 'z'],
-              'box': {
-                'codes': ['p'],
-                'name': 'n',
-                'deep': {'rows': [[1, 2], {'a': 1, 'b': 2}], 'kept': true}
-              }
-            }
-          }
-        }, null, point);
-        final tags = ['u'];
-        final res = await call(op, reqdata: {
-          'id': 's1',
-          'tags': tags,
-          'box': {
-            'codes': [],
-            'deep': {'rows': [[3], {'a': 4}]}
-          }
-        });
-        tags.add('late');
-        final want = {
-          'tags': ['u'],
-          'box': {
-            'codes': [],
-            'name': 'n',
-            'deep': {'rows': [[3], {'a': 4}], 'kept': true}
-          },
-          'id': 's1',
-          'star_id': 's1',
-        };
-        deepEqual(want, res['data'], op);
-        deepEqual(want, (await call('load', reqmatch: {'id': 's1'}))['data'], op);
-      }
     });
 
     test('a created record carries the id its route names', (t) async {
