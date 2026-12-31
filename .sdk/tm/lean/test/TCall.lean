@@ -695,6 +695,31 @@ def keptRecordCases : SIO Unit := do
 
 /-- A call that names an action acts on the record its id names. The action
     stands first, as in a GraphQL API whose fields it is read from. -/
+/-- A list that a call gives takes the stored one's place, and a map is merged
+    name by name. -/
+def replacedListCases : SIO Unit := do
+  let own := pointOf ["moon", "{id}"] []
+  let ctrl ← emptyMap
+  for action in #["", "lend"] do
+    let sdk ← mockOf [("load", [own]), ("update", [own]),
+      ("create", [own, pointOf ["moon", "{id}", "lend"] [] "lend"])]
+      ("{\"m1\": {\"tags\": [\"x\", \"y\", \"z\"], \"box\": {\"codes\": [\"p\"], \"name\": \"n\", " ++
+        "\"deep\": {\"rows\": [[1, 2], {\"a\": 1, \"b\": 2}], \"kept\": true}}}}")
+    let given ← SdkJson.jsonRead ("{\"id\": \"m1\", \"tags\": [\"u\"], " ++
+      "\"box\": {\"codes\": [], \"deep\": {\"rows\": [[3], {\"a\": 4}]}}}")
+    let written ← if action == "" then SdkRuntime.opUpdate sdk "zzmoon" (← emptyMap) given ctrl
+      else do
+        SdkUtility.sp given "$action" (.str action)
+        SdkRuntime.opCreate sdk "zzmoon" given ctrl
+    let _ ← setprop (← SdkUtility.gp given "tags") (.num 0.0) (.str "late")
+    let loaded ← SdkRuntime.opLoad sdk "zzmoon" (← newMap #[("id", .str "m1")]) ctrl
+    for record in #[written, loaded] do
+      let tags ← SdkJson.jsonEncode (← SdkUtility.gp record "tags")
+      let box ← SdkJson.jsonEncode (← SdkUtility.gp record "box")
+      check (tags == "[\"u\"]" && box ==
+          "{\"codes\":[],\"name\":\"n\",\"deep\":{\"rows\":[[3],{\"a\":4}],\"kept\":true}}")
+        s!"test mode: a list that a call gives replaces the stored one ({action} {tags} {box})"
+
 def actedRecordCases : SIO Unit := do
   let own := [pointOf ["moon", "{id}", "lend"] ["reader"] "lend", pointOf ["moon", "{id}"] []]
   let sdk ← mockOf [("load", own), ("create", own), ("update", own), ("remove", own),
@@ -740,6 +765,7 @@ def main (args : List String) : IO UInt32 := do
   keptRecordCases.run sctx
   actedRecordCases.run sctx
   let p ← npass.get
+  replacedListCases.run sctx
   let f ← nfail.get
   IO.println s!"\ncall: PASS {p}  FAIL {f}"
   return if f > 0 then 1 else 0
