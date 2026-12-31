@@ -2,11 +2,14 @@
 import { KIT, nom } from '@voxgig/apidef'
 
 import {
+  cleanSkips,
   cmp,
   File,
   Content,
   fact,
 } from '@voxgig/sdkgen'
+
+import { dartString } from './utility_dart'
 
 
 // The canary sweep (port of the ts TestClean component): canaries in every
@@ -24,13 +27,15 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'clean_test.dart' }, () => Content(render(nom(model.const, 'Name'), auth)))
+  File({ name: 'clean_test.dart' }, () =>
+    Content(render(nom(model.const, 'Name'), auth, cleanSkips(model))))
 })
 
 
 function render(
   Name: string,
   auth: { suppressed: boolean, where: string, name: string, basic: boolean },
+  skips: { body: string, answer: string },
 ): string {
   return `// ${Name} SDK secret-redaction sweep. GENERATED — do not edit.
 //
@@ -71,6 +76,14 @@ import '../lib/utility/voxgig_struct.dart' as vs;
 
 // Generated: the credential's wire placement is fixed when the SDK is built.
 const AUTH = <String, dynamic>${JSON.stringify(auth)};
+
+const NO_CALL = 'no operation of this SDK completes against a plain 200; nothing '
+    'to sweep';
+
+// Generated: why no body of bytes is swept, '' where a write sends one, and why
+// no answer is.
+const NO_BODY = ${dartString(skips.body)};
+const NO_ANSWER = ${dartString(skips.answer)};
 
 const CANARY = <String, String>{
   'apikey': 'CANARY-APIKEY-k9x2m7q4p1',
@@ -422,12 +435,15 @@ ${Name}SDK makeSdk(Scenario scenario, List<Sink> sinks,
 }
 
 // The first call that completes against a plain 200, a list or a load before
-// a write.
-Future<Call?> usableCall() async {
+// a write. With data asked for, the first whose answer the SDK reads.
+Future<Call?> usableCall({bool data = false}) async {
   for (final call in [
     ...endpoints(const ['list', 'load']),
     ...endpoints(const ['create', 'update', 'patch', 'remove']),
   ]) {
+    if (data && 'raw' == vs.getpath(call.point, 'response.kind')) {
+      continue;
+    }
     final given = <String, dynamic>{
       'utility': {
         'fetcher': (dynamic ctx, dynamic url, dynamic fd) async =>
@@ -450,13 +466,19 @@ Future<Call?> usableCall() async {
   return null;
 }
 
-// The first call that sends a raw body the model marks binary.
+// The first write that sends a raw body the model marks binary.
 Call? binaryCall() =>
-    endpoints(const ['list', 'load', 'create', 'update', 'patch', 'remove'])
-        .where((call) {
+    endpoints(const ['create', 'update', 'patch']).where((call) {
       final body = call.point['body'];
       return body is Map && 'raw' == body['kind'] && true == body['binary'];
     }).firstOrNull;
+
+// Skips a sweep of a body of bytes, where no write sends one.
+void skipBody(dynamic t) {
+  ok(NO_BODY.isNotEmpty,
+      'a write of this SDK sends a binary body, and no call reaches it');
+  t.skip(NO_BODY);
+}
 
 // An error with a code of its own, as a library a hook calls might throw.
 class HookError implements Exception {
@@ -583,7 +605,7 @@ void tests() {
     test('no credential leaves the SDK in any form', (t) async {
       final call = await usableCall();
       if (null == call) {
-        t.skip('no operation of this SDK completes against a plain 200; nothing to sweep');
+        t.skip(NO_CALL);
         return;
       }
 
@@ -750,7 +772,7 @@ void tests() {
         (t) async {
       final call = await usableCall();
       if (null == call) {
-        t.skip('no operation of this SDK completes against a plain 200; nothing to sweep');
+        t.skip(NO_CALL);
         return;
       }
 
@@ -770,7 +792,9 @@ void tests() {
       if (true != AUTH['suppressed'] && !SIGNS) {
         final text = jsonText(err.spec) ?? '';
         ok(
+            // Of two schemes that share a place, the last one's value goes out.
             text.contains(CANARY['apikey']!) ||
+                text.contains(CANARY['secret']!) ||
                 RECORDS.any((r) => text.contains(r[1])) ||
                 text.contains(base64Encode(
                     utf8.encode(CANARY['apikey']! + ':' + CANARY['secret']!))),
@@ -799,7 +823,7 @@ void tests() {
     test('no body of bytes leaves the SDK in any form', (t) async {
       final call = binaryCall();
       if (null == call) {
-        t.skip('no operation of this SDK sends a binary body; nothing to sweep');
+        skipBody(t);
         return;
       }
 
@@ -878,7 +902,7 @@ void tests() {
         (t) async {
       final call = binaryCall();
       if (null == call) {
-        t.skip('no operation of this SDK sends a binary body; nothing to sweep');
+        skipBody(t);
         return;
       }
 
@@ -896,9 +920,9 @@ void tests() {
     });
 
     test('no response of bytes leaves the SDK in any form', (t) async {
-      final call = await usableCall();
+      final call = await usableCall(data: true);
       if (null == call) {
-        t.skip('no operation of this SDK completes against a plain 200; nothing to sweep');
+        t.skip(NO_ANSWER);
         return;
       }
 
@@ -943,9 +967,9 @@ void tests() {
 
     test('the sweep can see a response: clean switched off shows the bytes',
         (t) async {
-      final call = await usableCall();
+      final call = await usableCall(data: true);
       if (null == call) {
-        t.skip('no operation of this SDK completes against a plain 200; nothing to sweep');
+        t.skip(NO_ANSWER);
         return;
       }
 
