@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File;
+import 'dart:typed_data' show Uint8List;
 
 import 'calls.dart' show Call, endpoints;
 import 'harness.dart';
@@ -1076,18 +1077,15 @@ void tests() {
         (
           {'style': 'deepObject'},
           {
-            'at': {'b': 1},
             'empty': [],
             'gone': [null],
             'hp': [500, 1000],
             'key': [_Key('r 2'), day],
-            'mix': [5, {'b': 1}],
             'name': ['Brand', 'a, b'],
             'none': null,
             'on': [1, null, true],
           },
-          'f[at]={"b":1}&f[hp]=500,1000&f[key]=r 2,$dayText&f[mix]=[5,{"b":1}]'
-              '&f[name]=Brand,a, b&f[none]=&f[on]=1,true'
+          'f[hp]=500,1000&f[key]=r 2,$dayText&f[name]=Brand,a, b&f[none]=&f[on]=1,true'
         ),
       ]) {
         final req = await moon(style).call({
@@ -1095,6 +1093,45 @@ void tests() {
         });
         equal('GET http://api.test/moon/m1?$want', Uri.decodeComponent(req['line']),
             '$style');
+      }
+    });
+
+    test('a list or a map of a deepObject goes out in brackets', (t) async {
+      for (final (given, want) in <(dynamic, String)>[
+        ('x y', 'f=x y'),
+        ({'b': 1, 'c d': 'x y'}, 'f[b]=1&f[c d]=x y'),
+        ({'b': {'d': {'e': true}, 'c': 2}}, 'f[b][d][e]=true&f[b][c]=2'),
+        (['x y', 2, false], 'f[]=x y&f[]=2&f[]=false'),
+        (Uint8List.fromList([1, 2]), 'f[]=1&f[]=2'),
+        ([{'b': 'p', 'c': 2}, {'b': 'r'}], 'f[0][b]=p&f[0][c]=2&f[1][b]=r'),
+        ([1, {'b': 2}, 'c'], 'f[0]=1&f[1][b]=2&f[2]=c'),
+        ([[1, 2], [3]], 'f[0][]=1&f[0][]=2&f[1][]=3'),
+        ({'b': [1, 'x y']}, 'f[b]=1,x y'),
+        ({'b': {'c': [1, 2]}}, 'f[b][c][]=1&f[b][c][]=2'),
+        (
+          {'b': [{'c': 1, 'd': [2, 3]}, 4]},
+          'f[b][0][c]=1&f[b][0][d][]=2&f[b][0][d][]=3&f[b][1]=4'
+        ),
+        ({'b': [[1], 2]}, 'f[b][0][]=1&f[b][1]=2'),
+        ([null, 1], 'f[]=1'),
+        ([null, {'b': 1, 'c': null}], 'f[1][b]=1'),
+        ({'b': null, 'c': {'d': null}, 'e': [null]}, 'f[b]='),
+        (<String, dynamic>{}, ''),
+        ([], ''),
+        ({'b': {}, 'c': [], 'd': [{}]}, ''),
+        ({'b': '', 'c': ['']}, 'f[b]=&f[c]='),
+        ({'b': day, 'c': [{'d': 9007199254740993}]}, 'f[b]=$dayText&f[c][0][d]=9007199254740993'),
+        ({'b': _Key('5'), 'c': [_Key('6'), {'d': _Key('7')}]}, 'f[b]=5&f[c][0]=6&f[c][1][d]=7'),
+      ]) {
+        for (final explode in [null, false]) {
+          final calls = moon({'style': 'deepObject', 'explode': explode});
+          final req = await calls.call({
+            'reqmatch': {'id': 'm1', 'filter': given}
+          });
+          equal('GET http://api.test/moon/m1' + ('' == want ? '' : '?$want'),
+              Uri.decodeComponent(req['line']));
+          ok(!RegExp(r'[\[\] ]').hasMatch(req['line'].substring(4)), req['line']);
+        }
       }
     });
 
@@ -1132,14 +1169,19 @@ void tests() {
               said);
         }
       }
-      final said = await _refusal(() => moon({'style': 'deepObject'}).call({
-            'reqmatch': {
-              'id': 'm1',
-              'filter': {'a': [1, Object()]}
-            }
-          }));
-      ok(said.endsWith('the value of "filter.a.1" has no text (Object)'), said);
-      deepEqual([], calls.sent);
+      final deep = moon({'style': 'deepObject'});
+      for (final (given, at) in <(dynamic, String)>[
+        ({'a': [1, Object()]}, '.a.1'),
+        ({'a': [{'b': Object()}]}, '.a.0.b'),
+        ([[_Key('r1'), Object()]], '.0.1'),
+        (loop, '.self'),
+      ]) {
+        final said = await _refusal(() => deep.call({
+              'reqmatch': {'id': 'm1', 'filter': given}
+            }));
+        ok(said.contains('the value of "filter$at" has no text ('), said);
+      }
+      deepEqual([], [...calls.sent, ...deep.sent]);
 
       final req = await calls.call({
         'reqmatch': {

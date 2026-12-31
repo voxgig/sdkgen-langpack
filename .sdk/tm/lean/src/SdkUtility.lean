@@ -2285,10 +2285,31 @@ def isFlat (val : Value) : SIO Bool := do
   | .list i => pure (!((← listItems i).any fun item => isnode item))
   | _ => pure false
 
+/-- A value as the pairs that brackets send: a map's under each name, a list's
+    under [] where every item is plain, else under its position. A null sends
+    nothing, nor does a function, and a value that holds itself stays one. -/
+partial def deepPairs (name : String) (val : Value) : SIO (Array (String × Value)) := do
+  if isNullish val || isfunc val then return #[]
+  if !(isnode val) || (← hasCycle val) then return #[(name, val)]
+  let flat ← isFlat val
+  let mut held ← mapEntriesOf val
+  for item in (← listItemsOf val) do
+    held := held.push (if flat then "" else toString held.size, item)
+  let mut out : Array (String × Value) := #[]
+  for (place, item) in held do
+    out := out ++ (← deepPairs (name ++ "[" ++ place ++ "]") item)
+  pure out
+
+/-- What a name of a deepObject's map holds: a list of plain values is one text,
+    with commas, and a null an empty one. -/
+def deepHeld (val : Value) : SIO Value := do
+  if isNullish val then return .str ""
+  if !(← isFlat val) then return val
+  let texts ← simpleItems val
+  pure (if texts.isEmpty then .noval else .str (",".intercalate texts.toList))
+
 /-- A query value as its parameter's style and explode send it, where OpenAPI's
-    default is form and exploded. An empty list or map sends nothing. A list in a
-    deepObject's map goes out as its items, unless one of them is a list or a
-    map. -/
+    default is form and exploded. An empty list or map sends nothing. -/
 def queryPairs (point : Value) (key : String) (val : Value) : SIO (Array String) := do
   let esc (v : Value) : SIO String := do
     match v with
@@ -2316,18 +2337,21 @@ def queryPairs (point : Value) (key : String) (val : Value) : SIO (Array String)
     let explodeV ← gp arg "explode"
     let style := match styleV with | .str s => s | _ => "form"
     let explode := match explodeV with | .bool b => b | _ => style == "form"
-    let isMap := isMapV val
     let mut pairs : Array String := #[]
+    if style == "deepObject" then
+      let mut held : Array (String × Value) := #[]
+      if isMapV val then
+        for (k, v) in es do
+          held := held ++ (← deepPairs (key ++ "[" ++ k.getD "" ++ "]") (← deepHeld v))
+      else held ← deepPairs key val
+      for (name, v) in held do
+        pairs := pairs.push ((← escurlS name) ++ "=" ++ (← esc v))
+      return pairs
     let mut parts : Array String := #[]
     for (k, v) in es do
       let name := k.getD key
       let ev ← esc v
-      if isMap && style == "deepObject" then
-        let texts ← if ← isFlat v then (← simpleItems v).mapM escurlS else pure #[ev]
-        if !texts.isEmpty then
-          pairs := pairs.push ((← escurlS (key ++ "[" ++ name ++ "]")) ++ "="
-            ++ "%2C".intercalate texts.toList)
-      else if explode then
+      if explode then
         pairs := pairs.push ((← escurlS name) ++ "=" ++ ev)
       else
         if let some n := k then

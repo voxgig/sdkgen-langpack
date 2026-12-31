@@ -35,7 +35,7 @@ import Text.Read (readMaybe)
 import VoxgigStruct
   ( Value (..), pattern Str, InjArg (..), StructError (..), emptyList, emptyMap, mkList, mkMap, readMap
   , getprop, getpropRaw, setprop, delprop, getpath, getelem, keysof, listItems
-  , items, clone, merge, validate, transform, select, size, isempty
+  , mapEntries, items, clone, merge, validate, transform, select, size, isempty
   , isnode, ismap, islist, isfunc, isNoval, isNullish, vint
   , escurl, escre, stringify, walk, join, jsonEncode, hasCycle )
 import SdkTypes
@@ -2513,19 +2513,38 @@ queryDelimiter "pipeDelimited" = "%7C"
 queryDelimiter "tabDelimited" = "%09"
 queryDelimiter _ = ","
 
+-- A value as the pairs that brackets send: a map's under each name, a list's
+-- under [] where every item is plain, else under its position. A null sends
+-- nothing, nor does a function, and a value that holds itself stays one.
+deepPairs :: String -> Value -> IO [(String, Value)]
+deepPairs name val = do
+  endless <- if isnode val then hasCycle val else pure False
+  case val of
+    _ | endless -> pure [(name, val)]
+    VMap _ -> mapEntries val >>= under
+    VList _ -> do
+      flat <- isFlat val
+      items <- listItems val
+      under (zip (if flat then repeat "" else map show [0 :: Int ..]) items)
+    VFunc _ -> pure []
+    _ -> pure [(name, val) | not (isNullish val)]
+  where under = fmap concat . mapM (\(at, item) -> deepPairs (name ++ "[" ++ at ++ "]") item)
+
+-- What a name of a deepObject's map holds: a list of plain values is one text,
+-- with commas, and a null an empty one.
+deepHeld :: Value -> IO Value
+deepHeld val
+  | isNullish val = pure (Str "")
+  | otherwise = isFlat val >>= \flat -> if not flat then pure val else do
+      texts <- simpleItems val
+      pure (if null texts then VNoval else Str (intercalate "," texts))
+
 -- A query value as its parameter's style and explode send it, where OpenAPI's
--- default is form and exploded. An empty list or map sends nothing. A list in a
--- deepObject's map goes out as its items, unless one of them is a list or a map.
+-- default is form and exploded. An empty list or map sends nothing.
 queryPairs :: Value -> String -> Value -> IO [String]
 queryPairs point key val = do
   let esc v = if isNullish v then pure "" else escurlS =<< wireText v
       pair n v = do en <- escurlS n; ev <- esc v; pure (en ++ "=" ++ ev)
-      deepPair n v = do
-        flat <- isFlat v
-        if not flat then (: []) <$> pair n v else do
-          parts <- mapM escurlS =<< simpleItems v
-          en <- escurlS n
-          pure [en ++ "=" ++ intercalate "%2C" parts | not (null parts)]
   entries <- case val of
     VList _ -> Just . map (\v -> (Nothing, v)) <$> listItems val
     VMap _ -> do
@@ -2561,8 +2580,11 @@ queryPairs point key val = do
             VMap _ -> True
             _ -> False
           name = maybe key id
-      if isMap && style == "deepObject"
-        then concat <$> mapM (\(k, v) -> deepPair (key ++ "[" ++ name k ++ "]") v) es
+      if style == "deepObject"
+        then do
+          held <- if not isMap then deepPairs key val else
+            concat <$> mapM (\(k, v) -> deepHeld v >>= deepPairs (key ++ "[" ++ name k ++ "]")) es
+          mapM (uncurry pair) held
         else if explode
           then mapM (\(k, v) -> pair (name k) v) es
           else do
