@@ -687,7 +687,8 @@ function endpoint(route, action, args = [], more = {}) {
   const placed = (k) => args.filter((arg) => k === arg.k)
   return {
     g: { params: placed('param'), query: placed('query'), header: placed('header') }, m, o,
-    s: o.slice(1).split('/').map((part) => part.startsWith('{') ? { var: part.slice(1, -1) } : { lit: part }),
+    s: o.split('/').filter((part) => '' !== part)
+      .map((part) => part.startsWith('{') ? { var: part.slice(1, -1) } : { lit: part }),
     q: { ...('' === action ? {} : { $action: action }), exist: args.map((arg) => arg.n) },
     t: { req: '`reqdata`', res: '`body`' },
     ...more,
@@ -696,20 +697,24 @@ function endpoint(route, action, args = [], more = {}) {
 
 
 // Entities of these endpoints by operation, each with a title and an id. The id
-// is a text named `id`, and the flow has no step, where `own` says no other.
+// is a text named `id`, no field is required or added, the flow has no step and
+// none moves a file, where `own` says no other.
 function entitiesOf(entities, own = {}) {
-  const field = (n, type = 'STRING') => ({ h: n, n, r: false, t: '`$' + type + '`' })
+  const field = (n, type = 'STRING', r = false) => ({ h: n, n, r, t: '`$' + type + '`' })
   return Object.entries(entities).map(([name, ops]) => {
-    const flow = 'Basic' + name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()) + 'Flow'
-    const { type, id = 'id', step = [] } = own[name] || {}
+    const { type, id = 'id', required = [], fields = {}, step = [], files } = own[name] || {}
+    const flow = (kind, step) => {
+      const called = [kind, name, 'flow'].join('_').replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())
+      return `main: kit: flow: ${called}: ${JSON.stringify({ entity: name, kind, name: called, step })}\n`
+    }
+    const types = { [id]: type, title: undefined, ...fields }
     return `
 main: kit: entity: ${name}: ${JSON.stringify({
       alias: { field: {} }, name, id: { field: id, name: 'id' },
-      fields: { [id]: field(id, type), title: field('title') },
+      fields: Object.fromEntries(Object.entries(types).map(([n, t]) => [n, field(n, t, required.includes(n))])),
       op: Object.fromEntries(Object.entries(ops).map(([op, points]) => [op, { name: op, points }])),
     })}
-main: kit: flow: ${flow}: ${JSON.stringify({ entity: name, kind: 'basic', name: flow, step })}
-`
+` + flow('basic', step) + (null == files ? '' : flow('file', files))
   }).join('')
 }
 
@@ -741,6 +746,141 @@ const ACTS = entitiesOf({
     remove: [endpoint('DELETE /parcel/{id}/hold', 'release', [needed('param', 'id')])],
   },
 }) + ALONE
+
+
+// Shapes that real definitions declare, one to an entity: an action alone, a
+// record made and then read as a page, a create that only an action reaches, a
+// text body beside a read, creates that a call's fields choose between, one with
+// a file in a form, a file read at a route of no record, or of more than its id,
+// writes that answer text, a raw body with such an answer or a record's, a path
+// parameter named as a secret beside fields that differ in case alone, a load at
+// the API's root, and an upload that needs a header or a query argument.
+const DECLARED = (() => {
+  const JSON_ANSWER = { rs: { kind: 'json', media: 'application/json' } }
+  const TEXT_ANSWER = { rs: { kind: 'raw', media: 'text/plain' } }
+  const TEXT_BODY = { rb: { kind: 'raw', media: 'text/plain', binary: true } }
+  const bytes = (media) => ({ rs: { kind: 'raw', media, binary: true } })
+  const encoded = (kind, media, names) =>
+    ({ rb: { kind, media, fields: [{ name: 'title' }, ...names.map((name) => ({ name, binary: true }))] } })
+  const form = (...names) => encoded('multipart', 'multipart/form-data', names)
+  const post = (...names) => encoded('form', 'application/x-www-form-urlencoded', names)
+  const SCAN = { rb: { kind: 'multipart', media: 'multipart/form-data', fields: [
+    { name: 'title' }, { name: 'scan', binary: true, media: 'image/png' },
+  ] } }
+
+  // An endpoint that requires each parameter of its path, and what `more` names.
+  const at = (route, more = {}, sides = JSON_ANSWER) => {
+    const made = endpoint(route, more.action || '', [
+      ...[...route.matchAll(/\{(\w+)\}/g)].map((m) => needed('param', m[1])),
+      ...(more.header ? [needed('header', more.header)] : []),
+      ...(more.query ? [needed('query', more.query)] : []),
+    ], sides)
+    made.q.exist = [...made.q.exist, ...(more.asks || [])].sort()
+    return made
+  }
+
+  const entities = {
+    abode_history: { load: [at('GET /abode/{id}/history', { action: 'history' })] },
+    about_page: {
+      create: [at('POST /about_page/import', { action: 'import' }, form('page')), at('POST /about_page')],
+      load: [at('GET /about_page/{id}', {}, { rs: { kind: 'raw', media: 'text/html' } })],
+    },
+    absence: {
+      create: [at('POST /absence/{id}/approve', { action: 'approve' })],
+      list: [at('GET /absence')],
+      load: [at('GET /absence/{id}')],
+      patch: [at('PATCH /absence/{id}')],
+      remove: [at('DELETE /absence/{id}')],
+    },
+    access_note: {
+      create: [at('POST /access_note')],
+      list: [at('GET /access_note')],
+      load: [at('GET /access_note/{id}', {}, TEXT_BODY)],
+      remove: [at('DELETE /access_note/{id}', {}, TEXT_BODY)],
+    },
+    batch: { create: [at('POST /template/{template_id}/batch', { asks: ['rows'] }), at('POST /batch')] },
+    bridge: { create: [at('POST /bridge')], load: [at('GET /bridge/download', {}, bytes('application/zip'))] },
+    cipher: {
+      create: [at('POST /cipher', {}, TEXT_ANSWER)],
+      load: [at('GET /cipher/key', {}, TEXT_ANSWER)],
+      update: [at('PUT /cipher/{id}', {}, TEXT_ANSWER)],
+      remove: [at('DELETE /cipher/{id}', {}, TEXT_ANSWER)],
+    },
+    deed: {
+      create: [
+        at('POST /deed', {}, TEXT_ANSWER),
+        at('POST /deed/scan', { action: 'scan' }, { ...SCAN, ...TEXT_ANSWER }),
+      ],
+      load: [at('GET /deed/{id}')],
+    },
+    flag: {
+      create: [at('POST /project/{project_key}/flag')],
+      load: [at('GET /project/{project_key}/flag/{id}')],
+    },
+    health: { load: [at('GET /')] },
+    letter: { create: [at('POST /sender/{sender_id}/letter', {}, post()), at('POST /letter', {}, post('photo'))] },
+    member: {
+      create: [at('POST /project/{project_id}/member', { asks: ['user_id'] }), at('POST /user/{user_id}/member')],
+    },
+    poster: { load: [at('GET /poster/{id}/render/{format}', {}, bytes('image/png')), at('GET /poster/{id}')] },
+    receipt: {
+      create: [
+        at('POST /receipt', { header: 'apikey', query: 'part' },
+          { rb: { ...SCAN.rb, fields: [...SCAN.rb.fields, { name: 'Page/Plan file', binary: true }] } }),
+        at('POST /receipt/check', { action: 'check', header: 'apikey', query: 'folder' }, SCAN),
+      ],
+      load: [
+        at('GET /receipt/{id}/scan', { action: 'scan', header: 'apikey' }, bytes('image/png')),
+        at('GET /receipt/{id}', { header: 'apikey' }),
+      ],
+      update: [at('PUT /receipt', { header: 'apikey', query: 'part' }, SCAN)],
+      remove: [at('DELETE /receipt/{id}', { header: 'apikey' })],
+    },
+    seal: { create: [at('POST /vault/{vault_id}/seal', {}, { ...TEXT_BODY, ...TEXT_ANSWER })] },
+    ticket: {
+      create: [at('POST /ticket', { query: 'callback' },
+        { rb: { kind: 'raw', media: 'application/jwt', binary: true }, ...JSON_ANSWER })],
+    },
+  }
+
+  const read = (via, action, content, more = {}) => [{ via, action, dir: 'get', content, ...more }]
+  const sent = (action, seed) => [{ via: 'field', action, field: 'scan', dir: 'put', content: 'bytes', size: 512, seed }]
+  const own = {
+    about_page: { files: [
+      { o: 'create', i: { ref: 'about_page_ref01' } },
+      {
+        o: 'load', i: { ref: 'about_page_ref01', suffix: '_tf0' }, m: { id: 'about_page01' },
+        f: read('body', '', 'text'),
+      },
+    ] },
+    batch: { fields: { rows: 'ARRAY', template_id: 'STRING' } },
+    bridge: { files: [
+      { o: 'create', i: { ref: 'bridge_ref01' } },
+      { o: 'create', i: { ref: 'bridge_ref01', suffix: '_tf0' } },
+      { o: 'load', i: { ref: 'bridge_ref01', suffix: '_tf1' }, f: read('slot', '', 'bytes') },
+    ] },
+    flag: { fields: { project_key: 'STRING', Label: 'STRING', label: 'STRING' } },
+    letter: { fields: { sender_id: 'STRING' } },
+    member: { fields: { project_id: 'STRING', user_id: 'STRING' } },
+    poster: { files: [
+      { o: 'load', i: { ref: 'poster_ref01', suffix: '_tf0' }, m: { id: 'poster01' }, f: read('slot', '', 'bytes') },
+    ] },
+    receipt: { fields: { folder: 'STRING' }, files: [
+      { o: 'create', i: { ref: 'receipt_ref01' }, f: sent('', 1) },
+      {
+        o: 'load', i: { ref: 'receipt_ref01', suffix: '_tf0' }, m: { id: 'receipt01' },
+        f: read('slot', 'scan', 'bytes', { size: 512, seed: 1 }),
+      },
+      { o: 'update', i: { ref: 'receipt_ref01', suffix: '_tf1' }, f: sent('', 2) },
+      { o: 'create', i: { ref: 'receipt_ref01', suffix: '_tf2' }, f: sent('check', 3) },
+      { o: 'remove', i: { ref: 'receipt_ref01', suffix: '_rm0' }, m: { id: 'receipt01' } },
+    ] },
+    seal: { fields: { weight: 'INTEGER' } },
+    ticket: { fields: { expires: 'INTEGER' } },
+  }
+  return entitiesOf(entities, Object.fromEntries(Object.keys(entities)
+    .map((name) => [name, { required: ['id'], ...own[name] }]))) + ALONE
+})()
 
 
 // Records kept under another name than `id`, whose routes have one more for it,
@@ -880,5 +1020,5 @@ function docsRoot() {
 
 module.exports = {
   PKG, SCAFFOLD_SDK, TSC, TARGETS, API, CHILD, SHAPES, OWNID, TAKEN, BINARY, GRAPHQL, NUMBERED, ARGUED, ACTS,
-  KEYED, PLANET_PARENT, REQUIRED_OPTIONS, compile, consumerModel, docsRoot, named, only,
+  DECLARED, KEYED, PLANET_PARENT, REQUIRED_OPTIONS, compile, consumerModel, docsRoot, named, only,
 }
