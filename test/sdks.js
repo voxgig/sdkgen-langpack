@@ -623,7 +623,14 @@ const MODELS = {
 Object.assign(MODELS, {
   argued: { ...MODELS.open, entity: ARGUED, prints: 'id: 1' },
   acts: { ...MODELS.open, entity: ACTS, prints: null },
-  keyed: { ...MODELS.open, entity: KEYED },
+  keyed: {
+    ...MODELS.open,
+    entity: KEYED,
+    keyless: [
+      ...MODELS.open.keyless,
+      'call: 3 call(s) went to the endpoint that asks for more, and 3 to their own without it',
+    ],
+  },
 })
 
 // The lines lean's memory suite prints for its three parts, each with its
