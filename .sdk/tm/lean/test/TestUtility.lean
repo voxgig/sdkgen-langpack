@@ -551,9 +551,10 @@ def keyed (opts : Value) (kinds : Array String := placingKinds) : SIO (Option Va
       SdkOption.place out (SdkOption.entry dest[i]!).keys values[i]!
   pure (some out)
 
-/-- Why a test of where the credential goes skips. -/
+/-- Why a test of where the credential goes skips: no scheme places one alone
+    where the client signs or sends several. -/
 def unkeyedReason : String :=
-  "a client of these options signs, and this SDK declares no scheme placing a credential where its primary does"
+  "a client of these options signs or sends several credentials, and this SDK declares no scheme placing one alone where its primary does"
 
 /-- Whether the project refuses a client of these options (at this SDK's
     paths) for want of the hmac feature, which this SDK lacks. -/
