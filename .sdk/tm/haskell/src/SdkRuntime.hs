@@ -37,7 +37,7 @@ import VoxgigStruct
   , getprop, getpropRaw, setprop, delprop, getpath, getelem, keysof, listItems
   , items, clone, merge, validate, transform, select, size, isempty
   , isnode, ismap, islist, isfunc, isNoval, isNullish, vint
-  , escurl, escre, stringify, walk, join, jsonEncode )
+  , escurl, escre, stringify, walk, join, jsonEncode, hasCycle )
 import SdkTypes
 import SdkHelpers
 import SdkSchema (optSpec)
@@ -899,9 +899,13 @@ simpleItems val = case val of
   VList _ -> mapM wireText . filter (not . isNullish) =<< listItems val
   _ -> if isNullish val then pure [] else (: []) <$> wireText val
 
--- The text that goes out. Struct's own gives a large number an exponent.
+-- The text that goes out: a list or a map as its JSON text, unless it holds
+-- itself. Struct's own gives a large number an exponent.
 wireText :: Value -> IO String
-wireText val = case val of VNum _ -> pure (vstring val); _ -> stringify val
+wireText val = case val of
+  VNum _ -> pure (vstring val)
+  _ | isnode val -> hasCycle val >>= \endless -> (if endless then stringify else jsonifyCompact) val
+    | otherwise -> stringify val
 
 -- Removes the headers of these lower-case names, however each is spelled.
 dropHeaders :: Value -> [String] -> IO ()
@@ -2509,11 +2513,18 @@ queryDelimiter "tabDelimited" = "%09"
 queryDelimiter _ = ","
 
 -- A query value as its parameter's style and explode send it, where OpenAPI's
--- default is form and exploded. An empty list or map sends nothing.
+-- default is form and exploded. An empty list or map sends nothing. A list in a
+-- deepObject's map goes out as its items, unless one of them is a list or a map.
 queryPairs :: Value -> String -> Value -> IO [String]
 queryPairs point key val = do
   let esc v = if isNullish v then pure "" else escurlS =<< wireText v
       pair n v = do en <- escurlS n; ev <- esc v; pure (en ++ "=" ++ ev)
+      deepPair n v = do
+        flat <- isFlat v
+        if not flat then (: []) <$> pair n v else do
+          parts <- mapM escurlS =<< simpleItems v
+          en <- escurlS n
+          pure [en ++ "=" ++ intercalate "%2C" parts | not (null parts)]
   entries <- case val of
     VList _ -> Just . map (\v -> (Nothing, v)) <$> listItems val
     VMap _ -> do
@@ -2550,7 +2561,7 @@ queryPairs point key val = do
             _ -> False
           name = maybe key id
       if isMap && style == "deepObject"
-        then mapM (\(k, v) -> pair (key ++ "[" ++ name k ++ "]") v) es
+        then concat <$> mapM (\(k, v) -> deepPair (key ++ "[" ++ name k ++ "]") v) es
         else if explode
           then mapM (\(k, v) -> pair (name k) v) es
           else do
@@ -2562,6 +2573,10 @@ queryPairs point key val = do
               else do
                 ek <- escurlS key
                 pure [ek ++ "=" ++ intercalate (queryDelimiter style) parts]
+
+-- Whether a value is a list that holds no list or map.
+isFlat :: Value -> IO Bool
+isFlat val = case val of VList _ -> not . any isnode <$> listItems val; _ -> pure False
 
 -- Each {name} in the text whose name holds no brace or slash.
 placeholders :: String -> [String]

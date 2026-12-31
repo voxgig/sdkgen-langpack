@@ -1299,6 +1299,76 @@ tests c = do
       got <- filled at
       ensure (got == want) ("expected " ++ want ++ ", got " ++ got)
 
+  let json = jsonRead . T.pack
+      -- The one argument a point declares, named q.
+      onePoint kind more = do
+        own <- jo ([("name", Str "q"), ("orig", Str "q")] ++ more)
+        declared <- ja [own]; args <- jo [(kind, declared)]
+        jo [("args", args)]
+      -- The path and the query of a request that sends a value in both.
+      askedWith val point = do
+        cl <- client; ctx <- mkCtx cl "load"
+        params <- jo [("id", val)]; query <- jo [("q", val)]
+        writeIORef (cPoint ctx) point
+        writeIORef (cSpec ctx) =<< newSpec =<< jo [("base", Str "http://h"), ("path", Str "/x/{id}"), ("params", params), ("query", query)]
+        writeIORef (cResult ctx) =<< newResult =<< emptyMap
+        (url, merr) <- makeUrlUtil ctx
+        maybe (pure (vstring url)) errCode merr
+      askedQuery val style explode = do
+        point <- onePoint "query" [("style", Str style), ("explode", explode)]
+        drop 1 . dropWhile (/= '?') <$> askedWith val point
+      same want got = ensure (got == want) ("expected " ++ want ++ ", got " ++ got)
+
+  runAction c "make_url.a_list_or_a_map_inside_another_goes_out_as_its_json_text" $ do
+    let one = "{\"t\":\"a\\\"b, c\",\"n\":null,\"d\":[1,2.5]}"
+    forM_ [ ("{\"a\":{\"b\":1}}", ["a", "{\"b\":1}"], ["a"]), ("[{\"a\":1},2]", ["{\"a\":1}", "2"], ["q", "q"])
+          , ("[[1,2],[3]]", ["[1,2]", "[3]"], ["q", "q"]), ("{\"a\":[1,2]}", ["a", "[1,2]"], ["a"])
+          , ("[[],{}]", ["[]", "{}"], ["q", "q"]), ("[" ++ one ++ "]", [one], ["q"]) ] $ \(text, items, names) -> do
+      val <- json text
+      path <- mapM escurlS items
+      -- The names of a map stand beside its values.
+      let pairs = zipWith (\name part -> name ++ "=" ++ part) names (drop (length items - length names) path)
+      same ("http://h/x/" ++ intercalate "," path ++ "?" ++ intercalate "&" pairs) =<< askedWith val VNoval
+
+      cl <- client; ctx <- mkCtx cl "load"
+      writeIORef (cPoint ctx) =<< onePoint "cookie" []
+      writeIORef (cReqmatch ctx) =<< jo [("q", val)]
+      own <- jo [("x-a", val)]
+      writeIORef (cCtrl ctx) =<< jo [("headers", own)]
+      headers <- prepareHeadersUtil ctx
+      same (intercalate "," items) . vstring =<< getp headers "x-a"
+      same (intercalate "; " pairs) . vstring =<< getp headers "cookie"
+
+  runAction c "make_url.a_list_or_a_map_inside_another_goes_out_so_under_each_style_of_a_query" $ do
+    names <- json "{\"a\":{\"b\":1},\"c\":[1,2]}"
+    items <- json "[{\"b\":1},[1,2],3]"
+    let (one, two) = ("%7B%22b%22%3A1%7D", "%5B1%2C2%5D")
+    forM_ [ (names, "form", VNull, "a=" ++ one ++ "&c=" ++ two)
+          , (names, "form", VBool False, "q=a," ++ one ++ ",c," ++ two)
+          , (items, "form", VBool False, "q=" ++ one ++ "," ++ two ++ ",3")
+          , (items, "spaceDelimited", VBool False, "q=" ++ one ++ "%20" ++ two ++ "%203")
+          , (items, "pipeDelimited", VBool False, "q=" ++ one ++ "%7C" ++ two ++ "%7C3")
+          , (items, "tabDelimited", VBool False, "q=" ++ one ++ "%09" ++ two ++ "%093") ] $ \(val, style, explode, want) ->
+      same want =<< askedQuery val style explode
+
+  runAction c "make_url.under_deep_object_a_list_of_plain_values_in_a_map_is_its_items" $ do
+    let sent text = do
+          val <- json ("{\"a\":" ++ text ++ ",\"z\":1}")
+          askedQuery val "deepObject" VNoval
+    forM_ [ ("[500,1000]", "500,1000"), ("[\"Brand\",\"a, b\"]", "Brand,a, b"), ("[1,null,true]", "1,true")
+          , ("{\"b\":1}", "{\"b\":1}"), ("[5,{\"b\":1}]", "[5,{\"b\":1}]"), ("[[1],2]", "[[1],2]"), ("null", "") ] $ \(text, want) -> do
+      held <- escurlS want
+      same ("q%5Ba%5D=" ++ held ++ "&q%5Bz%5D=1") =<< sent text
+    forM_ ["[]", "[null]"] $ \text -> same "q%5Bz%5D=1" =<< sent text
+
+  -- It would never end in the JSON writer.
+  runAction c "make_url.a_list_that_holds_itself_still_goes_out" $ do
+    held <- newIORef [VNum 1]
+    let ring = VList held
+    modifyIORef held (++ [ring])
+    got <- askedWith ring VNoval
+    ensure ("http://h/x/1," `isPrefixOf` got) got
+
   runTest c "make_request.guard_no_spec" $ do
     cl <- client; ctx <- mkCtx cl "load"
     writeIORef (cSpec ctx) VNoval

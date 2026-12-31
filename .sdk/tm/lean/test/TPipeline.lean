@@ -1022,6 +1022,76 @@ def listedPathCases : SIO Unit := do
   check (SdkUtility.vs url == "http://h/x?a=1&b=&q=a&q=&q=b")
     s!"makeUrl: a null in a query's list or map goes out empty, and a null alone is not sent ({SdkUtility.vs url})"
 
+/-- The URL of a request that sends a value in its path and as the query's `q`,
+    or the refusal's code. -/
+def askedWith (val point : Value) : SIO String := do
+  let spec ← newMap #[("base", .str "http://h"), ("path", .str "/x/{id}"),
+    ("params", ← newMap #[("id", val)]), ("query", ← newMap #[("q", val)])]
+  let (url, refused) ← SdkUtility.makeUrl
+    (← newMap #[("spec", spec), ("point", point), ("result", ← emptyMap)])
+  match refused with
+  | some e => gpS e "code"
+  | none => pure (SdkUtility.vs url)
+
+/-- The query alone, where the point declares `q` so. -/
+def askedQuery (val : Value) (style : String) (explode : Value) : SIO String := do
+  let own ← newMap #[("name", .str "q"), ("orig", .str "q"), ("style", .str style), ("explode", explode)]
+  let point ← newMap #[("args", ← newMap #[("query", ← newList #[own])])]
+  pure ("?".intercalate (((← askedWith val point).splitOn "?").drop 1))
+
+def nestedCases : SIO Unit := do
+  let one := "{\"t\":\"a\\\"b, c\",\"n\":null,\"d\":[1,2.5]}"
+  let given : Array (String × Array String × Array String) := #[
+    ("{\"a\":{\"b\":1}}", #["a", "{\"b\":1}"], #["a"]), ("[{\"a\":1},2]", #["{\"a\":1}", "2"], #["q", "q"]),
+    ("[[1,2],[3]]", #["[1,2]", "[3]"], #["q", "q"]), ("{\"a\":[1,2]}", #["a", "[1,2]"], #["a"]),
+    ("[[],{}]", #["[]", "{}"], #["q", "q"]), ("[" ++ one ++ "]", #[one], #["q"])]
+  for (text, items, names) in given do
+    let val ← SdkJson.jsonRead text
+    let path := (← items.mapM SdkUtility.escurlS).toList
+    -- The names of a map stand beside its values.
+    let pairs := (names.toList.zip (path.drop (items.size - names.size))).map fun (name, part) => name ++ "=" ++ part
+    let url ← askedWith val .noval
+    check (url == "http://h/x/" ++ ",".intercalate path ++ "?" ++ "&".intercalate pairs)
+      s!"makeUrl: a list or a map inside another goes out as its JSON text ({url})"
+    let ctx ← argCtx #[] #[("args", ← newMap #[("cookie", ← defs #[("q", "q")])])] #[("q", val)] #[]
+    SdkUtility.sp ctx "ctrl" (← newMap #[("headers", ← newMap #[("x-a", val)])])
+    let h ← SdkUtility.prepareHeaders ctx
+    check ((← gpS h "x-a") == ",".intercalate items.toList && (← gpS h "cookie") == "; ".intercalate pairs)
+      s!"prepareHeaders: and so in a header and a cookie ({← gpS h "x-a"}, {← gpS h "cookie"})"
+
+  let (one, two) := ("%7B%22b%22%3A1%7D", "%5B1%2C2%5D")
+  let names ← SdkJson.jsonRead "{\"a\":{\"b\":1},\"c\":[1,2]}"
+  let items ← SdkJson.jsonRead "[{\"b\":1},[1,2],3]"
+  let styled : Array (Value × String × Value × String) := #[
+    (names, "form", .null, "a=" ++ one ++ "&c=" ++ two),
+    (names, "form", .bool false, "q=a," ++ one ++ ",c," ++ two),
+    (items, "form", .bool false, "q=" ++ one ++ "," ++ two ++ ",3"),
+    (items, "spaceDelimited", .bool false, "q=" ++ one ++ "%20" ++ two ++ "%203"),
+    (items, "pipeDelimited", .bool false, "q=" ++ one ++ "%7C" ++ two ++ "%7C3"),
+    (items, "tabDelimited", .bool false, "q=" ++ one ++ "%09" ++ two ++ "%093")]
+  for (val, style, explode, want) in styled do
+    let got ← askedQuery val style explode
+    check (got == want) s!"makeUrl: and so under each style of a query ({style}: {got})"
+
+  let deep (text : String) : SIO String := do
+    askedQuery (← SdkJson.jsonRead ("{\"a\":" ++ text ++ ",\"z\":1}")) "deepObject" .noval
+  let held : Array (String × String) := #[("[500,1000]", "500,1000"), ("[\"Brand\",\"a, b\"]", "Brand,a, b"),
+    ("[1,null,true]", "1,true"), ("{\"b\":1}", "{\"b\":1}"), ("[5,{\"b\":1}]", "[5,{\"b\":1}]"),
+    ("[[1],2]", "[[1],2]"), ("null", "")]
+  for (text, want) in held do
+    let got ← deep text
+    check (got == "q%5Ba%5D=" ++ (← SdkUtility.escurlS want) ++ "&q%5Bz%5D=1")
+      s!"makeUrl: under deepObject a list of plain values in a map is its items ({text}: {got})"
+  let bare := #[← deep "[]", ← deep "[null]"]
+  check (bare == #["q%5Bz%5D=1", "q%5Bz%5D=1"])
+    s!"makeUrl: under deepObject a list with no item sends nothing ({bare})"
+
+  -- It would never end in the JSON writer.
+  let ring ← newList #[.num 1.0]
+  let _ ← setprop ring (.num 1.0) ring
+  let url ← askedWith ring .noval
+  check (url.startsWith "http://h/x/1,") s!"makeUrl: a list that holds itself still goes out ({url})"
+
 /-- What a transform of a response reads of an answer, and the answer's body. -/
 def readAs (form : Value) : SIO (Value × Value) := do
   let body ← SdkJson.jsonRead "{\"items\": {\"id\": \"item0\", \"list\": [{\"n\": 1.5}], \"none\": null}}"
@@ -1088,6 +1158,7 @@ def main : IO UInt32 := do
     contentTypeCases
     makeUrlCases
     listedPathCases
+    nestedCases
     onePathCases
     pathQueryCases
     prepareAuthCases
