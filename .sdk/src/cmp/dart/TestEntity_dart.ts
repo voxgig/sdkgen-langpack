@@ -139,9 +139,6 @@ const TestEntity = cmp(function TestEntity(props: any) {
         })
 
         Slot({ name: 'patch' }, () => {
-          if (!entops.includes('create') || !entops.includes('patch')) {
-            return
-          }
           // A child's route names its parents: the create takes them from a
           // seeded record, since the fixture's new records carry none, and
           // the patch from the record it made.
@@ -149,8 +146,15 @@ const TestEntity = cmp(function TestEntity(props: any) {
             opParams((entity as any).op?.[op]).map((p: any) => p.n))].filter((n) => 'id' !== n)
           const createParents = parents('create')
           const patchParents = parents('patch')
+          const fields = Object.values((entity as any).fields || {}).map((f: any) => f?.n)
+            .filter((n) => null != n && 'id' !== n)
           const field = Object.keys((entity as any).fields || {})
             .find((k) => k !== 'id' && !k.endsWith('$') && !patchParents.includes(k)) || 'name'
+          const reaches = (op: string, given: string[]) =>
+            opReachable((entity as any).op?.[op], [...given, ...parents(op)])
+          if (!reaches('create', fields) || !reaches('patch', ['id', field, ...fields])) {
+            return
+          }
           Content(`    test('patch', (t) async {
       final fixture = jsonDecode(File(resolveTestPath(
               '../.sdk/test/entity/${entity.name}/${nom(entity, 'Name')}TestData.json'))
