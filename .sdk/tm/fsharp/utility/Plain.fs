@@ -5,6 +5,7 @@
 module ProjectNameSdk.Util.Plain
 
 open System
+open System.Buffers
 open System.Collections
 open System.Collections.Concurrent
 open System.Collections.Generic
@@ -15,11 +16,14 @@ open System.Net
 open System.Net.Http
 open System.Net.Http.Headers
 open System.Numerics
+open System.Reflection
 open System.Runtime.CompilerServices
 open System.Text
+open System.Text.Encodings.Web
 open System.Text.Json
 open System.Text.Json.Serialization
 open System.Text.Json.Serialization.Metadata
+open Microsoft.FSharp.Reflection
 open Voxgig.Struct
 open ProjectNameSdk
 
@@ -92,6 +96,80 @@ let rec private nativeOf (el: JsonElement) : obj =
     | JsonValueKind.False -> false
     | _ -> null
 
+let private all = BindingFlags.Public ||| BindingFlags.NonPublic
+
+/// An F# type that is private to its program has no public members, and .NET's
+/// JSON writer would pass over them all.
+let private addMembers (info: JsonTypeInfo) : unit =
+    if
+        JsonTypeInfoKind.Object = info.Kind
+        && 0 = info.Properties.Count
+        && not info.Type.IsVisible
+        && info.Type.IsDefined(typeof<CompilationMappingAttribute>, false)
+    then
+        for held in info.Type.GetProperties(BindingFlags.Instance ||| all) do
+            if held.CanRead && 0 = held.GetIndexParameters().Length then
+                let name =
+                    match held.GetCustomAttribute<JsonPropertyNameAttribute>() with
+                    | null -> held.Name
+                    | named -> named.Name
+
+                let one = info.CreateJsonPropertyInfo(held.PropertyType, name)
+                one.Get <- fun owner -> held.GetValue owner
+                info.Properties.Add one
+
+let private memberForm =
+    let resolver = DefaultJsonTypeInfoResolver()
+    resolver.Modifiers.Add addMembers
+    JsonSerializerOptions(TypeInfoResolver = resolver)
+
+let private unionReaders = ConcurrentDictionary<Type, (obj -> obj) option>()
+
+/// How a union's values are read, where its type states no converter of its own.
+let private unionReader (kind: Type) : (obj -> obj) option =
+    unionReaders.GetOrAdd(
+        kind,
+        fun (kind: Type) ->
+            if
+                not (FSharpType.IsUnion(kind, all))
+                || isOption kind
+                || typeof<IEnumerable>.IsAssignableFrom kind
+                || kind.IsDefined(typeof<JsonConverterAttribute>, true)
+            then
+                None
+            else
+                let cases = FSharpType.GetUnionCases(kind, all)
+                let tagOf = FSharpValue.PreComputeUnionTagReader(kind, all)
+
+                Some(fun value ->
+                    match cases[tagOf value].GetFields() with
+                    | [||] -> box (textOf value)
+                    | [| field |] when 1 = cases.Length -> field.GetValue value
+                    | _ -> value)
+    )
+
+/// What an option holds, and a union with one case of one field, as an id of a
+/// type of its own is; a case without fields is its text. Any other value stays.
+let private opened (value: obj) : obj =
+    match unwrapped value with
+    | held when isNull held || not (same held value) -> held
+    | _ ->
+        match unionReader (value.GetType()) with
+        | Some read -> read value
+        | None -> value
+
+/// .NET's JSON writer refuses a union.
+type private UnionJson() =
+    inherit JsonConverter<obj>()
+
+    override _.CanConvert(kind) = (unionReader kind).IsSome
+    override _.Read(_, _, _) = raise (NotSupportedException())
+
+    override _.Write(writer, value, options) =
+        match opened value with
+        | held when same held value -> raise (NotSupportedException())
+        | held -> JsonSerializer.Serialize(writer, held, options)
+
 /// .NET's JSON writer gives these by their members, or fails at them.
 let private simpleForm (value: obj) : obj option =
     match value with
@@ -131,10 +209,11 @@ type private TupleJson() =
         writer.WriteEndArray()
 
 let private plainForm =
-    let options = JsonSerializerOptions()
+    let options = JsonSerializerOptions memberForm
 
     for converter in
         [ TupleJson() :> JsonConverter
+          UnionJson()
           SimpleJson<BigInteger>()
           SimpleJson<IPAddress>()
           SimpleJson<IPEndPoint>()
@@ -205,7 +284,7 @@ let internal hasCompilerText (kind: Type) : bool =
 /// Null where .NET's JSON writer can't write the type.
 let private infoOf (kind: Type) : JsonTypeInfo =
     try
-        JsonSerializerOptions.Default.GetTypeInfo kind
+        memberForm.GetTypeInfo kind
     with _ ->
         null
 
@@ -331,6 +410,46 @@ let internal fractionText (value: obj) : string =
         else
             text.Replace("E-0", "e-").Replace('E', 'e')
 
+let private jsonOptions =
+    JsonWriterOptions(
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        MaxDepth = Int32.MaxValue,
+        SkipValidation = true
+    )
+
+/// The JSON text of a value that holds nothing without a JSON form. A decimal and
+/// a JSON number keep the digits that a double would round, and bytes go as base64.
+let internal jsonText (value: obj) : string =
+    let sent = ArrayBufferWriter<byte>()
+    use writer = new Utf8JsonWriter(sent, jsonOptions)
+
+    let rec write (value: obj) : unit =
+        RuntimeHelpers.EnsureSufficientExecutionStack()
+
+        match value with
+        | :? Props as map ->
+            writer.WriteStartObject()
+
+            for kv in map do
+                writer.WritePropertyName kv.Key
+                write kv.Value
+
+            writer.WriteEndObject()
+        | :? Items as list ->
+            writer.WriteStartArray()
+            Seq.iter write list
+            writer.WriteEndArray()
+        // .NET's writer replaces half of a pair, which JavaScript's escapes.
+        | :? string as text when 0 <= text.AsSpan().IndexOfAnyInRange('\ud800', '\udfff') ->
+            writer.WriteRawValue(StructUtils.jsonify (text, 0), true)
+        | :? double
+        | :? single -> writer.WriteRawValue(fractionText value, true)
+        | _ -> JsonSerializer.Serialize(writer, value)
+
+    write value
+    writer.Flush()
+    Encoding.UTF8.GetString sent.WrittenSpan
+
 let rec private plainIn (walk: Walk) (value: obj) : obj =
     if isSettled value then
         value
@@ -353,8 +472,8 @@ let rec private plainIn (walk: Walk) (value: obj) : obj =
             form
 
 and private formOf (walk: Walk) (value: obj) : obj =
-    match unwrapped value, simpleForm value with
-    | held, _ when not (same held value) -> plainIn walk held
+    match opened value, simpleForm value with
+    | held, _ when not (same held value || walk.Own.IsSome && hasText value) -> plainIn walk held
     // The writer gives bytes within a body as base64 text.
     | :? (byte[]), _ -> value
     | _ when isContent value || StructUtils.isfunc value -> walk.Leave value
@@ -553,7 +672,7 @@ let internal wireText (value: obj) : string =
     | :? Items ->
         let walk = Walk(None, null)
         let form = plainIn walk value
-        if walk.Formless then "" else StructUtils.jsonify (form, 0)
+        if walk.Formless then "" else jsonText form
     | _ when hasText value -> textOf value
     | _ ->
         match fractionText value with
@@ -691,7 +810,7 @@ let internal jsonBody (body: obj) (declared: bool) : obj =
         if walk.Formless then
             refuseFormless "" value
 
-        StructUtils.jsonify (value, 0)
+        jsonText value
 
 /// The fields of a form or a multipart body, or its files, as the values JSON
 /// has. A file may hold a stream, which is its encoder's to refuse or to send.

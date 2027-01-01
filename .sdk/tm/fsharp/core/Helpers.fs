@@ -33,7 +33,7 @@ module Helpers =
     let private isForm (form: Type) (kind: Type) : bool =
         kind.IsGenericType && form = kind.GetGenericTypeDefinition()
 
-    let private isOption (kind: Type) : bool =
+    let internal isOption (kind: Type) : bool =
         isForm typedefof<option<_>> kind || isForm typedefof<voption<_>> kind
 
     let internal isPair (kind: Type) : bool = isForm typedefof<KeyValuePair<_, _>> kind

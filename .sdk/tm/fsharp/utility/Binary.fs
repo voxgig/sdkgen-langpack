@@ -9,14 +9,9 @@ open System
 open System.Collections
 open System.Collections.Generic
 open System.Text
-open System.Text.Encodings.Web
-open System.Text.Json
 open ProjectNameSdk
 
 let private maxDepth = 32
-
-let private itemJson =
-    JsonSerializerOptions(Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping)
 
 [<NoEquality; NoComparison>]
 type internal BodyItem =
@@ -35,7 +30,7 @@ let internal itemText (value: obj) : string =
         | :? string
         | :? decimal -> textOf value
         | _ when value.GetType().IsPrimitive -> textOf value
-        | _ -> JsonSerializer.Serialize(value, itemJson)
+        | _ -> jsonText value
     | text -> text
 
 let internal toBytes (value: obj) : byte[] =
