@@ -28,7 +28,11 @@ let internal makeResult (ctx: Context) : Result =
                 listOf
                     [ for record in records do
                           let entity = ctx.Entity.Make()
-                          entity.Data record |> ignore
+
+                          match entity with
+                          | :? IHeld as holder -> holder.Absorb record
+                          | _ -> entity.Data record |> ignore
+
                           entity ]
 
         if not (isNull ctx.Ctrl.Explain) then

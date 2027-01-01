@@ -63,17 +63,18 @@ let private textPart (item: BodyItem) : Part =
       Content = Plain(toBytes item.Value) }
 
 /// The same pieces, each run of bytes as one.
-let rec private joined (pieces: BodyPart list) : BodyPart list =
-    let bytes =
-        pieces
-        |> List.takeWhile _.IsPlain
-        |> List.map (function
-            | Plain data -> data
-            | Read _ -> Array.empty)
+let private joined (pieces: BodyPart list) : BodyPart list =
+    let close (run: byte[] list) (parts: BodyPart list) =
+        Plain(run |> List.rev |> Array.concat) :: parts
 
-    match List.skip bytes.Length pieces with
-    | [] -> [ Plain(Array.concat bytes) ]
-    | source :: rest -> Plain(Array.concat bytes) :: source :: joined rest
+    let run, parts =
+        (([], []), pieces)
+        ||> List.fold (fun (run, parts) piece ->
+            match piece with
+            | Plain data -> data :: run, parts
+            | Read _ -> [], piece :: close run parts)
+
+    close run parts |> List.rev
 
 let internal encodeMultipart (ctx: Context) (data: obj) (lifted: Props) : BodyEncoded =
     let body = prop "body" ctx.Point

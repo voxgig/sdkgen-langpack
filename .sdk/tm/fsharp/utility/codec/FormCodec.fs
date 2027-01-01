@@ -26,7 +26,7 @@ let internal formEscape (data: byte[]) : string =
 let private fieldBytes (ctx: Context) (name: string) (value: obj) : byte[] =
     match value with
     | :? BinarySource as source -> source.Data
-    | _ when isRead value || value :? BinarySourceBase ->
+    | _ when isRead value || (value :? BinarySourceBase) ->
         raise (
             ctx.MakeError(
                 "binary_source_refused",

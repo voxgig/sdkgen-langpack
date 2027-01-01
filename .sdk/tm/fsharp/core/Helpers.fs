@@ -156,6 +156,13 @@ module Helpers =
     let internal mapsIn (value: obj) : Props list =
         itemsIn value |> List.choose (asProps >> Option.ofObj)
 
+    /// The values of one type that a list holds.
+    let internal instancesIn<'T> (value: obj) : 'T list =
+        itemsIn value
+        |> List.choose (function
+            | :? 'T as one -> Some one
+            | _ -> None)
+
     let internal textOr (alt: string) (value: obj) : string =
         match value with
         | :? string as text -> text

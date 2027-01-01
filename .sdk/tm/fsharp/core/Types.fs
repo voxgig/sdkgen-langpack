@@ -18,10 +18,13 @@ type IEntity =
     abstract MarkDeleted: unit -> unit
     abstract Deleted: unit -> bool
 
-/// The record as it is held, for the SDK's own use: no hook runs, and nothing
-/// is copied.
+/// The record as it is held, for the SDK's own use.
+[<AllowNullLiteral>]
 type internal IHeld =
+    /// No hook runs, and nothing is copied.
     abstract HeldData: unit -> obj
+    /// Data, without the copy that it gives back.
+    abstract Absorb: given: obj -> unit
 
 /// The content of a file, which is described wherever it is written, and never
 /// copied.
