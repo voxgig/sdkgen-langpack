@@ -111,7 +111,7 @@ let private newSpec (ctx: Context) : Spec =
 
     let isPlaced (name: string) (value: obj) =
         match before.TryGetValue name with
-        | true, was -> was <> value
+        | true, was -> not (same was value)
         | _ -> true
 
     spec.AuthQuery <-

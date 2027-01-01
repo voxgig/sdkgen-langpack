@@ -82,10 +82,18 @@ module Helpers =
                           string (kind.GetProperty("Key").GetValue entry), kind.GetProperty("Value").GetValue entry ]
         | _ -> null
 
-    /// A value with every map and list in it, in whatever form F# writes one,
-    /// as the two that the SDK reads. A map or a list that changes nothing stays
-    /// the one it was.
-    let rec internal formed (value: obj) : obj =
+    let rec private formIn (forms: Dictionary<obj, obj>) (value: obj) : obj =
+        // Each map and list is read once. One that holds itself stays there, for the
+        // call to refuse.
+        let once (form: unit -> obj) : obj =
+            match forms.TryGetValue value with
+            | true, form -> form
+            | _ ->
+                RuntimeHelpers.EnsureSufficientExecutionStack()
+                forms[value] <- value
+                forms[value] <- form ()
+                forms[value]
+
         match value with
         | null
         | :? string
@@ -94,30 +102,45 @@ module Helpers =
         | :? double
         | :? (byte[]) -> value
         | :? Props as map ->
-            let mutable changed: Props = null
+            once (fun () ->
+                let mutable changed: Props = null
 
-            for kv in map do
-                let item = formed kv.Value
+                for kv in map do
+                    let item = formIn forms kv.Value
 
-                if not (Object.ReferenceEquals(item, kv.Value)) then
-                    if isNull changed then
-                        changed <- Props(map, map.Comparer)
+                    if not (Object.ReferenceEquals(item, kv.Value)) then
+                        if isNull changed then
+                            changed <- Props(map, map.Comparer)
 
-                    changed[kv.Key] <- item
+                        changed[kv.Key] <- item
 
-            if isNull changed then map else changed
+                if isNull changed then map else changed)
         | :? Items as list ->
-            let forms = list |> Seq.map formed |> Items
+            once (fun () ->
+                let items = list |> Seq.map (formIn forms) |> Items
 
-            if Seq.forall2 (fun one other -> Object.ReferenceEquals(one, other)) forms list then
-                list
-            else
-                forms
-        | _ when isOption (value.GetType()) -> formed (unwrapped value)
-        | _ when holdsNames value -> mapOf [ for kv in namesOf value -> kv.Key, formed kv.Value ]
+                if Seq.forall2 (fun one other -> Object.ReferenceEquals(one, other)) items list then
+                    list
+                else
+                    items)
+        | _ when isOption (value.GetType()) -> formIn forms (unwrapped value)
+        | _ when holdsNames value ->
+            once (fun () -> mapOf [ for kv in namesOf value -> kv.Key, formIn forms kv.Value ])
         | :? IEnumerable as entries when isForm typedefof<list<_>> (value.GetType()) || value.GetType().IsArray ->
-            Items(entries |> Seq.cast<obj> |> Seq.map formed)
+            let entries = Seq.cast<obj> entries
+
+            // Every empty list of a type is one object.
+            if Seq.isEmpty entries then
+                Items()
+            else
+                once (fun () -> Items(entries |> Seq.map (formIn forms)))
         | _ -> value
+
+    /// A value with every map and list in it, in whatever form F# writes one,
+    /// as the two that the SDK reads. A map or a list that changes nothing stays
+    /// the one it was.
+    let internal formed (value: obj) : obj =
+        formIn (Dictionary ReferenceEqualityComparer.Instance) value
 
     /// A map: `props [ "id", "p01"; "size", 3 ]`. A map within one takes its
     /// own `props` where its values are of more than one type.
@@ -238,6 +261,8 @@ module Helpers =
     /// A copy of a value's maps and lists. The struct port's clone reads a text
     /// that looks like one of its own references as one.
     let rec internal copied (value: obj) : obj =
+        RuntimeHelpers.EnsureSufficientExecutionStack()
+
         match value with
         | :? Props as map ->
             let copy = Props(map.Comparer)

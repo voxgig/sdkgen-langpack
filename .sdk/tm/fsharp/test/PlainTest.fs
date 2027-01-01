@@ -352,9 +352,12 @@ let private sentIn (value: obj) : string list =
 let private esc (text: string) : string = StructUtils.escurl text
 
 /// The refusal of an argument: its code, and its text from the value on.
-let private refusal (err: exn) : string =
-    let at = err.Message.IndexOf("the value of ", StringComparison.Ordinal)
-    $"{codeOf err} {err.Message.Substring(max 0 at)}"
+let private refusal (err: obj) : string =
+    match err with
+    | :? exn as raised ->
+        let at = raised.Message.IndexOf("the value of ", StringComparison.Ordinal)
+        $"{codeOf err} {raised.Message.Substring(max 0 at)}"
+    | _ -> "no refusal"
 
 let private noText (place: string) (kind: string) : string =
     $"request_param_encode the value of \"{place}\" has no text ({kind})"
@@ -542,3 +545,369 @@ let arguments =
 
               let call = box ignore<int>
               equal (noText "q.a.1" (string (call.GetType()))) (queryOf "deepObject" None (holding [ box 1; call ]))) ]
+
+// ---- what has no text
+
+/// Values without a text, each with where in it that is and what the error calls it.
+let private textlessValues () : (obj * string * string) list =
+    let nameOf (value: obj) = string (value.GetType())
+    let circle = "a circular reference"
+    let call = box ignore<int>
+    let stream = new MemoryStream([| 1uy |])
+    let source = BinarySource.Bytes [| 1uy |]
+    let ring = { Next = None }
+    ring.Next <- Some ring
+    let loop = mapOf [ "n", 1 ]
+    loop["self"] <- loop
+    let list = Items [ box 1 ]
+    list.Add list
+    let within = {| a = call |}
+    let shut = Shut day
+
+    [ call, "", nameOf call
+      typeof<int>, "", nameOf typeof<int>
+      nan, "", "System.Double"
+      -infinityf, "", "System.Single"
+      stream, "", nameOf stream
+      source, "", nameOf source
+      ring, "", nameOf ring
+      within, "", nameOf within
+      shut, "", nameOf shut
+      loop, ".self", circle
+      list, ".1", circle
+      [ loop ], ".0.self", circle
+      [ 1.0; nan ], ".1", "System.Double"
+      mapOf [ "a", items [ mapOf [ "b", call ] ] ], ".a.0.b", nameOf call
+      [ mapOf [ "k", source ] ], ".0.k", nameOf source ]
+
+/// A hook that gives the point an argument of each kind, three of them under another
+/// name.
+let private byId (ctx: Context) : unit =
+    let point = ctx.Out["point"] :?> Props
+    let id = argOf "param" "id" "id"
+    id["reqd"] <- true
+    point["parts"] <- items [ "a"; "{id}" ]
+
+    point["args"] <-
+        mapOf
+            [ "params", listOf [ id ]
+              "query", listOf [ argOf "query" "filter" "X-filter" ]
+              "header", listOf [ argOf "header" "trace" "X-trace" ]
+              "cookie", listOf [ argOf "cookie" "sid" "X-sid" ] ]
+
+let private told (call: unit -> 'a) : string = refusal (raised call)
+
+let refusals =
+    suite
+        "plain: a value without a text"
+        [ test "a raw request refuses it" (fun () ->
+              let sdk = Driven([], [], (fun () -> answer 200 [] null))
+
+              for value, at, kind in textlessValues () do
+                  for args in
+                      [ [ "path", box "x/{v}"; "params", [ "v", value ] ]
+                        [ "path", "x"; "query", [ "q", box 1; "v", value ] ]
+                        [ "path", "x"; "headers", [ "v", value ] ]
+                        [ "path", "x"; "ctrl", mapOf [ "headers", [ "v", value ] ] ] ] do
+                      let res = sdk.Client.Direct args
+                      equal [ box false; noText ("v" + at) kind ] [ held "ok" res; refusal (held "err" res) ]
+                      equal (noText ("v" + at) kind) (told (fun () -> sdk.Client.Prepare args))
+
+              equal 0 sdk.Sent.Count)
+          test "an operation refuses it by the name that its call gives" (fun () ->
+              let sdk = Driven([], [], (fun () -> answer 200 [] (mapOf [ "id", "i1" ])))
+
+              for op in sdk.Ops do
+                  for value, at, kind in textlessValues () do
+                      // A source in a field that is not binary is refused earlier.
+                      let refusedAs (name: string) (said: string) =
+                          check $"{op}: {said}" (noText (name + at) kind = said || said.StartsWith "binary_source_refused ")
+
+                      sdk.Hooks.Clear()
+                      sdk.Hooks["PrePoint"] <- byId
+
+                      for name in [ "id"; "filter"; "trace"; "sid" ] do
+                          let given = [ for other in [ "id" ] do if other <> name then other, box "i1" ] @ [ name, value ]
+                          refusedAs name (told (fun () -> sdk.Run(op, given)))
+
+                      let headers = [ "headers", box (mapOf [ "x-a", value ]) ]
+                      equal (noText ("x-a" + at) kind) (told (fun () -> sdk.Run(op, [ "id", "i1" ], headers)))
+
+                      for place in
+                          [ (fun (spec: Spec) -> spec.Params); (fun spec -> spec.Query); (fun spec -> spec.Headers) ] do
+                          sdk.Hooks["PreRequest"] <- fun ctx -> (place ctx.Spec)["v"] <- value
+                          equal (noText ("v" + at) kind) (told (fun () -> sdk.Run(op, [ "id", "i1" ])))
+
+                      sdk.Hooks.Remove "PreRequest" |> ignore
+                      let entity = (entityWith sdk.Client op).Value
+                      entity.Match [ "id", value ] |> ignore
+                      entity.Match() |> ignore
+                      refusedAs "id" (told (fun () -> operate entity op []))
+
+              equal 0 sdk.Sent.Count)
+          test "test mode refuses it too" (fun () ->
+              let sdk =
+                  Driven([], [ "feature", mapOf [ "test", mapOf [ "active", true ] ] ], (fun () -> answer 200 [] null))
+
+              for op in sdk.Ops do
+                  if not (isWrite op) then
+                      equal (noText "q" (string (typeof<int>.GetType()))) (told (fun () -> sdk.Run(op, [ "q", typeof<int> ])))) ]
+
+// ---- a whole call
+
+let calls =
+    suite
+        "plain: a call"
+        [ test "what a hook sets is read as what a call passes" (fun () ->
+              let sdk = Driven([ "transform", mapOf [ "req", "`reqdata`" ] ], [], (fun () -> answer 200 [] null))
+              let at = esc "2026-01-02T03:04:05Z"
+
+              let places: (string * string * (Context -> Props -> unit) * string) list =
+                  [ "create", "PreSpec", (fun ctx given -> ctx.Reqdata <- given), "{\"v\":\"2026-01-02T03:04:05Z\",\"w\":[1,2]}"
+                    "load", "PreSpec", (fun ctx given -> ctx.Reqmatch <- given), $"?v={at}&w=1&w=2"
+                    "load", "PreRequest", (fun ctx given -> ctx.Spec.Query <- given), $"?v={at}&w=1&w=2"
+                    "load",
+                    "PreRequest",
+                    (fun ctx given ->
+                        ctx.Spec.Params <- given
+                        ctx.Spec.Path <- ctx.Spec.Path + "/{v}/{w}"),
+                    $"/{at}/1,2"
+                    "load", "PreSpec", (fun ctx given -> ctx.Ctrl.Headers <- given), " 2026-01-02T03:04:05Z 1,2"
+                    "load", "PreRequest", (fun ctx given -> ctx.Spec.Headers <- given), " 2026-01-02T03:04:05Z 1,2"
+                    "load",
+                    "PreSpec",
+                    (fun ctx given ->
+                        ctx.Point["args"] <-
+                            mapOf
+                                [ "header", items [ mapOf [ "name", "v" ] ]
+                                  "cookie", items [ mapOf [ "name", "w" ] ] ]
+
+                        ctx.Reqmatch <- given),
+                    " 2026-01-02T03:04:05Z  w=1; w=2" ]
+
+              for op, stage, set, want in places |> List.filter (fun (op, _, _, _) -> List.contains op sdk.Ops) do
+                  sdk.Hooks.Clear()
+                  sdk.Hooks[stage] <- fun ctx -> set ctx (mapOf [ "v", day; "w", Set [ 1; 2 ] ])
+                  sdk.Run op |> ignore
+                  let def = List.last (List.ofSeq sdk.Sent)
+                  let header (name: string) = textOf (propAt [ "headers"; name ] def)
+
+                  let sent =
+                      $"""{held "url" def} {held "body" def} {header "v"} {header "w"} {header "cookie"}"""
+
+                  contains want sent
+                  sdk.Hooks[stage] <- fun ctx -> set ctx (mapOf [ "v", linked (); "w", 1 ])
+                  let count = sdk.Sent.Count
+                  let watch = Stopwatch.StartNew()
+                  let said = (raised (fun () -> sdk.Run(op, [], [ "explain", mapOf [ "on", true ] ]))).Message
+                  let lacks = if isWrite op then "JSON form" else "text"
+                  contains $"\"v.near.0\" has no {lacks} (a circular reference)" said
+                  equal count sdk.Sent.Count
+                  check $"it took {watch.Elapsed}" (watch.Elapsed < TimeSpan.FromSeconds 5.0))
+          test "maps that hold each other are refused, however many they are" (fun () ->
+              let sdk = Driven([ "transform", mapOf [ "req", "`reqdata`" ] ], [], (fun () -> answer 200 [] null))
+
+              let linkedOf (size: int) : Props =
+                  let all = List.init size (fun _ -> Props())
+
+                  for one in all do
+                      one["near"] <- listOf (List.map box all)
+
+                  all.Head
+
+              let refused (call: unit -> Props) : bool =
+                  try
+                      held "err" (call ()) |> isNull |> not
+                  with :? ProjectNameError ->
+                      true
+
+              let calls =
+                  [ for size in [ 6; 9; 12; 40 ] do
+                        let loop = linkedOf size
+                        let run op given ctrl () = sdk.Run(op, given, ctrl) |> ignore; null
+
+                        for op in writesOf sdk do
+                            run op [ "v", box loop ] []
+
+                        if List.contains "load" sdk.Ops then
+                            run "load" [ "v", loop ] []
+                            run "load" [] [ "headers", mapOf [ "x-a", loop ] ]
+
+                        fun () -> sdk.Client.Direct [ "path", "a"; "method", "POST"; "body", loop ]
+                        fun () -> sdk.Client.Direct [ "path", "a"; "query", [ "v", loop ] ] ]
+
+              let answered = calls |> List.filter (refused >> not) |> List.length
+              printfn $"linked: {calls.Length - answered} call(s) refused"
+              equal [ 0; 0 ] [ answered; sdk.Sent.Count ])
+          test "an operation puts an object's text in its path, and its members in its body" (fun () ->
+              let sdk = Driven([ "transform", mapOf [ "req", "`reqdata`" ] ], [], (fun () -> answer 200 [] null))
+              sdk.Hooks["PrePoint"] <- byId
+
+              for op in sdk.Ops do
+                  let entity, _ = sdk.Run(op, [ "id", OwnKey 2; "n", { From = 1; To = 2 } ])
+                  let def = Seq.last sdk.Sent
+
+                  equal
+                      [ "http://h/a/own%202" + (if isWrite op then "" else "?From=1&To=2")
+                        if isWrite op then "{\"id\":{\"Low\":2},\"n\":{\"From\":1,\"To\":2}}" else null ]
+                      [ held "url" def; held "body" def ]
+
+                  entity.Match [ "id", { Low = 2 } ] |> ignore
+                  operate entity op [] |> ignore
+                  equal "http://h/a/note%202" (held "url" (Seq.last sdk.Sent)))
+          test "the client's own options take such an object" (fun () ->
+              if [ "headers"; "params"; "server.variable" ] |> List.exists (fun id -> not SdkSchema.option[id].Active) then
+                  skip "this SDK settles one of the options itself"
+
+              for headers, ids, sent in
+                  [ box (mapOf [ "x-a", { From = 1; To = 2 } ]), box (mapOf [ "id", OwnKey 7 ]), [ "/x/own%207"; "1.2" ]
+                    [ "x-a", "one" ], [ "id", 7 ], [ "/x/7"; "one" ]
+                    dict [ "x-a", "one" ], {| id = 7 |}, [ "/x/7"; "one" ] ] do
+                  equal ("GET" :: sent) (ask [ "headers", headers; "params", ids ] [ "path", "x/{id}" ])
+
+              let zone = mapOf [ "variable", mapOf [ "zone", { From = 1; To = 2 } ] ]
+              let client = once [ "base", "http://{zone}.h"; "server", zone ]
+              equal "http://1.2.h/x" (held "url" (client.Prepare [ "path", "x" ])))
+          test "test mode finds the record that such an id names" (fun () ->
+              let loadedById (entity: ProjectNameEntityBase) =
+                  match propAt [ "entity"; entity.GetName(); "op"; "load"; "points" ] config |> itemsIn with
+                  | [ point ] ->
+                      isNull (propAt [ "args"; "query" ] point)
+                      && isNull (propAt [ "select"; "$action" ] point)
+                      && not (isText "raw" (propAt [ "response"; "kind" ] point))
+                      && (match propAt [ "args"; "params" ] point |> itemsIn with
+                          | [ id ] -> isText "id" (prop "name" id)
+                          | _ -> false)
+                  | _ -> false
+
+              match entitiesOf (client []) |> List.tryFind loadedById with
+              | None -> skip "this SDK has no record loaded by its id alone"
+              | Some found ->
+                  let given = [ "own 1", box (OwnKey 1); "note 2", { Low = 2 }; "1.2", { From = 1; To = 2 } ]
+                  let seeds = mapOf [ for text, _ in given -> text, mapOf [ "id", text ] ]
+                  let sdk = ProjectNameSDK.TestSDK [ "entity", mapOf [ found.GetName(), seeds ] ]
+
+                  for text, id in given do
+                      let entity = (entityOf sdk (found.GetName())).Value
+                      operate entity "load" [ "id", id ] |> ignore
+                      equal text (entity.Data()["id"]))
+          test "a record that test mode keeps holds its id as that text, and a field as its members" (fun () ->
+              let sdk = tester []
+              let entity = List.head (entitiesOf sdk)
+
+              let ran (op: string) (given: (string * obj) list) : obj list =
+                  let ctx = sdk.GetUtility().MakeContext (mapOf [ "opname", op; "entity", entity ]) (sdk.GetRootCtx())
+                  ctx.Op <- Operation(mapOf [ "name", op; "entity", entity.GetName(); "input", "data" ])
+                  ctx.Point <- mapOf [ "parts", items [ "{id}" ]; "args", mapOf [ "params", items [ argOf "param" "id" "id" ] ] ]
+                  let writes = isWrite op
+                  ctx.Reqdata <- if writes then mapOf given else Props()
+                  ctx.Reqmatch <- if writes then Props() else mapOf given
+                  let res = sdk.GetRootCtx().Utility.Fetcher ctx "" (Props()) |> asProps
+                  let record = (held "json" res :?> (unit -> obj)) ()
+                  held "status" res :: [ for name in [ "id"; "n"; "of" ] -> prop name record ]
+
+              let own = [ "id", box (OwnKey 9) ]
+              let low = mapOf [ "Low", 1 ]
+              equal [ box 200; "own 9"; null; low ] (ran "create" (own @ [ "of", OwnKey 1 ]))
+              equal [ box 200; "own 9"; 1; low ] (ran "update" (own @ [ "n", 1 ]))
+              equal [ box 200; null; null; null ] (ran "remove" own)
+              equal 404 (List.head (ran "load" [ "id", "own 9" ])))
+          test "a GraphQL argument is that text, and an input object holds the members" (fun () ->
+              let ctx = context "update" []
+
+              ctx.Point <-
+                  mapOf
+                      [ "args", mapOf [ "params", items [ argOf "param" "id" "id"; argOf "param" "line" "line" ] ]
+                        "graphql",
+                        mapOf
+                            [ "doc", "doc"
+                              "vars",
+                              items
+                                  [ mapOf [ "name", "noteId"; "from", "id" ]
+                                    mapOf [ "name", "line"; "from", "line"; "json", true ]
+                                    mapOf [ "name", "input"; "from", "" ] ] ] ]
+
+              ctx.Reqdata <- mapOf [ "id", { Low = 2 }; "line", OwnKey 1; "n", OwnKey 3 ]
+
+              equal
+                  (mapOf
+                      [ "query", "doc"
+                        "variables",
+                        mapOf
+                            [ "noteId", "note 2"
+                              "line", mapOf [ "Low", 1 ]
+                              "input", mapOf [ "n", mapOf [ "Low", 3 ] ] ] ])
+                  (readJson (string (sentBody [ "body", kindOf "json" ] (graphqlBody ctx)))))
+          test "a record, a match and the options of a client that hold themselves raise, and end no program" (fun () ->
+              let loop = mapOf [ "n", 1 ]
+              loop["self"] <- loop
+              let entity = List.head (entitiesOf (client []))
+              equal 1 (propAt [ "self"; "self"; "n" ] (props [ "a", [ "b", loop ] ] |> propAt [ "a"; "b" ]))
+
+              for call in
+                  [ (fun () -> entity.Data [ "a", loop ] |> ignore)
+                    (fun () -> ProjectNameSDK [ "headers", loop ] |> ignore) ] do
+                  raised call |> ignore
+
+              equal [ "a" ] [ for kv in entity.Match [ "a", loop ] -> kv.Key ]) ]
+
+// ---- numbers
+
+/// A double holds 2^53 and the number after it as one.
+let private numbers: (obj * string) list =
+    [ 12345678.9, "12345678.9"
+      0.0005, "0.0005"
+      0.00005, "0.00005"
+      0.000001, "0.000001"
+      0.0000005, "5e-7"
+      -0.0000000015, "-1.5e-9"
+      1767225600.123456, "1767225600.123456"
+      box (0.1 + 0.2), "0.30000000000000004"
+      2.0, "2"
+      -0.0, "0"
+      1e20, "100000000000000000000"
+      123456789012345683968.0, "123456789012345680000"
+      1e21, "1e+21"
+      1.5e300, "1.5e+300"
+      0.1f, "0.1"
+      1e10f, "10000000000"
+      9007199254740993L, "9007199254740993"
+      UInt64.MaxValue, "18446744073709551615"
+      BigInteger.Pow(10I, 30), "1000000000000000000000000000000"
+      0.00005m, "0.00005"
+      1000m, "1000"
+      2.50m, "2.50"
+      12345678901234567890.5m, "12345678901234567890.5"
+      JsonDocument.Parse("5e-5").RootElement, "0.00005" ]
+
+let digits =
+    suite
+        "plain: a number"
+        [ test "it goes out as JavaScript writes it, with every digit that it holds" (fun () ->
+              for value, want in numbers do
+                  equal [ esc want; "q=" + esc want; want; "q=" + esc want ] (sentIn value)
+                  equal ("n=" + esc want) (List.item 1 (sentIn {| n = value |}))
+                  equal want (itemText (plain value))
+                  equal $"[{want}]" (sentBody [] [ value ] |> string |> _.Replace("5e-5", "0.00005"))
+
+              equal "q=10000000000&q=5e-7" (List.item 1 (sentIn [ 1e10f; 0.0000005f ])))
+          test "a credential that is one is a secret in each of its texts" (fun () ->
+              let ctx = context "load" []
+              ctx.CleanCfg <- makeCleanConfig (mapOf [ "keys", items [ "apikey" ] ])
+              cleanAddSensitive ctx (mapOf [ "apikey", 0.00005 ]) false
+
+              for text in [ "5E-05"; StructUtils.stringify 0.00005; "0.00005" ] do
+                  equal "q=[redacted]" (clean ctx ("q=" + text)))
+          test "whole numbers past 2^53 that an answer holds go back with every digit" (fun () ->
+              let given = [ "1234567890123456"; "9007199254740993"; "-9007199254740993"; "9223372036854775807" ]
+              let sdk = Driven([ "transform", mapOf [ "req", "`reqdata`" ] ], [], (fun () -> answer 200 [] null))
+
+              let sent =
+                  [ for text in given do
+                        let id = prop "id" (readJson $"{{\"id\":{text}}}")
+                        yield! sentIn id |> List.map (fun place -> place.Replace("q=", "") = text)
+                        sdk.Run(List.head (writesOf sdk), [ "id", id ]) |> ignore
+                        isText $"{{\"id\":{text}}}" (held "body" (Seq.last sdk.Sent)) ]
+
+              check $"%A{sent}" (List.forall id sent)
+              printfn $"numbers: {given.Length} sent back in {sent.Length} place(s)") ]

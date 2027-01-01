@@ -75,6 +75,10 @@ let internal makeFetchDef (ctx: Context) : Props =
     spec.Query <- queryForm spec.Query ctx.Point
     refuseTextless ctx spec
 
+    for name, value in pairs (asProps (plain spec.Headers)) do
+        if not (isNull value || spec.Headers[name] :? string) then
+            spec.Headers[name] <- headerText name value
+
     spec.Url <- ctx.Utility.MakeUrl ctx
     dropUnusedType ctx spec
 

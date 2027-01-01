@@ -158,11 +158,13 @@ let private opened (value: obj) : obj =
         | Some read -> read value
         | None -> value
 
-/// .NET's JSON writer refuses a union.
+/// .NET's JSON writer refuses a union, and writes a function as an empty object.
 type private UnionJson() =
     inherit JsonConverter<obj>()
 
-    override _.CanConvert(kind) = (unionReader kind).IsSome
+    override _.CanConvert(kind) =
+        (unionReader kind).IsSome || FSharpType.IsFunction kind
+
     override _.Read(_, _, _) = raise (NotSupportedException())
 
     override _.Write(writer, value, options) =
@@ -462,6 +464,7 @@ let rec private plainIn (walk: Walk) (value: obj) : obj =
 
             met
         | _ ->
+            RuntimeHelpers.EnsureSufficientExecutionStack()
             walk.Forms[value] <- Circle.Mark
             let before = walk.Circles
             let form = formOf walk value
@@ -674,6 +677,8 @@ let internal wireText (value: obj) : string =
         let form = plainIn walk value
         if walk.Formless then "" else jsonText form
     | _ when hasText value -> textOf value
+    | :? decimal -> textOf value
+    | :? JsonElement as el when JsonValueKind.Number = el.ValueKind && isNull (fractionText el) -> el.GetRawText()
     | _ ->
         match fractionText value with
         | null -> StructUtils.stringify value
