@@ -41,6 +41,12 @@ module internal PointArgs =
         |> Option.orElse (args |> List.tryFind (fun arg -> name = argText "name" arg))
         |> Option.toObj
 
+    /// The parameters of a point's path, by the model's names. An older config
+    /// lists them in `params` alone.
+    let pathNames (point: Props) : string list =
+        itemsIn (prop "params" point) @ List.map (prop "name") (declaredArgs point "params")
+        |> List.choose (textOr null >> Option.ofObj)
+
     /// A point's args.params: the one place the map form becomes a record.
     let paramDefs (point: Props) : ParamDef list =
         let text (name: string) (entry: Props) = textOr null (held name entry)

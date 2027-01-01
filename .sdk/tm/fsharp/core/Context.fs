@@ -236,7 +236,7 @@ and [<AllowNullLiteral; Sealed>] Utility() =
     /// The body codecs this SDK was generated with.
     member val Codec = Props() with get, set
 
-    member val MultipartBoundary: (Context -> string) option = None with get, set
+    member val MultipartBoundary: Context -> string = Unchecked.defaultof<_> with get, set
 
     /// The same functions, with a Custom map of its own.
     member this.Copy() : Utility =

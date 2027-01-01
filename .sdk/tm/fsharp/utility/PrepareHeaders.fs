@@ -19,7 +19,7 @@ let internal dropHeaders (headers: Props) (names: string seq) : unit =
 
 /// A name after the place it is sent in. A header's has no case; a cookie's and
 /// a query parameter's have one.
-let private placed (place: string) (name: string) : string =
+let internal placed (place: string) (name: string) : string =
     place + ":" + (if "header" = place then lower name else name)
 
 let private parted (pair: string) : string * string =
@@ -68,7 +68,7 @@ let private callHeaders (ctx: Context) : Props =
 
 /// The arguments that a call gives in its headers or its cookies. One that the
 /// entity's match holds gives way to the call's own headers.
-let private carriedArgs (ctx: Context) (place: string) : CallArg list =
+let internal carriedArgs (ctx: Context) (place: string) : CallArg list =
     let headers = callHeaders ctx
 
     let own =
@@ -200,14 +200,14 @@ let internal schemeNames (ctx: Context) (schemes: Props list) (lone: bool) : str
               | Filled name -> placed place name
               | _ -> () ]
 
-let private configSets (ctx: Context) : Props list =
+let internal configSets (ctx: Context) : Props list =
     if isNull ctx then [] else mapsIn (held "sets" ctx.Config)
 
 let private isLone (ctx: Context) : bool =
     1 = (SdkOption.declaredSet ctx |> SdkOption.setSchemes).Length
 
 /// The names that these sets and the client's own send a credential under.
-let private credentialNames (ctx: Context) (sets: Props list) : string list =
+let internal credentialNames (ctx: Context) (sets: Props list) : string list =
     schemeNames ctx (SdkOption.declaredSet ctx |> SdkOption.setSchemes) (isLone ctx)
     @ (sets |> List.collect (fun set -> schemeNames ctx (SdkOption.setSchemes set) false))
 
