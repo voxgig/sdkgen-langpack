@@ -7,6 +7,7 @@ module ProjectNameSdk.Test.Steps
 open System
 open System.Collections.Generic
 open System.IO
+open System.Reflection
 open System.Text
 open ProjectNameSdk
 open ProjectNameSdk.Util
@@ -157,3 +158,17 @@ let loaded (client: ProjectNameSDK) (response: Props) : Result =
     ctx.Result
 
 let kindOf (kind: string) : Props = mapOf [ "kind", kind ]
+
+/// An entity's binary slot, the unnamed one by an empty name, whatever the entity's
+/// class and whichever slots its Binary takes.
+let handleOf (entity: ProjectNameEntityBase) (slot: string) : IBinaryHandle =
+    match entity.GetType().GetMethod "Binary" with
+    | null -> failwith $"the {entity.GetName()} entity has no Binary"
+    | call ->
+        let given: obj[] =
+            match call.GetParameters() with
+            | [||] -> [||]
+            | [| one |] when typeof<string> = one.ParameterType -> [| slot |]
+            | _ -> [| (if "" = slot then None else Some slot) |]
+
+        call.Invoke(entity, BindingFlags.DoNotWrapExceptions, null, given, null) :?> IBinaryHandle

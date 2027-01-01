@@ -7,6 +7,8 @@ module ProjectNameSdk.Util.Media
 open System
 open System.IO
 open System.Text
+open System.Threading
+open System.Threading.Tasks
 open ProjectNameSdk
 
 let internal isJsonMedia (mediatype: obj) : bool =
@@ -109,12 +111,14 @@ let internal maxBuffer (ctx: Context) : int64 =
     wholeOr (SdkOption.walk (SdkOption.path "limit.buffer") SdkSchema.optspec) 16777216L
     |> wholeOr (SdkOption.option ctx "limit.buffer")
 
-/// The whole of a bare stream, or None once past `most` bytes, read no further.
-let private readWithin (body: obj) (most: int64) : byte[] option =
+/// The whole of a bare stream, or None once past `most` bytes or cancelled, read no
+/// further.
+let private readWithin (body: obj) (most: int64) (signal: CancellationToken) : byte[] option =
     use buffer = new MemoryStream()
 
     let isWithin (chunk: byte[]) (count: int) =
-        let within = buffer.Length + int64 count <= most
+        let within =
+            not signal.IsCancellationRequested && buffer.Length + int64 count <= most
 
         if within then
             buffer.Write(chunk, 0, count)
@@ -137,6 +141,25 @@ let private readWithin (body: obj) (most: int64) : byte[] option =
 
     if whole then Some(buffer.ToArray()) else None
 
+/// The same, given up once the call is cancelled, however long the stream stalls.
+let private readBare (ctx: Context) (body: obj) (most: int64) : byte[] option =
+    match ctx.Ctrl.Signal with
+    | None -> readWithin body most CancellationToken.None
+    | Some signal ->
+        let read =
+            try
+                let reading = Task.Run((fun () -> readWithin body most signal), signal)
+                reading.WaitAsync(signal).GetAwaiter().GetResult()
+            with :? OperationCanceledException when signal.IsCancellationRequested ->
+                // A read that stalls may hold the stream's own lock.
+                Task.Run(fun () -> letGo body) |> ignore
+                None
+
+        if signal.IsCancellationRequested then
+            raise (ctx.MakeError("request_aborted", "request aborted"))
+
+        read
+
 /// Bytes, a stream, a source or a text, sent as they are. A caller's bare
 /// stream, or sequence of byte arrays, can be read once, so it is read here,
 /// within the buffer's limit, before the first attempt, and a retry sends the
@@ -149,7 +172,7 @@ let internal rawBodyOf (ctx: Context) (sources: Props) : obj =
     | :? seq<byte[]> as body ->
         let most = maxBuffer ctx
 
-        match readWithin body most with
+        match readBare ctx body most with
         | Some data -> data
         | None ->
             raise (
