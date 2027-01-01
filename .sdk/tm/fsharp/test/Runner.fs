@@ -316,11 +316,11 @@ let filled (left: string list) (given: Props) : Props =
                     && isVacant (keysOf entry.Path) map
                     && (isNull entry.Feature || turnedOn map entry.Feature)
                 then
+                    // A set may have no name.
                     let chosen =
-                        if "auth.scheme" = id then
-                            setOf map |> Option.map (held "name") |> Option.toObj
-                        else
-                            null
+                        match (if "auth.scheme" = id then setOf map else None) |> Option.map (held "name") with
+                        | Some(Filled name) -> box name
+                        | _ -> null
 
                     let value = copy (chosen |> orElse (fun () -> entry.Example))
                     put (fun here given -> over given here) (keysOf entry.Path) value map)

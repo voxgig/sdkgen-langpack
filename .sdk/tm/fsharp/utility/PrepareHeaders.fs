@@ -126,7 +126,7 @@ let internal prepareHeaders (ctx: Context) : Props =
 /// The control of a direct call, with the headers it passes beside it over the
 /// control's own.
 let internal directCtrl (fetchargs: Props) : Props =
-    let ctrl = shallow (prop "ctrl" fetchargs)
+    let ctrl = shallow (namesOf (held "ctrl" fetchargs))
 
     match prop "headers" fetchargs with
     | :? Props as own ->

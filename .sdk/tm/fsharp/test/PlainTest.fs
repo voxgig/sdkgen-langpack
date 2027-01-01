@@ -793,7 +793,7 @@ let calls =
                           | _ -> false)
                   | _ -> false
 
-              match entitiesOf (client []) |> List.tryFind loadedById with
+              match entitiesOf (tester []) |> List.tryFind loadedById with
               | None -> skip "this SDK has no record loaded by its id alone"
               | Some found ->
                   let given = [ "own 1", box (OwnKey 1); "note 2", { Low = 2 }; "1.2", { From = 1; To = 2 } ]
@@ -859,7 +859,7 @@ let calls =
           test "a record, a match and the options of a client that hold themselves raise, and end no program" (fun () ->
               let loop = mapOf [ "n", 1 ]
               loop["self"] <- loop
-              let entity = List.head (entitiesOf (client []))
+              let entity = List.head (entitiesOf (tester []))
               equal 1 (propAt [ "self"; "self"; "n" ] (props [ "a", [ "b", loop ] ] |> propAt [ "a"; "b" ]))
 
               for call in
