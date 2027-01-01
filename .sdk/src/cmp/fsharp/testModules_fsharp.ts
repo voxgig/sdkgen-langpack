@@ -6,7 +6,11 @@ const TEST_ORDER = [
   'vendor/omni/Runner.fs',
   'Suite.fs',
   'Runner.fs',
+  'Live.fs',
+  'Server.fs',
+  'OmniResolver.fs',
   '',
+  'SharedConfigTest.fs',
   'Main.fs',
 ]
 
