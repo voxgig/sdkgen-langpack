@@ -8,6 +8,7 @@ open System
 open System.Collections
 open System.Globalization
 open System.Reflection
+open System.Runtime.CompilerServices
 open System.Threading
 open Voxgig.Struct
 open ProjectNameSdk
@@ -46,8 +47,8 @@ let private number (value: obj) : double option =
     | :? byte -> Some(Convert.ToDouble(value, CultureInfo.InvariantCulture))
     | _ -> None
 
-/// Whether two values hold the same: numbers by value, lists of any type by
-/// their items, and absent as null.
+/// Whether two values hold the same: numbers by value, lists of any type and tuples
+/// by their items, and absent as null.
 let rec alike (want: obj) (got: obj) : bool =
     let absent (value: obj) = isNull value || same value StructUtils.NONE
 
@@ -61,6 +62,9 @@ let rec alike (want: obj) (got: obj) : bool =
     | (:? IEnumerable as want), (:? IEnumerable as got) ->
         let want, got = List.ofSeq (Seq.cast<obj> want), List.ofSeq (Seq.cast<obj> got)
         want.Length = got.Length && List.forall2 alike want got
+    | (:? ITuple as want), (:? ITuple as got) ->
+        want.Length = got.Length
+        && List.forall (fun at -> alike want[at] got[at]) [ 0 .. want.Length - 1 ]
     | _ ->
         match whole want, whole got with
         | Some one, Some other -> one = other

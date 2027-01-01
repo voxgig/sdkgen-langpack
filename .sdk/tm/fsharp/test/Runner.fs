@@ -580,6 +580,13 @@ let signed (given: Props) : Props =
         place map "feature.hmac.active" true
         map
 
+/// A live client of options whose credential it places alone where this SDK places
+/// one, else one that signs where this SDK signs.
+let keyedClient (given: Props) : ProjectNameSDK =
+    let options = asGiven given
+    let options = keyed placing options |> Option.defaultWith (fun () -> signed options)
+    ProjectNameSDK(options |> cleared |> filled [] |> pairs)
+
 // What this SDK can be asked: its lists and loads, or its writes where it declares
 // neither.
 let private asked: (string * string * Props) list =

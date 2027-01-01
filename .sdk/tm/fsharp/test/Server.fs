@@ -9,7 +9,11 @@ open System.Collections.Concurrent
 open System.Globalization
 open System.IO
 open System.Net
+open System.Net.Security
 open System.Net.Sockets
+open System.Security.Authentication
+open System.Security.Cryptography
+open System.Security.Cryptography.X509Certificates
 open System.Text
 open System.Threading.Tasks
 
@@ -109,9 +113,25 @@ let private next (stream: Stream) : Asked option =
               Body = body }
     | _ -> None
 
+/// A certificate for a name or an address, which signs itself.
+let selfSigned (name: string) : X509Certificate2 =
+    use key = ECDsa.Create ECCurve.NamedCurves.nistP256
+    let request = CertificateRequest("CN=" + name, key, HashAlgorithmName.SHA256)
+    let names = SubjectAlternativeNameBuilder()
+
+    match IPAddress.TryParse name with
+    | true, address -> names.AddIpAddress address
+    | _ -> names.AddDnsName name
+
+    request.CertificateExtensions.Add(names.Build())
+    let now = DateTimeOffset.UtcNow
+    use made = request.CreateSelfSigned(now.AddDays -1.0, now.AddDays 30.0)
+    // A server on Windows takes no key that exists in memory alone.
+    new X509Certificate2(made.Export X509ContentType.Pfx)
+
 /// A server that answers each request as the function says, and keeps what it was
-/// asked.
-type Origin(answer: Asked -> Answer) =
+/// asked; one of https where it is given a certificate.
+type Origin(answer: Asked -> Answer, ?certificate: X509Certificate2) =
     let listener = new TcpListener(IPAddress.Loopback, 0)
     let arrived = ConcurrentQueue<Asked>()
 
@@ -119,7 +139,13 @@ type Origin(answer: Asked -> Answer) =
         use connection = connection
 
         try
-            use stream = connection.GetStream()
+            use stream: Stream =
+                match certificate with
+                | None -> connection.GetStream()
+                | Some certificate ->
+                    let stream = new SslStream(connection.GetStream())
+                    stream.AuthenticateAsServer certificate
+                    stream
 
             match next stream with
             | Some asked ->
@@ -127,8 +153,10 @@ type Origin(answer: Asked -> Answer) =
                 answer asked stream
             | None -> ()
         with
-        // A client that leaves first is what some tests are about.
+        // A client that leaves first, or refuses the certificate, is what some tests
+        // are about.
         | :? IOException
+        | :? AuthenticationException
         | :? SocketException
         | :? ObjectDisposedException -> ()
 
@@ -148,7 +176,10 @@ type Origin(answer: Asked -> Answer) =
         listener.Start()
         accept () |> ignore
 
-    member _.Base = "http://127.0.0.1:" + string (listener.LocalEndpoint :?> IPEndPoint).Port
+    member _.Base =
+        (if certificate.IsSome then "https" else "http")
+        + "://127.0.0.1:"
+        + string (listener.LocalEndpoint :?> IPEndPoint).Port
 
     /// What arrived so far, in order.
     member _.Asked = List.ofSeq arrived
