@@ -593,15 +593,8 @@ let internal bareRequest (ctx: Context) (url: string) (spec: Props) : obj =
 
     match held "headers" spec with
     | :? IDictionary as given ->
-        for entry in Seq.cast<DictionaryEntry> given do
-            let name = textOf entry.Key
-
-            let value =
-                if isNull entry.Value then
-                    "null"
-                else
-                    headerText name entry.Value
-
+        for name, item in entriesOf given do
+            let value = if isNull item then "null" else headerText name item
             headers[lower name] <- value
 
             if isCredential ctx name value then

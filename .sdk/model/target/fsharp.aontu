@@ -1,0 +1,39 @@
+main: kit: target: fsharp: {
+
+  title: "F#"
+  ext: fs
+  comment: line: "//"
+  module: name: '$$name$$'
+  base: 'BASE'
+  srcfeature: false
+
+  provides: { option: 5 }
+
+  deps: &: {
+    kind: *'prod' | string
+  }
+
+  # The runtime uses the .NET library alone.
+  deps: {}
+}
+
+
+main: kit: feature: &: target: fsharp: deps: &: {
+  kind: *'prod' | string
+}
+
+
+main: kit: target: fsharp: publish: {
+  recipe: false
+  registry: {
+    name: 'nuget'
+    url: 'https://www.nuget.org'
+    vault: { alias: 'nuget', env: 'NUGET_API_KEY' }
+  }
+}
+
+
+main: kit: target: fsharp: feature: carries: test: true
+
+
+main: kit: target: fsharp: make: unix: ['publish']

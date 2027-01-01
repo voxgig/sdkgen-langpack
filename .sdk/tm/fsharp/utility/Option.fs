@@ -182,9 +182,6 @@ let secretsActive (ctx: Context) : bool =
     isTrue (featureOption ctx "secrets" "active")
     || isTrue (featureOption ctx "station" "active")
 
-let private plainMap (map: IDictionary) : Props =
-    mapOf [ for entry in Seq.cast<DictionaryEntry> map -> textOf entry.Key, entry.Value ]
-
 /// A copy of a map without the value at a path, and without a map that held it
 /// alone.
 let rec internal without (keys: string list) (map: Props) : Props =
@@ -197,7 +194,7 @@ let rec internal without (keys: string list) (map: Props) : Props =
             copy.Remove key |> ignore
             copy
         | _, (:? IDictionary as inner) ->
-            let left = without rest (plainMap inner)
+            let left = without rest (mapOf (entriesOf inner))
 
             if 0 = left.Count then
                 copy.Remove key |> ignore
@@ -215,7 +212,7 @@ let rec private within (keys: string list) (value: obj) (map: obj) : obj =
     | key :: rest ->
         let copy =
             match map with
-            | :? IDictionary as map -> plainMap map
+            | :? IDictionary as map -> mapOf (entriesOf map)
             | _ -> Props()
 
         copy[key] <- within rest value (held key copy)
@@ -229,7 +226,7 @@ let featureOptions (ctx: Context) (name: string) : Props =
 
     let given =
         match option ctx "feature" |> prop name with
-        | :? IDictionary as map -> plainMap map
+        | :? IDictionary as map -> mapOf (entriesOf map)
         | _ -> Props()
 
     // Every path that a key replaces goes before any key is placed: a key may
@@ -266,7 +263,7 @@ let internal makeTable (options: Props) (from: Derived) : obj[] =
     for entry in entries do
         table[entry.Slot] <- if entry.Active then walk entry.Path options else copied entry.Default
 
-    table[featureOrder.Slot] <- from.FeatureOrder
+    table[featureOrder.Slot] <- Items(Seq.map box from.FeatureOrder)
     table[testMode.Slot] <- from.TestMode
     table[set.Slot] <- from.Set
     table[allowMethod.Slot] <- from.AllowMethod

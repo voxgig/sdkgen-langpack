@@ -28,7 +28,7 @@ module Helpers =
 
         map
 
-    let internal listOf (values: obj seq) : Items = Items values
+    let internal listOf (values: obj list) : Items = Items values
 
     let private isForm (form: Type) (kind: Type) : bool =
         kind.IsGenericType && form = kind.GetGenericTypeDefinition()
@@ -199,6 +199,12 @@ module Helpers =
         match Convert.ToString(value, CultureInfo.InvariantCulture) with
         | null -> ""
         | text -> text
+
+    /// A map's names with their values: a Dictionary that is enumerated as it stands
+    /// gives pairs of another type than other maps do.
+    let internal entriesOf (map: IDictionary) : (string * obj) list =
+        let each = map.GetEnumerator()
+        [ while each.MoveNext() do textOf each.Key, each.Value ]
 
     let internal lower (text: string) : string = text.ToLowerInvariant()
 

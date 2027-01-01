@@ -56,7 +56,7 @@ let private cookiesOf (arg: CallArg) : (string * string) list =
     match arg.Value with
     | :? IList as list -> [ for item in list -> arg.Wire, esc item ]
     | :? IDictionary as map ->
-        [ for entry in Seq.cast<DictionaryEntry> map -> textOf entry.Key, entry.Value ]
+        entriesOf map
         |> List.sortWith (fun (one, _) (other, _) -> String.CompareOrdinal(one, other))
         |> List.map (fun (name, item) -> StructUtils.escurl name, esc item)
     | value -> [ arg.Wire, esc value ]

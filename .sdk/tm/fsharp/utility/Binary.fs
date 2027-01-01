@@ -56,8 +56,7 @@ let internal sourceIn (value: obj) : string option =
         | _ when maxDepth <= depth || isSettled value || isBytes value -> None
         | :? BinarySourceBase -> Some ""
         | :? IDictionary as map when met.Add map ->
-            Seq.cast<DictionaryEntry> map
-            |> Seq.tryPick (fun entry -> under depth (textOf entry.Key) entry.Value)
+            entriesOf map |> List.tryPick (fun (name, item) -> under depth name item)
         | :? IList as list when met.Add list ->
             Seq.cast<obj> list
             |> Seq.indexed
@@ -180,7 +179,7 @@ let internal bodyItems (body: obj) (data: obj) (lifted: Props) : BodyItem list =
           | _ when isText "deepObject" (held "style" field) ->
               let value: obj =
                   match value with
-                  | :? IList as many when not (isBytes value) -> listOf (Seq.cast<obj> many)
+                  | :? IList as many when not (isBytes value) -> Items(Seq.cast<obj> many)
                   | _ -> value
 
               for name, value in deepPairs name value do

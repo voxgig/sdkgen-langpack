@@ -635,8 +635,8 @@ let internal cleanAddSensitive (ctx: Context) (value: obj) (under: bool) : unit 
             match value with
             | :? string -> if under then register config value
             | :? IDictionary as map ->
-                for entry in Seq.cast<DictionaryEntry> map do
-                    within (under || isSensitive config.Rules (textOf entry.Key)) entry.Value
+                for name, item in entriesOf map do
+                    within (under || isSensitive config.Rules name) item
             | :? IList as list -> list |> Seq.cast<obj> |> Seq.iter (within under)
             | _ when under && "number" = SdkOption.kindOf value ->
                 for text in [ textOf value; StructUtils.stringify value; wireText value ] do
@@ -826,12 +826,12 @@ and private copyOf (view: View) (bodies: LiveBody list) (seen: obj list) (key: s
         held
         |> Seq.cast<obj>
         |> Seq.map (snapshot view bodies seen null >> Option.toObj)
-        |> listOf
+        |> Items
         |> box
         |> Some
 
     match value with
-    | :? IDictionary as map -> named (Seq.cast<DictionaryEntry> map |> Seq.map (fun one -> textOf one.Key, one.Value))
+    | :? IDictionary as map -> named (entriesOf map)
     | _ when holdsNames value -> snapshot view bodies seen key (formed value)
     | :? IList as list -> listed list
     | :? IEnumerable as held when isCounted value -> listed held
