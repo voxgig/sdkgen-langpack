@@ -91,7 +91,9 @@ let private next (stream: Stream) : Asked option =
                 text.Substring(0, colon).ToLowerInvariant(), text.Substring(colon + 1).Trim())
             |> Seq.fold
                 (fun (held: Map<string, string>) (name, value) ->
-                    held.Add(name, held.TryFind name |> Option.map (fun first -> first + ", " + value) |> Option.defaultValue value))
+                    match held.TryFind name with
+                    | Some first -> held.Add(name, first + ", " + value)
+                    | None -> held.Add(name, value))
                 Map.empty
 
         let body =

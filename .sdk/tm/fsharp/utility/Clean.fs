@@ -46,7 +46,11 @@ let private normal (key: string) : string =
 
 let internal textsIn (values: obj) : string list =
     match values with
-    | :? IList as list -> list |> Seq.cast<obj> |> Seq.choose (function :? string as text -> Some text | _ -> None) |> List.ofSeq
+    | :? IList as list ->
+        [ for one in list do
+              match one with
+              | :? string as text -> text
+              | _ -> () ]
     | _ -> []
 
 let private count (value: obj) (alt: int) : int =
@@ -764,12 +768,14 @@ let private membersOf (value: obj) : (string * obj) list =
               if one.CanRead && one.GetMethod.IsPublic && 0 = one.GetIndexParameters().Length then
                   camel one.Name, one.GetValue value ]
     else
-        [ for one in kind.GetFields(BindingFlags.Public ||| BindingFlags.Instance) -> camel one.Name, one.GetValue value ]
+        [ for one in kind.GetFields(BindingFlags.Public ||| BindingFlags.Instance) ->
+              camel one.Name, one.GetValue value ]
 
 /// Whether the value is a collection that is held whole, as an F# list or a set is.
 let private isCounted (value: obj) : bool =
     value.GetType().GetInterfaces()
-    |> Seq.exists (fun kind -> kind.IsGenericType && typedefof<IReadOnlyCollection<_>> = kind.GetGenericTypeDefinition())
+    |> Seq.exists (fun kind ->
+        kind.IsGenericType && typedefof<IReadOnlyCollection<_>> = kind.GetGenericTypeDefinition())
 
 /// Names that mask alike take a counter, so that none is lost.
 let private freeName (taken: Props) (name: string) (clear: string) : string =

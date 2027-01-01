@@ -49,7 +49,8 @@ let private filePart (ctx: Context) (item: BodyItem) : Part =
         raise (
             ctx.MakeError(
                 "binary_feature_inactive",
-                $"The multipart field \"{item.Name}\" holds a stream, which needs the binary feature: pass bytes or a source."
+                $"The multipart field \"{item.Name}\" holds a stream, which needs the binary feature: "
+                + "pass bytes or a source."
             )
         )
     | value ->

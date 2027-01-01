@@ -120,7 +120,8 @@ let rec private retarget (placed: Placed) (node: obj) : obj =
                 [ for kv in map ->
                       kv.Key,
                       match kv.Value with
-                      | :? Props as headers when "headers" = kv.Key -> box (SdkOption.without [ "authorization" ] headers)
+                      | :? Props as headers when "headers" = kv.Key ->
+                          box (SdkOption.without [ "authorization" ] headers)
                       | value -> retarget placed value ]
 
         match propAt [ "headers"; "authorization" ] map with
@@ -234,7 +235,16 @@ let private cleaning =
           "hint", 0
           "keys",
           listOf
-              [ "key"; "secret"; "token"; "refresh"; "password"; "passwd"; "authorization"; "cookie"; "credential"; "signature" ]
+              [ "key"
+                "secret"
+                "token"
+                "refresh"
+                "password"
+                "passwd"
+                "authorization"
+                "cookie"
+                "credential"
+                "signature" ]
           "mask", "[redacted]"
           "min", 4 ]
 
@@ -328,7 +338,8 @@ let private getonly () : unit =
 
     // Nothing listens on port 9: a request that the guard let through fails there.
     let fetch (method: string) () =
-        utility.Fetcher ctx "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01" (mapOf [ "method", method; "headers", Props() ])
+        mapOf [ "method", method; "headers", Props() ]
+        |> utility.Fetcher ctx "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01"
 
     Environment.SetEnvironmentVariable(GetOnlyEnv, "TRUE")
 
@@ -351,7 +362,12 @@ let private scripted (given: (string * obj) list) (answer: (string * obj) list) 
         mapOf answer
 
     let client =
-        client ([ "auth", box [ "active", false ]; "base", "http://localhost:8080"; "system", mapOf [ "fetch", fetch ] ] @ given)
+        client (
+            [ "auth", box [ "active", false ]
+              "base", "http://localhost:8080"
+              "system", mapOf [ "fetch", fetch ] ]
+            @ given
+        )
 
     client, asked
 
@@ -425,9 +441,11 @@ let tests =
                       null)))
 
           test "transformRequest" (fun () -> contexts "transformRequest" (fun ctx -> ctx.Utility.TransformRequest ctx))
-          test "transformResponse" (fun () -> contexts "transformResponse" (fun ctx -> ctx.Utility.TransformResponse ctx))
+          test "transformResponse" (fun () ->
+              contexts "transformResponse" (fun ctx -> ctx.Utility.TransformResponse ctx))
           test "resultBasic" (fun () -> contexts "resultBasic" (fun ctx -> resultForm (ctx.Utility.ResultBasic ctx)))
-          test "resultHeaders" (fun () -> contexts "resultHeaders" (fun ctx -> resultForm (ctx.Utility.ResultHeaders ctx)))
+          test "resultHeaders" (fun () ->
+              contexts "resultHeaders" (fun ctx -> resultForm (ctx.Utility.ResultHeaders ctx)))
           test "resultBody" (fun () -> contexts "resultBody" (fun ctx -> resultForm (ctx.Utility.ResultBody ctx)))
 
           test "prepareBody, a form" (codec "prepareBody" "form" "form" body)
@@ -622,7 +640,8 @@ let tests =
               client.Mode <- "test"
               let utility = client.GetUtility()
               let ctx = utility.MakeContext (mapOf [ "opname", "load" ]) (client.GetRootCtx())
-              let fetch () = utility.Fetcher ctx "http://example.com/test" (mapOf [ "method", "GET"; "headers", Props() ])
+              let fetch () =
+                  mapOf [ "method", "GET"; "headers", Props() ] |> utility.Fetcher ctx "http://example.com/test"
               contains "blocked" (raised fetch).Message
               equal [] asked)
 
@@ -650,12 +669,14 @@ let tests =
               let ctx = utility.MakeContext (mapOf [ "opname", "load" ]) (client.GetRootCtx())
 
               let fetch (more: (string * obj) list) =
-                  utility.Fetcher ctx (origin.Base + "/redirect/r1") (mapOf ([ "method", box "GET"; "headers", Props() ] @ more))
+                  mapOf ([ "method", box "GET"; "headers", Props() ] @ more)
+                  |> utility.Fetcher ctx (origin.Base + "/redirect/r1")
                   |> asProps
                   |> Response
 
               let answer = fetch []
               equal 200 answer.Status
               equal (mapOf [ "id", "r1" ]) (answer.JsonFunc.Value())
-              equal [ "/redirect/r1"; "/redirect/r1/"; "/redirect/r1/done" ] [ for asked in origin.Asked -> asked.Target ]
+              let asked = [ for asked in origin.Asked -> asked.Target ]
+              equal [ "/redirect/r1"; "/redirect/r1/"; "/redirect/r1/done" ] asked
               equal 301 (fetch [ "redirect", "manual" ]).Status) ]

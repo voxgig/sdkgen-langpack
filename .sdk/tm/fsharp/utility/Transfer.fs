@@ -242,7 +242,12 @@ let internal bodyFailure (ctx: Context) (err: exn) (count: int64) (total: int64 
 
 /// A body's count against its declared length: past it as it arrives, and short
 /// of it at the end.
-let internal lengthFailure (ctx: Context) (count: int64) (length: int64 option) (ended: bool) : ProjectNameError option =
+let internal lengthFailure
+    (ctx: Context)
+    (count: int64)
+    (length: int64 option)
+    (ended: bool)
+    : ProjectNameError option =
     match length with
     | Some length when length < count ->
         Some(ctx.MakeError("binary_truncated", $"The server sent more than the {length} bytes it declared."))
@@ -328,7 +333,8 @@ let internal answeredFile (ctx: Context) (headers: obj) (identity: bool) : strin
         raise (
             ctx.MakeError(
                 "binary_type_unexpected",
-                $"The server answered a file compressed (content-encoding {coding}), which a file transfer never decodes."
+                $"The server answered a file compressed (content-encoding {coding}), which a file transfer "
+                + "never decodes."
             )
         )
 

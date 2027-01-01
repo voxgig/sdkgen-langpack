@@ -8,7 +8,11 @@ open System.Collections.Concurrent
 open System.Collections.Generic
 open System.IO
 open System.IO.Compression
+open System.Net.Sockets
 open System.Text
+open System.Text.Json
+open System.Threading
+open System.Threading.Tasks
 open Voxgig.Struct
 open ProjectNameSdk
 open ProjectNameSdk.Util
@@ -376,7 +380,8 @@ let fetchdefs =
 let urls =
     let asked (path: string) (query: (string * obj) list) : string =
         let ctx = context "load" []
-        ctx.Spec <- Spec(mapOf [ "base", "http://h"; "path", path; "params", mapOf [ "id", "u1" ]; "query", mapOf query ])
+        let given = mapOf [ "id", "u1" ]
+        ctx.Spec <- Spec(mapOf [ "base", "http://h"; "path", path; "params", given; "query", mapOf query ])
         ctx.Spec.AuthQuery <- [ "api_key" ]
         let url = makeUrl ctx
         check "the match holds the credential" (not ((shallow ctx.Result.Resmatch).ContainsKey "api_key"))
@@ -475,7 +480,8 @@ let features =
               equal [ "test"; "metrics" ] (snd (resolve (mapOf [ "metrics", on; "test", on ]))))
           test "a list keeps its own order, and becomes the map" (fun () ->
               let made, order =
-                  resolve (items [ mapOf [ "name", "metrics"; "active", true ]; mapOf [ "name", "test"; "active", true ] ])
+                  let on (name: string) = mapOf [ "name", name; "active", true ]
+                  resolve (items [ on "metrics"; on "test" ])
 
               equal [ "metrics"; "test" ] order
 
@@ -494,7 +500,9 @@ let options =
               let options = Props()
               place options at given
               place options (pathOf "feature.test.active") true
-              let seen (client: ProjectNameSDK) = propAt [ "entity"; "probe"; "x" ] (SdkOption.walk at (client.Options()))
+              let seen (client: ProjectNameSDK) =
+                  propAt [ "entity"; "probe"; "x" ] (SdkOption.walk at (client.Options()))
+
               let first = ProjectNameSDK(pairs options)
               let kept = SdkOption.walk at options
               probe["x"] <- 2
@@ -798,7 +806,8 @@ let arguments =
               equal (mapOf [ "q", "x" ]) (queried [ "params", Items() ] [ "$action", "go"; "q", "x" ]))
           test "a query argument goes out under its orig" (fun () ->
               let query = [ "query", box (items [ mapOf [ "name", "item_id"; "orig", "itemIds"; "kind", "query" ] ]) ]
-              equal (mapOf [ "itemIds", items [ "i1" ]; "q", "x" ]) (queried query [ "item_id", items [ "i1" ]; "q", "x" ]))
+              let sent = queried query [ "item_id", items [ "i1" ]; "q", "x" ]
+              equal (mapOf [ "itemIds", items [ "i1" ]; "q", "x" ]) sent)
           test "an operation that declares no body sends its arguments without one" (fun () ->
               equal [ box id; null; Props() ] (updated [ "id", "t1"; "trace", "a1"; "full", true ] []))
           test "without a body, the content type that a call passes stays" (fun () ->
@@ -975,7 +984,9 @@ let connections =
                                 if whole then
                                     result.Ok && alike want result.Body && isTrue (held "ok" direct)
                                 else
-                                    not result.Ok && isFalse (held "ok" direct) && alike [ "response_body_read"; "response_body_read" ] codes
+                                    not result.Ok
+                                    && isFalse (held "ok" direct)
+                                    && List.forall ((=) "response_body_read") codes
 
                             whole, (if isRight then None else Some $"{media} that ends {form}: {show codes}") ]
 
@@ -998,7 +1009,8 @@ let connections =
 
               for method in methods do
                   let res = ask method
-                  equal [ box true; 200; method ] [ held "ok" res; held "status" res; propAt [ "headers"; "x-asked" ] res ]
+                  let asked = propAt [ "headers"; "x-asked" ] res
+                  equal [ box true; 200; method ] [ held "ok" res; held "status" res; asked ]
                   equal (if "HEAD" = method then null else mapOf [ "id", "e1" ]) (held "data" res)
 
               let refusal = held "err" (ask "TRACE")
@@ -1006,3 +1018,283 @@ let connections =
               contains "\"HEAD,OPTIONS,PURGE\"" (refusal :?> exn).Message
               equal methods [ for asked in origin.Asked -> asked.Method ]
               printfn $"""methods: {String.concat ", " methods} went out as given, and TRACE was refused""") ]
+
+// ---- an event stream
+
+let private events = "text/event-stream"
+let private eventText = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+let private thing = mapOf [ "id", "e1" ]
+
+/// What the SDK's own transport makes of an answer with this text, and the JSON
+/// that the text is, if it is one.
+let private heard (status: int) (media: string) (text: string) (record: obj) : Props =
+    mapOf
+        [ "status", status
+          "statusText", (if status < 400 then "OK" else "ERR")
+          "headers", mapOf [ "content-type", media ]
+          "json", box (fun () -> record)
+          "body", text
+          "unreadable", isNull record && "" <> text ]
+
+let private answering (res: Props) (options: (string * obj) list) : ProjectNameSDK =
+    let fetcher = fun (_: Context) (_: string) (_: Props) -> box res
+    once (("utility", mapOf [ "fetcher", box fetcher ]) :: options)
+
+/// An operation step by step, whose point names a path of the answer.
+let private stepped (opname: string) (res: Props) (options: (string * obj) list) : Context =
+    let sdk = answering res options
+    let ctx = sdk.GetUtility().MakeContext (mapOf [ "opname", opname ]) (sdk.GetRootCtx())
+    ctx.Op <- Operation(mapOf [ "name", opname ])
+
+    ctx.Point <-
+        mapOf
+            [ "response", mapOf [ "kind", "json"; "media", "application/json" ]
+              "transform", mapOf [ "res", "`body.item`" ] ]
+
+    ctx.Spec <- posting null
+    makeRequest ctx |> ignore
+    makeResponse ctx |> ignore
+    makeResult ctx |> ignore
+    ctx
+
+let private textRecord (text: string) : Props = mapOf [ RawBody, text ]
+
+/// A body whose read fails.
+type private Cut(raised: exn, read: unit -> unit) =
+    inherit MemoryStream([| 1uy |])
+
+    override _.Read(_: byte[], _: int, _: int) : int =
+        read ()
+        raise raised
+
+    override _.Read(_: Span<byte>) : int =
+        read ()
+        raise raised
+
+let streams =
+    suite
+        "pipeline: an event stream"
+        [ test "its text is the record, which no transform of the answer reads" (fun () ->
+              for op, media in
+                  [ "load", events
+                    "create", events + "; charset=utf-8"
+                    "update", "TEXT/Event-Stream"
+                    "patch", events + ";x=y"
+                    "remove", events ] do
+                  let result = (stepped op (heard 200 media eventText null) []).Result
+                  check $"{op}: {result.Err}" result.Ok
+                  equal eventText result.Text
+                  equal (textRecord eventText) result.Resdata)
+          test "an empty one is an empty text, and a 204 has none" (fun () ->
+              for status, want in [ 200, textRecord ""; 204, null ] do
+                  let result = (stepped "load" (heard status events "" null) []).Result
+                  check $"{result.Err}" result.Ok
+                  equal want result.Resdata)
+          // A server may send plain JSON under this type.
+          test "a body that is one JSON value is its record" (fun () ->
+              let res = heard 200 events "{\"item\": {\"id\": \"e1\"}}" (mapOf [ "item", thing ])
+              equal thing (stepped "load" res []).Result.Resdata)
+          test "a stream that a transport hands over is read once" (fun () ->
+              for text, want in [ eventText, box (textRecord eventText); "{\"item\": {\"id\": \"e1\"}}", thing ] do
+                  let res = heard 200 events "" null
+                  res["json"] <- box (fun () -> (raise (FormatException "read twice"): obj))
+                  res["body"] <- streamOf text
+                  let result = (stepped "load" res []).Result
+                  check $"{result.Err}" result.Ok
+                  equal text result.Text
+                  equal want result.Resdata)
+          test "a list, another type and a failed status keep their errors" (fun () ->
+              for op, status, media, code in
+                  [ "list", 200, events, "response_content_type"
+                    "load", 200, "text/html", "response_content_type"
+                    "load", 200, "text/plain", "response_content_type"
+                    "load", 401, events, "request_status" ] do
+                  let result = (stepped op (heard status media eventText null) []).Result
+                  check $"{op} of {media} is ok" (not result.Ok)
+                  equal code (codeOf result.Err)
+                  contains "body: event: ping" result.Err.Message)
+          test "only a transport's JSON failure falls back to the text" (fun () ->
+              for failure, code in
+                  [ JsonException "unexpected d" :> exn, null
+                    IOException "reset", "response_body_read"
+                    ProjectNameError("caller_refused", "refused", null), "caller_refused" ] do
+                  let res = heard 200 events eventText null
+                  res["json"] <- box (fun () -> (raise failure: obj))
+                  let result = (stepped "load" res []).Result
+                  equal code (codeOf result.Err)
+                  equal (if isNull code then textRecord eventText else null) result.Resdata)
+          test "a cleaned copy masks a secret in it, and calls it no file" (fun () ->
+              let secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+              let clean = mapOf [ "values", items [ secret ]; "mask", "[redacted]" ]
+              let ctx = stepped "load" (heard 200 events $"data: {secret}\n\n" null) [ "clean", clean ]
+              equal (textRecord "data: [redacted]\n\n") (ctx.Utility.Clean ctx ctx.Result.Body))
+          test "a direct call answers its text as the data" (fun () ->
+              let ask (res: Props) =
+                  (answering res []).Direct [ "method", "POST"; "path", "thing"; "body", [ "stream", true ] ]
+
+              for text in [ eventText; "" ] do
+                  let res = ask (heard 200 (events + "; charset=utf-8") text null)
+
+                  equal
+                      [ box true; text; text; false ]
+                      [ held "ok" res; held "data" res; held "text" res; res.ContainsKey "err" ]
+
+              equal thing (held "data" (ask (heard 200 events "{\"id\": \"e1\"}" thing)))
+
+              for status, media, code in
+                  [ 200, "text/html", "response_content_type"; 401, events, "request_status" ] do
+                  let res = ask (heard status media eventText null)
+                  let err = held "err" res :?> ProjectNameError
+                  equal [ box false; code; status ] [ held "ok" res; err.Code; err.Status ])
+          test "a failed GraphQL request gives the code of the kind that its server names" (fun () ->
+              for first, code, missing in
+                  [ mapOf [ "type", "NOT_FOUND"; "message", "No such thing" ], "request_notfound", true
+                    mapOf [ "extensions", mapOf [ "code", "THROTTLED" ]; "message", "Too fast" ],
+                    "request_ratelimit",
+                    false
+                    mapOf [ "message", "No kind" ], "request_graphql", false ] do
+                  let body = mapOf [ "data", null; "errors", listOf [ first ] ]
+                  let res = (answering (heard 200 "application/json" "{}" body) []).Graphql "query { a }"
+                  let err = held "err" res :?> ProjectNameError
+                  equal [ box false; code; 200; missing ] [ held "ok" res; err.Code; err.Status; err.NotFound ]
+                  equal $"""ProjectNameSDK: graphql: {held "message" first}""" err.Message) ]
+
+// ---- a text, and the bound of it
+
+let private most = 64
+
+/// The media types that a call answers as text, and what its point declares: one of
+/// its own only in an SDK that has such an operation's reader.
+let private texts: (string * string) list =
+    [ events, "json"
+      if makeUtility().Codec.ContainsKey "raw" then
+          "text/vtt", "raw" ]
+
+/// Whether the client of a connection left within five seconds.
+let private isLeft (stream: Stream) : bool =
+    stream.ReadTimeout <- 5000
+
+    try
+        stream.ReadByte() < 0
+    with :? IOException as err ->
+        match err.InnerException with
+        | :? SocketException as err -> SocketError.TimedOut <> err.SocketErrorCode
+        | _ -> true
+
+/// An answer that its server does not end, and whether its client left then.
+let private holding (left: TaskCompletionSource<bool>) (headers: (string * string) list) (sent: byte[]) : Answer =
+    fun stream ->
+        send stream (head 200 headers)
+        stream.Write sent
+        left.SetResult(isLeft stream)
+
+let private bound (origin: Origin) : ProjectNameSDK =
+    once [ "base", origin.Base; "limit", mapOf [ "buffer", most ] ]
+
+let bounds =
+    suite
+        "pipeline: a text and limit.buffer"
+        [ test "a text that fits arrives whole, and one that is longer is refused" (fun () ->
+              for size, code in [ most, null; most + 1, "response_too_large" ] do
+                  let text = String('x', size)
+                  let limit = [ "limit", box (mapOf [ "buffer", most ]) ]
+                  let result = (stepped "load" (heard 200 events text null) limit).Result
+                  equal code (codeOf result.Err)
+                  equal (if isNull code then textRecord text else null) result.Resdata)
+          test "one that fits arrives whole over a connection, plain or encoded" (fun () ->
+              let text = String('y', most)
+              let data = Encoding.UTF8.GetBytes text
+
+              let deflated =
+                  use held = new MemoryStream()
+                  let deflate = new ZLibStream(held, CompressionMode.Compress)
+                  deflate.Write(data, 0, data.Length)
+                  deflate.Dispose()
+                  held.ToArray()
+
+              for media, kind in texts do
+                  for coding, sent in [ "identity", data; "gzip", zip data; "deflate", deflated ] do
+                      let length = "Content-Length", string sent.Length
+                      let headers = [ "Content-Type", media; "Content-Encoding", coding; length ]
+                      use origin = new Origin(fun _ -> ending headers sent)
+                      let result = loaded (bound origin) (kindOf kind)
+                      equal null (codeOf result.Err)
+                      equal (textRecord text) result.Body)
+          test "a longer one is let go before its server ends it" (fun () ->
+              let text = String('x', most + 1)
+              let data = Encoding.UTF8.GetBytes text
+              let packed = zip data
+
+              [ for media, kind in texts do
+                    for headers, sent in
+                        [ [], data
+                          [ "Transfer-Encoding", "chunked" ], Encoding.UTF8.GetBytes $"{most + 1:x}\r\n{text}\r\n"
+                          [ "Content-Length", string (most + 1) ], [||]
+                          [ "Content-Encoding", "gzip"; "Content-Length", string (packed.Length + 1) ], packed ] do
+                        Task.Run(fun () ->
+                            let left = TaskCompletionSource<bool>()
+                            use origin = new Origin(fun _ -> holding left (("Content-Type", media) :: headers) sent)
+                            equal "response_too_large" (codeOf (loaded (bound origin) (kindOf kind)).Err)
+                            check $"{media} {headers}: the connection stayed open" left.Task.Result) ]
+              |> Array.ofList
+              |> Task.WaitAll)
+          test "a server that goes on is heard to one byte past the bound" (fun () ->
+              let last = 2000
+              let line = "data: one\n\n"
+              let sent = ref 0
+              let left = TaskCompletionSource<unit>()
+
+              let goingOn: Answer =
+                  fun stream ->
+                      try
+                          send stream (head 200 [ "Content-Type", events; "Transfer-Encoding", "chunked" ])
+
+                          while sent.Value < last do
+                              sent.Value <- sent.Value + 1
+                              send stream $"{line.Length:x}\r\n{line}\r\n"
+                              Thread.Sleep 2
+                      finally
+                          left.SetResult()
+
+              use origin = new Origin(fun _ -> goingOn)
+              equal "response_too_large" (codeOf (loaded (bound origin) (kindOf "json")).Err)
+              check "the connection stayed open" (left.Task.Wait 5000)
+              check $"the server sent on to chunk {sent.Value}" (sent.Value < last / 4)
+              printfn $"event stream: let go past {most} byte(s), at chunk {sent.Value} of {last}"
+
+              // One that states a length past the bound is not waited for.
+              let gone = TaskCompletionSource<bool>()
+              let stated = [ "Content-Type", events; "Content-Length", "1000" ]
+              use silent = new Origin(fun _ -> holding gone stated (Encoding.UTF8.GetBytes line))
+              let refused = (loaded (bound silent) (kindOf "json")).Err
+              equal "response_too_large" (codeOf refused)
+              contains "of 1000 bytes exceeds" refused.Message
+              check "the connection stayed open" gone.Task.Result)
+          test "a direct call reads an event stream whole" (fun () ->
+              let text = String.replicate 40 "data: one\n\n"
+              let sent = Encoding.UTF8.GetBytes("\uFEFF" + text)
+              use origin = new Origin(fun _ -> bytes 200 [ "Content-Type", events ] sent)
+              let res = (bound origin).Direct [ "path", "a" ]
+              equal [ null; box true; text; text ] [ held "err" res; held "ok" res; held "data" res; held "text" res ])
+          test "a read that fails is a failed read, or a cancelled call" (fun () ->
+              let cut = IOException "the connection is gone"
+
+              for cancel, code in [ false, "response_body_read"; true, "request_aborted" ] do
+                  use signal = new CancellationTokenSource()
+                  let sdk = once []
+                  let ctrl = mapOf [ "signal", signal.Token ]
+                  let ctx = sdk.GetUtility().MakeContext (mapOf [ "ctrl", ctrl ]) (sdk.GetRootCtx())
+                  let body = new Cut(cut, (if cancel then signal.Cancel else ignore))
+                  let res = Response(mapOf [ "status", 200; "headers", Props(); "body", body ])
+                  let err = refused code (fun () -> readText ctx res)
+                  check "another cause" (same (if cancel then null else cut) err.Cause))
+          // The cache then needs no reading of its own for a miss.
+          test "an answer of the SDK's own transport holds what it read of its text" (fun () ->
+              for text in [ "{\"id\":\"item0\"}"; "" ] do
+                  use origin = new Origin(fun _ -> json 200 text)
+                  let sdk = once [ "base", origin.Base ]
+                  let ctx = sdk.GetUtility().MakeContext (Props()) (sdk.GetRootCtx())
+                  let res = fetcher ctx origin.Base (mapOf [ "method", "GET"; "headers", Props() ]) |> asProps
+                  check "the text is to be read again" (TextJson.IsUnread res)
+                  equal (readJson text) ((held "json" res :?> (unit -> obj)) ())
+                  check "a value that was taken may have changed" (not (TextJson.IsUnread res))) ]

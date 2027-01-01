@@ -228,7 +228,10 @@ type private Route =
 let private clientOf (route: Route) : HttpClient =
     // No client keeps a cookie: the whole program shares it, and .NET adds its own
     // to a request that sends a Cookie header. Each redirect is followed in this SDK.
-    let handler = new HttpClientHandler(AllowAutoRedirect = false, UseCookies = false)
+    // .NET would hear an answer that is let go for two seconds more, to use its
+    // connection again.
+    let handler =
+        new SocketsHttpHandler(AllowAutoRedirect = false, UseCookies = false, ResponseDrainTimeout = TimeSpan.Zero)
 
     // .NET decodes a body only where it is asked to, and a server may compress an
     // answer whatever the request accepts. A file is read as its bytes are stored,
@@ -243,7 +246,9 @@ let private clientOf (route: Route) : HttpClient =
     match route.Trust with
     | Some trust ->
         let check = trustCheck trust
-        handler.ServerCertificateCustomValidationCallback <- fun _ cert chain errors -> check cert chain errors
+
+        handler.SslOptions.RemoteCertificateValidationCallback <-
+            fun _ cert chain errors -> check (cert :?> X509Certificate2) chain errors
     | None -> ()
 
     let client = new HttpClient(new ArrivalHandler(handler, not route.File))
@@ -520,7 +525,9 @@ let private setHeaders (request: HttpRequestMessage) (fetchdef: Props) : unit =
             headers["user-agent"] <- agent
 
 let private headersOf (response: HttpResponseMessage) : Props =
-    mapOf [ for kv in Seq.append response.Headers response.Content.Headers -> lower kv.Key, box (String.concat ", " kv.Value) ]
+    mapOf
+        [ for kv in Seq.append response.Headers response.Content.Headers ->
+              lower kv.Key, box (String.concat ", " kv.Value) ]
 
 let private sendOnce (ctx: Context) (trust: Trust option) (url: string) (fetchdef: Props) : Props =
     let method =

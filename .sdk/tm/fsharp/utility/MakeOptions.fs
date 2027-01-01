@@ -146,7 +146,8 @@ let private fetcherOf (given: obj) : (Context -> string -> Props -> obj) option 
         match given with
         | :? (Context -> string -> Props -> obj) as fetch -> Some fetch
         | :? (Context -> string -> Props -> Props) as fetch -> Some(fun ctx url fetchdef -> fetch ctx url fetchdef)
-        | :? Func<Context, string, Props, obj> as fetch -> Some(fun ctx url fetchdef -> fetch.Invoke(ctx, url, fetchdef))
+        | :? Func<Context, string, Props, obj> as fetch ->
+            Some(fun ctx url fetchdef -> fetch.Invoke(ctx, url, fetchdef))
         | _ -> None
 
     fetch
@@ -567,7 +568,8 @@ let private fillBase (refuse: string -> string -> exn) (testmode: bool) (options
 
     match read "base" options with
     | :? string as url when url.Contains '{' ->
-        place (SdkOption.path "base") (variable.Replace(url, (fun (found: Match) -> fill url found.Groups[1].Value))) options
+        let filled = variable.Replace(url, (fun (found: Match) -> fill url found.Groups[1].Value))
+        place (SdkOption.path "base") filled options
     | _ -> ()
 
 // ---- credentials

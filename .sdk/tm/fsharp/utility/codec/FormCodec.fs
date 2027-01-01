@@ -40,7 +40,8 @@ let internal encodeForm (ctx: Context) (data: obj) (lifted: Props) : BodyEncoded
 
     let text =
         bodyItems body data lifted
-        |> List.map (fun item -> formEscape (toBytes item.Name) + "=" + formEscape (fieldBytes ctx item.Name item.Value))
+        |> List.map (fun item ->
+            formEscape (toBytes item.Name) + "=" + formEscape (fieldBytes ctx item.Name item.Value))
         |> String.concat "&"
 
     { Type =

@@ -322,7 +322,8 @@ let filled (left: string list) (given: Props) : Props =
                         else
                             null
 
-                    put (fun here given -> over given here) (keysOf entry.Path) (copy (chosen |> orElse (fun () -> entry.Example))) map)
+                    let value = copy (chosen |> orElse (fun () -> entry.Example))
+                    put (fun here given -> over given here) (keysOf entry.Path) value map)
 
 /// Options that a test writes at the generator's paths, at this SDK's, with each
 /// that it requires.
@@ -392,8 +393,8 @@ let private former (name: string) (value: obj) (into: string -> obj -> unit) : b
                 if entry.Active && id.StartsWith(name + ".", StringComparison.Ordinal) then
                     into id value
         elif entry.Default :? Items then
-            let parts = (textOf value).Split(',', StringSplitOptions.TrimEntries ||| StringSplitOptions.RemoveEmptyEntries)
-            into id (Items(Seq.map box parts))
+            let options = StringSplitOptions.TrimEntries ||| StringSplitOptions.RemoveEmptyEntries
+            into id (Items(Seq.map box ((textOf value).Split(',', options))))
         else
             into id (Double.Parse(textOf value, CultureInfo.InvariantCulture))
 
@@ -405,14 +406,16 @@ let private former (name: string) (value: obj) (into: string -> obj -> unit) : b
 let translated (given: Props) : Props =
     let map = Props()
 
+    let isAbove (name: string) =
+        names |> List.exists (fun held -> held.StartsWith(name + ".", StringComparison.Ordinal))
+
     let rec visit (node: Props) (prefix: string) (into: string -> obj -> unit) : unit =
         for kv in node do
             let name = if "" = prefix then kv.Key else prefix + "." + kv.Key
 
             if not (former name kv.Value into) then
                 match kv.Value with
-                | :? Props as below when 0 < below.Count && names |> List.exists (fun held -> held.StartsWith(name + ".", StringComparison.Ordinal)) ->
-                    visit below name into
+                | :? Props as below when 0 < below.Count && isAbove name -> visit below name into
                 | value ->
                     match byName.TryGetValue name with
                     | true, (_, entry) when not entry.Active -> ()
@@ -472,7 +475,8 @@ let renamedText (text: string) : string =
     |> List.sortByDescending String.length
     |> List.fold
         (fun text name ->
-            Regex.Replace(text, @"(?<![\w.$])" + Regex.Escape name + @"(?![\w$])", (snd byName[name]).Path.Replace("$", "$$")))
+            let path = (snd byName[name]).Path.Replace("$", "$$")
+            Regex.Replace(text, @"(?<![\w.$])" + Regex.Escape name + @"(?![\w$])", path))
         text
 
 /// Whether a client of these options would sign.
@@ -560,7 +564,11 @@ let placedBy (client: ProjectNameSDK) (key: string) : Placed option =
 
               { Bag = bag
                 Name = kv.Key
-                Pair = if "cookie" = kv.Key && text.EndsWith key then text.Substring(0, text.Length - key.Length) else "" } ]
+                Pair =
+                  if "cookie" = kv.Key && text.EndsWith key then
+                      text.Substring(0, text.Length - key.Length)
+                  else
+                      "" } ]
     |> List.tryHead
 
 /// Where this SDK carries the signer, a client that would sign has it on.
@@ -621,7 +629,12 @@ let private memberOf (entity: ProjectNameEntityBase) (op: string) : MethodInfo =
     entity.GetType().GetMethod(upper (op.Substring(0, 1)) + op.Substring 1)
 
 /// An operation by its public member, as an application calls it, with a control.
-let operateWith (ctrl: (string * obj) list) (entity: ProjectNameEntityBase) (op: string) (args: (string * obj) list) : obj =
+let operateWith
+    (ctrl: (string * obj) list)
+    (entity: ProjectNameEntityBase)
+    (op: string)
+    (args: (string * obj) list)
+    : obj =
     match memberOf entity op with
     | null -> failwith $"the {entity.GetName()} entity has no {op}"
     | call ->
@@ -652,4 +665,8 @@ let calls (client: ProjectNameSDK) : (string * (unit -> obj)) list =
     [ for name, op, point in asked ->
           match entityOf client name with
           | None -> failwith $"no accessor of this client answers {name}.{op}"
-          | Some entity -> name + "." + op, (fun () -> operate (entity.Make() :?> ProjectNameEntityBase) op (neededArgs point)) ]
+          | Some entity ->
+              let call () =
+                  operate (entity.Make() :?> ProjectNameEntityBase) op (neededArgs point)
+
+              name + "." + op, call ]

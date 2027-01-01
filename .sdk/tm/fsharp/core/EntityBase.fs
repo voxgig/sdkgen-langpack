@@ -195,7 +195,9 @@ type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name:
         else
             handed
 
-    member internal this.Operate(opname: string, given: (string * obj) list option, ctrl: (string * obj) list option) : obj =
+    member internal this.Operate
+        (opname: string, given: (string * obj) list option, ctrl: (string * obj) list option)
+        : obj =
         this.Operate(opname, mapOf (defaultArg given []), mapOf (defaultArg ctrl []))
 
     /// Runs an operation as its items are asked for: those that the streaming

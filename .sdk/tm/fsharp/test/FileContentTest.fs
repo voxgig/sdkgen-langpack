@@ -29,7 +29,8 @@ let tests =
 
           test "a .env.local file is read as dotenv reads it" (fun () ->
               let text =
-                  "# note\r\n\nA=1\n export B = two # note\nC=a#b\nD=\"x # y\" # note\nE='q\"r'\nF=\nno line\n=7\nG=\"open"
+                  "# note\r\n\nA=1\n export B = two # note\nC=a#b\nD=\"x # y\" # note\n"
+                  + "E='q\"r'\nF=\nno line\n=7\nG=\"open"
 
               equal
                   [ "A", "1"; "B", "two"; "C", "a"; "D", "x # y"; "E", "q\"r"; "F", ""; "G", "open" ]

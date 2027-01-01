@@ -51,7 +51,10 @@ type ProjectNameClientBase() =
             let allowed = SdkOption.option ctx "allow.method" |> SdkOption.listText
 
             raise (
-                ctx.MakeError("spec_method_allow", $"Method \"{verb}\" not allowed by SDK option {at} value: \"{allowed}\"")
+                ctx.MakeError(
+                    "spec_method_allow",
+                    $"Method \"{verb}\" not allowed by SDK option {at} value: \"{allowed}\""
+                )
             )
 
         ctx.Spec <-

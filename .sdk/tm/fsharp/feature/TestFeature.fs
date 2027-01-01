@@ -39,8 +39,10 @@ module private Mock =
     let OctetMedia = "application/octet-stream"
 
     let private matches (pattern: string) (text: string) : string list option =
-        let found =
-            Regex.Match(text, pattern, RegexOptions.IgnoreCase ||| RegexOptions.CultureInvariant ||| RegexOptions.Multiline)
+        let options =
+            RegexOptions.IgnoreCase ||| RegexOptions.CultureInvariant ||| RegexOptions.Multiline
+
+        let found = Regex.Match(text, pattern, options)
 
         if found.Success then
             Some [ for group in Seq.skip 1 found.Groups -> group.Value ]

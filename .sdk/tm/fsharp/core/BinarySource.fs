@@ -28,7 +28,8 @@ type BinarySource private (data: byte[], name: string, mediatype: string) =
                     .GetRootCtx()
                     .MakeError(
                         "binary_feature_inactive",
-                        $"BinarySource.{call}() needs the binary feature's {plugin} plugin, which this SDK does not have active."
+                        $"BinarySource.{call}() needs the binary feature's {plugin} plugin, which this SDK does "
+                        + "not have active."
                     )
             )
 

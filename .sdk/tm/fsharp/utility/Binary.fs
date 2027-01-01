@@ -137,7 +137,10 @@ let rec internal deepPairs (name: string) (value: obj) : (string * obj) list =
 let internal bodyItems (body: obj) (data: obj) (lifted: Props) : BodyItem list =
     let fields =
         mapsIn (prop "fields" body)
-        |> List.choose (fun field -> textOr null (held "name" field) |> Option.ofObj |> Option.map (fun name -> name, field))
+        |> List.choose (fun field ->
+            match held "name" field with
+            | :? string as name -> Some(name, field)
+            | _ -> None)
 
     let declared = fields |> List.map fst
     let data = asProps data |> orElse Props

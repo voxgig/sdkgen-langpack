@@ -193,7 +193,8 @@ let liveExisting (strict: bool) (name: string) (field: string) (fallback: obj) (
             if isNull fallback then
                 liveMiss
                     strict
-                    $"Live entity test blocked: the listed {name} record has no {field}, and neither *_ENTID nor the load route's example gives one"
+                    ($"Live entity test blocked: the listed {name} record has no {field}, and neither "
+                     + "*_ENTID nor the load route's example gives one")
 
             record[field] <- fallback
 
