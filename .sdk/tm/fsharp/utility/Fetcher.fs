@@ -10,8 +10,10 @@ open System.Collections.Concurrent
 open System.Collections.Generic
 open System.Globalization
 open System.IO
+open System.IO.Compression
 open System.Net
 open System.Net.Http
+open System.Net.Http.Headers
 open System.Net.Security
 open System.Security.Cryptography
 open System.Security.Cryptography.X509Certificates
@@ -98,16 +100,118 @@ let private trustCheck (trust: Trust) : X509Certificate2 -> X509Chain -> SslPoli
 
 // ---- clients
 
+/// What gzip data ends with once `closing` follows it, where every member of it is
+/// whole. The bytes stand twice, so that the closing member does not hold them as
+/// they come out.
+let private ending =
+    let half = RandomNumberGenerator.GetBytes 16
+    Array.append half half
+
+let private closing =
+    use held = new MemoryStream()
+    let gzip = new GZipStream(held, CompressionLevel.Optimal)
+    gzip.Write(ending, 0, ending.Length)
+    gzip.Dispose()
+    held.ToArray()
+
+/// A stream, then the closing member.
+[<Sealed>]
+type private Closed(source: Stream) =
+    inherit ReadStream()
+    let mutable at = -1
+
+    member _.Ended = 0 <= at
+
+    override _.Read(buffer: byte[], offset: int, count: int) : int =
+        let n = if at < 0 then source.Read(buffer, offset, count) else 0
+
+        if 0 < n || 0 = count then
+            n
+        else
+            at <- max 0 at
+            let size = min count (closing.Length - at)
+            Array.blit closing at buffer offset size
+            at <- at + size
+            size
+
+    override _.Dispose(disposing: bool) =
+        if disposing then
+            source.Dispose()
+
+        base.Dispose disposing
+
+/// Gzip data, decoded. .NET's own decoder takes data that stops early for whole, so
+/// what is left once its source has ended is given only after a look at the end.
+[<Sealed>]
+type private GzipBody(source: Stream) =
+    inherit ReadStream()
+    let sent = new Closed(source)
+    let decoder = new GZipStream(sent, CompressionMode.Decompress)
+    let mutable rest: MemoryStream = null
+
+    override _.Read(buffer: byte[], offset: int, count: int) : int =
+        let n = if isNull rest then decoder.Read(buffer, offset, count) else 0
+
+        if isNull rest && sent.Ended then
+            let last = new MemoryStream()
+            last.Write(buffer, offset, n)
+            decoder.CopyTo last
+            let size = int last.Length - ending.Length
+
+            if size < 0 || not (last.GetBuffer().AsSpan(size, ending.Length).SequenceEqual ending) then
+                raise (IOException "The gzip data of the body broke off.")
+
+            last.SetLength(int64 size)
+            last.Position <- 0L
+            rest <- last
+
+        if isNull rest then n else rest.Read(buffer, offset, count)
+
+    override _.Dispose(disposing: bool) =
+        if disposing then
+            decoder.Dispose()
+
+        base.Dispose disposing
+
+let private isGzip (coding: string) : bool = "gzip" = lower coding
+
+/// The content that HttpClient's own decoder would make of an encoded one: without
+/// the coding that is undone, and without the length of what was sent.
+let private decoded (content: HttpContent) : HttpContent =
+    let codings = List.ofSeq content.Headers.ContentEncoding
+
+    match List.tryLast codings with
+    | Some coding when isGzip coding ->
+        let plain = new StreamContent(new GzipBody(content.ReadAsStream()))
+
+        for header in content.Headers do
+            if not (List.contains (lower header.Key) [ "content-encoding"; "content-length" ]) then
+                plain.Headers.TryAddWithoutValidation(header.Key, header.Value) |> ignore
+
+        for coding in List.truncate (codings.Length - 1) codings do
+            plain.Headers.ContentEncoding.Add coding
+
+        plain
+    | _ -> content
+
 let private arrival = HttpRequestOptionsKey<HttpResponseMessage -> unit> "arrival"
 
 /// HttpClient reads the body of a record request whole before it answers. Whoever
 /// sent the request sees the headers first, and may take the body from it unread.
 [<Sealed>]
-type private ArrivalHandler(inner: HttpMessageHandler) =
+type private ArrivalHandler(inner: HttpMessageHandler, decodes: bool) =
     inherit DelegatingHandler(inner)
 
     override _.Send(request, token) =
+        let accepted = request.Headers.AcceptEncoding
+
+        if decodes && not (accepted |> Seq.exists (fun one -> isGzip one.Value)) then
+            accepted.Add(StringWithQualityHeaderValue "gzip")
+
         let response = base.Send(request, token)
+
+        if decodes then
+            response.Content <- decoded response.Content
 
         match request.Options.TryGetValue arrival with
         | true, arrived -> arrived response
@@ -130,7 +234,7 @@ let private clientOf (route: Route) : HttpClient =
     // answer whatever the request accepts. A file is read as its bytes are stored,
     // so that an encoded one is seen and refused.
     if not route.File then
-        handler.AutomaticDecompression <- DecompressionMethods.GZip ||| DecompressionMethods.Deflate
+        handler.AutomaticDecompression <- DecompressionMethods.Deflate
 
     if "" <> route.Proxy then
         handler.Proxy <- WebProxy route.Proxy
@@ -142,7 +246,7 @@ let private clientOf (route: Route) : HttpClient =
         handler.ServerCertificateCustomValidationCallback <- fun _ cert chain errors -> check cert chain errors
     | None -> ()
 
-    let client = new HttpClient(new ArrivalHandler(handler))
+    let client = new HttpClient(new ArrivalHandler(handler, not route.File))
 
     // A file's connect and idle limits stand in for HttpClient's deadline on the
     // whole exchange, which a large one would outlast.
@@ -415,8 +519,8 @@ let private setHeaders (request: HttpRequestMessage) (fetchdef: Props) : unit =
         if not (isNull headers) then
             headers["user-agent"] <- agent
 
-let private headersOf (response: HttpResponseMessage) (content: HttpContent) : Props =
-    mapOf [ for kv in Seq.append response.Headers content.Headers -> lower kv.Key, box (String.concat ", " kv.Value) ]
+let private headersOf (response: HttpResponseMessage) : Props =
+    mapOf [ for kv in Seq.append response.Headers response.Content.Headers -> lower kv.Key, box (String.concat ", " kv.Value) ]
 
 let private sendOnce (ctx: Context) (trust: Trust option) (url: string) (fetchdef: Props) : Props =
     let method =
@@ -436,21 +540,33 @@ let private sendOnce (ctx: Context) (trust: Trust option) (url: string) (fetchde
     | ms when 0 < ms -> bound.CancelAfter ms
     | _ -> ()
 
-    // A raw answer is left unread for its codec, which reads it within its bound and
-    // lets it go, and an event stream for the result step. Any other is read here.
     let raw =
         not (isNull ctx) && isText "raw" (prop "kind" (prop "response" ctx.Point))
 
+    let arrived: Props ref = ref null
     let events: HttpContent ref = ref null
 
-    if not (raw || isNull ctx) then
-        request.Options.Set(
-            arrival,
-            fun response ->
-                if isReadAsEvents ctx (int response.StatusCode) (headersOf response response.Content) then
-                    events.Value <- response.Content
-                    response.Content <- new ByteArrayContent(Array.empty)
-        )
+    // A raw answer is left unread for its codec, which reads it within its bound and
+    // lets it go, and an event stream for the result step. Any other is read here.
+    request.Options.Set(
+        arrival,
+        fun response ->
+            let status = int response.StatusCode
+            let headers = headersOf response
+
+            arrived.Value <-
+                mapOf
+                    [ "status", status
+                      "statusText", textOr "" response.ReasonPhrase
+                      "headers", headers
+                      // Where the answer came from, which the cost feature checks
+                      // before it reads a price.
+                      "url", url ]
+
+            if not (raw || isNull ctx) && isReadAsEvents ctx status headers then
+                events.Value <- response.Content
+                response.Content <- new ByteArrayContent(Array.empty)
+    )
 
     let client =
         clientFor
@@ -467,31 +583,34 @@ let private sendOnce (ctx: Context) (trust: Trust option) (url: string) (fetchde
                     HttpCompletionOption.ResponseContentRead
 
             client.Send(request, whole, bound.Token)
-        with :? OperationCanceledException when signal.IsCancellationRequested ->
-            raise (errorFor ctx "request_aborted" "The request was aborted.")
+        with
+        | :? OperationCanceledException as err ->
+            raise (
+                if signal.IsCancellationRequested then
+                    errorFor ctx "request_aborted" "The request was aborted." :> exn
+                else
+                    err
+            )
+        // Once the headers are here, only the read of the body can fail.
+        | err when not (isNull arrived.Value) ->
+            arrived.Value["json"] <- box (fun () -> (raise err: obj))
+            null
 
-    let status = int response.StatusCode
-    let content = events.Value |> orElse (fun () -> response.Content)
+    let answer = arrived.Value
+    let status = toInt answer["status"]
 
-    let answer =
-        mapOf
-            [ "status", status
-              "statusText", textOr "" response.ReasonPhrase
-              "headers", headersOf response content
-              // Where the answer came from, which the cost feature checks before it
-              // reads a price.
-              "url", url ]
-
-    if not (isNull events.Value) || (raw && 200 <= status && status < 300) then
-        answer["body"] <- content.ReadAsStream()
-    else
+    if not (isNull events.Value) then
+        answer["body"] <- events.Value.ReadAsStream()
+    elif raw && 200 <= status && status < 300 then
+        answer["body"] <- response.Content.ReadAsStream()
+    elif not (isNull response) then
         use _ = response
 
         let text =
             if 400 <= status && isBinaryPoint ctx then
-                boundedText (content.ReadAsStream()) ErrorBodyMax
+                boundedText (response.Content.ReadAsStream()) ErrorBodyMax
             else
-                content.ReadAsStringAsync().GetAwaiter().GetResult()
+                response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
 
         let json, unreadable =
             try

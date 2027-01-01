@@ -109,24 +109,6 @@ let private contexts (name: string) (call: Context -> obj) : unit =
 
 // --- where the credential goes
 
-/// The bag that prepareAuth puts a client's credential in, its name there, and
-/// the lead-in of a cookie.
-type private Placed = { Bag: string; Name: string; Pair: string }
-
-let private placed (client: ProjectNameSDK) (key: string) : Placed option =
-    let ctx = client.GetUtility().MakeContext (Props()) (client.GetRootCtx())
-    ctx.Spec <- Spec null
-    client.GetUtility().PrepareAuth ctx |> ignore
-
-    [ for bag, values in [ "headers", ctx.Spec.Headers; "query", ctx.Spec.Query ] do
-          for kv in values do
-              let text = textOf kv.Value
-
-              { Bag = bag
-                Name = kv.Key
-                Pair = if "cookie" = kv.Key && text.EndsWith key then text.Substring(0, text.Length - key.Length) else "" } ]
-    |> List.tryHead
-
 /// The corpus states the credential as the authorization header. That entry alone
 /// moves to where this SDK puts it.
 let rec private retarget (placed: Placed) (node: obj) : obj =
@@ -156,7 +138,7 @@ let private auth () : unit =
         skip "this SDK's config declares no auth, so it places no credential"
 
     // The case sends its key as given: a scheme that encodes or signs it cannot.
-    let setup = asProps (propAt [ "DEF"; "setup"; "a" ] (sectionOf "prepareAuth")) |> orElse Props
+    let setup = asProps (propAt [ "DEF"; "setup"; "a" ] (sectionOf "prepareAuth")) |> orElse Props |> asGiven
 
     let options =
         match keyed raw setup with
@@ -173,7 +155,7 @@ let private auth () : unit =
         |> List.tryHead
         |> Option.map (fun id -> textOf (SdkOption.walk (pathOf id) options))
 
-    match placed client (Option.defaultValue "" key) with
+    match placedBy client (Option.defaultValue "" key) with
     | None -> failwith "prepareAuth placed no credential in headers or query"
     | Some placed ->
         runset

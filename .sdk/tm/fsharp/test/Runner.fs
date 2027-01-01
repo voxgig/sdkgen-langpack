@@ -20,6 +20,9 @@ let testJson =
 
 let config: Props = SdkConfig.sharedConfig ()
 
+/// Whether the client is generated with a feature.
+let carries (feature: string) : bool = not (isNull (propAt [ "feature"; feature ] config))
+
 let schemes: Props list = mapsIn (held "schemes" config)
 
 let sets: Props list = mapsIn (held "sets" config)
@@ -541,6 +544,25 @@ let unkeyed =
 let unraw =
     "this SDK declares no scheme sending a key as given where its primary places one"
 
+/// The bag that prepareAuth puts a client's credential in, its name there, and the
+/// lead-in of a cookie.
+type Placed = { Bag: string; Name: string; Pair: string }
+
+/// Where a client of this key puts it, or None where it places none.
+let placedBy (client: ProjectNameSDK) (key: string) : Placed option =
+    let ctx = client.GetUtility().MakeContext (Props()) (client.GetRootCtx())
+    ctx.Spec <- Spec null
+    client.GetUtility().PrepareAuth ctx |> ignore
+
+    [ for bag, values in [ "headers", ctx.Spec.Headers; "query", ctx.Spec.Query ] do
+          for kv in values do
+              let text = textOf kv.Value
+
+              { Bag = bag
+                Name = kv.Key
+                Pair = if "cookie" = kv.Key && text.EndsWith key then text.Substring(0, text.Length - key.Length) else "" } ]
+    |> List.tryHead
+
 /// Where this SDK carries the signer, a client that would sign has it on.
 let signed (given: Props) : Props =
     if isNull (propAt [ "feature"; "hmac" ] config) || not (signs given) then
@@ -595,22 +617,34 @@ let neededArgs (point: Props) : (string * obj) list =
       | null -> ()
       | action -> "$action", action ]
 
-/// An operation by its public member, as an application calls it.
-let operate (entity: ProjectNameEntityBase) (op: string) (args: (string * obj) list) : obj =
-    let name = upper (op.Substring(0, 1)) + op.Substring 1
+let private memberOf (entity: ProjectNameEntityBase) (op: string) : MethodInfo =
+    entity.GetType().GetMethod(upper (op.Substring(0, 1)) + op.Substring 1)
 
-    match entity.GetType().GetMethod name with
-    | null -> failwith $"the {entity.GetName()} entity has no {name}"
+/// An operation by its public member, as an application calls it, with a control.
+let operateWith (ctrl: (string * obj) list) (entity: ProjectNameEntityBase) (op: string) (args: (string * obj) list) : obj =
+    match memberOf entity op with
+    | null -> failwith $"the {entity.GetName()} entity has no {op}"
     | call ->
         let given: obj = if "create" = op || "update" = op || "patch" = op then args else Some args
-        call.Invoke(entity, BindingFlags.DoNotWrapExceptions, null, [| given; null |], null)
+        call.Invoke(entity, BindingFlags.DoNotWrapExceptions, null, [| given; Some ctrl |], null)
 
-/// A new entity of a name, by the client's accessor for it.
-let entityOf (client: ProjectNameSDK) (name: string) : ProjectNameEntityBase option =
+let operate: ProjectNameEntityBase -> string -> (string * obj) list -> obj = operateWith []
+
+/// A new entity by each of the client's accessors.
+let entitiesOf (client: ProjectNameSDK) : ProjectNameEntityBase list =
     client.GetType().GetMethods()
     |> Seq.filter (fun call -> typeof<ProjectNameEntityBase>.IsAssignableFrom call.ReturnType)
+    |> Seq.sortBy _.Name
     |> Seq.map (fun call -> call.Invoke(client, [| null |]) :?> ProjectNameEntityBase)
-    |> Seq.tryFind (fun entity -> name = entity.GetName())
+    |> List.ofSeq
+
+/// The one with this name.
+let entityOf (client: ProjectNameSDK) (name: string) : ProjectNameEntityBase option =
+    entitiesOf client |> List.tryFind (fun entity -> name = entity.GetName())
+
+/// The first that has this operation.
+let entityWith (client: ProjectNameSDK) (op: string) : ProjectNameEntityBase option =
+    entitiesOf client |> List.tryFind (fun entity -> not (isNull (memberOf entity op)))
 
 /// The calls of a client that can reach the API, each with what its endpoint needs.
 /// An operation that the config declares and no accessor answers is an error.

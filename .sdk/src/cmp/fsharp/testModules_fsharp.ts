@@ -8,6 +8,7 @@ const TEST_ORDER = [
   'Runner.fs',
   'Live.fs',
   'Server.fs',
+  'Steps.fs',
   'OmniResolver.fs',
   '',
   'SharedConfigTest.fs',
