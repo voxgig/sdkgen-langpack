@@ -1,0 +1,635 @@
+// ProjectName SDK utility: fetcher - the transport: HttpClient's, or the one that
+// the system.fetch option gives.
+
+[<AutoOpen>]
+module ProjectNameSdk.Util.Fetcher
+
+open System
+open System.Collections
+open System.Collections.Concurrent
+open System.Collections.Generic
+open System.Globalization
+open System.IO
+open System.Net
+open System.Net.Http
+open System.Net.Security
+open System.Security.Cryptography
+open System.Security.Cryptography.X509Certificates
+open System.Text
+open System.Text.Json
+open System.Text.RegularExpressions
+open System.Threading
+open ProjectNameSdk
+
+// ---- trust
+
+/// The tls option: a certificate's SHA-256, and a PEM trusted as the authority,
+/// each "" where it is unset.
+type internal Trust = { Pin: string; Authority: string }
+
+let private fingerprint = Regex(@"^[0-9a-f]{64}\z", RegexOptions.CultureInvariant)
+
+let internal tlsTrust (ctx: Context) : Trust option =
+    let text (id: string) = (SdkOption.text ctx id).Trim()
+
+    if isNull ctx || isNull ctx.Client then
+        None
+    else
+        match text "tls.fingerprint", text "tls.ca" with
+        | "", "" -> None
+        | given, authority ->
+            let given = lower given
+
+            let pin =
+                (if given.StartsWith("sha256:", StringComparison.Ordinal) then
+                     given.Substring 7
+                 else
+                     given)
+                    .Replace(":", "")
+
+            if "" <> given && not (fingerprint.IsMatch pin) then
+                raise (
+                    ctx.MakeError(
+                        "fetch_tls",
+                        SdkOption.path "tls.fingerprint" + " is not a SHA-256 fingerprint of 64 hex digits"
+                    )
+                )
+
+            Some { Pin = pin; Authority = authority }
+
+/// Verification is replaced, never dropped: under a pin the certificate must be the
+/// pinned one, which stands in for the trust store, and its name and dates are still
+/// checked. An authority given is the only one.
+let private trustCheck (trust: Trust) : X509Certificate2 -> X509Chain -> SslPolicyErrors -> bool =
+    let roots = X509Certificate2Collection()
+
+    if "" <> trust.Authority then
+        roots.ImportFromPem trust.Authority
+
+    let isAnchored (cert: X509Certificate2) (chain: X509Chain) =
+        use anchored = new X509Chain()
+        let policy = anchored.ChainPolicy
+        policy.TrustMode <- X509ChainTrustMode.CustomRootTrust
+        policy.CustomTrustStore.AddRange roots
+        policy.RevocationMode <- X509RevocationMode.NoCheck
+
+        if not (isNull chain) then
+            for element in chain.ChainElements do
+                policy.ExtraStore.Add element.Certificate |> ignore
+
+        anchored.Build cert
+
+    let isPinned (cert: X509Certificate2) =
+        let now = DateTime.Now
+
+        trust.Pin = lower (Convert.ToHexString(SHA256.HashData cert.RawData))
+        && cert.NotBefore <= now
+        && now <= cert.NotAfter
+
+    let unnamed =
+        SslPolicyErrors.RemoteCertificateNotAvailable
+        ||| SslPolicyErrors.RemoteCertificateNameMismatch
+
+    fun cert chain errors ->
+        not (isNull cert)
+        && SslPolicyErrors.None = (errors &&& unnamed)
+        && ("" = trust.Authority || isAnchored cert chain)
+        && ("" = trust.Pin || isPinned cert)
+
+// ---- clients
+
+let private arrival = HttpRequestOptionsKey<HttpResponseMessage -> unit> "arrival"
+
+/// HttpClient reads the body of a record request whole before it answers. Whoever
+/// sent the request sees the headers first, and may take the body from it unread.
+[<Sealed>]
+type private ArrivalHandler(inner: HttpMessageHandler) =
+    inherit DelegatingHandler(inner)
+
+    override _.Send(request, token) =
+        let response = base.Send(request, token)
+
+        match request.Options.TryGetValue arrival with
+        | true, arrived -> arrived response
+        | _ -> ()
+
+        response
+
+/// What of a request chooses the HttpClient that sends it.
+type private Route =
+    { Proxy: string
+      Trust: Trust option
+      File: bool }
+
+let private clientOf (route: Route) : HttpClient =
+    // No client keeps a cookie: the whole program shares it, and .NET adds its own
+    // to a request that sends a Cookie header. Each redirect is followed in this SDK.
+    let handler = new HttpClientHandler(AllowAutoRedirect = false, UseCookies = false)
+
+    // .NET decodes a body only where it is asked to, and a server may compress an
+    // answer whatever the request accepts. A file is read as its bytes are stored,
+    // so that an encoded one is seen and refused.
+    if not route.File then
+        handler.AutomaticDecompression <- DecompressionMethods.GZip ||| DecompressionMethods.Deflate
+
+    if "" <> route.Proxy then
+        handler.Proxy <- WebProxy route.Proxy
+        handler.UseProxy <- true
+
+    match route.Trust with
+    | Some trust ->
+        let check = trustCheck trust
+        handler.ServerCertificateCustomValidationCallback <- fun _ cert chain errors -> check cert chain errors
+    | None -> ()
+
+    let client = new HttpClient(new ArrivalHandler(handler))
+
+    // A file's connect and idle limits stand in for HttpClient's deadline on the
+    // whole exchange, which a large one would outlast.
+    if route.File then
+        client.Timeout <- Timeout.InfiniteTimeSpan
+
+    client
+
+let private clients = ConcurrentDictionary<Route, Lazy<HttpClient>>()
+
+let private clientFor (route: Route) : HttpClient =
+    clients.GetOrAdd(route, (fun route -> lazy (clientOf route))).Value
+
+// ---- redirects
+
+/// Set to TRUE for a live run that is to change nothing.
+[<Literal>]
+let internal GetOnlyEnv = "VOXGIG_GETONLY_GUARD"
+
+let private origin = Regex(@"\A[^/?#]*://[^/?#]*", RegexOptions.CultureInvariant)
+
+/// A GET-only live run refuses any other method before it is sent. The error
+/// names the path alone: the query can carry a credential.
+let internal getOnlyRefusal (url: string) (method: string) : ProjectNameError option =
+    let method = upper method
+
+    if "GET" = method || "TRUE" <> Environment.GetEnvironmentVariable GetOnlyEnv then
+        None
+    else
+        let route, _, _ = partUrl (origin.Replace(url, ""))
+        let path = if "" = route then "/" else route
+        Some(ProjectNameError("fetch_getonly_block", $"[GET-ONLY GUARD] blocked {method} {path}", null))
+
+/// 300 as HttpClient follows it, beside the statuses that every target follows.
+let private redirects = [ 300; 301; 302; 303; 307; 308 ]
+
+let private mostHops = 5
+
+/// What another origin is not sent: the names that every client drops, and
+/// whatever the SDK holds as a secret, by its name or by its value. Without a
+/// context, by the option spec's sensitive names.
+let internal isCredential (ctx: Context) (name: string) (value: obj) : bool =
+    let isSecret =
+        if isNull ctx || isNull ctx.Utility then
+            cleanSecret
+        else
+            ctx.Utility.CleanSecret
+
+    List.contains (lower name) [ "authorization"; "cookie"; "proxy-authorization" ]
+    || isSecret ctx name value
+
+[<NoEquality; NoComparison>]
+type private Hop =
+    { Here: Uri
+      Next: Uri
+      ToGet: bool
+      Crosses: bool
+      Leaves: bool
+      Body: obj }
+
+/// The hop that an answer asks for, and None where its location is no URL.
+let private hopOf (ctx: Context) (url: string) (def: Props) (answer: Props) : Hop option =
+    let status = toInt (held "status" answer)
+    let method = methodOf def
+
+    // As HttpClient rewrites it: a 303, and any other but a 307 or a 308 that
+    // answers a POST, become a GET without the body.
+    let toGet =
+        if 303 = status then
+            "HEAD" <> method && "GET" <> method
+        else
+            "POST" = method && 307 <> status && 308 <> status
+
+    let to' (here: Uri) (next: Uri) =
+        let crosses = not (isSameOrigin here next)
+
+        { Here = here
+          Next = next
+          ToGet = toGet
+          Crosses = crosses
+          // A credential crosses origins only between two of the API's own.
+          Leaves = crosses && not (isApiOrigin ctx url null && isApiOrigin ctx next.AbsoluteUri null)
+          Body = if toGet then null else held "body" def }
+
+    match absolute url, Response.HeaderValue(held "headers" answer, "location") with
+    | Some here, location when "" <> location -> relativeTo here location |> Option.map (to' here)
+    | _ -> None
+
+/// The request that a hop sends, checked by the GET-only guard. A body left behind
+/// takes its headers with it, and no credential leaves the API's origins. A
+/// signature covers one request, so a hop is signed afresh while the chain stays on
+/// those origins; once it has left them no hop is signed, and a bare request never is.
+let private defFor (ctx: Context) (def: Props) (hop: Hop) (body: obj) (left: bool) : Props =
+    let url = hop.Next.AbsoluteUri
+    let next = shallow def
+
+    let isDropped (name: string) (value: obj) =
+        (hop.ToGet && name.StartsWith("content-", StringComparison.OrdinalIgnoreCase))
+        || (hop.Leaves && isCredential ctx name value)
+
+    next["method"] <- if hop.ToGet then "GET" else methodOf def
+
+    next["headers"] <-
+        mapOf
+            [ for name, value in pairs (asProps (held "headers" def)) do
+                  if not (isDropped name value) then
+                      name, value ]
+
+    if isNull body then
+        next.Remove "body" |> ignore
+        next.Remove "reopen" |> ignore
+    else
+        next["body"] <- body
+
+    getOnlyRefusal url (methodOf next) |> Option.iter raise
+
+    match (if isNull ctx || isNull ctx.Client then None else ctx.Client.Signer) with
+    | Some sign when not (left || isBare def) -> sign ctx url next
+    | _ -> next
+
+/// Left to follow, HttpClient sends another origin every header but Authorization,
+/// and a 307's body with them. Followed here instead: past the limit, or where a
+/// body would go to another origin, the 3xx is the answer.
+let internal followRecord (ctx: Context) (send: string -> Props -> Props) (url: string) (def: Props) : Props =
+    // `manual`, which the station feature sets under a policy of hosts, is answered
+    // by the 3xx, like any other response.
+    let manual = isText "manual" (held "redirect" def)
+
+    let rec follow (hops: int) (left: bool) (url: string) (def: Props) : Props =
+        getOnlyRefusal url (methodOf def) |> Option.iter raise
+        let answer = send url def
+
+        let isFollowed (hop: Hop) =
+            // As HttpClient refuses to: from https to any other scheme.
+            (hop.Here.Scheme <> Uri.UriSchemeHttps || hop.Next.Scheme = Uri.UriSchemeHttps)
+            // A stream is read once, so it cannot be sent again either.
+            && (isNull hop.Body || not (hop.Crosses || hop.Body :? Stream))
+
+        let hop =
+            if manual || mostHops <= hops || not (List.contains (toInt (held "status" answer)) redirects) then
+                None
+            else
+                hopOf ctx url def answer |> Option.filter isFollowed
+
+        match hop with
+        | None -> answer
+        | Some hop ->
+            release answer
+            let left = left || hop.Leaves
+            follow (hops + 1) left hop.Next.AbsoluteUri (defFor ctx def hop hop.Body left)
+
+    follow 0 false url def
+
+/// Whether the request's body was built from a file source.
+let internal carriesFile (ctx: Context) : bool =
+    not (isNull ctx || isNull ctx.Sources) && 0 < ctx.Sources.Count
+
+/// Followed here, whatever fetch sends the request, for a transfer or a request
+/// that carries a file: each hop passes the transfer's rule and the GET-only guard.
+/// A redirect that the fetch followed itself is refused, and one that leaves a file
+/// behind is never the answer.
+let internal followFile (ctx: Context) (send: string -> Props -> obj) (url: string) (def: Props) : obj =
+    let rec follow (hops: int) (left: bool) (url: string) (def: Props) : obj =
+        match send url def with
+        | :? Props as answer -> answered hops left url def answer
+        | other -> other
+
+    and answered (hops: int) (left: bool) (url: string) (def: Props) (answer: Props) : obj =
+        let status = toInt (held "status" answer)
+
+        let refuse (why: string) =
+            release answer
+            raise (redirectRefused ctx status why)
+
+        let isLeft =
+            isNull (transferOf ctx def)
+            && carriesFile ctx
+            && List.contains status [ 301; 302; 307; 308 ]
+
+        let stop (why: string) : obj = if isLeft then refuse why else answer
+        let came = textOr "" (held "url" answer)
+
+        if
+            isTrue (held "redirected" answer)
+            || ("" <> came && originOf came <> originOf url)
+        then
+            refuse "the transport followed a redirect itself"
+
+        if "" = Response.HeaderValue(held "headers" answer, "location") then
+            stop "it names no location"
+        elif 300 = status || mostHops <= hops || not (List.contains status redirects) then
+            stop "it is past the redirect limit"
+        else
+            match hopOf ctx url def answer with
+            | None -> stop "its location is not a URL"
+            | Some hop ->
+                if hop.ToGet && 303 <> status && carriesFile ctx then
+                    refuse "it would send the request again without its file"
+
+                let transfer =
+                    match transferOf ctx def with
+                    | null when carriesFile ctx && not (isNull hop.Body) -> mapOf [ "direction", "write" ]
+                    | transfer -> transfer
+
+                if isNull transfer && not (isNull hop.Body) && (hop.Crosses || hop.Body :? Stream) then
+                    answer
+                else
+                    let body =
+                        if isNull transfer then
+                            hop.Body
+                        else
+                            if hop.Crosses then
+                                registerCapability ctx hop.Next
+
+                            hopRefusal ctx transfer def hop.Here hop.Next |> Option.iter refuse
+
+                            match (if isNull hop.Body then Again null else resendBody def) with
+                            | Again body -> body
+                            | Spent -> refuse "its body, a stream, cannot be sent again"
+
+                    release answer
+                    let left = left || hop.Leaves
+                    follow (hops + 1) left hop.Next.AbsoluteUri (defFor ctx def hop body left)
+
+    let first = shallow def
+    first["redirect"] <- "manual"
+    follow 0 false url first
+
+// ---- one request
+
+let private contentOf (body: obj) : HttpContent =
+    match body with
+    | null -> null
+    | Filled text -> new StringContent(text, Encoding.UTF8, "application/json")
+    | :? string -> null
+    | :? (byte[]) as data -> new ByteArrayContent(data)
+    | :? Stream as stream -> new StreamContent(stream)
+    | _ -> raise (ProjectNameError("request_body_encode", formless body "", null))
+
+let private setHeader (request: HttpRequestMessage) (name: string) (text: string) : unit =
+    match lower name, Int64.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture) with
+    | "content-length", (true, length) when not (isNull request.Content) ->
+        request.Content.Headers.ContentLength <- length
+    | "content-type", _ ->
+        // HttpClient keeps a body's own headers with the body.
+        if isNull request.Content then
+            request.Content <- new StringContent("", Encoding.UTF8)
+
+        request.Content.Headers.Remove "Content-Type" |> ignore
+        request.Content.Headers.TryAddWithoutValidation("Content-Type", text) |> ignore
+    | _ -> request.Headers.TryAddWithoutValidation(name, text) |> ignore
+
+let private setHeaders (request: HttpRequestMessage) (fetchdef: Props) : unit =
+    let headers = asProps (held "headers" fetchdef)
+    let sent = pairs headers |> List.filter (snd >> isNull >> not)
+
+    for name, value in sent do
+        setHeader request name (headerText name value)
+
+    // Some servers refuse a request without an agent, so the project's goes where the
+    // caller names none, unless the request is bare. It is recorded with the headers
+    // that the request sent.
+    if
+        not (isBare fetchdef)
+        && not (sent |> List.exists (fun (name, _) -> "user-agent" = lower name))
+    then
+        let agent = "PROJECTUSERAGENT"
+        setHeader request "User-Agent" agent
+
+        if not (isNull headers) then
+            headers["user-agent"] <- agent
+
+let private headersOf (response: HttpResponseMessage) (content: HttpContent) : Props =
+    mapOf [ for kv in Seq.append response.Headers content.Headers -> lower kv.Key, box (String.concat ", " kv.Value) ]
+
+let private sendOnce (ctx: Context) (trust: Trust option) (url: string) (fetchdef: Props) : Props =
+    let method =
+        match held "method" fetchdef with
+        | Filled method -> method
+        | _ -> "GET"
+
+    use request = new HttpRequestMessage(HttpMethod method, url)
+    request.Content <- contentOf (held "body" fetchdef)
+    setHeaders request fetchdef
+
+    // A bound in milliseconds, for a caller beneath the timeout feature.
+    let signal = signalOf fetchdef
+    use bound = CancellationTokenSource.CreateLinkedTokenSource signal
+
+    match toInt (held "timeout" fetchdef) with
+    | ms when 0 < ms -> bound.CancelAfter ms
+    | _ -> ()
+
+    // A raw answer is left unread for its codec, which reads it within its bound and
+    // lets it go, and an event stream for the result step. Any other is read here.
+    let raw =
+        not (isNull ctx) && isText "raw" (prop "kind" (prop "response" ctx.Point))
+
+    let events: HttpContent ref = ref null
+
+    if not (raw || isNull ctx) then
+        request.Options.Set(
+            arrival,
+            fun response ->
+                if isReadAsEvents ctx (int response.StatusCode) (headersOf response response.Content) then
+                    events.Value <- response.Content
+                    response.Content <- new ByteArrayContent(Array.empty)
+        )
+
+    let client =
+        clientFor
+            { Proxy = textOr "" (held "proxy" fetchdef)
+              Trust = trust
+              File = not (isNull (held "transfer" fetchdef)) }
+
+    let response =
+        try
+            let whole =
+                if raw then
+                    HttpCompletionOption.ResponseHeadersRead
+                else
+                    HttpCompletionOption.ResponseContentRead
+
+            client.Send(request, whole, bound.Token)
+        with :? OperationCanceledException when signal.IsCancellationRequested ->
+            raise (errorFor ctx "request_aborted" "The request was aborted.")
+
+    let status = int response.StatusCode
+    let content = events.Value |> orElse (fun () -> response.Content)
+
+    let answer =
+        mapOf
+            [ "status", status
+              "statusText", textOr "" response.ReasonPhrase
+              "headers", headersOf response content
+              // Where the answer came from, which the cost feature checks before it
+              // reads a price.
+              "url", url ]
+
+    if not (isNull events.Value) || (raw && 200 <= status && status < 300) then
+        answer["body"] <- content.ReadAsStream()
+    else
+        use _ = response
+
+        let text =
+            if 400 <= status && isBinaryPoint ctx then
+                boundedText (content.ReadAsStream()) ErrorBodyMax
+            else
+                content.ReadAsStringAsync().GetAwaiter().GetResult()
+
+        let json, unreadable =
+            try
+                readJson text, false
+            with :? JsonException ->
+                null, true
+
+        answer["json"] <- TextJson(text, json)
+        answer["body"] <- text
+        answer["unreadable"] <- unreadable
+
+    answer
+
+/// HttpClient's own transport, without a context for a request that is no call's.
+let internal defaultFetch (ctx: Context) (url: string) (fetchdef: Props) : Props =
+    let trust = tlsTrust ctx
+
+    let send (at: string) (def: Props) =
+        sendOnce ctx (trust |> Option.filter (fun _ -> trustHolds ctx at url def)) at def
+
+    followRecord ctx send url fetchdef
+
+// ---- the transport of a call
+
+/// A caller's fetch: an F# function of a URL and a fetch definition, or a delegate,
+/// that gives either a map or any value.
+let internal fetchOf (given: obj) : (string -> Props -> obj) option =
+    match given with
+    | :? (string -> Props -> obj) as fetch -> Some fetch
+    | :? (string -> Props -> Props) as fetch -> Some(fun url fetchdef -> fetch url fetchdef)
+    | :? Func<string, Props, obj> as fetch -> Some(fun url fetchdef -> fetch.Invoke(url, fetchdef))
+    | _ -> None
+
+let internal fetcher (ctx: Context) (url: string) (fetchdef: Props) : obj =
+    let fetchdef = bareChecked ctx url fetchdef
+    let mode = ctx.Client.Mode
+
+    if "live" <> mode then
+        raise (ctx.MakeError("fetch_mode_block", $"Request blocked by mode: \"{mode}\" (URL was: \"{url}\")"))
+
+    if isTrue (SdkOption.featureOption ctx "test" "active") then
+        raise (
+            ctx.MakeError("fetch_test_block", $"Request blocked as test feature is active (URL was: \"{url}\")")
+        )
+
+    let fetch: Context -> string -> Props -> obj =
+        match SdkOption.option ctx "system.fetch" with
+        | null -> fun ctx url def -> defaultFetch ctx url def
+        | given ->
+            match fetchOf given with
+            | Some fetch -> fun _ url def -> fetch url def
+            | None ->
+                raise (ctx.MakeError("fetch_invalid", SdkOption.path "system.fetch" + " is not a valid function"))
+
+    // Every attempt and every hop: a file can have grown since the last one.
+    let sendOne (ctx: Context) (url: string) (def: Props) =
+        checkEmpty ctx def
+        fetch ctx url def
+
+    // A transfer, or a request that carries a file, is held to the hop rule whatever
+    // fetch sends it. One supplied is asked not to follow.
+    let transfer = transferOf ctx fetchdef
+
+    let follows =
+        List.contains (textOr "" (held "redirect" fetchdef)) [ ""; "follow" ]
+        && (carriesFile ctx || not (isNull transfer))
+
+    let send (ctx: Context) (def: Props) =
+        if follows then
+            followFile ctx (sendOne ctx) url def
+        else
+            sendOne ctx url def
+
+    if isNull transfer then
+        send ctx fetchdef
+    else
+        timedTransfer ctx fetchdef send
+
+// ---- requests to another origin
+
+let private schemeToken =
+    Regex(@"^[A-Za-z][\w.+-]*\s+(\S+)$", RegexOptions.ECMAScript)
+
+/// Registers for its call the whole of a stated value, and the token after the word
+/// of a scheme.
+let private registerStated (ctx: Context) (value: string) : unit =
+    if not (isNull ctx.Utility) then
+        ctx.Utility.CleanAddCall ctx value
+        let token = schemeToken.Match(value.Trim())
+
+        if token.Success then
+            ctx.Utility.CleanAddCall ctx token.Groups[1].Value
+
+/// The one way to send a request to another origin: bare, with the headers given
+/// and nothing of the client's. A credential among them is the link's own, sent as
+/// stated and masked for its call.
+let internal bareRequest (ctx: Context) (url: string) (spec: Props) : obj =
+    let headers = Props()
+
+    match held "headers" spec with
+    | :? IDictionary as given ->
+        for entry in Seq.cast<DictionaryEntry> given do
+            let name = textOf entry.Key
+
+            let value =
+                if isNull entry.Value then
+                    "null"
+                else
+                    headerText name entry.Value
+
+            headers[lower name] <- value
+
+            if isCredential ctx name value then
+                registerStated ctx value
+    | _ -> ()
+
+    let fetchdef =
+        mapOf
+            [ "method", methodOf spec
+              "headers", headers
+              for name in [ "body"; "signal"; "transfer" ] do
+                  match held name spec with
+                  | null -> ()
+                  | value -> name, value ]
+
+    let record = (markBare url fetchdef)["bare"] :?> Bare
+
+    let calls =
+        match held "bare" ctx.Out with
+        | :? List<Bare> as calls -> calls
+        | _ ->
+            let calls = List<Bare>()
+            ctx.Out["bare"] <- calls
+            calls
+
+    lock calls (fun () -> calls.Add record)
+
+    try
+        ctx.Utility.Fetcher ctx url fetchdef
+    finally
+        lock calls (fun () -> calls.RemoveAll(fun one -> same one record) |> ignore)

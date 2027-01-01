@@ -1,0 +1,163 @@
+// ProjectName SDK utility: media - the types a point declares: its response's
+// for the accept header, and its body's for the request.
+
+[<AutoOpen>]
+module ProjectNameSdk.Util.Media
+
+open System
+open System.IO
+open System.Text
+open ProjectNameSdk
+
+let internal isJsonMedia (mediatype: obj) : bool =
+    let mediatype = essence (textOr "" mediatype)
+
+    "application/json" = mediatype
+    || "text/json" = mediatype
+    || mediatype.EndsWith("+json", StringComparison.Ordinal)
+
+/// The json of an answer whose text its transport has read already.
+[<Sealed>]
+type internal TextJson(text: string, value: obj) =
+    inherit FSharpFunc<unit, obj>()
+
+    [<VolatileField>]
+    let mutable taken = false
+
+    member private _.IsUnread(body: string) = not taken && text = body
+
+    override _.Invoke(()) =
+        taken <- true
+        value
+
+    /// Whether a reading of the answer's text would give what its json is to
+    /// give. One who took that value may have changed it, so not once it is taken.
+    static member IsUnread(answer: Props) : bool =
+        match held "json" answer with
+        | :? TextJson as json -> json.IsUnread(textOr null (held "body" answer))
+        | _ -> false
+
+/// A server's event stream: text, and no record. A 204 or a 304 has no body.
+let internal isEventStream (status: int) (headers: obj) : bool =
+    status < 400
+    && 204 <> status
+    && 304 <> status
+    && "text/event-stream" = essence (Response.HeaderValue(headers, "content-type"))
+
+/// The declared type that a call names with its control's accept, as the model
+/// spells it.
+let internal chosenMedia (point: Props) (accept: string) : string option =
+    let wanted = lower (accept.Trim())
+    declaredMedia point |> List.tryFind (fun media -> wanted = lower media)
+
+/// The declared JSON type alone, else every declared type in the model's order.
+/// None where no success response declares a body.
+let internal acceptOf (point: Props) : string option =
+    let response = prop "response" point
+
+    match prop "media" response with
+    | Filled media when isText "json" (prop "kind" response) -> Some media
+    | Filled _ -> Some(String.concat ", " (declaredMedia point))
+    | _ -> None
+
+let internal bodyKind (point: Props) : string =
+    textOr "" (prop "kind" (prop "body" point))
+
+let internal isRawRequest (point: Props) : bool = "raw" = bodyKind point
+
+let internal isJsonRequest (point: Props) : bool = "json" = bodyKind point
+
+/// Bytes, a stream and a text go as given, but a text on a point that declares a
+/// JSON body is JSON, as every other value is. Where it declares none, a body
+/// that JSON has no form for is the transport's to send, but not a file source.
+let internal requestBody (point: Props) (body: obj) : obj =
+    let json = isJsonRequest point
+
+    match body with
+    | :? (byte[])
+    | :? Stream -> body
+    | :? seq<byte> when not json -> body
+    | :? string
+    | :? StringBuilder when not json -> textOf body
+    | _ -> jsonBody body json
+
+let private hasHeader (headers: Props) (name: string) : bool =
+    headers.Keys |> Seq.exists (fun key -> name = lower key)
+
+/// A caller's accept wins. A declared request type replaces each JSON
+/// content-type, the SDK's default, and leaves any other that the caller set.
+let internal mediaHeaders (point: Props) (headers: Props) : Props =
+    match acceptOf point with
+    | Some accept when not (hasHeader headers "accept") -> headers["accept"] <- accept
+    | _ -> ()
+
+    match bodyKind point, prop "media" (prop "body" point) with
+    | ("raw" | "json"), Filled media ->
+        for key in List.ofSeq headers.Keys do
+            if "content-type" = lower key && isJsonMedia headers[key] then
+                headers.Remove key |> ignore
+
+        if not (hasHeader headers "content-type") then
+            headers["content-type"] <- media
+    | _ -> ()
+
+    headers
+
+/// The bound on a body held in memory: the client's limit.buffer option, else
+/// the option spec's.
+let internal maxBuffer (ctx: Context) : int64 =
+    wholeOr (SdkOption.walk (SdkOption.path "limit.buffer") SdkSchema.optspec) 16777216L
+    |> wholeOr (SdkOption.option ctx "limit.buffer")
+
+/// The whole of a bare stream, or None once past `most` bytes, read no further.
+let private readWithin (body: obj) (most: int64) : byte[] option =
+    use buffer = new MemoryStream()
+
+    let isWithin (chunk: byte[]) (count: int) =
+        let within = buffer.Length + int64 count <= most
+
+        if within then
+            buffer.Write(chunk, 0, count)
+
+        within
+
+    let whole =
+        match body with
+        | :? Stream as body ->
+            use stream = body
+            let chunk = Array.zeroCreate<byte> 65536
+
+            let rec read () =
+                match stream.Read(chunk, 0, chunk.Length) with
+                | n when 0 < n -> isWithin chunk n && read ()
+                | _ -> true
+
+            read ()
+        | _ -> body :?> seq<byte[]> |> Seq.forall (fun part -> isWithin part part.Length)
+
+    if whole then Some(buffer.ToArray()) else None
+
+/// Bytes, a stream, a source or a text, sent as they are. A caller's bare
+/// stream, or sequence of byte arrays, can be read once, so it is read here,
+/// within the buffer's limit, before the first attempt, and a retry sends the
+/// same bytes again. A source's stream is never held.
+let internal rawBodyOf (ctx: Context) (sources: Props) : obj =
+    match held RawBody sources with
+    | :? BinarySource as source -> source.Data
+    | :? BinarySourceBase as source -> BodyPlan([ Read source ], source.Type)
+    | :? Stream
+    | :? seq<byte[]> as body ->
+        let most = maxBuffer ctx
+
+        match readWithin body most with
+        | Some data -> data
+        | None ->
+            raise (
+                ctx.MakeError(
+                    "binary_too_large",
+                    "A stream given as the body is read into memory before it is sent, and this one is longer than "
+                    + $"""{SdkOption.path "limit.buffer"} ({most} bytes): send it as BinarySource.Stream(...), """
+                    + "which the binary feature streams."
+                )
+            )
+    | body -> body
