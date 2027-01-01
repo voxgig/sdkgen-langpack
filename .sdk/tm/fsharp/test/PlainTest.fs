@@ -16,6 +16,7 @@ open System.Text
 open System.Text.Json
 open System.Text.Json.Nodes
 open System.Text.Json.Serialization
+open System.Text.RegularExpressions
 open Voxgig.Struct
 open ProjectNameSdk
 open ProjectNameSdk.Util
@@ -194,7 +195,10 @@ let private forms: (obj * string) list =
       Count 3, "3"
       [ Id "p1"; Id "p2" ], "[\"p1\",\"p2\"]"
       Map [ Id "p1", Red ], "{\"p1\":\"red\"}"
-      { Id = Id "p1"; Status = Open; Lines = [ Count 1; Count 2 ] }, "{\"Id\":\"p1\",\"Status\":\"Open\",\"Lines\":[1,2]}" ]
+      { Id = Id "p1"
+        Status = Open
+        Lines = [ Count 1; Count 2 ] },
+      "{\"Id\":\"p1\",\"Status\":\"Open\",\"Lines\":[1,2]}" ]
 
 let values =
     suite
@@ -236,7 +240,7 @@ let values =
           test "a raw body that holds bytes is no list of values" (fun () ->
               let bytes = [| 1uy; 2uy |]
 
-              for body in [ box (List [ bytes ]); ArraySegment bytes; ReadOnlyMemory bytes ] do
+              for body in [ box (List [ bytes ]); [ bytes ]; ArraySegment bytes; ReadOnlyMemory bytes ] do
                   let ctx = Context(mapOf [ "opname", "create"; "reqdata", mapOf [ "at", day; RawBody, body ] ], null)
                   equal "2026-01-02T03:04:05Z" ctx.Reqdata["at"]
                   check "the body is another" (same body ctx.Reqdata[RawBody])) ]
@@ -252,7 +256,8 @@ let bodies =
                     false, "false"
                     "a=1", "a=1"
                     StringBuilder "a=1", "a=1"
-                    mapOf [ "key", [| 1uy |] ], "{\"key\":\"AQ==\"}" ] do
+                    mapOf [ "key", [| 1uy |] ], "{\"key\":\"AQ==\"}"
+                    mapOf [ "keys", [ [| 1uy |]; [| 2uy |] ] ], "{\"keys\":[\"AQ==\",\"Ag==\"]}" ] do
                   equal want (sentBody [] body))
           test "a value that JSON has no form for is refused, and the error names its place" (fun () ->
               let loop = mapOf [ "n", 1 ]
@@ -397,7 +402,9 @@ let arguments =
                     named, "?q=1&q=2", Map [ "id", 7 ]
                     [ [ "x-a"; "one" ] ], {| q = Set [ 1; 2 ] |}, table ] do
                   equal want (ask [] (argsOf headers query ids))
-                  let inControl = argsOf null query ids @ [ "ctrl", mapOf [ "headers", headers ]; "method", HttpMethod.Post ]
+                  let inControl =
+                      argsOf null query ids
+                      @ [ "ctrl", mapOf [ "headers", headers ]; "method", HttpMethod.Post ]
                   equal want (ask [] inControl)
 
               equal [ box "GET"; "/x?z=0&q=1#end"; null ] (ask [] [ "path", "x?z=0#end"; "query", "q=1" ])
@@ -621,13 +628,14 @@ let refusals =
                   for value, at, kind in textlessValues () do
                       // A source in a field that is not binary is refused earlier.
                       let refusedAs (name: string) (said: string) =
-                          check $"{op}: {said}" (noText (name + at) kind = said || said.StartsWith "binary_source_refused ")
+                          let early = said.StartsWith "binary_source_refused "
+                          check $"{op}: {said}" (early || noText (name + at) kind = said)
 
                       sdk.Hooks.Clear()
                       sdk.Hooks["PrePoint"] <- byId
 
                       for name in [ "id"; "filter"; "trace"; "sid" ] do
-                          let given = [ for other in [ "id" ] do if other <> name then other, box "i1" ] @ [ name, value ]
+                          let given = [ if "id" <> name then "id", box "i1" ] @ [ name, value ]
                           refusedAs name (told (fun () -> sdk.Run(op, given)))
 
                       let headers = [ "headers", box (mapOf [ "x-a", value ]) ]
@@ -649,9 +657,9 @@ let refusals =
               let sdk =
                   Driven([], [ "feature", mapOf [ "test", mapOf [ "active", true ] ] ], (fun () -> answer 200 [] null))
 
-              for op in sdk.Ops do
-                  if not (isWrite op) then
-                      equal (noText "q" (string (typeof<int>.GetType()))) (told (fun () -> sdk.Run(op, [ "q", typeof<int> ])))) ]
+              for op in sdk.Ops |> List.filter (isWrite >> not) do
+                  let said = told (fun () -> sdk.Run(op, [ "q", typeof<int> ]))
+                  equal (noText "q" (string (typeof<int>.GetType()))) said) ]
 
 // ---- a whole call
 
@@ -663,7 +671,10 @@ let calls =
               let at = esc "2026-01-02T03:04:05Z"
 
               let places: (string * string * (Context -> Props -> unit) * string) list =
-                  [ "create", "PreSpec", (fun ctx given -> ctx.Reqdata <- given), "{\"v\":\"2026-01-02T03:04:05Z\",\"w\":[1,2]}"
+                  [ "create",
+                    "PreSpec",
+                    (fun ctx given -> ctx.Reqdata <- given),
+                    "{\"v\":\"2026-01-02T03:04:05Z\",\"w\":[1,2]}"
                     "load", "PreSpec", (fun ctx given -> ctx.Reqmatch <- given), $"?v={at}&w=1&w=2"
                     "load", "PreRequest", (fun ctx given -> ctx.Spec.Query <- given), $"?v={at}&w=1&w=2"
                     "load",
@@ -756,7 +767,9 @@ let calls =
                   operate entity op [] |> ignore
                   equal "http://h/a/note%202" (held "url" (Seq.last sdk.Sent)))
           test "the client's own options take such an object" (fun () ->
-              if [ "headers"; "params"; "server.variable" ] |> List.exists (fun id -> not SdkSchema.option[id].Active) then
+              let active (id: string) = SdkSchema.option[id].Active
+
+              if not (List.forall active [ "headers"; "params"; "server.variable" ]) then
                   skip "this SDK settles one of the options itself"
 
               for headers, ids, sent in
@@ -798,7 +811,12 @@ let calls =
               let ran (op: string) (given: (string * obj) list) : obj list =
                   let ctx = sdk.GetUtility().MakeContext (mapOf [ "opname", op; "entity", entity ]) (sdk.GetRootCtx())
                   ctx.Op <- Operation(mapOf [ "name", op; "entity", entity.GetName(); "input", "data" ])
-                  ctx.Point <- mapOf [ "parts", items [ "{id}" ]; "args", mapOf [ "params", items [ argOf "param" "id" "id" ] ] ]
+
+                  ctx.Point <-
+                      mapOf
+                          [ "parts", items [ "{id}" ]
+                            "args", mapOf [ "params", items [ argOf "param" "id" "id" ] ] ]
+
                   let writes = isWrite op
                   ctx.Reqdata <- if writes then mapOf given else Props()
                   ctx.Reqmatch <- if writes then Props() else mapOf given
@@ -911,3 +929,168 @@ let digits =
 
               check $"%A{sent}" (List.forall id sent)
               printfn $"numbers: {given.Length} sent back in {sent.Length} place(s)") ]
+
+// ---- a value in brackets, and the fields of a form and of a multipart body
+
+let private codecs: string list =
+    [ "form"; "multipart" ] |> List.filter (makeUtility().Codec.ContainsKey)
+
+/// The body that a create sends for one field of it: `file` is binary, and any
+/// other is not.
+let private fieldBody (kind: string) (name: string) (style: string) (value: obj) : string =
+    let ctx = context "create" []
+    ctx.Utility.MultipartBoundary <- fun _ -> "B"
+
+    let fields =
+        [ mapOf [ "name", "file"; "binary", true; "style", style ]
+          mapOf [ "name", "v"; "style", style ] ]
+
+    ctx.Point <- mapOf [ "body", mapOf [ "kind", kind; "fields", Items(Seq.cast<obj> fields) ] ]
+    ctx.Reqdata <- asProps (plainRecord (mapOf [ name, value ]))
+    ctx.Spec <- posting null
+
+    try
+        match ctx.Utility.PrepareBody ctx with
+        | :? (byte[]) as data -> Encoding.UTF8.GetString data
+        | body -> textOf body
+    with :? ProjectNameError as err ->
+        $"{err.Code} {err.Message}"
+
+let private noForm (place: string) (kind: string) (said: string) : unit =
+    check $"another code: {said}" (said.StartsWith "request_body_encode ")
+    let want = $"request body: the value of \"{place}\" has no JSON form ({kind})"
+    check $"expected {want} at the end of {said}" (said.EndsWith want)
+
+/// A value, the pairs that a form and a multipart body send for it, and those of a
+/// query where they are others.
+let private brackets: (obj * string * string option) list =
+    [ "x y", "v=x y", None
+      mapOf [ "b", 1; "c d", "x y" ], "v[b]=1&v[c d]=x y", None
+      mapOf [ "b", mapOf [ "d", mapOf [ "e", true ]; "c", 2 ] ], "v[b][d][e]=true&v[b][c]=2", None
+      [ box "x y"; 2; false ], "v[]=x y&v[]=2&v[]=false", None
+      [| 1; 2 |], "v[]=1&v[]=2", None
+      [ box (mapOf [ "b", "p"; "c", 2 ]); {| b = "r" |} ], "v[0][b]=p&v[0][c]=2&v[1][b]=r", None
+      [ box 1; mapOf [ "b", 2 ]; "c" ], "v[0]=1&v[1][b]=2&v[2]=c", None
+      [ [ 1; 2 ]; [ 3 ] ], "v[0][]=1&v[0][]=2&v[1][]=3", None
+      mapOf [ "b", listOf [ 1; "x y" ] ], "v[b][]=1&v[b][]=x y", Some "v[b]=1,x y"
+      mapOf [ "b", mapOf [ "c", [| 1; 2 |] ] ], "v[b][c][]=1&v[b][c][]=2", None
+      mapOf [ "b", listOf [ mapOf [ "c", 1; "d", [ 2; 3 ] ]; 4 ] ],
+      "v[b][0][c]=1&v[b][0][d][]=2&v[b][0][d][]=3&v[b][1]=4",
+      None
+      mapOf [ "b", listOf [ [ 1 ]; 2 ] ], "v[b][0][]=1&v[b][1]=2", None
+      [ null; box 1 ], "v[]=1", None
+      [ null; box (mapOf [ "b", 1; "c", null ]) ], "v[1][b]=1", None
+      mapOf [ "b", null; "c", mapOf [ "d", null ]; "e", listOf [ null ] ], "", Some "v[b]="
+      Props(), "", None
+      List.empty<obj>, "", None
+      mapOf [ "b", Props(); "c", [||]; "d", listOf [ Props() ] ], "", None
+      mapOf [ "b", ""; "c", [ "" ] ], "v[b]=&v[c][]=", Some "v[b]=&v[c]="
+      mapOf [ "b", day; "c", listOf [ mapOf [ "d", 9007199254740993L ] ] ],
+      "v[b]=2026-01-02T03:04:05Z&v[c][0][d]=9007199254740993",
+      None
+      mapOf [ "b", OwnKey 5; "c", listOf [ OwnKey 6; mapOf [ "d", OwnKey 7 ] ] ],
+      "v[b][Low]=5&v[c][0][Low]=6&v[c][1][d][Low]=7",
+      Some "v[b]=own 5&v[c][0]=own 6&v[c][1][d]=own 7" ]
+
+let fields =
+    suite
+        "plain: a field"
+        [ test "a list or a map under a deepObject goes out in brackets" (fun () ->
+              let escaped (pairs: string) = Regex.Replace(pairs, "[^=&]+", (fun part -> esc part.Value))
+
+              for value, sent, asked in brackets do
+                  for explode in [ None; Some false ] do
+                      let want = escaped (asked |> Option.defaultValue sent)
+                      equal (want.Replace('v', 'q')) (queryOf "deepObject" explode value)
+
+                  for kind in codecs do
+                      let want =
+                          if "form" = kind then
+                              (escaped sent).Replace("%20", "+")
+                          else
+                              [ for pair in sent.Split('&', StringSplitOptions.RemoveEmptyEntries) do
+                                    let parts = pair.Split('=', 2)
+                                    "--B\r\nContent-Disposition: form-data; name=\"" + parts[0] + "\"\r\n\r\n"
+                                    parts[1] + "\r\n"
+                                "--B--\r\n" ]
+                              |> String.concat ""
+
+                      equal want (fieldBody kind "v" "deepObject" value)
+
+              let call = box ignore<int>
+              let source = BinarySource.Bytes [| 1uy |]
+              let deep = listOf [ mapOf [ "b", call ] ]
+              equal (noText "q.a.0.b" (string (call.GetType()))) (queryOf "deepObject" None (mapOf [ "a", deep ]))
+
+              for kind in codecs do
+                  fieldBody kind "v" "deepObject" deep |> noForm "v.0.b" (string (call.GetType()))
+
+                  fieldBody kind "file" "deepObject" (mapOf [ "b", source ])
+                  |> noForm "file.b" (string (source.GetType())))
+          test "a form's field without a JSON form is refused" (fun () ->
+              if not (List.contains "form" codecs) then
+                  skip "this SDK sends no form"
+
+              equal
+                  "v=%7B%22a%22%3A%7B%22Low%22%3A2%7D%7D&v=%5B%22a%22%2C2%5D&v=b&v=5"
+                  (fieldBody "form" "v" null [ box {| a = OwnKey 2 |}; [ box "a"; 2 ]; "b"; 5 ])
+
+              let call = box ignore<int>
+              let loop = mapOf [ "n", 1 ]
+              loop["self"] <- loop
+
+              for value, at, kind in
+                  [ call, "", string (call.GetType())
+                    loop, ".self", "a circular reference"
+                    [ 1.0; nan ], ".1", "System.Double"
+                    mapOf [ "at", listOf [ call ] ], ".at.0", string (call.GetType())
+                    new MemoryStream(), "", "System.IO.MemoryStream" ] do
+                  fieldBody "form" "v" null value |> noForm ("v" + at) kind)
+          test "a file of a multipart body is taken, or refused, as a whole body is" (fun () ->
+              if not (List.contains "multipart" codecs) then
+                  skip "this SDK sends no multipart"
+
+              let text = Encoding.UTF8.GetBytes "hi"
+
+              for value, want in
+                  [ box "hi", [ "hi" ]
+                    StringBuilder "hi", [ "hi" ]
+                    text, [ "hi" ]
+                    ReadOnlyMemory text, [ "hi" ]
+                    BinarySource.Bytes text, [ "hi" ]
+                    [ text; text ], [ "hi"; "hi" ]
+                    [ BinarySource.Bytes text; BinarySource.Bytes text ], [ "hi"; "hi" ]
+                    7, [ "7" ]
+                    2.5, [ "2.5" ]
+                    true, [ "true" ]
+                    {| a = [ 1 ] |}, [ "{\"a\":[1]}" ]
+                    OwnKey 2, [ "{\"Low\":2}" ]
+                    day, [ "2026-01-02T03:04:05Z" ]
+                    Uri "http://h/a", [ "http://h/a" ]
+                    [ box "a"; null; 2 ], [ "a"; "2" ] ] do
+                  let sent =
+                      [ for part in (fieldBody "multipart" "file" null value).Split "\r\n--B" do
+                            match part.Split("\r\n\r\n", 2) with
+                            | [| _; held |] -> held
+                            | _ -> () ]
+
+                  equal want sent
+
+              for value in
+                  [ box (new MemoryStream(text))
+                    Seq.initInfinite (fun _ -> text)
+                    [ box "a"; new MemoryStream(text) ] ] do
+                  let said = fieldBody "multipart" "file" null value
+                  check $"another code: {said}" (said.StartsWith "binary_feature_inactive ")
+
+                  contains "\"file\" holds a stream, which needs the binary feature: pass bytes or a source." said
+
+              let call = box ignore<int>
+
+              for value, at, kind in
+                  [ box (FileInfo "a.txt"), "", "System.IO.FileInfo"
+                    call, "", string (call.GetType())
+                    new StringContent "x", "", "System.Net.Http.StringContent"
+                    [ box "a"; nan ], ".1", "System.Double"
+                    mapOf [ "of", new MemoryStream(text) ], ".of", "System.IO.MemoryStream" ] do
+                  fieldBody "multipart" "file" null value |> noForm ("file" + at) kind) ]

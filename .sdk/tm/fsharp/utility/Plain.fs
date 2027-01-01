@@ -44,7 +44,8 @@ let internal isBytes (value: obj) : bool =
 let internal isRead (value: obj) : bool =
     match value with
     | :? Stream -> true
-    | :? IList -> false
+    | :? IList
+    | :? IReadOnlyCollection<byte[]> -> false
     | _ -> value :? seq<byte[]>
 
 /// Whether JSON has the value as it is: null, a text, a finite number or a boolean.
@@ -257,11 +258,9 @@ let private isContent (value: obj) : bool =
     | :? (byte[])
     | :? ReadOnlyMemory<byte>
     | :? Memory<byte>
-    | :? seq<byte[]>
-    | :? Stream
     | :? HttpContent
     | :? IContent -> true
-    | _ -> false
+    | _ -> isRead value
 
 /// Whether JSON has a value as it is: a scalar, or a few levels of maps and
 /// lists of them. Most of a body is that, so a walk does not remember one.
@@ -511,8 +510,11 @@ and private plainMap (walk: Walk) (map: Props) : obj =
 
     for kv in map do
         let item =
+            match kv.Value with
             // A list of a raw body's bytes would be one of numbers.
-            if RawBody = kv.Key && kv.Value :? seq<byte> then kv.Value else plainIn walk kv.Value
+            | :? seq<byte>
+            | :? seq<byte[]> when RawBody = kv.Key -> kv.Value
+            | value -> plainIn walk value
 
         if not (same item kv.Value) then
             if isNull changed then
