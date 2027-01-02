@@ -281,7 +281,15 @@ type ProjectNameClientBase() =
 
     override _.Prepare(fetchargs) =
         let args = readArgs fetchargs
-        prepare (rawContext "prepare" args) args
+        let ctx = rawContext "prepare" args
+
+        try
+            prepare ctx args
+        with err ->
+            // A store's own error can quote a secret, as it can where a call fails.
+            match utility.Clean ctx err with
+            | :? exn as err -> raise err
+            | _ -> reraise ()
 
     override _.Direct(fetchargs) = allowed "direct" (fun () -> request fetchargs)
 

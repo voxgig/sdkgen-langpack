@@ -938,8 +938,13 @@ type private Withheld(?life: int) =
     let wire = Wire(?life = life)
     let entered = new SemaphoreSlim 0
     let release = new ManualResetEventSlim()
+    let bodies = ConcurrentQueue<Counted>()
 
     member val Refused = "STALE01" with get, set
+
+    /// The body of each refusal.
+    member _.Bodies = List.ofSeq bodies
+
     member _.Wire = wire
     member _.Entered = entered
     member _.Release = release
@@ -954,7 +959,9 @@ type private Withheld(?life: int) =
                     let next = (textOf access["access_token"]).Replace("ACCESS", "NEXT")
                     answer 200 [] (over access (mapOf [ "refresh_token", next ]))
                 elif formedAs this.Refused = call.Auth then
-                    answer 401 [] (Props())
+                    let body = new Counted()
+                    bodies.Enqueue body
+                    over (answer 401 [] null) (mapOf [ "body", body ])
                 else
                     reply
 
@@ -1020,6 +1027,7 @@ let waits =
                             api.Release.Set()
                             equal (reason, null) (reason, held "err" stayed.Result)
                             isKept api client
+                            check $"{reason}: a refusal is held" (api.Bodies |> List.forall (fun body -> 1 = body.Released))
                             reason ]
 
               printfn $"secrets: {left.Length} cancelled call(s) left a refresh, which went on")
@@ -1629,6 +1637,75 @@ let ownCredentials =
                               equal (which, isHeld) (which, (cleaned client "probe OWN01").Contains "OWN01")
 
               printfn $"secrets: the client's {place own} sent on {sent} request(s), replaced on {replaced}") ]
+
+// ---- a prepared request
+
+let preparing =
+    let asked (store: Store) =
+        store.Asked |> List.filter ((=) credId) |> List.length
+
+    suite
+        "secrets: a prepared request"
+        [ case "has what a call would send, and nothing is sent" (fun () ->
+              let mutable shown, missed, own', refreshed, sent = 0, 0, 0, 0, 0
+
+              for cache, held, want, count in
+                  [ true, [ "KEY01"; "KEY02" ], [ "KEY01"; "KEY01" ], 1
+                    true, [ null; "KEY02" ], [ null; "KEY02" ], 2
+                    false, [ "KEY01"; "KEY02" ], [ "KEY01"; "KEY02" ], 2 ] do
+                  let store, wire = Store [], Wire()
+                  let client = live wire (Props()) [ chainOf store; "cache", cache ]
+
+                  for value, want in List.zip held want do
+                      store.Set(credId, value)
+                      equal (Option.bind formedAs (Option.ofObj want)) (prepared client)
+                      if isNull want then missed <- missed + 1 else shown <- shown + 1
+
+                  equal count (asked store)
+                  equal "" (textOf (SdkOption.option (client.GetRootCtx()) credId))
+                  sent <- sent + wire.Calls.Length
+
+              // One that the call passes goes out as it is, so no store is asked.
+              for way in ways own "OWN01" do
+                  let name = textOf (propAt [ "auth"; "name" ] own)
+
+                  let calls: (string * obj) list list =
+                      if "query" = place own then
+                          [ [ "path", "/thing"; "query", mapOf [ name, "OWN01" ] ]
+                            [ "path", $"/thing?{name}=OWN01" ] ]
+                      else
+                          [ [ "path", "/thing"; "ctrl", way ]; [ "path", "/thing"; yield! pairs way ] ]
+
+                  for call in calls do
+                      let store, wire = Store [ credId, "KEY01" ], Wire()
+                      let fetchdef = (live wire (Props()) [ chainOf store ]).Prepare call
+                      let url, headers = textOf (held "url" fetchdef), asProps (held "headers" fetchdef)
+                      equal (Some "OWN01", 0) (carried own url headers, asked store)
+                      own' <- own' + 1
+                      sent <- sent + wire.Calls.Length
+
+              let wire = Wire()
+              let client = exchanging wire (Props()) []
+              equal (formedAs "ACCESS01") (prepared client)
+              refreshed <- wire.Refreshes.Length
+              sent <- sent + wire.Api.Length
+              succeeds client "/thing"
+              equal (1, [ formedAs "ACCESS01" ]) (wire.Refreshes.Length, [ for call in wire.Api -> call.Auth ])
+              equal 0 sent
+
+              printfn
+                  $"secrets: Prepare showed {shown} credential(s) of the chain, {missed} miss(es), {own'} of the call's own and {refreshed} refreshed token(s), and sent {sent} request(s)")
+
+          case "fails with a store's error, without the secrets that it quotes" (fun () ->
+              let store, wire = Store [ credId, "KEY01" ], Wire()
+              store.Before <- fun _ -> failwith "vault unreachable with vaultpass01"
+              let clean = mapOf [ "clean", mapOf [ "values", items [ "vaultpass01" ] ] ]
+              let client = live wire clean [ chainOf store ]
+              let err = raised (fun () -> client.Prepare [ "path", "/thing" ])
+              contains "vault unreachable with [redacted]" err.Message
+              lacks "vaultpass01" (err.ToString())
+              store.Before <- ignore
+              equal (formedAs "KEY01") (prepared client)) ]
 
 // ---- the sets of schemes that this SDK chooses between
 
