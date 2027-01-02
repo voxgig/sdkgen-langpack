@@ -264,10 +264,6 @@ let private offline (name: string) (point: Props) : ProjectNameSDK * ProjectName
     let client = mocked [ seeded name (matchOf point) ]
     client, placed client name point
 
-let private storeOf (client: ProjectNameSDK) (name: string) : Props =
-    let mock = client.Features |> Seq.choose (function :? Feature.TestFeature as mock -> Some mock | _ -> None)
-    asProps (held name ((Seq.exactlyOne mock).Slots())) |> orElse Props
-
 let private textIn (entity: ProjectNameEntityBase) : string = StructUtils.jsonify (entity.Data())
 
 let private stored (name: string) : Test list =

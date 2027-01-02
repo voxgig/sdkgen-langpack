@@ -1,5 +1,5 @@
 // ProjectName SDK test: every binary slot of this SDK, moved through the binary
-// feature against a server on a real port.
+// feature against a server on a real port, and against the mock's store.
 
 module ProjectNameSdk.Test.BinaryTest
 
@@ -8,6 +8,7 @@ open System.Collections.Generic
 open System.IO
 open System.Runtime.InteropServices
 open System.Text
+open System.Text.RegularExpressions
 open System.Threading
 open ProjectNameSdk
 open ProjectNameSdk.Util
@@ -474,3 +475,164 @@ let slots =
 
           for one in multiparts do
               multipart moved one ])
+
+// ---- in test mode, against the mock's store of bytes
+
+let private stored (move: Move) : byte[] = Array.init 1000 (fun at -> byte (at * 13 + move.Slot.Length))
+
+let private mocked (seeds: (string * obj) list) : ProjectNameSDK =
+    ProjectNameSDK.TestSDK(seeds, pairs (atPath (mapOf [ "feature", mapOf [ "binary", mapOf [ "active", true ] ] ])))
+
+/// A client whose slot holds this seed.
+let private seeding (move: Move) (seed: obj) : ProjectNameSDK =
+    let slot = if "" = move.Slot then RawBody else move.Slot
+    let record (held: Props) = mapOf [ move.Entity, mapOf [ "p1", held ] ]
+    mocked [ "entity", record (matchOf move.Point); "binary", record (mapOf [ slot, seed ]) ]
+
+let private seedOf (move: Move) (more: (string * obj) list) : Props =
+    mapOf ([ "data", box (stored move); "type", move.Media ] @ more)
+
+let private readingStore (block: Block) (move: Move) : Test list =
+    let case (title: string) (body: unit -> unit) = block.Case $"{move.Label}: {title}" body
+    let whole = stored move
+    let handle () = move.Handle(seeding move (seedOf move []))
+
+    [ case "Bytes reads the seeded slot, verified where it can be" (fun () ->
+          let handle = handle ()
+          equal whole (handle.Bytes())
+          let info = handle.Info()
+          equal whole.Length (held "size" info)
+          check $"""no entity tag: {held "etag" info}""" (Regex.IsMatch(textOf (held "etag" info), "^\"[0-9a-f]{32}\"$"))
+          equal (has "digest") (propAt [ "digest"; "verified" ] info))
+
+      case "a slot may be seeded with bytes of any form" (fun () ->
+          let forms: obj list = [ whole; ReadOnlyMemory whole; mapOf [ "data", ReadOnlyMemory whole; "type", move.Media ] ]
+
+          for seed in forms do
+              equal whole ((move.Handle(seeding move seed)).Bytes()))
+
+      case "Bytes reads a range of each form" (fun () ->
+          let handle = handle ()
+          equal whole[10..14] (handle.Bytes [ part 10 5 ])
+          equal (mapOf [ "start", 10; "end", 14; "total", whole.Length ]) (held "range" (handle.Info()))
+          equal whole[996..] (handle.Bytes [ "range", props [ "last", 4 ] ]))
+
+      case "ifMatch reads the version named, and refuses another" (fun () ->
+          let handle = handle ()
+          handle.Bytes() |> ignore
+          equal whole (handle.Bytes [ "ifMatch", held "etag" (handle.Info()) ])
+          equal 412 (refused "request_status" (fun () -> handle.Bytes [ "ifMatch", "\"other\"" ])).Status)
+
+      case "a seeded digest that does not match fails closed" (fun () ->
+          let wrong = sha "sha-256" (latin.GetBytes "not the content")
+          let handle = move.Handle(seeding move (seedOf move [ "digest", wrong ]))
+
+          if has "digest" then
+              refused "binary_digest_mismatch" handle.Bytes |> ignore
+          else
+              handle.Bytes() |> ignore
+              equal false (propAt [ "digest"; "verified" ] (handle.Info())))
+
+      if has "stream" then
+          case "Stream and Pipe read the slot" (fun () ->
+              let handle = handle ()
+              use stream = handle.Stream()
+              equal whole (chunksOf stream)
+              use into = new MemoryStream()
+              handle.Pipe into |> ignore
+              equal whole (into.ToArray()))
+
+      if has "fs" then
+          case "Save writes the slot to a file" (fun () ->
+              use folder = new Folder()
+              let entity, handle = move.On(seeding move (seedOf move []))
+              check "Save gives another entity" (same entity (handle.Save(folder.File "saved.bin")))
+              equal whole (File.ReadAllBytes(folder.File "saved.bin"))) ]
+
+let private writingStore (block: Block) (read: Move) (write: Move) : Test list =
+    let case (title: string) (body: ProjectNameSDK -> unit) =
+        block.Case $"{write.Label}: {title}" (fun () -> body (seeding read (seedOf read [])))
+
+    let content = latin.GetBytes("stored\000\255" + write.Slot)
+    let given: obj = BinarySource.Bytes content
+
+    /// The slot's handle on an entity that either endpoint can find.
+    let on (client: ProjectNameSDK) : IBinaryHandle =
+        let entity = placed client write.Entity read.Point
+        entity.Match(pairs (over (matchOf read.Point) (matchOf write.Point))) |> ignore
+        handleOf entity write.Slot
+
+    [ case "Put stores what Bytes then reads, under its conditions" (fun client ->
+          let handle = on client
+          handle.Bytes() |> ignore
+          let before = held "etag" (handle.Info())
+          let status (opts: (string * obj) list) = (refused "request_status" (fun () -> handle.Put(given, opts))).Status
+          equal 412 (status [ "ifMatch", "\"other\"" ])
+          equal 412 (status [ "ifNoneMatch", "*" ])
+          handle.Put(given, [ "ifMatch", before ]) |> ignore
+          check "the stored version did not change" (before <> held "etag" (handle.Info()))
+          equal content (handle.Bytes()))
+
+      if has "digest" then
+          case "Put with a digest is checked by the store" (fun client ->
+              let handle = on client
+              handle.Put(given, [ "digest", "sha-256" ]) |> ignore
+              equal content (handle.Bytes()))
+
+      if has "stream" then
+          case "Put of a stream source stores it whole" (fun client ->
+              let handle = on client
+              handle.Put(BinarySource.Stream(client, seq [ content[..2]; content[3..] ])) |> ignore
+              equal content (handle.Bytes()))
+
+          case "Put of a source that reads from the same client stores it whole" (fun client ->
+              let handle = on client
+              let other = on client
+
+              let source =
+                  seq {
+                      other.Bytes()
+                      content
+                  }
+
+              handle.Put(BinarySource.Stream(client, source)) |> ignore
+              equal (Array.append (stored read) content) (handle.Bytes())) ]
+
+let private nested (block: Block) (name: string, op: string, point: Props, field: string) : Test =
+    block.Case $"{labelOf name op point}: a part whose source writes with the same client is stored whole" (fun () ->
+        let client = mocked [ "entity", mapOf [ name, mapOf [ "p1", matchOf point ] ] ]
+
+        let write (chunks: seq<byte[]>) : ProjectNameEntityBase =
+            let source = BinarySource.Stream(client, chunks, name = "part.bin")
+            let entity = (entityOf client name).Value
+            operate entity op (pairs (dataOf point) @ [ field, source ]) |> ignore
+            entity
+
+        let made =
+            write (
+                seq {
+                    latin.GetBytes "whole "
+                    write [ latin.GetBytes "other" ] |> ignore
+                    latin.GetBytes "part"
+                }
+            )
+
+        let id = textOf (held "id" (made.Data()))
+        equal 10 (propAt [ id; field; "size" ] (storeOf client name)))
+
+let private kept = Block("store", noRead)
+
+let store =
+    kept.Suite(fun () ->
+        [ for read in reads do
+              yield! readingStore kept read
+
+          for write in moves do
+              if not write.IsRead then
+                  match reads |> List.tryFind (fun read -> read.Entity = write.Entity && read.Slot = write.Slot) with
+                  | Some read -> yield! writingStore kept read write
+                  | None -> ()
+
+          if has "stream" then
+              for one in multiparts do
+                  nested kept one ])

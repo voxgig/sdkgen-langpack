@@ -16,23 +16,52 @@ open ProjectNameSdk.Test.Slots
 /// which holds no credential. The servers of these suites find a file by its route, to
 /// which a project may add a prefix.
 let settings (at: string) (own: (string * obj) list) (more: (string * obj) list) : (string * obj) list =
-    pairs (
-        over
-            (mapOf
-                [ "base", at
-                  "auth", off
-                  "path", mapOf [ "prefix", ""; "suffix", "" ]
-                  "feature", mapOf [ "binary", over (mapOf [ "active", true ]) (mapOf own) ] ])
-            (mapOf more)
-    )
+    let more = mapOf more
+    let binary = mapOf [ "binary", over (mapOf [ "active", true ]) (mapOf own) ]
+
+    let given =
+        mapOf [ "base", at; "auth", off; "path", mapOf [ "prefix", ""; "suffix", "" ] ]
+
+    let features = over binary (asProps (held "feature" more) |> orElse Props)
+    pairs (over (over given more) (mapOf [ "feature", features ]))
 
 let moving (at: string) (own: (string * obj) list) (more: (string * obj) list) : ProjectNameSDK =
     client (settings at own more)
 
-/// The feature's own settings where each request of its client is answered by a
-/// function.
-let scripted (own: (string * obj) list) (fetch: string -> Props -> obj) : ProjectNameSDK =
-    moving "http://api.test" own [ transport fetch ]
+/// A transport of a case's own, which keeps each request. Its answer is made of how many
+/// there were, the URL and the fetch definition.
+type Script(reply: int -> string -> Props -> obj) =
+    let calls = List<string * Props>()
+
+    let fetch (url: string) (fetchdef: Props) : obj =
+        let count =
+            lock calls (fun () ->
+                calls.Add(url, fetchdef)
+                calls.Count)
+
+        reply count url fetchdef
+
+    member _.Calls: (string * Props) list = lock calls (fun () -> List.ofSeq calls)
+
+    member _.Client (own: (string * obj) list) (more: (string * obj) list) : ProjectNameSDK =
+        moving "http://api.test" own (transport fetch :: more)
+
+    /// What each request had for this header, or null.
+    member this.Header(name: string) : obj list =
+        [ for _, fetchdef in this.Calls -> Feature.FeatureOptions.fheaderGet (held "headers" fetchdef) name |> Option.toObj ]
+
+/// An answer whose body is bytes, a stream, or nothing.
+let carrying (status: int) (headers: (string * obj) list) (body: obj) : Props =
+    let stream: Stream =
+        match body with
+        | :? (byte[]) as data -> new MemoryStream(data, false)
+        | _ -> body :?> Stream
+
+    mapOf
+        [ "status", status
+          "statusText", (if status < 400 then "OK" else "ERR")
+          "headers", mapOf headers
+          "stream", stream ]
 
 /// The plugins that this SDK was generated with.
 let private plugins =

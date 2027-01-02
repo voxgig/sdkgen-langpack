@@ -23,12 +23,31 @@ let labelOf (name: string) (op: string) (point: Props) : string =
 
 // ---- what a call needs
 
+let wireOf (arg: Props) : string = held "orig" arg |> orElse (fun () -> held "name" arg) |> textOf
+
 /// Headers that state a transfer's length, range or condition. A value of a test's own
 /// would spoil it, so a call goes without.
 let isTransferHeader (arg: Props) : bool =
     List.contains
-        (held "orig" arg |> orElse (fun () -> held "name" arg) |> textOf |> lower)
+        (lower (wireOf arg))
         [ "accept-encoding"; "content-length"; "if-match"; "if-none-match"; "if-range"; "range" ]
+
+/// Headers that the client, a transfer, or a feature that is on, sends by itself.
+let setHeaders: string list =
+    [ "accept"
+      "content-digest"
+      "content-type"
+      "cookie"
+      "idempotency-key"
+      "repr-digest"
+      "traceparent"
+      "user-agent"
+      "x-client-id"
+      "x-request-id"
+      "x-span-id"
+      "x-trace-id"
+      for name, _ in pairs (asProps (propAt [ "options"; "headers" ] config)) do
+          lower name ]
 
 let headersOf (point: Props) : Props list = mapsIn (propAt [ "args"; "header" ] point)
 let chosenBy (point: Props) : string list = textsIn (propAt [ "select"; "exist" ] point)
@@ -49,10 +68,26 @@ let leftFor (name: string) (op: string) (point: Props) : string option =
 
 let isReached (name: string) (op: string) (point: Props) : bool = (leftFor name op point).IsNone
 
-/// The value of each path parameter, and of each name that chooses the point.
+/// Whether an endpoint is its operation's only one.
+let private isAlone (point: Props) : bool =
+    names
+    |> List.collect (fun name -> pairs (asProps (propAt [ name; "op" ] entities)))
+    |> List.exists (fun (_, op) ->
+        match mapsIn (prop "points" op) with
+        | [ one ] -> same point one
+        | _ -> false)
+
+/// The value of each path parameter, and of each name that chooses the point, less each
+/// header that goes out by itself and that no other endpoint makes the call give.
 let matchOf (point: Props) : Props =
+    let isSkipped =
+        if isAlone point then
+            fun arg -> isTransferHeader arg || List.contains (lower (wireOf arg)) setHeaders
+        else
+            isTransferHeader
+
     let skipped =
-        headersOf point |> List.filter isTransferHeader |> List.map (held "name" >> textOf)
+        headersOf point |> List.filter isSkipped |> List.map (held "name" >> textOf)
 
     mapOf
         [ for part in textsIn (held "parts" point) do
@@ -148,3 +183,8 @@ let moves: Move list =
                             Point = point } ]
 
 let reads = moves |> List.filter _.IsRead
+
+/// The slots that a client's mock keeps of an entity, by record.
+let storeOf (client: ProjectNameSDK) (name: string) : Props =
+    let mock = client.Features |> Seq.choose (function :? Feature.TestFeature as mock -> Some mock | _ -> None)
+    asProps (held name ((Seq.exactlyOne mock).Slots())) |> orElse Props
