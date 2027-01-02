@@ -135,7 +135,7 @@ type TimeoutFeature() =
             fun ctx url fetchdef ->
                 // A file transfer has its connect and its idle limit instead.
                 if not (isNull (transferOf ctx fetchdef)) then
-                    timedTransfer ctx fetchdef (fun own def -> inner own url def)
+                    timedTransfer ctx fetchdef false (fun own def -> inner own url def)
                 elif ms <= 0 then
                     inner ctx url fetchdef
                 else

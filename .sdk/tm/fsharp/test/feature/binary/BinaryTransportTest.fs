@@ -5,6 +5,8 @@ module ProjectNameSdk.Test.BinaryTransportTest
 
 open System
 open System.IO
+open System.Net
+open System.Net.Sockets
 open System.Threading
 open ProjectNameSdk
 open ProjectNameSdk.Util
@@ -228,6 +230,116 @@ let private sending (label: string) (name: string) (op: string) (point: Props) (
                       contains why err.Message
                       equal 1 sizes.Value.Length) ]
 
+/// A connection that is read at 64 KB in 25 ms.
+[<Sealed>]
+type private Slow(inner: Stream) =
+    inherit ReadStream()
+
+    override _.Read(buffer: byte[], offset: int, count: int) : int =
+        if 1 < count then
+            Thread.Sleep 25
+
+        inner.Read(buffer, offset, min count 65536)
+
+/// An upload held in memory goes in pieces, each of which is a byte that moves.
+let private lasting (move: Move) : Test list =
+    let case (title: string) (body: unit -> unit) = block.Case $"{move.Label}: {title}" body
+    let large = whole[.. cutAt - 1]
+    let put (client: ProjectNameSDK) (source: obj) : unit = (move.Handle client).Put source |> ignore
+    let side (works: (unit -> unit) list) : unit = equal [] (crowd works.Length (fun n -> works[n - 1] ()))
+
+    /// The options of a client with these features on, and no retry but one named.
+    let featured (names: string list) : (string * obj) list =
+        [ "feature",
+          mapOf
+              [ "retry", off
+                for name in names |> List.filter carries do
+                    name, mapOf [ "active", true ] ] ]
+
+    /// The limit that a transfer ran into, as its error names it.
+    let limited (kind: string) (ms: int) (work: unit -> unit) : unit =
+        let limit = (refused "timeout" work).Timeout
+        equal (kind, ms) (textOf (held "kind" limit), toInt (held "ms" limit))
+
+    [ case "an upload from memory goes on past the connect limit while it moves" (fun () ->
+          use origin =
+              new Origin(fun asked ->
+                  if asked.Path.StartsWith("/late/", StringComparison.Ordinal) then
+                      Thread.Sleep 2000
+                      json 200 "{}"
+                  else
+                      hang)
+
+          side
+              [ (fun () -> put (moving (origin.Base + "/late") [ "connect", 1000; "idle", 20000 ] single) large)
+                (fun () ->
+                    let client = moving origin.Base [ "connect", 20000; "idle", 300 ] single
+                    limited "idle" 300 (fun () -> put client large)) ]
+
+          for asked in origin.Asked do
+              equal (string large.Length) (asked.Header "content-length")
+              check "the body differs" (large = asked.Body)
+
+          equal 2 origin.Asked.Length)
+
+      case "an upload from memory goes on past the idle limit while it moves" (fun () ->
+          // The system holds some 3 MB of it, which take half of the limit.
+          let size = 8 * 1048576
+          use listener = new TcpListener(IPAddress.Loopback, 0)
+          listener.Server.ReceiveBufferSize <- 65536
+          listener.Start()
+
+          let serve () : unit =
+              use connection = listener.AcceptTcpClient()
+              use stream = connection.GetStream()
+              let asked = nextAsked (new Slow(stream))
+              equal size asked.Value.Body.Length
+              json 200 "{}" stream
+
+          let at = $"http://127.0.0.1:{(listener.LocalEndpoint :?> IPEndPoint).Port}"
+          let client = moving at [ "connect", 2000; "idle", 2000 ] single
+          side [ serve; (fun () -> put client (Array.zeroCreate<byte> size)) ])
+
+      case "a connection that is never made ends at the connect limit" (fun () ->
+          // It takes each connection, and answers no handshake.
+          use listener = new TcpListener(IPAddress.Loopback, 0)
+          listener.Start()
+          let at = $"https://127.0.0.1:{(listener.LocalEndpoint :?> IPEndPoint).Port}"
+
+          for names in [ []; [ "timeout" ]; [ "timeout"; "retry" ] ] do
+              let client = moving at [ "connect", 300; "idle", 20000 ] (featured names)
+              limited "connect" 300 (fun () -> put client file)
+
+              // A retry sends no stream again.
+              if has "stream" && names.Length < 2 then
+                  let source = BinarySource.Stream(client, new MemoryStream(file), size = file.Length)
+                  limited "connect" 300 (fun () -> put client source))
+
+      case "a fetch of the caller's own has the time that the bytes may take" (fun () ->
+          let sending names (limits: (string * obj) list) (fetch: string -> Props -> obj) (source: byte[]) : unit =
+              put (moving "http://api.test" limits (transport fetch :: featured names)) source
+
+          let late (wait: int) (_: string) (_: Props) : obj =
+              Thread.Sleep wait
+              answer 200 [ "content-type", "application/json" ] (mapOf [ "id", "p1" ])
+
+          let never (_: string) (fetchdef: Props) : obj =
+              (held "signal" fetchdef :?> CancellationToken).WaitHandle.WaitOne 20000 |> ignore
+              null
+
+          side
+              [ for names in [ []; [ "timeout" ] ] do
+                    fun () -> sending names [ "connect", 100; "idle", 20000 ] (late 400) file
+                    fun () -> sending names [ "connect", 100; "idle", 0 ] (late 400) file
+                    fun () -> sending names [ "connect", 20000; "idle", 100 ] (late 400) file
+                    // One idle limit for each 64 KB, of which this has four.
+                    fun () -> sending names [ "connect", 0; "idle", 1000 ] (late 1500) large
+                    fun () -> sending names [ "connect", 0; "idle", Int32.MaxValue ] (late 0) large
+
+                    fun () ->
+                        let send () = sending names [ "connect", 100; "idle", 200 ] never file
+                        limited "idle" 200 send ]) ]
+
 let transport' =
     block.Suite(fun () ->
         [ for read in List.truncate 1 reads do
@@ -235,6 +347,7 @@ let transport' =
 
           for write in moves |> List.filter (_.IsRead >> not) |> List.truncate 1 do
               yield! sending write.Label write.Entity write.Op write.Point RawBody
+              yield! lasting write
 
           for name, op, point, field in List.truncate 1 multiparts do
               yield! sending (labelOf name op point) name op point field ])

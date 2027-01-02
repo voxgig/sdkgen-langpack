@@ -518,12 +518,30 @@ let internal followFile (ctx: Context) (send: string -> Props -> obj) (url: stri
 
 // ---- one request
 
-let private contentOf (body: obj) : HttpContent =
+/// A body held in memory, in pieces, each told of as the connection takes it.
+[<Sealed>]
+type private PieceContent(data: byte[], moved: unit -> unit) =
+    inherit HttpContent()
+
+    override _.TryComputeLength(length: byref<int64>) : bool =
+        length <- data.LongLength
+        true
+
+    override _.SerializeToStream(stream: Stream, _: TransportContext, _: CancellationToken) : unit =
+        for at in 0..bodyPiece .. data.Length - 1 do
+            stream.Write(data, at, min bodyPiece (data.Length - at))
+            moved ()
+
+    override this.SerializeToStreamAsync(stream: Stream, context: TransportContext) : Task =
+        this.SerializeToStream(stream, context, CancellationToken.None)
+        Task.CompletedTask
+
+let private contentOf (ctx: Context) (body: obj) : HttpContent =
     match body with
     | null -> null
     | Filled text -> new StringContent(text, Encoding.UTF8, "application/json")
     | :? string -> null
-    | :? (byte[]) as data -> new ByteArrayContent(data)
+    | :? (byte[]) as data -> new PieceContent(data, (if isNull ctx then ignore else ctx.Moved))
     | :? Stream as stream -> new StreamContent(stream)
     | _ -> raise (ProjectNameError("request_body_encode", formless body "", null))
 
@@ -572,7 +590,7 @@ let private sendOnce (ctx: Context) (trust: Trust option) (url: string) (fetchde
         | _ -> "GET"
 
     use request = new HttpRequestMessage(HttpMethod method, url)
-    request.Content <- contentOf (held "body" fetchdef)
+    request.Content <- contentOf ctx (held "body" fetchdef)
     setHeaders request fetchdef
 
     let signal = signalOf fetchdef
@@ -696,8 +714,10 @@ let internal fetcher (ctx: Context) (url: string) (fetchdef: Props) : obj =
             ctx.MakeError("fetch_test_block", $"Request blocked as test feature is active (URL was: \"{url}\")")
         )
 
+    let supplied = SdkOption.option ctx "system.fetch"
+
     let fetch: Context -> string -> Props -> obj =
-        match SdkOption.option ctx "system.fetch" with
+        match supplied with
         | null -> fun ctx url def -> defaultFetch ctx url def
         | given ->
             match fetchOf given with
@@ -727,7 +747,7 @@ let internal fetcher (ctx: Context) (url: string) (fetchdef: Props) : obj =
     if isNull transfer then
         send ctx fetchdef
     else
-        timedTransfer ctx fetchdef send
+        timedTransfer ctx fetchdef (isNull supplied) send
 
 // ---- requests to another origin
 

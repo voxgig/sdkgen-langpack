@@ -85,6 +85,9 @@ type Context(ctxmap: Props, basectx: Context) =
     /// The links a call held when it was copied for work that may outlive it.
     member val internal Links: CleanLinks = null with get, set
 
+    /// Tells the clock of the file transfer that this copy serves of bytes that moved.
+    member val internal Moved: (unit -> unit) = ignore with get, set
+
     member val internal Opmap = opmap with get, set
     member val Response: Response = taken "response" _.Response with get, set
     member val Result: Result = taken "result" _.Result with get, set

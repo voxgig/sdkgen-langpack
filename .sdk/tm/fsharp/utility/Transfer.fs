@@ -658,6 +658,12 @@ let internal transferTimeout (ctx: Context) (kind: string) (ms: int) : ProjectNa
     err.Timeout <- mapOf [ "kind", kind; "ms", ms ]
     err
 
+/// The bytes that a body held in memory is sent by at a time.
+let internal bodyPiece = 65536
+
+// A timer takes no more.
+let private mostWait = 4294967294L
+
 /// The timer behind one timed exchange.
 [<Sealed>]
 type private TransferWatch(ctx: Context, connect: int, idle: int, caller: CancellationToken) =
@@ -699,6 +705,17 @@ type private TransferWatch(ctx: Context, connect: int, idle: int, caller: Cancel
             cancel.Cancel()
             lapse.TrySetResult true |> ignore
 
+    let limit (kind: string) : int = if "connect" = kind then connect else idle
+
+    let arm (kind: string) (wait: int64) : unit =
+        let ms = limit kind
+
+        lock guard (fun () ->
+            stop ()
+
+            if isNull expired && not settled && 0 < ms then
+                timer <- new Timer((fun _ -> expire kind ms), null, min wait mostWait, -1L))
+
     member _.Token = cancel.Token
     member _.Hears(signal: CancellationToken) : bool = not signal.CanBeCanceled || caller = signal
     member _.Lapse: Task = lapse.Task
@@ -708,14 +725,13 @@ type private TransferWatch(ctx: Context, connect: int, idle: int, caller: Cancel
 
     member _.Expired = expired
 
-    member _.Arm(kind: string) : unit =
-        let ms = if "connect" = kind then connect else idle
+    member _.Arm(kind: string) : unit = arm kind (int64 (limit kind))
 
-        lock guard (fun () ->
-            stop ()
-
-            if isNull expired && not settled && 0 < ms then
-                timer <- new Timer((fun _ -> expire kind ms), null, ms, Timeout.Infinite))
+    /// Where nothing tells how far a body held in memory has got, its answer has the
+    /// time that its bytes may take.
+    member _.ArmUnseen(bytes: int) : unit =
+        let pieces = (int64 bytes + int64 bodyPiece - 1L) / int64 bodyPiece
+        arm "idle" (int64 connect + pieces * int64 idle)
 
     member this.Moved() : unit = this.Arm "idle"
     member _.Disarm() : unit = lock guard stop
@@ -818,21 +834,28 @@ type private TickingStream(inner: Stream, watch: TransferWatch, settles: bool) =
     interface IHearing with
         member _.Hears signal = watch.Hears signal
 
-let private timed = ConditionalWeakTable<Props, obj>()
+let private timed = ConditionalWeakTable<Props, TransferWatch>()
 
 /// Runs one exchange of a file transfer under its limits: connect until the
-/// first byte moves either way (a chunk of the request's body taken, or the
+/// first byte moves either way (a piece of the request's body taken, or the
 /// answer's headers read: HttpClient does not show the connection itself), then
 /// idle between bytes, those of the answer's body included. A lapse cancels the
-/// exchange, and fails it with `timeout`.
-let internal timedTransfer (ctx: Context) (fetchdef: Props) (send: Context -> Props -> obj) : obj =
+/// exchange, and fails it with `timeout`. A transport that `tells` calls the
+/// context's Moved for each piece of a body held in memory.
+let internal timedTransfer (ctx: Context) (fetchdef: Props) (tells: bool) (send: Context -> Props -> obj) : obj =
     let struct (connect, idle) = transferLimits ctx
     let signal = signalOf fetchdef
     let isEndless = connect <= 0 && idle <= 0 && not signal.CanBeCanceled
 
-    if fst (timed.TryGetValue fetchdef) || isEndless then
+    match timed.TryGetValue fetchdef with
+    | true, watch ->
+        // The transport may sit below a clock that another started: that one is told.
+        if tells then
+            watch.Arm "connect"
+
         send ctx fetchdef
-    else
+    | _ when isEndless -> send ctx fetchdef
+    | _ ->
         let watch = TransferWatch(ctx, connect, idle, signal)
 
         let ticking (body: Stream) : Stream =
@@ -849,14 +872,18 @@ let internal timedTransfer (ctx: Context) (fetchdef: Props) (send: Context -> Pr
         | :? (unit -> Stream) as reopen -> def["reopen"] <- reopen >> ticking
         | _ -> ()
 
-        timed.AddOrUpdate(def, true)
+        timed.AddOrUpdate(def, watch)
 
         // Past a limit the exchange can go on beside its call, so what it writes
         // there is its own until the call takes its answer.
         let own = ctx.Copy()
         own.Out <- shallow ctx.Out
         own.Links <- callLinks ctx
-        watch.Arm "connect"
+        own.Moved <- watch.Moved
+
+        match held "body" def with
+        | :? (byte[]) as body when not tells && 0 < body.Length -> watch.ArmUnseen body.Length
+        | _ -> watch.Arm "connect"
 
         let answer =
             try

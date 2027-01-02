@@ -186,6 +186,21 @@ type Folder() =
             with :? IOException ->
                 ()
 
+/// How many times this process holds a file open, where the system tells.
+let holders (path: string) : int =
+    let fds = "/proc/self/fd"
+
+    if not (Directory.Exists fds) then
+        0
+    else
+        Directory.GetFiles fds
+        |> Array.filter (fun fd ->
+            try
+                path = FileInfo(fd).LinkTarget
+            with :? IOException ->
+                false)
+        |> Array.length
+
 /// What a control's progress function was told, in order.
 let told (seen: List<Props>) : string * obj = "progress", box (fun (state: Props) -> seen.Add state)
 

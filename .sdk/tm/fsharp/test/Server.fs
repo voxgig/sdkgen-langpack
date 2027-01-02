@@ -90,7 +90,7 @@ let private chunks (stream: Stream) : byte[] =
     held.ToArray()
 
 /// The next request of a connection, or None where it ended.
-let private next (stream: Stream) : Asked option =
+let nextAsked (stream: Stream) : Asked option =
     match (line stream).Split ' ' with
     | [| method; target; _ |] ->
         let headers =
@@ -158,7 +158,7 @@ type Origin(answer: Asked -> Answer, ?certificate: X509Certificate2) =
                     stream.AuthenticateAsServer certificate
                     stream
 
-            match next stream with
+            match nextAsked stream with
             | Some asked ->
                 arrived.Enqueue asked
                 answer asked stream

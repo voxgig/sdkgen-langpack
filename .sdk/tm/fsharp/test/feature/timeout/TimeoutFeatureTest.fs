@@ -94,6 +94,21 @@ let deadlines =
               let harness = limited 10 (slow 20000)
               equal "timeout" (codeOf (held "err" (harness.Client.Direct [ "path", "/a" ]))))
 
+          if carries "retry" then
+              test "a deadline ends the retry beneath it" (fun () ->
+                  let asked = ref 0
+
+                  let server: Server =
+                      fun _ _ fetchdef ->
+                          Interlocked.Increment asked |> ignore
+                          (signalOf fetchdef).WaitHandle.WaitOne 20000 |> ignore
+                          failwith "the request was ended"
+
+                  let harness = Harness([ "retry", [ "minDelay", 1 ]; "timeout", [ "ms", 30 ] ], server)
+                  equal "timeout" (harness.Run "load").Code
+                  Thread.Sleep 100
+                  equal 1 asked.Value)
+
           test "calls at once each have their own" (fun () ->
               let harness = limited 1 (slow 20000)
               equal 0 (harness.Crowd "load")

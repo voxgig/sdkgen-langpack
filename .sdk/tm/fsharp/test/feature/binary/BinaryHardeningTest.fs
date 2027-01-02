@@ -324,14 +324,23 @@ let private saving (move: Move) : Test list =
           equal "mine" (File.ReadAllText path)
           equal [ "keep.bin" ] folder.Names)
 
-      case "a missing folder and a long name are refused before any request, and no path is shown" (fun folder ->
-          for path, secret in
-              [ Path.Combine(folder.Path, "no-such-folder", "x.bin"), "no-such-folder"
-                folder.File(String('n', 300) + ".bin"), "nnnnnnnn" ] do
+      case "a path that is none is refused before any request" (fun _ ->
+          for path in [ null; ""; "a\000b.bin" ] do
+              let served = answers 200 [] file
+              let err = refused "binary_path_refused" (fun () -> (served.On []).Save path)
+              contains "takes the path of the file to write" err.Message
+              equal 0 served.Count)
+
+      case "a folder that is none and a long name are refused before any request, and no path is shown" (fun folder ->
+          for path, secret, why in
+              [ Path.Combine(folder.Path, "no-such-folder", "x.bin"), "no-such-folder", "cannot be used (ENOENT)"
+                Path.Combine(folder.With("a-file", file), "x.bin"), "a-file", "is not a directory"
+                folder.File(String('n', 300) + ".bin"), "nnnnnnnn", "cannot be inspected (ENAMETOOLONG)" ] do
               let served = answers 200 [] file
               let explain = Props()
               let save () = (served.On []).Save(path, ctrl = [ "explain", explain ])
               let err = refused "binary_path_refused" save
+              contains why err.Message
               equal 0 served.Count
               let text = quoted err + Voxgig.Struct.StructUtils.jsonify explain
               lacks folder.Path text
@@ -350,6 +359,23 @@ let private saving (move: Move) : Test list =
 
               for path in [ pipe; "/dev/zero" ] do
                   refused "binary_source_refused" (fun () -> BinarySource.Path(client, path)) |> ignore)
+
+          case "a SaveInto by a link writes into the folder that it led to before the request" (fun folder ->
+              let first, second = folder.File "first", folder.File "second"
+              let link = folder.File "link"
+              let lead (aim: string) = Directory.CreateSymbolicLink(link, aim) |> ignore
+              let held (path: string) = Directory.GetFiles path |> Array.map Path.GetFileName |> List.ofArray
+              [ first; second ] |> List.iter (Directory.CreateDirectory >> ignore)
+              lead first
+
+              let reply (_: int) (_: string) (_: Props) : obj =
+                  Directory.Delete link
+                  lead second
+                  answer 200 [ "content-type", move.Media; "content-disposition", "attachment; filename=a.bin" ] file
+
+              (Served(move, reply).On []).SaveInto link |> ignore
+              equal [ "a.bin" ] (held first)
+              equal [] (held second))
 
       case "a server's name of 250 bytes saves whole, and one of 300 is cut at a character" (fun folder ->
           for name in [ String('a', 246) + ".bin"; String('é', 150) + ".bin" ] do
@@ -922,6 +948,33 @@ let private writing (move: Move) : Test list =
               equal [ box file.Length; 2; true ] [ for name in [ "count"; "attempt"; "restarted" ] -> held name last ])
 
       if has "fs" then
+          case "a source has the name given, else that of its file, and a path that is none is refused" (fun () ->
+              use folder = new Folder()
+              let path = folder.With("source.bin", file)
+              let client = (taking (List())).Client [] []
+              equal "source.bin" (BinarySource.Path(client, path)).Name
+              equal "given.bin" (BinarySource.Path(client, path, name = "given.bin")).Name
+
+              for path in [ null; "" ] do
+                  let err = refused "binary_source_refused" (fun () -> BinarySource.Path(client, path))
+                  contains "takes the path of a file" err.Message)
+
+          case "a file that shrinks as it is read is refused, and let go" (fun () ->
+              use folder = new Folder()
+              let path = folder.With("source.bin", some 200000)
+
+              let reply (_: int) (_: string) (fetchdef: Props) : obj =
+                  let body = held "body" fetchdef :?> Stream
+                  body.ReadExactly(some 1000, 0, 1000)
+                  File.WriteAllBytes(path, some 70000)
+                  contentIn body |> ignore
+                  said 200 []
+
+              let source (client: ProjectNameSDK) : obj = BinarySource.Path(client, path)
+              let err = refused "binary_source_refused" (fun () -> put (Served(move, reply)) [] source)
+              contains "changed size" err.Message
+              equal 0 (holders path))
+
           case "a file that is gone since it was named is refused, and no path is shown" (fun () ->
               use folder = new Folder()
               let path = folder.With("secret-source.bin", file)
@@ -973,6 +1026,7 @@ let private writing (move: Move) : Test list =
 
                   let err = refused "binary_source_refused" (fun () -> put (taking sent) [] changed)
                   contains "changed size" err.Message
+                  equal 0 (holders path)
                   equal 0 sent.Count)
 
           for status, retry in
