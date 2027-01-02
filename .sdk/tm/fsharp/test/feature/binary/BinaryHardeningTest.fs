@@ -195,6 +195,18 @@ let private reading (move: Move) : Test list =
                   refused "binary_slot_unknown" (fun () -> (handleOf entity slot).Info()) |> ignore
                   refused "binary_slot_unknown" (fun () -> (handleOf entity slot).Token()) |> ignore)
 
+      case "a progress function takes its record as any type that holds one" (fun () ->
+          let mutable seen = 0
+          let counts (record: obj) : unit = seen <- seen + toInt (prop "count" record)
+
+          for progress in
+              [ box counts
+                box (fun (record: Props) -> counts record)
+                box (fun (record: IDictionary<string, obj>) -> counts record) ] do
+              seen <- 0
+              (answers 200 [] file).On([]).Bytes(ctrl = [ "progress", progress ]) |> ignore
+              check $"{seen} bytes were reported" (file.Length <= seen))
+
       case "a progress function that raises changes no read" (fun () ->
           let served = answers 200 [] file
           equal file ((served.On []).Bytes(ctrl = raising))
@@ -725,8 +737,11 @@ let private writing (move: Move) : Test list =
                   replace ()
                   source
 
+              let refusal (replace: unit -> unit) : string =
+                  (refused "binary_source_refused" (fun () -> put (taking (List())) [] (replaced replace))).Message
+
               let other () = File.Move(folder.With("other.bin", some file.Length), path, true)
-              refused "binary_source_refused" (fun () -> put (taking (List())) [] (replaced other)) |> ignore
+              contains "no longer the file it named" (refusal other)
 
               if not (OperatingSystem.IsWindows()) then
                   let pipe () =
@@ -735,8 +750,23 @@ let private writing (move: Move) : Test list =
                       made.WaitForExit()
 
                   let started = Environment.TickCount64
-                  refused "binary_source_refused" (fun () -> put (taking (List())) [] (replaced pipe)) |> ignore
+                  contains "no longer the file it named" (refusal pipe)
                   check "the open waited" (Environment.TickCount64 - started < 5000L))
+
+          case "a file that has grown or shrunk since it was named is refused, and no body is whole" (fun () ->
+              for size in [ file.Length + 10; file.Length - 1; 0 ] do
+                  use folder = new Folder()
+                  let path = folder.With("source.bin", file)
+                  let sent = List<byte[]>()
+
+                  let changed (client: ProjectNameSDK) : obj =
+                      let source = BinarySource.Path(client, path)
+                      File.WriteAllBytes(path, some size)
+                      source
+
+                  let err = refused "binary_source_refused" (fun () -> put (taking sent) [] changed)
+                  contains "changed size" err.Message
+                  equal 0 sent.Count)
 
           for status, retry in
               [ 307, off
@@ -756,14 +786,17 @@ let private writing (move: Move) : Test list =
 
                   let client = served.Client [] [ "feature", mapOf [ "retry", retry ] ]
                   let source = BinarySource.Path(client, path)
-                  refused "binary_source_refused" (fun () -> (move.Handle client).Put source) |> ignore
+                  let err = refused "binary_source_refused" (fun () -> (move.Handle client).Put source)
+                  contains "changed size" err.Message
                   equal 1 served.Count)
 
       if has "stream" then
           for size in [ 10L; 3L ] do
               case $"a stream that declares {size} bytes and gives 5 is refused" (fun () ->
                   let source = streamed (Some size) (seq [ some 5 ])
-                  refused "binary_source_refused" (fun () -> put (taking (List())) [] source) |> ignore)
+                  let err = refused "binary_source_refused" (fun () -> put (taking (List())) [] source)
+                  let what = if size < 5L then "more than" else "5 of"
+                  contains $"gave {what} the {size} bytes it declared" err.Message)
 
           case "a stream longer than it declares gives no request all of that length" (fun () ->
               let mutable got = 0

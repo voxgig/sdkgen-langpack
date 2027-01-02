@@ -35,7 +35,8 @@ let internal makeResponse (ctx: Context) : Response =
             if isNull result.Err then
                 result.Ok <- true
         with err ->
-            result.Err <- err
+            // What fails once the call was cancelled failed because of that.
+            result.Err <- if ctx.Ctrl.Cancelled then abortError ctx :> exn else err
 
         if not (isNull ctx.Ctrl.Explain) then
             ctx.Ctrl.Explain["result"] <- result

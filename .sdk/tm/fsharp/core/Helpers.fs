@@ -179,6 +179,14 @@ module Helpers =
     let internal mapsIn (value: obj) : Props list =
         itemsIn value |> List.choose (asProps >> Option.ofObj)
 
+    /// A caller's function of a record, which may take it as any type that holds one.
+    let internal recordCall (given: obj) : (Props -> unit) option =
+        match given with
+        | :? (Props -> unit) as call -> Some call
+        | :? (IDictionary<string, obj> -> unit) as call -> Some(fun record -> call record)
+        | :? (obj -> unit) as call -> Some(fun record -> call record)
+        | _ -> None
+
     /// The values of one type that a list holds.
     let internal instancesIn<'T> (value: obj) : 'T list =
         itemsIn value

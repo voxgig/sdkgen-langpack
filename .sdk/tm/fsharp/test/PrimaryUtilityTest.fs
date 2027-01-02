@@ -199,16 +199,13 @@ let rec private sourced (value: obj) : obj =
     | _ -> value
 
 let private latin1 (ctx: Context) (body: obj) : obj =
-    let read (stream: Stream) =
-        use held = new MemoryStream()
-        stream.CopyTo held
-        Encoding.Latin1.GetString(held.ToArray())
+    let text (body: obj) = Encoding.Latin1.GetString(contentIn body)
 
     match body with
-    | :? (byte[]) as data -> Encoding.Latin1.GetString data
-    | :? BinarySource as source -> Encoding.Latin1.GetString source.Data
-    | :? BodyPlan as plan -> read (plan.Open ctx)
-    | :? Stream as stream -> read stream
+    | :? (byte[])
+    | :? Stream -> text body
+    | :? BinarySource as source -> text source.Data
+    | :? BodyPlan as plan -> text (plan.Open ctx)
     | _ -> body
 
 let private body =

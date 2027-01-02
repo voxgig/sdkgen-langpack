@@ -115,10 +115,7 @@ type Context(ctxmap: Props, basectx: Context) =
             Headers = nameMap (held "headers" map),
             Paging = asProps (formed (held "paging" map)),
             Transfer = asProps (held "transfer" map),
-            Progress =
-                (match held "progress" map with
-                 | :? (Props -> unit) as progress -> Some progress
-                 | _ -> None),
+            Progress = recordCall (held "progress" map),
             Signal =
                 (match held "signal" map with
                  | :? CancellationToken as signal -> Some signal

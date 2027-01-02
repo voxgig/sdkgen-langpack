@@ -65,6 +65,17 @@ let codeOf (err: obj) : string =
 
 let streamOf (text: string) : Stream = new MemoryStream(Encoding.UTF8.GetBytes text)
 
+/// The whole of a body, whatever carries it.
+let contentIn (body: obj) : byte[] =
+    match body with
+    | :? Stream as stream ->
+        use held = new MemoryStream()
+        stream.CopyTo held
+        held.ToArray()
+    | :? string as text -> Encoding.UTF8.GetBytes text
+    | :? (byte[]) as data -> data
+    | _ -> [||]
+
 /// A body that counts the times it is let go.
 type Counted() =
     inherit MemoryStream([| 1uy |])

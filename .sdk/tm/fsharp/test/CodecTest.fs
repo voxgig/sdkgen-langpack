@@ -603,4 +603,17 @@ let coreReads =
               contains "100 of the 200 bytes" short.Message
               let hangs () : int = raise (IOException "socket hang up")
               let cut = refused "binary_truncated" (fun () -> core (typed []) (new Broken(file[..39], hangs)))
-              lacks "socket hang up" cut.Message) ]
+              lacks "socket hang up" cut.Message)
+
+          test "a file whose call is cancelled as it stalls is no broken one" (fun () ->
+              let read = firstRead ()
+              use stop = new CancellationTokenSource()
+              let body = new Source("x", stalls = true, ends = (fun _ -> stop.Cancel()))
+
+              let fetch (_: string) (_: Props) : obj =
+                  let headers = mapOf [ "content-type", read.Media; "content-length", "10" ]
+                  mapOf [ "status", 200; "statusText", "OK"; "headers", headers; "stream", body ]
+
+              let handle = read.Handle(client [ "base", "http://api.test"; "auth", off; transport fetch ])
+              refused "request_aborted" (fun () -> handle.Bytes(ctrl = [ "signal", stop.Token ])) |> ignore
+              soon (fun () -> 0 < body.Released)) ]

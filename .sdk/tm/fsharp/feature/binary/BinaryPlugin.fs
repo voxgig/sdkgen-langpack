@@ -102,8 +102,8 @@ module internal BinaryParts =
     /// The caller's progress function, called at most once in 100 ms and for the last
     /// report. One that raises changes nothing of the transfer that it is told of.
     let reporter (ctrl: Props) : bool -> (unit -> Props) -> (unit -> unit) option =
-        match held "progress" ctrl with
-        | :? (Props -> unit) as progress ->
+        match recordCall (held "progress" ctrl) with
+        | Some progress ->
             let last = ref -100L
 
             fun isLast state ->
@@ -120,7 +120,7 @@ module internal BinaryParts =
                             ())
                 else
                     None
-        | _ -> fun _ _ -> None
+        | None -> fun _ _ -> None
 
     let inactive (ctx: Context) (what: string) (plugin: string) : ProjectNameError =
         ctx.MakeError(

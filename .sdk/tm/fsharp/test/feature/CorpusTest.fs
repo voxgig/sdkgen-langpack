@@ -15,6 +15,7 @@ open System.Threading
 open Voxgig.Struct
 open ProjectNameSdk
 open ProjectNameSdk.Util
+open ProjectNameSdk.Test.Slots
 
 let private family (name: string) : Props =
     File.ReadAllText testJson |> readJson |> prop name |> asProps |> orElse Props
@@ -41,8 +42,7 @@ type private Op =
 
     member this.Key = this.Entity + "." + this.Name
 
-let private pointsOf (op: Op) : Props list =
-    mapsIn (propAt [ "entity"; op.Entity; "op"; op.Name; "points" ] config)
+let private pointsOf (op: Op) : Props list = Slots.pointsOf op.Entity op.Name
 
 /// A request as the transport was given it.
 [<NoEquality; NoComparison>]
@@ -157,7 +157,7 @@ let private features (options: Props) (given: obj) : unit =
         place options root (listOf (itemsIn given @ silenced))
 
 /// The client of a case, in test mode unless its options say otherwise.
-let private clientOf (kase: Props) (script: Script) : ProjectNameSDK =
+let private clientOf (kase: Props) (answer: string -> Props -> obj) : ProjectNameSDK =
     let options, given = Props(), Props()
     place options (pathOf "test.active") true
 
@@ -171,7 +171,7 @@ let private clientOf (kase: Props) (script: Script) : ProjectNameSDK =
 
     serverVariables options
     features options (held "feature" kase)
-    let fetcher (_: Context) (url: string) (fetchdef: Props) : obj = script.Answer url fetchdef
+    let fetcher (_: Context) (url: string) (fetchdef: Props) : obj = answer url fetchdef
     place options (pathOf "utility") (mapOf [ "fetcher", box fetcher ])
 
     // Outside test mode each required option is set, but the one that a refusal names.
@@ -188,7 +188,7 @@ let private entityIn (client: ProjectNameSDK) (op: Op) : ProjectNameEntityBase =
 /// Every operation of this SDK, its lists and loads first.
 let private declared =
     lazy
-        (let known = entitiesOf (clientOf (Props()) (scriptOf null)) |> List.map _.GetName()
+        (let known = entitiesOf (clientOf (Props()) (scriptOf null).Answer) |> List.map _.GetName()
 
          [ for entity, held in pairs (asProps (held "entity" config)) do
                if List.contains entity known then
@@ -217,7 +217,7 @@ let private requestOf (op: Op) (args: (string * obj) list) : (string * string) o
     let script = scriptOf null
 
     try
-        operate (entityIn (clientOf (Props()) script) op) op.Name args |> ignore
+        operate (entityIn (clientOf (Props()) script.Answer) op) op.Name args |> ignore
 
         script.Sent
         |> List.tryHead
@@ -380,6 +380,28 @@ let private alternative =
                      Some(op, textOf (held "media" first))
                  | _ -> None
              | _ -> None))
+
+/// An entity, and the slot of it that the cases of binary drive: the first, by entity and
+/// then by name, that is both read and written, neither with an argument outside its path.
+let private slot =
+    lazy
+        (let isPlain (point: Props) =
+             let isInPath (name: string) =
+                 textsIn (held "parts" point) |> List.contains ("{" + name + "}")
+
+             chosenBy point |> List.forall isInPath
+
+         [ for name in names do
+               for slot in slotsOf name do
+                   match slot.Read with
+                   | Some read when
+                       not slot.Writes.IsEmpty
+                       && List.forall isPlain (read :: List.map snd slot.Writes)
+                       ->
+                       name, slot
+                   | _ -> () ]
+         |> List.sortBy (fun (name, slot) -> name, slot.Name)
+         |> List.tryHead)
 
 // Credentials.
 
@@ -607,7 +629,8 @@ let private prepared (section: string list) (raw: Props) : Props =
         | _ -> None
 
     let keyOf: Op option -> string option = Option.map _.Key
-    let names = [ for token in schemeTokens -> token, schemeFor (held "format" raw) token ]
+    let schemeNames =
+        [ for token in schemeTokens -> token, schemeFor (held "format" raw) token ]
 
     let tokens =
         [ for n in 1..need -> $"#OP{n}", Some ops[n - 1].Key ]
@@ -618,8 +641,10 @@ let private prepared (section: string list) (raw: Props) : Props =
             "#ACTION", action.Value |> Option.map fst |> keyOf
             "#ACTNAME", Option.map snd action.Value
             "#ALT", alternative.Value |> Option.map fst |> keyOf
-            "#ACCEPT", Option.map snd alternative.Value ]
-        @ names
+            "#ACCEPT", Option.map snd alternative.Value
+            "#SLOT1", slot.Value |> Option.map (fun (_, slot) -> slot.Name)
+            "#MEDIA", slot.Value |> Option.map (fun (_, slot) -> mediaOf "response" slot.Read.Value) ]
+        @ schemeNames
         @ optionTokens.Value
 
     for token, meant in tokens do
@@ -629,7 +654,7 @@ let private prepared (section: string list) (raw: Props) : Props =
     let options =
         over
             (orElse Props (asProps (held "options" raw)))
-            (mapOf (credentialOf (asProps (held "credential" raw)) names))
+            (mapOf (credentialOf (asProps (held "credential" raw)) schemeNames))
 
     let extended = mapsIn (held "extend" options) |> List.map (held "name" >> textOf)
 
@@ -805,6 +830,76 @@ let private runStep (client: ProjectNameSDK) (ops: Op list) (step: Props) (ctrl:
     failed |> List.iter raise
     List.ofArray raised
 
+/// The text of a body, stated as it is or by what it repeats.
+let private statedBody (body: obj) : string =
+    match held "repeat" (asProps body) with
+    | null -> textOf body
+    | part -> String.replicate (toInt (prop "times" body)) (textOf part)
+
+/// A case of binary is one call of the slot's handle: what it gives, or fails with, what
+/// the handle then records, and the last request, or how many were sent.
+let private runHandle (kase: Props) (call: Props) : unit =
+    let name, slot = slot.Value.Value
+    let replies = mapsIn (held "res" kase)
+    let sent = List<Props>()
+    let utf8 = Text.Encoding.UTF8
+
+    let answer (_: string) (fetchdef: Props) : obj =
+        let headers = asProps (held "headers" fetchdef)
+        let body = utf8.GetString(contentIn (held "body" fetchdef))
+
+        sent.Add(
+            mapOf
+                [ "headers", mapOf [ for name, value in pairs headers -> lower name, box (textOf value) ]
+                  "body", body ]
+        )
+
+        let reply = if replies.IsEmpty then Props() else replies[min sent.Count replies.Length - 1]
+        let status = if isNull (held "status" reply) then 200 else toInt (held "status" reply)
+
+        mapOf
+            [ "status", status
+              "statusText", (if status < 400 then "OK" else "ERR")
+              "headers", held "headers" reply |> orElse (fun () -> Props())
+              "body", new MemoryStream(utf8.GetBytes(statedBody (held "body" reply))) ]
+
+    let client = clientOf kase answer
+    let handle = handleOf (placed client name slot.Read.Value) slot.Name
+    let given (part: string) = pairs (asProps (held part call))
+
+    let got =
+        try
+            if isText "put" (held "call" call) then
+                handle.Put(held "source" call, given "opts", given "ctrl") |> ignore
+                Ok [||]
+            else
+                Ok(handle.Bytes(given "opts", given "ctrl"))
+        with :? ProjectNameError as err ->
+            Error err
+
+    let out = asProps (held "out" kase) |> orElse Props
+
+    match textOf (held "err" out), got with
+    | "", Ok _ -> ()
+    | "", Error err -> failwith $"failed: {err.Message}"
+    | code, Ok _ -> failwith $"was to fail with {code}, and did not"
+    | code, Error err when code.StartsWith("status:", StringComparison.Ordinal) ->
+        equal code $"status:{err.Status}"
+    | code, Error err -> equal code err.Code
+
+    match held "bytes" out, got with
+    | null, _
+    | _, Error _ -> ()
+    | want, Ok data -> equal (statedBody want) (utf8.GetString data)
+
+    if out.ContainsKey "info" then
+        holds "info" out["info"] (handle.Info())
+
+    match held "sent" out with
+    | null -> ()
+    | :? Props as want -> holds "sent" want (Seq.last sent)
+    | count -> equal ("sent", count) ("sent", sent.Count)
+
 /// The most requests within any time of so many milliseconds.
 let private busiest (ms: int) (sent: Sent list) : int =
     [ for first in sent ->
@@ -827,10 +922,11 @@ let private runCase (feature: string option) (kase: Props) : unit =
 
     let build () =
         let given = [ "options", box options; "feature", withSinks kept (held "feature" kase) ]
-        clientOf (over kase (mapOf given)) script
+        clientOf (over kase (mapOf given)) script.Answer
 
-    match held "refused" kase with
-    | :? string as text -> contains text (raised build).Message
+    match held "refused" kase, held "slot" kase with
+    | (:? string as text), _ -> contains text (raised build).Message
+    | _, (:? Props as call) -> runHandle kase call
     | _ ->
         let client = build ()
         let shared = asProps (held "ctrl" kase) |> orElse Props
@@ -926,6 +1022,10 @@ let features' =
                       printfn $"{section}: inert (this SDK does not generate the feature)"
                       skip $"this SDK was generated without the {name} feature"
 
+                  if "binary" = name && slot.Value.IsNone then
+                      printfn $"{section}: inert (this SDK has no binary slot to drive)"
+                      skip "this SDK has no binary slot that the cases can drive"
+
                   let acts = actsOf [ name ]
                   let ops = acting [ name ]
                   let actedOn = List.concat (acts.Ops @ acts.Methods)
@@ -935,7 +1035,12 @@ let features' =
                       printfn $"{section}: inert (this SDK has no usable operation that it acts on: {listed})"
                       skip $"this SDK has no usable operation that the {name} feature acts on"
 
-                  runSection section (casesOf featureFamily name) [ name ] $" against {ops.Length} operation(s)") ]
+                  let against =
+                      match slot.Value with
+                      | Some(_, slot) when "binary" = name -> $" against slot {StructUtils.jsonify slot.Name}"
+                      | _ -> $" against {ops.Length} operation(s)"
+
+                  runSection section (casesOf featureFamily name) [ name ] against) ]
 
 let options =
     suite

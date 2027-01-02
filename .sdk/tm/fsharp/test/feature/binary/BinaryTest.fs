@@ -10,6 +10,7 @@ open System.Runtime.InteropServices
 open System.Text
 open System.Text.RegularExpressions
 open System.Threading
+open Voxgig.Struct
 open ProjectNameSdk
 open ProjectNameSdk.Util
 open ProjectNameSdk.Test.Slots
@@ -20,11 +21,6 @@ let private part (start: int) (length: int) = "range", box (props [ "start", sta
 
 /// What a download answers, of a body that is a byte short of its declared length.
 let private cut (move: Move) : string * obj = transport (short 999 [ "content-type", move.Media ])
-
-let private chunksOf (stream: Stream) : byte[] =
-    use held = new MemoryStream()
-    stream.CopyTo held
-    held.ToArray()
 
 let private reading (block: Block) (move: Move) : Test list =
     let case (title: string) (body: Depot -> unit) =
@@ -131,7 +127,7 @@ let private reading (block: Block) (move: Move) : Test list =
       if has "stream" then
           case "Stream gives the file a chunk at a time" (fun depot ->
               use stream = (depot.Handle []).Stream()
-              equal depot.File (chunksOf stream)
+              equal depot.File (contentIn stream)
               equal depot.File.Length (held "size" stream.Info)
               equal 0 (stream.Read(Array.zeroCreate<byte> 9, 0, 9)))
 
@@ -139,7 +135,7 @@ let private reading (block: Block) (move: Move) : Test list =
               use stream = (move.Handle(moving "http://api.test" [] [ cut move ])).Stream()
 
               for _ in 1..2 do
-                  refused "binary_truncated" (fun () -> chunksOf stream) |> ignore)
+                  refused "binary_truncated" (fun () -> contentIn stream) |> ignore)
 
           case "Pipe writes into a function and a stream" (fun depot ->
               let entity, handle = depot.On [] []
@@ -248,7 +244,7 @@ let private reading (block: Block) (move: Move) : Test list =
                 "CON.wav", "_CON.wav"
                 "a\u0001b\r\n.wav", "ab.wav"
                 "..", null ] do
-              case $"SaveInto makes the name {show (given.Trim())} safe" (fun depot ->
+              case $"SaveInto makes the name {StructUtils.jsonify given} safe" (fun depot ->
                   depot.Names given
                   use folder = new Folder()
                   let handle = depot.Handle []
@@ -365,7 +361,7 @@ let private writing (block: Block) (move: Move) : Test list =
               (move.Handle client).Put(BinarySource.Path(client, folder.With("again.bin", content))) |> ignore
               equal "write" (propAt [ "transfer"; "direction" ] sent[0])
               use again = (held "reopen" sent[0] :?> (unit -> Stream)) ()
-              equal content (chunksOf again))
+              equal content (contentIn again))
 
           case "a failed upload of a file shows neither its bytes nor its path" (fun depot ->
               use folder = new Folder()
@@ -387,7 +383,9 @@ let private writing (block: Block) (move: Move) : Test list =
               let source = BinarySource.Stream(client, seq [ content[..2]; content[3..] ])
               handle.Put source |> ignore
               equal content (sent depot)
-              refused "binary_source_spent" (fun () -> handle.Put source) |> ignore)
+              let asked = depot.Asked.Length
+              refused "binary_source_spent" (fun () -> handle.Put source) |> ignore
+              equal asked depot.Asked.Length)
 
           case "a stream that holds no bytes arrives with a length of zero" (fun depot ->
               let client = depot.Client [] []
@@ -512,7 +510,7 @@ let private readingStore (block: Block) (move: Move) : Test list =
           case "Stream and Pipe read the slot" (fun () ->
               let handle = handle ()
               use stream = handle.Stream()
-              equal whole (chunksOf stream)
+              equal whole (contentIn stream)
               use into = new MemoryStream()
               handle.Pipe into |> ignore
               equal whole (into.ToArray()))

@@ -234,10 +234,19 @@ let internal beside (work: unit -> 'T) : Task<'T> =
         TaskScheduler.Default
     )
 
+/// A stream whose read ends by itself once this signal is cancelled.
+type internal IHearing =
+    abstract Hears: signal: CancellationToken -> bool
+
 /// A stream that is read until the signal is cancelled, and then let go.
 [<Sealed>]
 type internal Reading(source: Stream, signal: CancellationToken) =
     let mutable under: Task = Task.CompletedTask
+
+    let isHeard =
+        match box source with
+        | :? IHearing as source -> source.Hears signal
+        | _ -> not signal.CanBeCanceled
 
     // A stream that was let go gives its end, as if it were whole.
     let read (buffer: byte[]) (offset: int) (count: int) : int =
@@ -249,7 +258,7 @@ type internal Reading(source: Stream, signal: CancellationToken) =
     /// What `take` makes of the stream by the read that it is given. A cancel gives it
     /// up at once, however long the stream stalls.
     member _.Run(take: (byte[] -> int -> int -> int) -> 'T) : 'T =
-        if not signal.CanBeCanceled then
+        if isHeard then
             take read
         else
             let taking = beside (fun () -> take read)
@@ -691,6 +700,7 @@ type private TransferWatch(ctx: Context, connect: int, idle: int, caller: Cancel
             lapse.TrySetResult true |> ignore
 
     member _.Token = cancel.Token
+    member _.Hears(signal: CancellationToken) : bool = not signal.CanBeCanceled || caller = signal
     member _.Lapse: Task = lapse.Task
 
     /// Done once the caller gave the call up.
@@ -804,6 +814,9 @@ type private TickingStream(inner: Stream, watch: TransferWatch, settles: bool) =
             letGoOnce ()
 
         base.Dispose disposing
+
+    interface IHearing with
+        member _.Hears signal = watch.Hears signal
 
 let private timed = ConditionalWeakTable<Props, obj>()
 

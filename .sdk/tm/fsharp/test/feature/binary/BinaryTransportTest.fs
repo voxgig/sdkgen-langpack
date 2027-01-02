@@ -137,11 +137,39 @@ let private reading (move: Move) : Test list =
 
               soon (fun () -> 1 = hop.Released))
 
+      case "a transfer given up at its limit keeps the link that it is then sent on to" (fun () ->
+          use given = new ManualResetEventSlim()
+          use followed = new ManualResetEventSlim()
+          let link = "https://files.example.test/e1?sig=c2lnbmF0dXJl"
+
+          let fetch (url: string) (_: Props) : obj =
+              if link = url then
+                  followed.Set()
+                  carrying 200 [] file
+              else
+                  given.Wait 20000 |> ignore
+                  carrying 302 [ "location", link ] null
+
+          let at = "https://api.example.test"
+          let client = moving at [ "connect", 5 ] (transport fetch :: single)
+          let utility = client.GetUtility()
+          let ctx = utility.MakeContext (mapOf [ "opname", "load" ]) (client.GetRootCtx())
+          let transfer = mapOf [ "slot", "file"; "direction", "read" ]
+          let fetchdef = mapOf [ "method", box "GET"; "headers", Props(); "transfer", transfer ]
+          refused "timeout" (fun () -> utility.Fetcher ctx (at + "/e1") fetchdef) |> ignore
+          given.Set()
+          check "it was not sent on" (followed.Wait 10000)
+          check "the call was told the link" (not (utility.CleanSecret ctx "x-note" link)))
+
       if carries "netsim" then
           case "a simulated fault of a body touches a transfer, and nothing else" (fun () ->
+              let record = mapOf [ "id", "p1"; "pad", String('z', 40) ]
+
               let reply (_: int) (url: string) (_: Props) : obj =
                   if url.EndsWith("/plain", StringComparison.Ordinal) then
-                      answer 200 [ "content-type", "application/json" ] (mapOf [ "id", "p1" ])
+                      let plain = carrying 200 [ "content-type", "application/json" ] (toBytes (jsonText record))
+                      plain["json"] <- (fun () -> box record)
+                      plain
                   else
                       carrying 200 (typed []) file
 
@@ -150,7 +178,7 @@ let private reading (move: Move) : Test list =
               let served = Served(move, reply)
               let client = served.Client [] [ "feature", mapOf [ "retry", off; "netsim", netsim ] ]
               let plain = client.Direct [ "path", "/plain" ]
-              equal (true, mapOf [ "id", "p1" ]) (isTrue (held "ok" plain), asProps (held "data" plain))
+              equal (true, record) (isTrue (held "ok" plain), asProps (held "data" plain))
               let handle = move.Handle client
               refused "binary_truncated" handle.Bytes |> ignore
               equal file (handle.Bytes())) ]

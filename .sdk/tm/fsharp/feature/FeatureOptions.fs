@@ -95,11 +95,7 @@ let internal foptSleep (name: string) (key: string) (options: Props) : (int -> u
 /// type an obj. One that fails never changes the outcome of the call.
 let internal foptSink (name: string) (key: string) (options: Props) : (Props -> unit) option =
     options
-    |> foptFn name key "IDictionary<string, obj> -> unit" (function
-        | :? (Props -> unit) as sink -> Some sink
-        | :? (IDictionary<string, obj> -> unit) as sink -> Some(fun record -> sink record)
-        | :? (obj -> unit) as sink -> Some(fun record -> sink record)
-        | _ -> None)
+    |> foptFn name key "IDictionary<string, obj> -> unit" recordCall
     |> Option.map (fun sink record ->
         try
             sink record

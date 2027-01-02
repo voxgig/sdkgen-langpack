@@ -455,17 +455,6 @@ let carried (args: Arg list) (url: string) (headers: Props) : string list =
 let expected (args: Arg list) : string list =
     List.sort [ for arg in args -> $"{arg.Kind} {cased arg.Kind arg.Wire}={wireText arg.Value}" ]
 
-/// What a request would send of its body.
-let contentIn (body: obj) : byte[] =
-    match body with
-    | :? Stream as stream ->
-        use held = new MemoryStream()
-        stream.CopyTo held
-        held.ToArray()
-    | :? string as text -> Text.Encoding.UTF8.GetBytes text
-    | :? (byte[]) as data -> data
-    | _ -> [||]
-
 /// Each operation whose multipart body has a file part, and that part's field.
 let multiparts: (string * string * Props * string) list =
     [ for name in names do
