@@ -3,7 +3,6 @@
 namespace ProjectNameSdk
 
 open System.Collections.Generic
-open System.IO
 open ProjectNameSdk.Util
 
 /// A slot that the model gives an entity: the action whose points move its bytes,
@@ -80,6 +79,14 @@ type ProjectNameBinaryHandle<'Entity when 'Entity :> ProjectNameEntityBase>
     let put (source: obj) (opts: Props) (ctrl: Props) : unit =
         let call = call "write"
 
+        if not (isNull (held "resume" opts)) then
+            raise (
+                ctx.MakeError(
+                    "binary_resume_invalid",
+                    $"{named} is not written in an upload session, so no token resumes a write of it."
+                )
+            )
+
         match feature () with
         | Some feature -> feature.Put(call, source, opts, ctrl)
         | None ->
@@ -103,10 +110,10 @@ type ProjectNameBinaryHandle<'Entity when 'Entity :> ProjectNameEntityBase>
         entity
 
     /// The body as it arrives. One that breaks fails once: only Save resumes.
-    member _.Stream(?opts: (string * obj) list, ?ctrl: (string * obj) list) : Stream =
+    member _.Stream(?opts: (string * obj) list, ?ctrl: (string * obj) list) : BinaryDownload =
         (featured "stream").Stream(call "read", given opts, given ctrl)
 
-    member _.Open(?opts: (string * obj) list, ?ctrl: (string * obj) list) : Stream =
+    member _.Open(?opts: (string * obj) list, ?ctrl: (string * obj) list) : BinaryDownload =
         (featured "open").Stream(call "read", given opts, given ctrl)
 
     /// Copies the body into a stream, or hands each piece to a function. Gives the

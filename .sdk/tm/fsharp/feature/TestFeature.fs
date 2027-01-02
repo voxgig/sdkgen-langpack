@@ -678,7 +678,7 @@ type TestFeature() =
             let call = Interlocked.Increment &calls
 
             if fwait sleep (signalOf fetchdef) latency then
-                raise (ctx.MakeError("request_aborted", "request aborted"))
+                raise (abortError ctx)
             elif isTrue (held "offline" net) then
                 raise (ctx.MakeError("netsim_offline", $"Simulated network offline (URL was: \"{url}\")"))
             elif call <= foptInt net "errorTimes" 0 then

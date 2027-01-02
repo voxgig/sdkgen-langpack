@@ -70,7 +70,13 @@ let private exactly (stream: Stream) (size: int) : byte[] =
 
 let private chunks (stream: Stream) : byte[] =
     use held = new MemoryStream()
-    let size () = Int32.Parse((line stream).Split(';')[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture)
+
+    let size () : int =
+        match line stream with
+        // The client left in the middle of its body.
+        | "" -> raise (EndOfStreamException())
+        | text -> Int32.Parse(text.Split(';')[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture)
+
     let mutable left = size ()
 
     while 0 < left do

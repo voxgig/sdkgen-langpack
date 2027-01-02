@@ -105,14 +105,19 @@ member this.Binary(${!some ? '' : all ? 'slot: string' : '?slot: string'}) : ${h
 
 // An upload session, which the binary feature runs.
 function sessionMembers(entity: any, session: any, cls: string): string {
-  const def = ['dialect', 'append', 'offset'].map((name) =>
-    `${name.charAt(0).toUpperCase() + name.slice(1)} = ${fsString(String(session[name]))}`).join('; ')
+  const run = (op: string) => `fun args ctrl -> this.Operate(${fsString(op)}, args, ctrl)`
   const inactive = `Entity "${entity.name}" is an upload session: Send(), Token() and Resume() ` +
     'need the binary feature.'
   return `member private this.Driver() : IBinarySessionDriver =
     match this.Client.Binary with
     | null -> raise (this.Ctx.MakeError("binary_feature_inactive", ${fsString(inactive)}))
-    | binary -> binary.Session(this, { ${def} })
+    | binary ->
+        binary.Session
+            { Entity = this
+              Ctx = this.Ctx
+              Dialect = ${fsString(session.dialect)}
+              Append = ${run(session.append)}
+              Offset = ${run(session.offset)} }
 
 /// Moves a whole source through the entity's own operations, from the offset that
 /// the server holds, and gives this entity.
@@ -123,9 +128,8 @@ member this.Send(source: obj, ?opts: (string * obj) list, ?ctrl: (string * obj) 
 /// What resumes this session in another process: plain data, and a capability.
 member this.Token() : Props = this.Driver().Token()
 
-member this.Resume(token: obj) : ${cls} =
-    this.Driver().Resume token |> ignore
-    this
+/// Gives an entity of its own for the session that a token names.
+member this.Resume(token: obj) : ${cls} = this.Driver().Resume token :?> ${cls}
 
 interface IBinarySession with
     member this.Send(source, ?opts, ?ctrl) = this.Send(source, ?opts = opts, ?ctrl = ctrl)

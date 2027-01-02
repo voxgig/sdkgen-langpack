@@ -493,7 +493,7 @@ and [<AllowNullLiteral>] IBinaryTransfers =
             BinarySourceBase
 
     abstract Bytes: call: BinaryCall * opts: Props * ctrl: Props -> byte[]
-    abstract Stream: call: BinaryCall * opts: Props * ctrl: Props -> Stream
+    abstract Stream: call: BinaryCall * opts: Props * ctrl: Props -> BinaryDownload
     abstract Pipe: call: BinaryCall * sink: obj * opts: Props * ctrl: Props -> unit
     abstract Save: call: BinaryCall * path: string * opts: Props * ctrl: Props -> unit
     abstract SaveInto: call: BinaryCall * dir: string * opts: Props * ctrl: Props -> unit
@@ -502,14 +502,16 @@ and [<AllowNullLiteral>] IBinaryTransfers =
     abstract Token: entity: IEntity * slot: string -> Props
 
     /// The driver of an upload session, for one call.
-    abstract Session: entity: IEntity * def: BinarySessionDef -> IBinarySessionDriver
+    abstract Session: session: BinarySession -> IBinarySessionDriver
 
-/// What the model says of an upload session: its dialect, and the operations
-/// that append to it and read its offset.
-and BinarySessionDef =
-    { Dialect: string
-      Append: string
-      Offset: string }
+/// What an upload session's entity asks the binary feature for: the session's dialect,
+/// and runs of its own operations that append to it and read its offset.
+and [<NoEquality; NoComparison>] BinarySession =
+    { Entity: IEntity
+      Ctx: Context
+      Dialect: string
+      Append: Props -> Props -> obj
+      Offset: Props -> Props -> obj }
 
 and [<AllowNullLiteral>] IBinarySessionDriver =
     abstract Send: source: obj * opts: Props * ctrl: Props -> IEntity

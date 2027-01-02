@@ -134,7 +134,7 @@ let internal fwait (sleep: (int -> unit) option) (signal: CancellationToken) (ms
     signal.IsCancellationRequested
 
 let internal faborted (ctx: Context) : exn =
-    ctx.MakeError("request_aborted", "request aborted")
+    abortError ctx
 
 /// What a request gave, a failure included, for a wrapper that acts on either.
 let internal fattempt (send: unit -> obj) : Result<obj, exn> =

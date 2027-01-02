@@ -7,8 +7,9 @@ main: kit: target: fsharp: {
   base: 'BASE'
   srcfeature: false
 
-  provides: { sekreto: true, schema: true, sign: true, option: 5 }
+  provides: { sekreto: true, schema: true, binary: true, sign: true, option: 5 }
   sign: digest: ['sha256', 'sha512']
+  codec: tier: 'resumable'
 
   deps: &: {
     kind: *'prod' | string
@@ -36,6 +37,7 @@ main: kit: target: fsharp: publish: {
 
 main: kit: target: fsharp: feature: carries: {
   audit: true
+  binary: true
   cache: true
   clienttrack: true
   cost: true

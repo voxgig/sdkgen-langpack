@@ -2,6 +2,8 @@
 
 namespace ProjectNameSdk
 
+open System
+open System.IO
 open System.Text.Json
 open System.Text.Json.Serialization
 
@@ -25,6 +27,30 @@ type internal IHeld =
     abstract HeldData: unit -> obj
     /// Data, without the copy that it gives back.
     abstract Absorb: given: obj -> unit
+
+/// A stream that is only read.
+[<AbstractClass; AllowNullLiteral>]
+type ReadStream internal () =
+    inherit Stream()
+    override _.CanRead = true
+    override _.CanSeek = false
+    override _.CanWrite = false
+    override _.Length = raise (NotSupportedException())
+
+    override _.Position
+        with get () = raise (NotSupportedException())
+        and set _ = raise (NotSupportedException())
+
+    override _.Flush() = ()
+    override _.Seek(_, _) = raise (NotSupportedException())
+    override _.SetLength _ = raise (NotSupportedException())
+    override _.Write(_: byte[], _: int, _: int) : unit = raise (NotSupportedException())
+
+/// The body of a download as it arrives, and what the server said of the file.
+[<AbstractClass; AllowNullLiteral>]
+type BinaryDownload internal () =
+    inherit ReadStream()
+    abstract Info: Props
 
 /// The content of a file, which is described wherever it is written, and never
 /// copied.

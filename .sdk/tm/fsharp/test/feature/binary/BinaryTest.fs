@@ -1,0 +1,476 @@
+// ProjectName SDK test: every binary slot of this SDK, moved through the binary
+// feature against a server on a real port.
+
+module ProjectNameSdk.Test.BinaryTest
+
+open System
+open System.Collections.Generic
+open System.IO
+open System.Runtime.InteropServices
+open System.Text
+open System.Threading
+open ProjectNameSdk
+open ProjectNameSdk.Util
+open ProjectNameSdk.Test.Slots
+open ProjectNameSdk.Test.BinarySupport
+
+let private etag = "\"v1\""
+let private part (start: int) (length: int) = "range", box (props [ "start", start; "length", length ])
+
+/// What a download answers, of a body that is a byte short of its declared length.
+let private cut (move: Move) : string * obj = transport (short 999 [ "content-type", move.Media ])
+
+let private chunksOf (stream: Stream) : byte[] =
+    use held = new MemoryStream()
+    stream.CopyTo held
+    held.ToArray()
+
+let private reading (block: Block) (move: Move) : Test list =
+    let case (title: string) (body: Depot -> unit) =
+        block.Case $"{move.Label}: {title}" (fun () ->
+            use depot = new Depot(move)
+            body depot)
+
+    [ case "Bytes reads the whole file, verified" (fun depot ->
+          let handle = depot.Handle []
+          equal depot.File (handle.Bytes())
+          let info = handle.Info()
+          equal depot.File.Length (held "size" info)
+          equal etag (held "etag" info)
+          equal "take.bin" (held "name" info)
+          equal (has "digest") (propAt [ "digest"; "verified" ] info)
+          equal "identity" (depot.Asked.Head.Header "accept-encoding"))
+
+      case "Bytes reads a range { start, length }" (fun depot ->
+          let handle = depot.Handle []
+          equal depot.File[10..14] (handle.Bytes [ part 10 5 ])
+          equal "bytes=10-14" (depot.Asked.Head.Header "range")
+          equal (mapOf [ "start", 10; "end", 14; "total", depot.File.Length ]) (held "range" (handle.Info())))
+
+      case "Bytes reads a range { last }" (fun depot ->
+          equal depot.File[depot.File.Length - 4 ..] ((depot.Handle []).Bytes [ "range", props [ "last", 4 ] ])
+          equal "bytes=-4" (depot.Asked.Head.Header "range"))
+
+      case "a range that the server ignores is refused, unless taken whole" (fun depot ->
+          depot.Fails NoRange
+          let handle = depot.Handle []
+          refused "binary_range_ignored" (fun () -> handle.Bytes [ part 0 4 ]) |> ignore
+          equal depot.File (handle.Bytes [ part 0 4; "acceptWhole", true ]))
+
+      case "a 206 for another range is refused" (fun depot ->
+          depot.Fails OtherRange
+          refused "binary_truncated" (fun () -> (depot.Handle []).Bytes [ part 0 4 ]) |> ignore)
+
+      case "an invalid range is refused before any request" (fun depot ->
+          refused "binary_range_invalid" (fun () -> (depot.Handle []).Bytes [ part -1 4 ]) |> ignore
+          equal 0 depot.Asked.Length)
+
+      for fault in [ OtherType; Gzip ] do
+          case $"an answer of another type is refused: {fault}" (fun depot ->
+              depot.Fails fault
+              refused "binary_type_unexpected" (depot.Handle []).Bytes |> ignore)
+
+      case "fewer bytes than declared is a failed transfer" (fun _ ->
+          let handle = move.Handle(moving "http://api.test" [] [ cut move ])
+          refused "binary_truncated" handle.Bytes |> ignore)
+
+      for fault in [ Sound; Unsized ] do
+          case $"past limit.buffer is refused in memory: {fault}" (fun depot ->
+              depot.Fails fault
+              let handle = snd (depot.On [] [ "limit", mapOf [ "buffer", 100 ] ])
+              refused "binary_too_large" handle.Bytes |> ignore)
+
+      case "a digest that does not match fails closed" (fun depot ->
+          depot.Fails Corrupt
+          let handle = depot.Handle []
+
+          if has "digest" then
+              refused "binary_digest_mismatch" handle.Bytes |> ignore
+          else
+              handle.Bytes() |> ignore
+              equal false (propAt [ "digest"; "verified" ] (handle.Info())))
+
+      case "a SHA-512 Content-Digest is verified" (fun depot ->
+          depot.Fails Sha512
+          let handle = depot.Handle []
+          handle.Bytes() |> ignore
+          equal (mapOf [ "algorithm", "sha-512"; "verified", has "digest" ]) (held "digest" (handle.Info())))
+
+      case "digest.required refuses a file with no digest" (fun depot ->
+          depot.Fails NoDigest
+          let handle = depot.Handle [ "digest", mapOf [ "required", true ] ]
+          refused "binary_digest_required" handle.Bytes |> ignore)
+
+      case "read: false refuses before any request" (fun depot ->
+          let handle = depot.Handle [ "read", false ]
+          refused "binary_denied" handle.Bytes |> ignore
+
+          if has "fs" then
+              use folder = new Folder()
+              let file = folder.With("kept.bin", latin.GetBytes "mine")
+              refused "binary_denied" (fun () -> handle.Save file) |> ignore
+              equal "mine" (File.ReadAllText file)
+
+          equal 0 depot.Asked.Length)
+
+      case "progress reports the count, and once at the end" (fun depot ->
+          let seen = List<Props>()
+          (depot.Handle []).Bytes(ctrl = [ told seen ]) |> ignore
+
+          equal
+              (mapOf
+                  [ "slot", move.Slot
+                    "direction", "read"
+                    "count", depot.File.Length
+                    "total", depot.File.Length
+                    "attempt", 1
+                    "restarted", false ])
+              (Seq.last seen))
+
+      if has "stream" then
+          case "Stream gives the file a chunk at a time" (fun depot ->
+              use stream = (depot.Handle []).Stream()
+              equal depot.File (chunksOf stream)
+              equal depot.File.Length (held "size" stream.Info)
+              equal 0 (stream.Read(Array.zeroCreate<byte> 9, 0, 9)))
+
+          case "Stream fails on its last read when bytes are missing, and on each one after it" (fun _ ->
+              use stream = (move.Handle(moving "http://api.test" [] [ cut move ])).Stream()
+
+              for _ in 1..2 do
+                  refused "binary_truncated" (fun () -> chunksOf stream) |> ignore)
+
+          case "Pipe writes into a function and a stream" (fun depot ->
+              let entity, handle = depot.On [] []
+              use got = new MemoryStream()
+              let each (chunk: byte[]) : unit = got.Write(chunk, 0, chunk.Length)
+              check "Pipe gives another entity" (same entity (handle.Pipe each))
+              equal depot.File (got.ToArray())
+              use into = new MemoryStream()
+              handle.Pipe into |> ignore
+              equal depot.File (into.ToArray()))
+
+          case "Pipe leaves a stream open however it ends" (fun depot ->
+              let ends (code: string) (own: (string * obj) list) (opts: (string * obj) list) =
+                  use into = new MemoryStream()
+                  let pipe () = (depot.Handle own).Pipe(into, opts) |> ignore
+
+                  if "" = code then
+                      pipe ()
+                  else
+                      refused code pipe |> ignore
+
+                  check $"the stream was closed: {code}" into.CanWrite
+
+              ends "binary_denied" [ "read", false ] []
+              ends "binary_range_invalid" [] [ part -1 4 ]
+              depot.Fails OtherType
+              ends "binary_type_unexpected" [] []
+
+              if has "digest" then
+                  depot.Fails Corrupt
+                  ends "binary_digest_mismatch" [] []
+
+              depot.Fails Sound
+              ends "" [] [])
+
+          case "Pipe takes nothing else" (fun depot ->
+              let pipe (sink: obj) () = (depot.Handle []).Pipe sink
+
+              for sink in [ box "out.bin"; null; new MemoryStream([| 1uy |], false) ] do
+                  refused "binary_sink_required" (pipe sink) |> ignore
+
+              equal 0 depot.Asked.Length)
+      else
+          case "Stream and Pipe name the stream plugin" (fun depot ->
+              let handle = depot.Handle []
+              let pipe () = handle.Pipe(new MemoryStream())
+              contains "stream plugin" (refused "binary_feature_inactive" handle.Stream).Message
+              contains "stream plugin" (refused "binary_feature_inactive" pipe).Message)
+
+      if has "fs" then
+          case "Save writes the file whole, owner-only, and never over one" (fun depot ->
+              use folder = new Folder()
+              let file = folder.File "out.bin"
+              let entity, handle = depot.On [] []
+              check "Save gives another entity" (same entity (handle.Save file))
+              equal depot.File (File.ReadAllBytes file)
+
+              if not (RuntimeInformation.IsOSPlatform OSPlatform.Windows) then
+                  equal (UnixFileMode.UserRead ||| UnixFileMode.UserWrite) (File.GetUnixFileMode file)
+
+              File.WriteAllText(file, "mine")
+              refused "binary_exists" (fun () -> handle.Save file) |> ignore
+              equal "mine" (File.ReadAllText file)
+              equal 1 depot.Asked.Length
+              handle.Save(file, [ "overwrite", true ]) |> ignore
+              equal depot.File (File.ReadAllBytes file)
+              equal [ "out.bin" ] folder.Names)
+
+          case "Save never writes through a link" (fun depot ->
+              use folder = new Folder()
+              let aim = folder.With("aim.txt", latin.GetBytes "kept")
+              let link = folder.File "link.bin"
+              File.CreateSymbolicLink(link, aim) |> ignore
+              let save () = (depot.Handle []).Save(link, [ "overwrite", true ])
+              refused "binary_path_refused" save |> ignore
+              equal "kept" (File.ReadAllText aim)
+              equal 0 depot.Asked.Length)
+
+          case "a failed Save leaves no partial file" (fun _ ->
+              use folder = new Folder()
+              let handle = move.Handle(moving "http://api.test" [] [ cut move ])
+              refused "binary_truncated" (fun () -> handle.Save(folder.File "x.bin")) |> ignore
+              equal [] folder.Names)
+
+          case "an undeclared length past size.max fails, and leaves no partial file" (fun depot ->
+              depot.Fails Unsized
+              use folder = new Folder()
+              let handle = depot.Handle [ "size", mapOf [ "max", 100 ] ]
+              refused "binary_too_large" (fun () -> handle.Save(folder.File "x.bin")) |> ignore
+              equal [] folder.Names)
+
+          case "a cancelled Save leaves no partial file" (fun depot ->
+              depot.Fails Stall
+              use folder = new Folder()
+              use stop = new CancellationTokenSource()
+              let cancels = box (fun (_: Props) -> stop.Cancel())
+              let ctrl: (string * obj) list = [ "signal", stop.Token; "progress", cancels ]
+              let save () = (depot.Handle []).Save(folder.File "x.bin", ctrl = ctrl)
+              refused "request_aborted" save |> ignore
+              equal [] folder.Names)
+
+          for given, want in
+              [ "../../etc/passwd", "passwd"
+                "/abs/x.wav", "x.wav"
+                "C:\\dir\\y.wav", "y.wav"
+                "CON.wav", "_CON.wav"
+                "a\u0001b\r\n.wav", "ab.wav"
+                "..", null ] do
+              case $"SaveInto makes the name {show (given.Trim())} safe" (fun depot ->
+                  depot.Names given
+                  use folder = new Folder()
+                  let handle = depot.Handle []
+
+                  if isNull want then
+                      refused "binary_path_refused" (fun () -> handle.SaveInto folder.Path) |> ignore
+                      handle.SaveInto(folder.Path, [ "name", "mine.bin" ]) |> ignore
+                      equal [ "mine.bin" ] folder.Names
+                  else
+                      handle.SaveInto folder.Path |> ignore
+                      equal [ want ] folder.Names
+                      equal depot.File (File.ReadAllBytes(folder.File want)))
+
+          case "SaveInto never replaces a file by the server's name for it" (fun depot ->
+              use folder = new Folder()
+              folder.With("take.bin", latin.GetBytes "mine") |> ignore
+              let save () = (depot.Handle []).SaveInto(folder.Path, [ "overwrite", true ])
+              contains "take.bin" (refused "binary_exists" save).Message
+              equal "mine" (File.ReadAllText(folder.File "take.bin"))
+              depot.Names ".."
+              (depot.Handle []).SaveInto(folder.Path, [ "overwrite", true; "name", "take.bin" ]) |> ignore
+              equal depot.File (File.ReadAllBytes(folder.File "take.bin")))
+      else
+          case "Save and SaveInto name the fs plugin" (fun depot ->
+              let handle = depot.Handle []
+              contains "fs plugin" (refused "binary_feature_inactive" (fun () -> handle.Save "x")).Message
+              contains "fs plugin" (refused "binary_feature_inactive" (fun () -> handle.SaveInto ".")).Message) ]
+
+/// The fetch definitions of a client whose transport answers a record, and keeps what
+/// each request would send.
+let private recording () : List<Props> * (string * obj) =
+    let sent = List<Props>()
+
+    sent,
+    transport (fun _ fetchdef ->
+        sent.Add fetchdef
+        answer 200 [ "content-type", "application/json" ] (mapOf [ "id", "p1" ]))
+
+let private writing (block: Block) (move: Move) : Test list =
+    let case (title: string) (body: Depot -> unit) =
+        block.Case $"{move.Label}: {title}" (fun () ->
+            use depot = new Depot(move)
+            body depot)
+
+    let content = latin.GetBytes("RIFF\000\255" + move.Label + "\r\n--")
+    let given: obj = BinarySource.Bytes content
+
+    /// The body of the last request.
+    let sent (depot: Depot) : byte[] = (List.last depot.Asked).Body
+
+    [ case "Put sends bytes and gives the entity" (fun depot ->
+          let entity, handle = depot.On [] []
+          check "Put gives another entity" (same entity (handle.Put given))
+          equal content (sent depot)
+          equal "\"v2\"" (held "etag" (handle.Info()))
+          equal content.Length (held "size" (handle.Info())))
+
+      case "a text is content, never a path" (fun depot ->
+          (depot.Handle []).Put "/etc/passwd" |> ignore
+          equal "/etc/passwd" (Encoding.UTF8.GetString(sent depot)))
+
+      case "Put is conditional" (fun depot ->
+          let handle = depot.Handle []
+          let status (opts: (string * obj) list) = (refused "request_status" (fun () -> handle.Put(given, opts))).Status
+          equal 412 (status [ "ifMatch", "\"other\"" ])
+          handle.Put(given, [ "ifMatch", etag ]) |> ignore
+          equal etag ((List.last depot.Asked).Header "if-match")
+          equal 412 (status [ "ifNoneMatch", "*" ]))
+
+      case "Put takes no token, as no upload session writes the slot" (fun depot ->
+          let put () = (depot.Handle []).Put(given, [ "resume", props [ "binary$", "session" ] ])
+          refused "binary_resume_invalid" put |> ignore
+          equal 0 depot.Asked.Length)
+
+      case "write: false refuses before any request, by handle and by operation" (fun depot ->
+          let entity, handle = depot.On [ "write", false ] []
+          refused "binary_denied" (fun () -> handle.Put given) |> ignore
+          let args = pairs (dataOf move.Point) @ [ RawBody, given ]
+          refused "binary_denied" (fun () -> operate entity move.Op args) |> ignore
+          equal 0 depot.Asked.Length)
+
+      if has "digest" then
+          case "Put sends a digest of the content" (fun depot ->
+              for algorithm in [ "sha-256"; "sha-512" ] do
+                  (depot.Handle []).Put(given, [ "digest", algorithm ]) |> ignore
+                  equal (sha algorithm content) ((List.last depot.Asked).Header "repr-digest"))
+      else
+          case "Put with a digest names the digest plugin" (fun depot ->
+              let put () = (depot.Handle []).Put(given, [ "digest", "sha-256" ])
+              contains "digest plugin" (refused "binary_feature_inactive" put).Message)
+
+      if has "fs" then
+          case "Put streams a file named in code" (fun depot ->
+              use folder = new Folder()
+              let file = folder.With("up.bin", content)
+              let client = depot.Client [] []
+              let seen = List<Props>()
+              (move.Handle client).Put(BinarySource.Path(client, file), ctrl = [ told seen ]) |> ignore
+              equal content (sent depot)
+              equal (string content.Length) ((List.last depot.Asked).Header "content-length")
+              equal content.Length (held "count" (Seq.last seen)))
+
+          case "a file that holds no bytes arrives with a length of zero" (fun depot ->
+              use folder = new Folder()
+              let client = depot.Client [] []
+              (move.Handle client).Put(BinarySource.Path(client, folder.With("empty.bin", [||]))) |> ignore
+              equal [||] (sent depot)
+              equal "0" ((List.last depot.Asked).Header "content-length"))
+
+          case "a file's upload is marked a transfer, and can be opened again" (fun _ ->
+              use folder = new Folder()
+              let sent, fetch = recording ()
+              let client = moving "http://api.test" [] [ fetch ]
+              (move.Handle client).Put(BinarySource.Path(client, folder.With("again.bin", content))) |> ignore
+              equal "write" (propAt [ "transfer"; "direction" ] sent[0])
+              use again = (held "reopen" sent[0] :?> (unit -> Stream)) ()
+              equal content (chunksOf again))
+
+          case "a failed upload of a file shows neither its bytes nor its path" (fun depot ->
+              use folder = new Folder()
+              let client = depot.Client [] []
+              let source = BinarySource.Path(client, folder.With("secret-name.bin", content))
+              let put () = (move.Handle client).Put(source, [ "ifMatch", "\"other\"" ])
+              let text = quoted (refused "request_status" put)
+              lacks move.Label text
+              lacks "secret-name" text)
+      else
+          case "BinarySource.Path names the fs plugin" (fun depot ->
+              let path () = BinarySource.Path(depot.Client [] [], "x")
+              contains "fs plugin" (refused "binary_feature_inactive" path).Message)
+
+      if has "stream" then
+          case "Put streams a source once, and refuses it spent" (fun depot ->
+              let client = depot.Client [] []
+              let handle = move.Handle client
+              let source = BinarySource.Stream(client, seq [ content[..2]; content[3..] ])
+              handle.Put source |> ignore
+              equal content (sent depot)
+              refused "binary_source_spent" (fun () -> handle.Put source) |> ignore)
+
+          case "a stream that holds no bytes arrives with a length of zero" (fun depot ->
+              let client = depot.Client [] []
+              (move.Handle client).Put(BinarySource.Stream(client, Seq.empty<byte[]>, 0L)) |> ignore
+              equal [||] (sent depot)
+              equal "0" ((List.last depot.Asked).Header "content-length"))
+
+          case "a streamed upload is marked a transfer, and cannot be opened again" (fun _ ->
+              let sent, fetch = recording ()
+              let client = moving "http://api.test" [] [ fetch ]
+              (move.Handle client).Put(BinarySource.Stream(client, seq [ content ])) |> ignore
+              equal "write" (propAt [ "transfer"; "direction" ] sent[0])
+              equal move.Slot (propAt [ "transfer"; "slot" ] sent[0])
+              equal null (held "reopen" sent[0]))
+
+          case "a stream source past limit.buffer still moves, unbuffered" (fun depot ->
+              let client = depot.Client [] [ "limit", mapOf [ "buffer", 1024 ] ]
+              let pieces = seq { for at in 0..63 -> Array.create 512 (byte at) }
+              (move.Handle client).Put(BinarySource.Stream(client, pieces)) |> ignore
+              equal (Array.concat pieces) (sent depot))
+
+          case "a source that fails while it is sent, under its transfer limits, reports its own error" (fun depot ->
+              let client = depot.Client [ "idle", 5000; "connect", 5000 ] []
+
+              let breaks =
+                  seq {
+                      Array.zeroCreate<byte> 65536
+                      failwith "the source broke mid-send"
+                  }
+
+              let put () = (move.Handle client).Put(BinarySource.Stream(client, breaks))
+              let err = refused "binary_source_refused" put
+              lacks "the source broke mid-send" (err.Message + Voxgig.Struct.StructUtils.jsonify (err.ToRecord()))
+              equal 0 depot.Asked.Length)
+      else
+          case "BinarySource.Stream names the stream plugin" (fun depot ->
+              let stream () = BinarySource.Stream(depot.Client [] [], Seq.empty<byte[]>)
+              contains "stream plugin" (refused "binary_feature_inactive" stream).Message) ]
+
+/// A point of a multipart body that has a field for a file, and that field's name.
+let private multiparts: (string * string * Props * string) list =
+    [ for name in names do
+          for op in writes do
+              for point in pointsOf name op |> List.filter (isReached name op) do
+                  if "multipart" = kindIn "body" point then
+                      let files = mapsIn (propAt [ "body"; "fields" ] point) |> List.filter (held "binary" >> isTrue)
+
+                      match files with
+                      | field :: _ -> name, op, point, textOf (held "name" field)
+                      | [] -> () ]
+
+let private multipart (block: Block) (name: string, op: string, point: Props, field: string) : Test =
+    block.Case $"{labelOf name op point}: a multipart body carries its file part" (fun () ->
+        use origin = new Origin(fun _ -> json 200 "{\"id\":\"p1\"}")
+        use folder = new Folder()
+        let content = latin.GetBytes("part\000\255" + name)
+        let client = moving origin.Base [] []
+
+        let source: BinarySourceBase =
+            if has "fs" then
+                BinarySource.Path(client, folder.With("part.bin", content), mediatype = "application/octet-stream")
+            elif has "stream" then
+                BinarySource.Stream(client, seq [ content ], name = "part.bin")
+            else
+                BinarySource.Bytes(content, name = "part.bin")
+
+        operate (entityOf client name).Value op (pairs (dataOf point) @ [ field, source ]) |> ignore
+        let body = latin.GetString (List.exactlyOne origin.Asked).Body
+        contains "filename=\"part.bin\"" body
+        contains (latin.GetString content) body)
+
+let private moved =
+    let lack =
+        if moves.IsEmpty && multiparts.IsEmpty then
+            Some "this SDK declares no binary slot"
+        else
+            None
+
+    Block("", lack)
+
+let slots =
+    moved.Suite(fun () ->
+        [ for move in moves do
+              yield! (if move.IsRead then reading moved move else writing moved move)
+
+          for one in multiparts do
+              multipart moved one ])

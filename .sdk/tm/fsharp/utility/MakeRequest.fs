@@ -11,7 +11,7 @@ let private failed (err: exn) : Response = Response(null, Err = err)
 /// The transport's answer, of a call that is not cancelled already. A request that
 /// failed once its signal was cancelled failed because of it, whatever was raised.
 let internal fetched (ctx: Context) (url: string) (fetchdef: Props) : obj =
-    let aborted () : exn = ctx.MakeError("request_aborted", "request aborted")
+    let aborted () : exn = abortError ctx
 
     if ctx.Ctrl.Cancelled then
         raise (aborted ())

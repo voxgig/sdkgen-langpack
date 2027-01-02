@@ -192,7 +192,7 @@ let private readBare (ctx: Context) (body: obj) (most: int64) : byte[] option =
                 None
 
         if signal.IsCancellationRequested then
-            raise (ctx.MakeError("request_aborted", "request aborted"))
+            raise (abortError ctx)
 
         read
 

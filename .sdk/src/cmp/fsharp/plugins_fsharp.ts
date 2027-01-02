@@ -16,6 +16,11 @@ const sekreto = (defs: string[], ...files: string[]): Group => ({
   files: files.map((file) => `feature/secrets/plugins/${file}.fs`),
 })
 
+const binary = (name: string, folder: string): Group => ({
+  defs: [`Binary${name}.plugin`],
+  files: [`feature/binary/plugin/${folder}/${name.replace('Session', '')}Plugin.fs`],
+})
+
 // The plugins of a feature that this target ships, by the groups that a project
 // switches on in its model.
 const PLUGINS: Record<string, Record<string, Group>> = {
@@ -27,6 +32,14 @@ const PLUGINS: Record<string, Record<string, Group>> = {
     aws: sekreto(['Aws.awssecrets', 'Aws.awsparams'], 'Http', 'Token', 'Sigv4', 'Aws'),
     minivault: sekreto(['MiniVault.plugin'], 'Skmv', 'MiniVault'),
     secretspec: sekreto(['Secretspec.plugin'], 'Http', 'Child', 'Secretspec'),
+  },
+  binary: {
+    stream: binary('Stream', 'stream'),
+    fs: binary('Fs', 'fs'),
+    resume: binary('Resume', 'resume'),
+    digest: binary('Digest', 'digest'),
+    'session-tus': binary('SessionTus', 'session-tus'),
+    'session-rufh': binary('SessionRufh', 'session-rufh'),
   },
 }
 

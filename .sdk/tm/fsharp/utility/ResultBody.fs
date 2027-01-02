@@ -18,6 +18,14 @@ let private bodyOf (response: Response) : obj =
     elif isNull response.Stream then response.Body
     else response.Stream
 
+/// The bytes of a body that is no stream.
+let internal bodyBytes (body: obj) : byte[] =
+    match body with
+    | null -> Array.empty
+    | _ when isBytes body -> toBytes body
+    | _ when StructUtils.isnode body -> Encoding.UTF8.GetBytes(StructUtils.jsonify (body, 0))
+    | _ -> Encoding.UTF8.GetBytes(textOf body)
+
 // ---- reading within a bound
 
 /// The whole body, refused past the bound: by its declared length before a byte
@@ -72,10 +80,7 @@ let internal readBounded (ctx: Context) (response: Response) (most: int64) (code
     | :? Stream as stream ->
         use reading = new Reading(stream, ctx.Ctrl.Token)
         whole (fun length -> reading.Run(readAll length))
-    | null -> whole (fun _ -> Array.empty)
-    | _ when isBytes body -> whole (fun _ -> toBytes body)
-    | _ when StructUtils.isnode body -> whole (fun _ -> Encoding.UTF8.GetBytes(StructUtils.jsonify (body, 0)))
-    | _ -> whole (fun _ -> Encoding.UTF8.GetBytes(textOf body))
+    | _ -> whole (fun _ -> bodyBytes body)
 
 /// The whole body as text, within the bound.
 let internal readText (ctx: Context) (response: Response) : string =

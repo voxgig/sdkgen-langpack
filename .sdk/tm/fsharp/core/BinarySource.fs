@@ -74,24 +74,6 @@ type internal BodyPart =
     | Plain of byte[]
     | Read of BinarySourceBase
 
-/// A stream that is only read.
-[<AbstractClass>]
-type internal ReadStream() =
-    inherit Stream()
-    override _.CanRead = true
-    override _.CanSeek = false
-    override _.CanWrite = false
-    override _.Length = raise (NotSupportedException())
-
-    override _.Position
-        with get () = raise (NotSupportedException())
-        and set _ = raise (NotSupportedException())
-
-    override _.Flush() = ()
-    override _.Seek(_, _) = raise (NotSupportedException())
-    override _.SetLength _ = raise (NotSupportedException())
-    override _.Write(_: byte[], _: int, _: int) : unit = raise (NotSupportedException())
-
 /// A body that streams from its sources, read part by part for each attempt.
 /// Only a source of the binary feature's plugins makes one.
 [<AllowNullLiteral; Sealed; JsonConverter(typeof<ContentJson<BodyPlan>>)>]
@@ -277,19 +259,14 @@ type IBinarySession =
     abstract Token: unit -> Props
     abstract Resume: token: obj -> IEntity
 
-/// The reader of a download's Stream: what the server said of the file.
-[<AllowNullLiteral>]
-type IBinaryInfo =
-    abstract Info: Props
-
 /// An entity's binary slot, whatever the entity's class.
 [<AllowNullLiteral>]
 type IBinaryHandle =
     abstract Name: string
     abstract Bytes: ?opts: (string * obj) list * ?ctrl: (string * obj) list -> byte[]
     abstract Put: source: obj * ?opts: (string * obj) list * ?ctrl: (string * obj) list -> IEntity
-    abstract Stream: ?opts: (string * obj) list * ?ctrl: (string * obj) list -> Stream
-    abstract Open: ?opts: (string * obj) list * ?ctrl: (string * obj) list -> Stream
+    abstract Stream: ?opts: (string * obj) list * ?ctrl: (string * obj) list -> BinaryDownload
+    abstract Open: ?opts: (string * obj) list * ?ctrl: (string * obj) list -> BinaryDownload
     abstract Pipe: sink: obj * ?opts: (string * obj) list * ?ctrl: (string * obj) list -> IEntity
     abstract Save: path: string * ?opts: (string * obj) list * ?ctrl: (string * obj) list -> IEntity
     abstract SaveInto: dir: string * ?opts: (string * obj) list * ?ctrl: (string * obj) list -> IEntity

@@ -277,6 +277,9 @@ type internal Reading(source: Stream, signal: CancellationToken) =
 
 // ---- failures
 
+let internal abortError (ctx: Context) : ProjectNameError =
+    ctx.MakeError("request_aborted", "request aborted")
+
 /// A failure while a body was read, as the SDK's own: one that it has coded
 /// stands, and anything else is a transfer cut short, its cause kept unseen.
 let internal bodyFailure (ctx: Context) (err: exn) (count: int64) (total: int64 option) : ProjectNameError =
@@ -522,13 +525,14 @@ let internal registerLocation (ctx: Context) (requested: string) (headers: obj) 
         | Some next when here.Scheme <> next.Scheme || here.Authority <> next.Authority -> registerCapability ctx next
         | _ -> ()
 
+/// Whether the binary feature's hosts option names a URL's host, with its port or without.
+let internal isListedHost (ctx: Context) (url: Uri) : bool =
+    let hosts = transferHosts ctx
+    List.contains (lower url.Host) hosts || List.contains (lower url.Authority) hosts
+
 /// Why a file transfer may not take a redirect's hop.
 let internal hopRefusal (ctx: Context) (transfer: Props) (fetchdef: Props) (here: Uri) (next: Uri) : string option =
-    let hosts = transferHosts ctx
-
-    let listed =
-        List.contains (lower next.Host) hosts
-        || List.contains (lower next.Authority) hosts
+    let listed = isListedHost ctx next
 
     if next.Scheme <> Uri.UriSchemeHttp && next.Scheme <> Uri.UriSchemeHttps then
         Some "it leaves http and https"
@@ -538,7 +542,7 @@ let internal hopRefusal (ctx: Context) (transfer: Props) (fetchdef: Props) (here
         None
     elif isUpload transfer fetchdef && not listed then
         Some "an upload never follows a redirect to another origin"
-    elif not hosts.IsEmpty && not listed then
+    elif not (transferHosts ctx).IsEmpty && not listed then
         Some "its host is not one the binary feature's hosts option names"
     elif
         next.Scheme = Uri.UriSchemeHttp
@@ -622,7 +626,7 @@ let internal readOut (ctx: Context) (body: Stream) (signal: CancellationToken) :
         Task.Run(fun () -> body.ReadByte()).WaitAsync(signal).GetAwaiter().GetResult()
         |> ignore
     with :? OperationCanceledException when signal.IsCancellationRequested ->
-        raise (ctx.MakeError("request_aborted", "request aborted"))
+        raise (abortError ctx)
 
 /// A request that states no bytes is whole with its headers, so what its body
 /// gives is read before they go.

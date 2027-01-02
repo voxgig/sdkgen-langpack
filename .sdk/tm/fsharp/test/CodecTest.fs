@@ -14,117 +14,7 @@ open System.Threading
 open Voxgig.Struct
 open ProjectNameSdk
 open ProjectNameSdk.Util
-
-let private latin = Encoding.Latin1
-let private entities = asProps (held "entity" config) |> orElse Props
-let private names = List.sort [ for name in entities.Keys -> name ]
-let private pointsOf (name: string) (op: string) : Props list = mapsIn (propAt [ name; "op"; op; "points" ] entities)
-let private actionOf (point: Props) : string = textOf (propAt [ "select"; "$action" ] point)
-let private kindIn (part: string) (point: Props) : string = textOf (propAt [ part; "kind" ] point)
-let private mediaOf (part: string) (point: Props) : string = textOf (propAt [ part; "media" ] point)
-let private isRaw (part: string) (point: Props) : bool = "raw" = kindIn part point
-let private isFile (part: string) (point: Props) : bool = isRaw part point && isTrue (propAt [ part; "binary" ] point)
-
-let private labelOf (name: string) (op: string) (point: Props) : string =
-    let action = actionOf point
-    $"{name}.{op}" + (if "" = action then "" else ":" + action)
-
-// ---- what a call needs
-
-/// Headers that state a transfer's length, range or condition. A value of a test's own
-/// would spoil it, so a call goes without.
-let private isTransferHeader (arg: Props) : bool =
-    List.contains
-        (held "orig" arg |> orElse (fun () -> held "name" arg) |> textOf |> lower)
-        [ "accept-encoding"; "content-length"; "if-match"; "if-none-match"; "if-range"; "range" ]
-
-let private headersOf (point: Props) : Props list = mapsIn (propAt [ "args"; "header" ] point)
-let private chosenBy (point: Props) : string list = textsIn (propAt [ "select"; "exist" ] point)
-
-/// The transfer header that a call must give to reach an endpoint among others: the
-/// suite leaves that endpoint out.
-let private leftFor (name: string) (op: string) (point: Props) : string option =
-    let rivals =
-        pointsOf name op
-        |> List.filter (fun one -> "" <> actionOf point || "" = actionOf one)
-
-    if 1 = rivals.Length then
-        None
-    else
-        headersOf point
-        |> List.tryFind (fun arg -> isTransferHeader arg && List.contains (textOf (held "name" arg)) (chosenBy point))
-        |> Option.map (held "name" >> textOf)
-
-let private isReached (name: string) (op: string) (point: Props) : bool = (leftFor name op point).IsNone
-
-/// The value of each path parameter, and of each name that chooses the point.
-let private matchOf (point: Props) : Props =
-    let skipped =
-        headersOf point |> List.filter isTransferHeader |> List.map (held "name" >> textOf)
-
-    mapOf
-        [ for part in textsIn (held "parts" point) do
-              if part.StartsWith '{' then
-                  part.Trim('{', '}'), box "p1"
-
-          for arg in mapsIn (propAt [ "args"; "params" ] point) do
-              textOf (held "name" arg), "p1"
-
-          for name in chosenBy point do
-              if not (List.contains name skipped) then
-                  name, "p1" ]
-
-let private dataOf (point: Props) : Props =
-    let map = matchOf point
-
-    if "" <> actionOf point then
-        map["$action"] <- actionOf point
-
-    map
-
-// ---- an entity's slots, as the generator gives it them
-
-/// The action whose points move its bytes, the load that reads them, and each point of
-/// the one operation that writes them.
-type private Slot =
-    { Name: string
-      Read: Props option
-      Writes: (string * Props) list }
-
-let private slotsOf (name: string) : Slot list =
-    let reads = pointsOf name "load" |> List.filter (isFile "response") |> List.groupBy actionOf
-    let isUnnamedRead = reads |> List.exists (fst >> (=) "")
-
-    let writes =
-        [ for op in [ "update"; "patch"; "create" ] do
-              for point in pointsOf name op do
-                  if isFile "body" point && ("" <> actionOf point || isUnnamedRead) then
-                      actionOf point, (op, point) ]
-        |> List.groupBy fst
-        |> List.map (fun (action, all) ->
-            let op = all |> List.head |> snd |> fst
-            action, all |> List.map snd |> List.filter (fst >> (=) op))
-
-    [ for slot in List.map fst reads @ List.map fst writes |> List.distinct do
-          { Name = slot
-            Read = reads |> List.tryFind (fst >> (=) slot) |> Option.bind (snd >> List.tryFind (isReached name "load"))
-            Writes = writes |> List.tryFind (fst >> (=) slot) |> Option.map snd |> Option.defaultValue [] } ]
-
-let private slotOf (name: string) (point: Props) : Slot option =
-    slotsOf name |> List.tryFind (fun slot -> actionOf point = slot.Name)
-
-let private isSlotWrite (name: string) (point: Props) : bool =
-    slotOf name point |> Option.exists (_.Writes >> List.exists (snd >> same point))
-
-/// Whether an entity is an upload session, whose driver sends its bodies.
-let private isSession (name: string) : bool =
-    entityOf (tester []) name |> Option.exists (fun entity -> box entity :? IBinarySession)
-
-let private placed (client: ProjectNameSDK) (name: string) (point: Props) : ProjectNameEntityBase =
-    let entity = (entityOf client name).Value
-    entity.Data(pairs (matchOf point)) |> ignore
-    entity.Match(pairs (matchOf point)) |> ignore
-    entity
+open ProjectNameSdk.Test.Slots
 
 // ---- what is sent, and how it arrives
 
@@ -525,30 +415,6 @@ let codecs =
           test "what ran" (fun () -> printfn $"codec: ran {ran} case(s), {failed} failed") ]
 
 // ---- a transfer and other origins, its limits, and what core holds a file to
-
-/// A slot of an entity that is no upload session, and a point that moves it.
-type private Move =
-    { Entity: string
-      Slot: string
-      Op: string
-      Point: Props }
-
-    member this.IsRead = "load" = this.Op
-    member this.Media = mediaOf (if this.IsRead then "response" else "body") this.Point
-    member this.Handle(client: ProjectNameSDK) = handleOf (placed client this.Entity this.Point) this.Slot
-
-let private moves: Move list =
-    [ for name in names do
-          if not (isSession name) then
-              for slot in slotsOf name do
-                  for op, point in [ for point in Option.toList slot.Read -> "load", point ] @ slot.Writes do
-                      if isReached name op point then
-                          { Entity = name
-                            Slot = slot.Name
-                            Op = op
-                            Point = point } ]
-
-let private reads = moves |> List.filter _.IsRead
 
 let private firstRead () : Move =
     match reads with

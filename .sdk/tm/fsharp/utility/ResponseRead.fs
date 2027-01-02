@@ -75,7 +75,7 @@ let rec internal isJsonFailure (err: exn) : bool =
 let internal readError (ctx: Context) (status: int) (headers: obj) (err: exn) : exn =
     match err with
     | :? ProjectNameError -> err
-    | _ when ctx.Ctrl.Cancelled -> ctx.MakeError("request_aborted", "request aborted")
+    | _ when ctx.Ctrl.Cancelled -> abortError ctx
     | _ ->
         let mediatype = named "none" (Response.HeaderValue(headers, "content-type"))
 
