@@ -14,6 +14,7 @@ const TEST_ORDER = [
   'Suite.fs',
   'Runner.fs',
   'LiveFacts.fs',
+  'ExampleFacts.fs',
   'Live.fs',
   'Server.fs',
   'Steps.fs',
@@ -42,7 +43,7 @@ function testModules(model: any, _target: any, source: string[],
     const Name = nom(entity, 'Name')
     return [`${Name}EntityTest.fs`, ...(isAsked(entity) ? [`${Name}DirectTest.fs`] : [])]
   })
-  return compileOrder([...copied, 'LiveFacts.fs', 'CleanTest.fs', ...written], TEST_ORDER)
+  return compileOrder([...copied, 'LiveFacts.fs', 'ExampleFacts.fs', 'CleanTest.fs', ...written], TEST_ORDER)
 }
 
 

@@ -62,9 +62,13 @@ function fsharpField(name: string): string | null {
 }
 
 
-// An operation takes pairs, and a map within them is a `props` of its own.
-const pairs = (items: [string, string][]): string =>
-  0 === items.length ? '[]' : `[ ${items.map(([k, v]) => `${literal(k)}, ${v}`).join('; ')} ]`
+// An operation takes pairs, and a map within them is a `props` of its own. In a list
+// of one pair without parentheses, newer compilers ask whether its comma was meant as
+// a semicolon.
+const pairs = (items: [string, string][]): string => {
+  const held = items.map(([k, v]) => `${literal(k)}, ${v}`)
+  return 0 === held.length ? '[]' : 1 === held.length ? `[ (${held[0]}) ]` : `[ ${held.join('; ')} ]`
+}
 
 
 const grammar: Grammar = {
@@ -126,4 +130,5 @@ export {
   LANG,
   fsharpAccessor,
   fsharpField,
+  pairs,
 }
