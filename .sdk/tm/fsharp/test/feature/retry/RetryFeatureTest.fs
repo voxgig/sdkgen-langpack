@@ -177,8 +177,14 @@ let waits =
               check $"it took {took.ElapsedMilliseconds} ms" (8L <= took.ElapsedMilliseconds))
 
           test "ends at a cancel, and nothing more is sent" (fun () ->
-              let harness = retrying [ "minDelay", 20000; "maxDelay", 20000 ] (statuses [ 503 ])
-              endsAtCancel (fun () -> harness.Run("load", ctrl = cancelling 50))
+              let source = new CancellationTokenSource()
+
+              let harness =
+                  retrying [ "minDelay", 20000; "maxDelay", 20000 ] (fun _ _ _ ->
+                      source.CancelAfter 50
+                      answer 503 [] null)
+
+              endsAtCancel (fun () -> harness.Run("load", ctrl = [ "signal", source.Token ]))
               equal 1 harness.Sent.Length)
 
           test "is not begun once the call is cancelled" (fun () ->

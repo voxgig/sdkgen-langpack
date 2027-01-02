@@ -870,16 +870,17 @@ let sends =
 
 // ---- the tls option
 
-/// A client that asks this server once, with these values of the tls option.
-let private trusting (origin: Origin) (tls: (string * obj) list) : Props =
-    let client =
-        quiet
-            [ "base", origin.Base
-              "feature", mapOf [ "retry", off ]
-              if not tls.IsEmpty then
-                  "tls", mapOf tls ]
+/// A client of this server, with these values of the tls option.
+let private trusts (origin: Origin) (tls: (string * obj) list) : ProjectNameSDK =
+    quiet
+        [ "base", origin.Base
+          "feature", mapOf [ "retry", off ]
+          if not tls.IsEmpty then
+              "tls", mapOf tls ]
 
-    client.Direct [ "path", "/x" ]
+/// What such a client is answered.
+let private trusting (origin: Origin) (tls: (string * obj) list) : Props =
+    (trusts origin tls).Direct [ "path", "/x" ]
 
 let private pinOf (certificate: X509Certificate2) : string =
     certificate.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256)
@@ -902,7 +903,7 @@ let private joined (asked: Asked) : Answer =
 
 /// Whether a request that goes by this proxy comes to the server.
 let private arrives (proxy: string) (origin: Origin) (tls: (string * obj) list) : bool =
-    let root = (quiet [ "base", origin.Base; "tls", mapOf tls ]).GetRootCtx()
+    let root = (trusts origin tls).GetRootCtx()
     let ctx = root.Utility.MakeContext (mapOf [ "opname", "direct" ]) root
     let asked = origin.Asked.Length
 
