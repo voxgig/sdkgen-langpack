@@ -241,7 +241,33 @@ let abandoned =
               release.Set()
               equal (7.0, "header", 2) (lastOf harness)
               let total = (costOf harness).Total
-              equal (2.0, 5.0) (total.Reported, total.Estimated)) ]
+              equal (2.0, 5.0) (total.Reported, total.Estimated))
+
+          test "does not name it where it ends after the one that was answered" (fun () ->
+              let release = new ManualResetEventSlim()
+              let charged = ref (fun () -> 0)
+
+              // The first request ends past its deadline, as the second one's body is read.
+              let server =
+                  numbered (fun n ->
+                      if 1 = n then
+                          release.Wait()
+                          answer 200 [] null
+                      else
+                          let json () : obj =
+                              release.Set()
+                              soon (fun () -> 2 = charged.Value())
+                              null
+
+                          over (answer 200 [ "x-cost", "2" ] null) (mapOf [ "json", box json ]))
+
+              let features =
+                  [ "cost", stated; "timeout", [ "ms", 1000 ]; "retry", [ "retries", 1; "minDelay", 0 ] ]
+
+              let harness = Harness(features, server)
+              charged.Value <- fun () -> (costOf harness).Total.Attempts
+              check "the call failed" (harness.Run "load").Ok
+              equal (7.0, "header", 2) (lastOf harness)) ]
 
 let origins =
     /// An answer as a transport that followed a redirect reports it: with its URL.

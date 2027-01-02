@@ -36,7 +36,11 @@ type private CostPending() =
     member val Estimated = 0.0 with get, set
     member val Source = "none" with get, set
 
-    /// The attempts sent and not charged yet.
+    /// The attempt that named the source, by its number.
+    member val Named = -1 with get, set
+
+    /// The attempts sent, and those of them not charged yet.
+    member val Sent = 0 with get, set
     member val Open = 0 with get, set
 
     /// Whether the operation has ended, and whether its call is counted.
@@ -130,8 +134,9 @@ type CostFeature() =
             StructUtils.getpath (result.Body, path) |> fnumber |> Option.map ((*) (perUnit ()))
         | _ -> None
 
-    /// Adds one attempt. Under the lock.
-    let tally (pending: CostPending) (amount: float, source: string) : unit =
+    /// Adds one attempt, which names the source where no later one has: one that the
+    /// deadline gave up on can end after the one that was answered. Under the lock.
+    let tally (pending: CostPending) (number: int) (amount: float, source: string) : unit =
         pending.Attempts <- pending.Attempts + 1
         pending.Amount <- pending.Amount + amount
 
@@ -140,7 +145,10 @@ type CostFeature() =
         else
             pending.Estimated <- pending.Estimated + amount
 
-        pending.Source <- source
+        if pending.Named < number then
+            pending.Named <- number
+            pending.Source <- source
+
         total <- { total with Attempts = total.Attempts + 1 }
 
     let spend (amount: float) (reported: float) (estimated: float) (calls: int) : unit =
@@ -229,11 +237,12 @@ type CostFeature() =
         // has ended has filed its own: such an attempt is filed here.
         let op = pendingOf ctx
 
-        let pending =
+        let pending, number =
             lock gate (fun () ->
                 let pending = if isNull op || op.Closed then CostPending() else op
                 pending.Open <- pending.Open + 1
-                pending)
+                pending.Sent <- pending.Sent + 1
+                pending, pending.Sent)
 
         // One without an answer was sent all the same.
         let outcome = fattempt (fun () -> inner ctx url fetchdef)
@@ -243,7 +252,7 @@ type CostFeature() =
         lock gate (fun () ->
             if not pending.Closed then
                 pending.Open <- pending.Open - 1
-                tally pending priced)
+                tally pending number priced)
 
         if not (same pending op) then
             commit ctx pending (if isNull op then direct else callOf ctx) op
@@ -256,7 +265,7 @@ type CostFeature() =
         | null -> ()
         | pending ->
             // An attempt that the deadline gave up on was sent, and had no answer. It
-            // names the source only where no other did.
+            // names the source, as number 0, only where no other did.
             let unanswered = price ctx null null
 
             let isOwed =
@@ -265,15 +274,11 @@ type CostFeature() =
                         false
                     else
                         pending.Closed <- true
-                        let source = pending.Source
 
                         for _ in 1 .. pending.Open do
-                            tally pending unanswered
+                            tally pending 0 unanswered
 
                         pending.Open <- 0
-
-                        if "none" <> source then
-                            pending.Source <- source
 
                         // One that failed before its request cost nothing. One that the
                         // cache answered is a call, at no cost.
