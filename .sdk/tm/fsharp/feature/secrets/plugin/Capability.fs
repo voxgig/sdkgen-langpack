@@ -59,13 +59,7 @@ module internal Capability =
     /// The highest version first and none last, then the lowest priority.
     let private rank (candidate: Candidate) =
         let version = prop candidate.Provides "version"
-
-        let priority =
-            match prop candidate.Provides "priority" with
-            | JNum number when not (Double.IsNaN number) -> number
-            | _ -> 0.0
-
-        isNull version, versionrank version, priority, candidate.Pos
+        isNull version, versionrank version, bandof (prop candidate.Provides "priority"), candidate.Pos
 
     let resolvecapability (req: obj) (candidates: Candidate list) : Candidate list =
         candidates

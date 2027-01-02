@@ -559,7 +559,7 @@ and [<Sealed>] Host(settings: HostOptions) as this =
               for binding in inst.Bindings do
                   if point = binding.Point then
                       { binding with
-                          Band = Order.bandof (prop inst.Order "band") } ]
+                          Band = bandof (prop inst.Order "band") } ]
 
     let pointof (point: string) : PointSpec =
         match settings.Points.TryFind point with

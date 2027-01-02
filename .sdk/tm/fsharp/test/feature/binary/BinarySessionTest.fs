@@ -88,22 +88,26 @@ type private Host(it: Ref) =
                 else
                     None
 
+    member private _.Speaks(asked: Asked) : bool =
+        if it.IsTus then
+            "1.0.0" = asked.Header "tus-resumable"
+        else
+            "11" = asked.Header "upload-draft-interop-version"
+
     member private this.Append(asked: Asked) : Said =
         let isLast = "?1" = asked.Header "upload-complete"
         appends.Add asked
 
         let isSpoken =
             if it.IsTus then
-                "1.0.0" = asked.Header "tus-resumable"
-                && "application/offset+octet-stream" = asked.Header "content-type"
+                "application/offset+octet-stream" = asked.Header "content-type"
             else
-                "11" = asked.Header "upload-draft-interop-version"
-                && "application/partial-upload" = asked.Header "content-type"
+                "application/partial-upload" = asked.Header "content-type"
                 && isLast = (string (this.Size - asked.Body.Length) = asked.Header "upload-offset")
 
         match this.OnAppend asked.Body isLast with
         | Some said -> said
-        | None when not isSpoken -> Says(400, [], null)
+        | None when not (isSpoken && this.Speaks asked) -> Says(400, [], null)
         | None when not this.IsNext -> Says(409, this.Offset @ this.Completes false, null)
         | None ->
             this.Take asked.Body isLast
@@ -116,6 +120,7 @@ type private Host(it: Ref) =
             this.IsComplete <- it.IsTus && 0 = this.Size
             this.Created <- asked.Path
             Says(201, [ "Location", this.At asked.Path ], this.Record)
+        | "GET" when not (this.Speaks asked) -> Says(400, [], null)
         | "GET" ->
             this.Reads <- this.Reads + 1
 
@@ -233,7 +238,7 @@ let private served (block: Block) (it: Ref) : Test list =
               else
                   equal [ "?0"; "?0"; "?0"; "?0"; "?1" ] (host.Stated "upload-complete")
 
-              equal size (held "count" (Seq.last seen))
+              equal [ 1000; size ] [ for at in [ 0; seen.Count - 1 ] -> held "count" seen[at] ]
               equal [ size ] (List.distinct [ for report in seen -> held "total" report ]))
           (chunks 1000)
 
@@ -253,7 +258,7 @@ let private served (block: Block) (it: Ref) : Test list =
               equal (content 26) host.Held
               equal 6 host.Count
               equal (digest (content 26)) (held "sha256" (session.Token())))
-          (chunks 1000)
+          (bounded 1000 1)
 
       for name, source in sent do
           if isStream name then
@@ -614,6 +619,22 @@ let private scripted (block: Block) (it: Ref) : Test list =
 
               conflicts (fun () -> session.Send(content 18)) |> ignore
               equal 2 host.Reads
+
+              for said in [ []; [ "Upload-Complete", "1" ]; [ "Upload-Complete", "true" ] ] do
+                  let host = Host it
+                  let session = opened host (chunks 1000)
+
+                  host.OnAppend <-
+                      fun body isLast ->
+                          if isLast then
+                              host.Take body false
+                              says 204 said
+                          else
+                              None
+
+                  conflicts (fun () -> session.Send(content 18)) |> ignore
+                  equal 2 host.Reads
+
               let host = Host it
               let entity, session = openOn it (clientOf host (chunks 1000)) size
 
@@ -713,6 +734,14 @@ let private scripted (block: Block) (it: Ref) : Test list =
 
                   equal appends host.Count)
 
+          case "an append limit below the least is none for a rest that is smaller yet" (fun host ->
+              let session = opened host (chunks 1000)
+              host.Held <- Array.truncate (size - 400) (content 24)
+              host.OnRead <- fun () -> Some(Says(200, ("Upload-Limit", "max-append-size=500") :: host.Offset, host.Record))
+              session.Send(content 24) |> ignore
+              equal (content 24) host.Held
+              equal 1 host.Count)
+
       case "a server that rewinds after every success fails within the attempts" (fun host ->
           let session = opened host (bounded 1000 3)
 
@@ -801,6 +830,60 @@ let private scripted (block: Block) (it: Ref) : Test list =
               contains "Send() needs the size" (refused "binary_source_refused" (fun () -> session.Send source)).Message
               equal 0 host.Count)
 
+      case "a token says what record it is of, and how much of it there is" (fun _ ->
+          let entity, session = it.On(moving "http://api.test" [] [])
+          entity.Data [ "id", "s1"; "size", size ] |> ignore
+          // Resume takes no list and no map in a match.
+          let nodes: (string * obj) list = [ "list", items [ "a" ]; "map", mapOf [ "a", 1 ] ]
+          entity.Match([ "group", box "g1"; "page", 2 ] @ nodes) |> ignore
+
+          let token =
+              mapOf
+                  [ "binary$", "session"
+                    "entity", it.Entity
+                    "dialect", it.Dialect
+                    "match", mapOf [ "id", "s1"; "group", "g1"; "page", 2 ]
+                    "offset", 0
+                    "size", size ]
+
+          equal token (session.Token())
+          let resumed = session.Resume(over token (mapOf [ "offset", 7 ]))
+          check "Resume gives the same entity" (not (same entity resumed))
+          equal (held "match" token) (resumed.Data())
+          equal (over token (mapOf [ "offset", 7 ])) ((box resumed :?> IBinarySession).Token())
+          equal token (session.Token()))
+
+      case "the token of a whole upload has the size that its source gave" (fun host ->
+          let token = (opened host []).Token()
+          host.OnRead <- fun () -> Some(Says(200, host.Offset, mapOf [ "id", "s1" ]))
+          let _, other = it.On(clientOf host [])
+          let resumed = box (other.Resume(over token (mapOf [ "size", null ]))) :?> IBinarySession
+          equal null (held "size" (resumed.Token()))
+          resumed.Send(content 33) |> ignore
+          equal size (held "size" (resumed.Token())))
+
+      case "a create that failed opens no session" (fun _ ->
+          let fails = transport (fun _ _ -> answer 500 [ "Location", "/upload/s1" ] (Props()))
+          let entity, session = it.On(moving "http://api.test" [] [ fails ])
+          raised (fun () -> operate entity "create" [ "size", size ]) |> ignore
+          equal null (held "url" (session.Token())))
+
+      case "a session on another origin is sent to where the hosts option names it" (fun host ->
+          host.At <- fun path -> $"https://cdn.test{path}/s1"
+          refused "binary_redirect_refused" (fun () -> (opened host []).Send(content 34)) |> ignore
+          equal (0, 0) (host.Count, host.Reads)
+          (opened host [ "hosts", items [ "cdn.test" ] ]).Send(content 34) |> ignore
+          equal (content 34) host.Held)
+
+      case "a resumed upload is held to the size in its token" (fun host ->
+          let session = opened host []
+          let token = over (session.Token()) (mapOf [ "size", box (size - 1) ])
+          host.OnRead <- fun () -> Some(Says(200, host.Offset, mapOf [ "id", "s1" ]))
+          let resumed = box (session.Resume token) :?> IBinarySession
+          let err = refused "binary_resume_invalid" (fun () -> resumed.Send(content 32))
+          contains "sizes differ" err.Message
+          equal 0 host.Count)
+
       case "a source, a size option and a session that do not agree are refused" (fun host ->
           let session = opened host []
           let sized (size: int) () = session.Send(content 21, [ "size", size ])
@@ -865,6 +948,9 @@ let private scripted (block: Block) (it: Ref) : Test list =
               let wrong = over token (mapOf [ name, value ])
               let err = raised (fun () -> session.Resume wrong)
               check $"{name}: {show value}: {err}" ("binary_resume_invalid" = codeOf err)
+
+              if "size" = name || box -1 = value then
+                  contains "no whole offset and size" err.Message
 
           for none in [ null; box "token"; 1; Props() ] do
               refused "binary_resume_invalid" (fun () -> session.Resume none) |> ignore

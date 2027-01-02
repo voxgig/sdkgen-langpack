@@ -17,12 +17,6 @@ type Place =
 
 module internal Order =
 
-    // NaN is no band: it has no place in a sort.
-    let bandof (value: obj) : double =
-        match value with
-        | JNum number when not (Double.IsNaN number) -> number
-        | _ -> 0.0
-
     /// The bindings a `before` or an `after` names, by ref or by name.
     let private targets (spec: obj) (bindings: Binding list) : string list =
         let named (one: obj) (binding: Binding) =

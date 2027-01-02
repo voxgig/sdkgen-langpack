@@ -10,6 +10,7 @@ import { isAsked } from './TestDirect_fsharp'
 // suites, and then the program that runs them.
 const TEST_ORDER = [
   'vendor/omni/Util.fs',
+  'vendor/omni/Pattern.fs',
   'vendor/omni/Runner.fs',
   'Suite.fs',
   'Runner.fs',

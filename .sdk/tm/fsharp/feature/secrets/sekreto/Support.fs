@@ -36,9 +36,9 @@ module internal Value =
         match value with
         | :? double as n -> ValueSome n
         | :? int as n -> ValueSome(double n)
+        | :? single as n -> ValueSome(double n)
         | :? int64
         | :? uint64
-        | :? single
         | :? decimal
         | :? uint32
         | :? int16
@@ -110,17 +110,6 @@ module internal Value =
 
     /// Each run of white space replaced.
     let respace (text: string) (instead: string) : string = spaces.Replace(text, instead)
-
-    let private NUMERAL =
-        Regex(@"^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?\z", RegexOptions.CultureInvariant)
-
-    /// JavaScript's `Number(value)`, for what a store gives as a number.
-    let numberof (value: obj) : double =
-        match value with
-        | JNum n -> n
-        | :? string as text when NUMERAL.IsMatch(trim text) ->
-            Double.Parse(trim text, NumberStyles.Float, CultureInfo.InvariantCulture)
-        | _ -> nan
 
     /// The text that a base64 text encodes, or none where it is not base64.
     let unbase64 (text: string) : string option =

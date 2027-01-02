@@ -134,8 +134,8 @@ type internal Prefix(source: BinarySourceBase) =
                 None)
 
 /// A source's bytes from an offset, for one attempt each. A source that can be read again
-/// opens there anew. A stream is read once, by every slice in turn, and is spent the
-/// moment that a slice it fed fails.
+/// opens there anew. A stream is read once, by every slice in turn, and a slice of it
+/// that fails ends the upload.
 [<Sealed>]
 type internal SourceCursor(source: BinarySourceBase) =
     let guard = obj ()
@@ -183,7 +183,6 @@ type internal SourceCursor(source: BinarySourceBase) =
                 part)
 
     member _.Source = source
-    member _.Spend() : unit = isSpent <- true
 
     member _.DigestAt(ctx: Context, offset: int64) : string option = prefix.DigestAt(ctx, offset)
 
@@ -414,8 +413,6 @@ type private Upload
         elif Session.isGone status then
             raise (Session.gone ctx status)
         elif not cursor.Source.Replayable then
-            cursor.Spend()
-
             if "binary_source_spent" = Session.codeOf err then
                 again ()
             else
@@ -463,8 +460,6 @@ type private Upload
 
         let transfer =
             Session.transfer dialect "append" (dialect.AppendHeaders offset length (reach = size))
-
-        transfer["total"] <- length
 
         let failure =
             try

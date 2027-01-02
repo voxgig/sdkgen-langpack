@@ -115,7 +115,7 @@ module internal Point =
                 ("point is exclusive and has " + string refs.Length + " bindings: " + String.concat ", " refs)
                 [ "refs", strings refs ]
 
-        match bindings |> List.sortBy (fun bound -> -(Order.bandof bound.Band), bound.Ref) with
+        match bindings |> List.sortBy (fun bound -> -(bandof bound.Band), bound.Ref) with
         | winner :: shadowed ->
             { Winner = Some winner
               Shadowed = shadowed |> List.map _.Ref }

@@ -28,9 +28,8 @@ module internal Value =
         | :? double as n -> ValueSome n
         | :? int as n -> ValueSome(double n)
         | :? int64 as n -> ValueSome(double n)
-        // By its own digits: 0.1f is 0.1, not 0.10000000149011612, and a cast
-        // of the other two can miss the nearest double.
-        | :? single
+        | :? single as n -> ValueSome(double n)
+        // By their digits: a cast of these two can miss the nearest double.
         | :? decimal
         | :? uint64 ->
             let digits = (value :?> IFormattable).ToString(null, CultureInfo.InvariantCulture)
@@ -41,6 +40,13 @@ module internal Value =
         | :? sbyte as n -> ValueSome(double n)
         | :? byte as n -> ValueSome(double n)
         | _ -> ValueNone
+
+    /// A band or a priority. What is no number is none given, and so is NaN,
+    /// which has no place in a sort.
+    let bandof (value: obj) : double =
+        match value with
+        | JNum number when not (Double.IsNaN number) -> number
+        | _ -> 0.0
 
     /// The canonical's `===`.
     let same (a: obj) (b: obj) : bool =
