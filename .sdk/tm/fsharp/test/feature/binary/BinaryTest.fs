@@ -77,7 +77,9 @@ let private reading (block: Block) (move: Move) : Test list =
                 [ "start", 0; "length", 4; "last", 2 ]
                 [ "last", 0 ]
                 [ "last", 4; "start", 0 ]
-                [ "last", 4; "length", 2 ] ]
+                [ "last", 4; "length", 2 ]
+                [ "last", 4; "start", "x" ]
+                [ "start", 0; "length", 4; "last", "x" ] ]
 
           for range in ranges do
               refused "binary_range_invalid" (fun () -> (depot.Handle []).Bytes [ "range", props range ]) |> ignore
@@ -383,8 +385,8 @@ let private writing (block: Block) (move: Move) : Test list =
           let entity, handle = depot.On [ "write", false ] []
           refused "binary_denied" (fun () -> handle.Put(given, [ "digest", "md5" ])) |> ignore
 
-          for body in [ given; box content ] do
-              let args = pairs (dataOf move.Point) @ [ RawBody, body ]
+          for body in [ []; [ RawBody, given ]; [ RawBody, box content ] ] do
+              let args = pairs (dataOf move.Point) @ body
               refused "binary_denied" (fun () -> operate entity move.Op args) |> ignore
 
           equal 0 depot.Asked.Length)
@@ -460,6 +462,13 @@ let private writing (block: Block) (move: Move) : Test list =
               let asked = depot.Asked.Length
               refused "binary_source_spent" (fun () -> handle.Put source) |> ignore
               equal asked depot.Asked.Length)
+
+          case "a stream source is read once, by whatever reads it" (fun depot ->
+              let client = depot.Client [] []
+              let source = BinarySource.Stream(client, seq [ content ])
+              let read () = source.Open(client.GetRootCtx()) |> Array.concat
+              equal content (read ())
+              refused "binary_source_spent" read |> ignore)
 
           case "a stream that holds no bytes arrives with a length of zero" (fun depot ->
               let client = depot.Client [] []

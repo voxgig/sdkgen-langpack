@@ -621,7 +621,6 @@ module internal BinaryFs =
                         File.Delete part.Path
                     with _ ->
                         ()
-                | _ when isThere () -> raise (exists ctx)
                 | _ -> File.Move(part.Path, file, false)
 
         /// Only the file that this sink wrote is ever moved into place.

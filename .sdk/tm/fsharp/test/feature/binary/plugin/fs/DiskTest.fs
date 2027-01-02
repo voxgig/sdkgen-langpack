@@ -51,6 +51,13 @@ let private stuck (cuts: int ref) (calls: DiskCalls) : DiskCalls =
                 cuts.Value <- cuts.Value + 1
                 raise (noDevice ()) }
 
+let private counting (syncs: int ref) (calls: DiskCalls) : DiskCalls =
+    { calls with
+        Sync =
+            fun file ->
+                syncs.Value <- syncs.Value + 1
+                calls.Sync file }
+
 let private unsynced (calls: DiskCalls) : DiskCalls =
     { calls with Sync = fun _ -> raise (noDevice ()) }
 
@@ -69,8 +76,10 @@ let private resuming (move: Move) : Test list =
           let path = folder.File "w.bin"
           let served = Served(move, (fun _ _ _ -> quarters ()))
           let save () = (served.On []).Save(path, keeps)
-          let err = failing' full' (fun () -> refused "binary_path_refused" save)
-          equal 1 served.Count
+          let syncs = ref 0
+          let err = failing' (full' >> counting syncs) (fun () -> refused "binary_path_refused" save)
+          check "the error has no cause" (err.Cause :? IOException)
+          equal (1, 1) (served.Count, syncs.Value)
           let offset = toInt (held "offset" err.Resume)
           check "the error holds no token" (0 < offset)
           let part = textOf (held "part" err.Resume)

@@ -251,14 +251,20 @@ let private reading (move: Move) : Test list =
               let tape = new Tape(blank 64 1024)
               use stream = ((answers 200 [] tape).On []).Stream()
               let buffer = Array.zeroCreate<byte> 1024
-              equal 0 (stream.Read(buffer, 0, 0))
-              check "a read of nothing took a piece" (tape.Taken <= 1)
 
               for _ in 1..3 do
                   equal 1024 (stream.Read(buffer, 0, 1024))
                   Thread.Sleep 5
 
               check $"{tape.Taken} pieces were taken for 3 read" (tape.Taken <= 3 + 3))
+
+          case "a read of nothing waits for nothing" (fun () ->
+              let late (_: int) : byte[] =
+                  Thread.Sleep 1000
+                  raise (IOException "late")
+
+              use stream = ((answers 200 [] (new Tape(late))).On []).Stream()
+              equal 0 (stream.Read([||], 0, 0)))
 
           case "Pipe into a function that raises is a failed call, and lets the body go" (fun () ->
               let tape = new Tape(blank 4 100)
@@ -439,6 +445,37 @@ let private saving (move: Move) : Test list =
           refused "binary_truncated" save |> ignore
           equal [] folder.Names)
 
+      case "a file that took the partial's place is left there as the download fails" (fun folder ->
+          let part = ref ""
+
+          let swaps (_: Props) : unit =
+              if "" = part.Value then
+                  part.Value <- folder.File(List.exactlyOne folder.Names)
+                  File.Move(part.Value, part.Value + ".away")
+                  File.WriteAllText(part.Value, "mine")
+
+          let served = answers 200 [ "content-length", "1000" ] (new Tape(breaking file[..99]))
+          let ctrl: (string * obj) list = [ "progress", box swaps ]
+          let save () = (served.On [ "attempts", 1 ]).Save(folder.File "p.bin", ctrl = ctrl)
+          refused "binary_truncated" save |> ignore
+          equal "mine" (File.ReadAllText part.Value))
+
+      if not (OperatingSystem.IsWindows()) then
+          case "a destination that became a link as the file came stays one" (fun folder ->
+              let victim = folder.With("victim.bin", latin.GetBytes "mine")
+              let path = folder.File "d.bin"
+
+              let links (_: Props) : unit =
+                  if not (File.Exists path) then
+                      File.CreateSymbolicLink(path, victim) |> ignore
+
+              let handle = (answers 200 [] file).On []
+              let save () = handle.Save(path, [ "overwrite", true ], [ "progress", box links ])
+              contains "became a link" (refused "binary_path_refused" save).Message
+              equal victim (File.ResolveLinkTarget(path, false)).FullName
+              equal "mine" (File.ReadAllText victim)
+              equal [ "d.bin"; "victim.bin" ] folder.Names)
+
       case "a cancel from another thread ends a Save that stalls, and leaves nothing" (fun folder ->
           use depot = new Depot(move)
           depot.Fails Stall
@@ -591,17 +628,21 @@ let private resuming (move: Move) : Test list =
           untouched kept)
 
       keeping "a token is for its record in any order of its names, and as an error shows it" (fun kept ->
-          let matching = asProps (held "match" kept.Token)
-          let turned = over kept.Token (mapOf [ "match", mapOf (List.rev (pairs matching)) ])
+          let matching = over (asProps (held "match" kept.Token)) (mapOf [ "zone", "z1" ])
           let hidden: (string * obj) list = [ "values", listOf [ yield! matching.Values ]; "min", 1 ]
           let served = Served(move, (fun _ _ _ -> rest 5000 []))
-          let handle = move.Handle(served.Client [] [ "clean", mapOf hidden ])
+          let entity, handle = move.On(served.Client [] [ "clean", mapOf hidden ])
+          entity.Match(pairs matching) |> ignore
+          let turned = mapOf (List.rev (pairs matching))
           let shown = mapOf [ for name, _ in pairs matching -> name, box "[redacted]" ]
 
-          for token in [ turned; over kept.Token (mapOf [ "match", shown ]) ] do
+          for given in [ turned; shown ] do
+              let token = over kept.Token (mapOf [ "match", given ])
+              let seen = List<Props>()
               File.WriteAllBytes(kept.Part, head)
-              handle.Save(kept.Path, [ "resume", token; "overwrite", true ]) |> ignore
-              equal full (File.ReadAllBytes kept.Path))
+              handle.Save(kept.Path, [ "resume", token; "overwrite", true ], [ told seen ]) |> ignore
+              equal full (File.ReadAllBytes kept.Path)
+              equal [ box 1; false ] [ for name in [ "attempt"; "restarted" ] -> held name (Seq.last seen) ])
 
       keeping "an answer of 200 is a whole file, whatever range it names" (fun kept ->
           let given: (string * obj) list = [ "content-range", "bytes 5000-19999/20000" ]
@@ -615,6 +656,25 @@ let private resuming (move: Move) : Test list =
           handle.Save(kept.Path, [ "resume", kept.Token ], [ told seen ]) |> ignore
           equal full (File.ReadAllBytes kept.Path)
           equal [ box 1; true ] [ for name in [ "attempt"; "restarted" ] -> held name (Seq.last seen) ])
+
+      case "a file that started again and broke keeps a partial that its token resumes" (fun folder ->
+          let next: (string * obj) list = [ "etag", "\"k2\"" ]
+
+          let served =
+              Served(
+                  move,
+                  fun count _ _ ->
+                      match count with
+                      | 1 -> cut []
+                      | 2 -> opening move next (new Tape(breaking head))
+                      | _ -> rest 5000 next
+              )
+
+          let save (opts: (string * obj) list) () = (served.On [ "attempts", 2 ]).Save(folder.File "g.bin", opts)
+          let err = refused "binary_truncated" (save [ "keepPartial", true ])
+          save [ "resume", err.Resume ] () |> ignore
+          equal full (File.ReadAllBytes(folder.File "g.bin"))
+          equal [ "g.bin" ] folder.Names)
 
       case "a file that started again is gone on with under its new validator" (fun folder ->
           let next: (string * obj) list = [ "etag", "\"k2\"" ]
@@ -683,12 +743,14 @@ let private resuming (move: Move) : Test list =
           equal 2 served.Count
           equal [] folder.Names)
 
-      for title, body in
-          [ "none of it came", (fun _ -> raise (IOException "cut at /local/x"))
-            "all of it came", breaking full ] do
-          case $"a body that broke once {title} keeps no partial file" (fun folder ->
-              let handle = Served(move, (fun _ _ _ -> opening move [] (new Tape(body)))).On [ "attempts", 1 ]
+      for title, attempts, body in
+          [ "none of it came", 3, (fun _ -> raise (IOException "cut at /local/x"))
+            "all of it came", 1, breaking full ] do
+          case $"a body that broke once {title} is not asked for again, and keeps no partial file" (fun folder ->
+              let served = Served(move, (fun _ _ _ -> opening move [] (new Tape(body))))
+              let handle = served.On [ "attempts", attempts ]
               let err = broken (fun () -> handle.Save(folder.File "g.bin", [ "keepPartial", true ]))
+              equal 1 served.Count
               equal [ null; null ] [ err.Resume; handle.Token() ]
               equal [] folder.Names)
 
@@ -706,11 +768,18 @@ let private resuming (move: Move) : Test list =
           equal 1 served.Count
           equal [] kept.Folder.Names)
 
-      case "a continuation that starts elsewhere is final" (fun folder ->
-          let served = broken' [] (fun () -> rest 6000 [])
-          refused "binary_truncated" (fun () -> (served.On []).Save(folder.File "g.bin")) |> ignore
-          equal 2 served.Count
-          equal [] folder.Names)
+      for title, given in
+          [ "starts elsewhere", (fun () -> rest 6000 [])
+            "ends before the file does",
+            (fun () ->
+                let range: (string * obj) list = [ "content-range", $"bytes 5000-7999/{full.Length}" ]
+                continuing move 5000 range full[5000..7999]) ] do
+          case $"a continuation that {title} is final" (fun folder ->
+              let served = broken' [] given
+              let err = refused "binary_truncated" (fun () -> (served.On []).Save(folder.File "g.bin"))
+              contains "other than the rest" err.Message
+              equal 2 served.Count
+              equal [] folder.Names)
 
       for title, given in
           [ "another media type", [ "content-type", box "text/html" ]
@@ -802,33 +871,37 @@ let private resuming (move: Move) : Test list =
           use elsewhere = new Folder()
           let served, handle, _ = kept.Resume [] (fun () -> rest 5000 [])
 
-          let refuses (path: string) (token: Props) : unit =
-              refused "binary_resume_invalid" (fun () -> handle.Save(path, [ "resume", token ])) |> ignore
+          let refuses (why: string) (path: string) (token: Props) : unit =
+              let save () = handle.Save(path, [ "resume", token ])
+              contains why (refused "binary_resume_invalid" save).Message
               equal 0 served.Count
 
           let part, away = kept.Part, kept.Part + ".away"
           let victim = elsewhere.With("victim.bin", kept.Bytes)
           File.Move(part, away)
           File.CreateSymbolicLink(part, victim) |> ignore
-          refuses kept.Path kept.Token
+          refuses "cannot be opened (ELOOP)" kept.Path kept.Token
           equal head (File.ReadAllBytes victim)
           File.Delete part
+          Directory.CreateDirectory part |> ignore
+          refuses "not a file of this download alone" kept.Path kept.Token
+          Directory.Delete part
           File.Move(away, part)
 
           if not (OperatingSystem.IsWindows()) then
               use linked = Diagnostics.Process.Start("ln", [ part; elsewhere.File "hard" ])
               linked.WaitForExit()
-              refuses kept.Path kept.Token
+              refuses "not a file of this download alone" kept.Path kept.Token
               File.Delete(elsewhere.File "hard")
 
           let other = Array.mapi (fun at one -> if 100 = at then ~~~one else one) kept.Bytes
           File.WriteAllBytes(part, other)
-          refuses kept.Path kept.Token
+          refuses "does not hold the bytes it was kept with" kept.Path kept.Token
           equal other kept.Bytes
           File.WriteAllBytes(part, head)
-          refuses (kept.Folder.File "z.bin") kept.Token
-          refuses (kept.Folder.File "k") kept.Token
-          refuses kept.Path (over kept.Token (mapOf [ "sha256", null ]))
+          refuses "no partial file of this destination" (kept.Folder.File "z.bin") kept.Token
+          refuses "no partial file of this destination" (kept.Folder.File "k") kept.Token
+          refuses "does not bind" kept.Path (over kept.Token (mapOf [ "sha256", null ]))
           untouched kept)
 
       keeping "a partial swapped for a link as it is written is never moved into place" (fun kept ->
@@ -843,11 +916,12 @@ let private resuming (move: Move) : Test list =
                   File.Move(kept.Part, kept.Part + ".away")
                   File.CreateSymbolicLink(kept.Part, victim) |> ignore
 
-          let save () = handle.Save(kept.Path, [ "resume", kept.Token ], [ "progress", box swaps ])
+          File.WriteAllText(kept.Path, "old")
+          let opts: (string * obj) list = [ "resume", kept.Token; "overwrite", true ]
+          let save () = handle.Save(kept.Path, opts, [ "progress", box swaps ])
           refused "binary_resume_invalid" save |> ignore
           check "no progress was told" isSwapped
-          equal "mine" (File.ReadAllText victim)
-          check "the destination was written" (not (File.Exists kept.Path)))
+          equal [ "mine"; "old" ] [ File.ReadAllText victim; File.ReadAllText kept.Path ])
 
       case "a failed Save's token is on its error, and stays as the slot saves another file" (fun folder ->
           let served =
@@ -929,23 +1003,35 @@ let private writing (move: Move) : Test list =
               let retry = mapOf [ "active", box true; "delay", mapOf [ "min", 1; "max", 2 ] ]
               let sent = List<byte[]>()
 
+              let content = some 200000
+              let first = ref Stream.Null
+
               let served =
                   Served(
                       move,
                       fun count _ fetchdef ->
-                          sent.Add(contentIn (held "body" fetchdef))
-                          said (if 1 = count then 503 else 200) []
+                          let body = held "body" fetchdef :?> Stream
+
+                          if 1 = count then
+                              first.Value <- body
+                              body.ReadExactly(some 1000, 0, 1000)
+                              said 503 []
+                          else
+                              sent.Add(contentIn body)
+                              // A read of the first attempt that lands now is not counted.
+                              contentIn first.Value |> ignore
+                              said 200 []
                   )
 
               // By its key, a POST too may be sent again.
               let headers = mapOf [ "idempotency-key", "k1" ]
               let client = served.Client [] [ "headers", headers; "feature", mapOf [ "retry", retry ] ]
-              let source = BinarySource.Path(client, folder.With("again.bin", file))
+              let source = BinarySource.Path(client, folder.With("again.bin", content))
               let seen = List<Props>()
               (move.Handle client).Put(source, ctrl = [ told seen ]) |> ignore
-              equal [ file; file ] (List.ofSeq sent)
+              equal [ content ] (List.ofSeq sent)
               let last = Seq.last seen
-              equal [ box file.Length; 2; true ] [ for name in [ "count"; "attempt"; "restarted" ] -> held name last ])
+              equal [ box content.Length; 2; true ] [ for name in [ "count"; "attempt"; "restarted" ] -> held name last ])
 
       if has "fs" then
           case "a source has the name given, else that of its file, and a path that is none is refused" (fun () ->
@@ -973,6 +1059,18 @@ let private writing (move: Move) : Test list =
               let source (client: ProjectNameSDK) : obj = BinarySource.Path(client, path)
               let err = refused "binary_source_refused" (fun () -> put (Served(move, reply)) [] source)
               contains "changed size" err.Message
+              equal 0 (holders path))
+
+          case "an upload that is answered early lets its file go" (fun () ->
+              use folder = new Folder()
+              let path = folder.With("source.bin", some 200000)
+
+              let reply (_: int) (_: string) (fetchdef: Props) : obj =
+                  (held "body" fetchdef :?> Stream).ReadExactly(some 1000, 0, 1000)
+                  said 413 []
+
+              let source (client: ProjectNameSDK) : obj = BinarySource.Path(client, path)
+              refused "request_status" (fun () -> put (Served(move, reply)) [] source) |> ignore
               equal 0 (holders path))
 
           case "a file that is gone since it was named is refused, and no path is shown" (fun () ->
@@ -1060,6 +1158,15 @@ let private writing (move: Move) : Test list =
                   let err = refused "binary_source_refused" (fun () -> put (taking (List())) [] source)
                   let what = if size < 5L then "more than" else "5 of"
                   contains $"gave {what} the {size} bytes it declared" err.Message)
+
+          case "a source that fails as it is sent says why, whatever the transport makes of it" (fun () ->
+              let reply (_: int) (_: string) (fetchdef: Props) : obj =
+                  raised (fun () -> contentIn (held "body" fetchdef)) |> ignore
+                  raise (IOException "broken pipe")
+
+              let source = streamed (Some 10L) (seq [ some 5 ])
+              let err = refused "binary_source_refused" (fun () -> put (Served(move, reply)) [] source)
+              contains "gave 5 of the 10 bytes it declared" err.Message)
 
           case "a stream longer than it declares gives no request all of that length" (fun () ->
               let mutable got = 0
