@@ -5,8 +5,10 @@
 module ProjectNameSdk.Util.Media
 
 open System
+open System.Globalization
 open System.IO
 open System.Text
+open System.Text.RegularExpressions
 open System.Threading
 open System.Threading.Tasks
 open ProjectNameSdk
@@ -38,6 +40,40 @@ type internal TextJson(text: string, value: obj) =
         match held "json" answer with
         | :? TextJson as json -> json.IsUnread(textOr null (held "body" answer))
         | _ -> false
+
+let private fixdate =
+    Regex(
+        @"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
+        + @"([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT\z",
+        RegexOptions.CultureInvariant
+    )
+
+let private months =
+    "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".Split ' ' |> List.ofArray
+
+/// The wait that a Retry-After header asks for, in milliseconds: so many seconds,
+/// or until a date as RFC 9110 writes one.
+let internal retryAfterMs (value: string) (now: int64) : int64 option =
+    let text = value.Trim(' ', '\t')
+
+    if "" <> text && Seq.forall Char.IsAsciiDigit text then
+        match Int64.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture) with
+        | true, seconds when seconds < Int64.MaxValue / 1000L -> Some(seconds * 1000L)
+        | _ -> Some Int64.MaxValue
+    else
+        let parts = fixdate.Match text
+        let number (at: int) = int64 parts.Groups[at].Value
+
+        match List.tryFindIndex ((=) parts.Groups[2].Value) months with
+        | Some month when
+            1L <= number 1 && number 1 <= 31L && number 4 <= 23L && number 5 <= 59L && number 6 <= 60L
+            ->
+            // A day past its month's last is one of the next, and a second may leap.
+            let first = DateTime(max 1 (int (number 3)), month + 1, 1)
+            let days = int64 (first - DateTime.UnixEpoch).TotalDays + number 1 - 1L
+            let at = (((days * 24L + number 4) * 60L + number 5) * 60L + number 6) * 1000L
+            Some(max 0L (at - now))
+        | _ -> None
 
 /// A server's event stream: text, and no record. A 204 or a 304 has no body.
 let internal isEventStream (status: int) (headers: obj) : bool =

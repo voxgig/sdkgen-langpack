@@ -664,7 +664,7 @@ type TestFeature() =
     /// `{ min, max }`, the first `errorTimes` calls without a connection, the first
     /// `failTimes` answered by `failStatus`, or no network at all where `offline`.
     /// It counts the calls, so a test gets the same each time.
-    let simulated (net: Props) : Context -> string -> Props -> obj =
+    let simulated (net: Props) (sleep: (int -> unit) option) : Context -> string -> Props -> obj =
         let latency =
             match held "latency" net with
             | :? Props as range ->
@@ -672,12 +672,12 @@ type TestFeature() =
                 least + max 0 (foptInt range "max" least - least) / 2
             | _ -> foptInt net "latency" 0
 
-        let faults = bodyFaults (held "body" net) (fun ms -> fwait net null ms |> ignore)
+        let faults = bodyFaults (held "body" net) (fwait sleep CancellationToken.None >> ignore)
 
         fun ctx url fetchdef ->
             let call = Interlocked.Increment &calls
 
-            if fwait net fetchdef latency then
+            if fwait sleep (signalOf fetchdef) latency then
                 raise (ctx.MakeError("request_aborted", "request aborted"))
             elif isTrue (held "offline" net) then
                 raise (ctx.MakeError("netsim_offline", $"Simulated network offline (URL was: \"{url}\")"))
@@ -761,5 +761,5 @@ type TestFeature() =
 
         ctx.Utility.Fetcher <-
             match held "net" options with
-            | :? Props as net -> simulated net
+            | :? Props as net -> simulated net (foptSleep this.Name "net.sleep" options)
             | _ -> transport

@@ -33,7 +33,26 @@ main: kit: target: fsharp: publish: {
 }
 
 
-main: kit: target: fsharp: feature: carries: test: true
+main: kit: target: fsharp: feature: carries: {
+  audit: true
+  cache: true
+  clienttrack: true
+  cost: true
+  debug: true
+  idempotency: true
+  log: true
+  metrics: true
+  netsim: true
+  paging: true
+  proxy: true
+  ratelimit: true
+  rbac: true
+  retry: true
+  streaming: true
+  telemetry: true
+  test: true
+  timeout: true
+}
 
 
 main: kit: target: fsharp: make: unix: ['publish']

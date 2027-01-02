@@ -1,13 +1,13 @@
 // ProjectName SDK - what the features share: the readers of their options, a clock
-// and a sleep that a test can give, and the headers of a request and of an answer.
+// and a sleep that a program can give, the outcome of a request, and its headers.
 
 [<AutoOpen>]
 module ProjectNameSdk.Feature.FeatureOptions
 
 open System
-open System.Collections
 open System.Collections.Generic
 open System.Globalization
+open System.Runtime.ExceptionServices
 open System.Security.Cryptography
 open System.Threading
 open ProjectNameSdk
@@ -37,44 +37,147 @@ let internal foptInt (options: Props) (key: string) (alt: int) : int =
     |> min (float Int32.MaxValue)
     |> int
 
+/// A number, or a text that is one, as an answer may give it.
+let internal fnumber (value: obj) : float option =
+    let number =
+        match value with
+        | :? string as text ->
+            match Double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture) with
+            | true, number -> number
+            | _ -> nan
+        | _ -> foptNum (mapOf [ "value", value ]) "value" nan
+
+    if Double.IsFinite number then Some number else None
+
 let internal foptStr (options: Props) (key: string) (alt: string) : string =
     match held key options with
     | Filled text -> text
     | _ -> alt
 
-let internal foptStrList (options: Props) (key: string) : string list = textsIn (held key options)
+/// A list of texts, and None where the option is not set: an empty one is a list.
+let internal foptStrList (options: Props) (key: string) : string list option =
+    match held key options with
+    | null -> None
+    | texts -> Some(textsIn texts)
 
-// ---- time
+// ---- functions
 
-/// A sleep of so many milliseconds: the `sleep` option, a function of an int.
-let internal foptSleep (options: Props) : int -> unit =
-    match held "sleep" options with
-    | :? (int -> unit) as sleep -> sleep
-    | _ ->
-        fun ms ->
-            if 0 < ms then
-                Thread.Sleep ms
+/// A function given as an option, by the types that it may have. One of other
+/// types is refused, as .NET could not call it.
+let private foptFn (name: string) (key: string) (form: string) (read: obj -> 'F option) (options: Props) : 'F option =
+    match propAt (List.ofArray (key.Split '.')) options with
+    | null -> None
+    | given ->
+        match read given with
+        | Some call -> Some call
+        | None ->
+            let at = SdkOption.featurePath name key
+            raise (ProjectNameError("options_invalid", $"the {at} option is not a function {form}", null))
 
-/// Sleeps, and ends at once where the caller's signal is cancelled: whether it is.
+/// The time in milliseconds: the `now` option, or the system's clock.
+let internal foptNow (name: string) (options: Props) : unit -> int64 =
+    options
+    |> foptFn name "now" "unit -> int64" (function
+        | :? (unit -> int64) as now -> Some now
+        | :? (unit -> int) as now -> Some(now >> int64)
+        | :? (unit -> float) as now -> Some(now >> int64)
+        | _ -> None)
+    |> Option.defaultValue (fun () -> DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+
+/// A wait of so many milliseconds that stands in for a real one.
+let internal foptSleep (name: string) (key: string) (options: Props) : (int -> unit) option =
+    options
+    |> foptFn name key "int -> unit" (function
+        | :? (int -> unit) as sleep -> Some sleep
+        | _ -> None)
+
+/// What a feature hands a record to. F# gives a function whose parameter names no
+/// type an obj. One that fails never changes the outcome of the call.
+let internal foptSink (name: string) (key: string) (options: Props) : (Props -> unit) option =
+    options
+    |> foptFn name key "IDictionary<string, obj> -> unit" (function
+        | :? (Props -> unit) as sink -> Some sink
+        | :? (IDictionary<string, obj> -> unit) as sink -> Some(fun record -> sink record)
+        | :? (obj -> unit) as sink -> Some(fun record -> sink record)
+        | _ -> None)
+    |> Option.map (fun sink record ->
+        try
+            sink record
+        with _ ->
+            ())
+
+/// A maker of ids, by the kind of each.
+let internal foptIdgen (name: string) (options: Props) : (string -> string) option =
+    options
+    |> foptFn name "idgen" "string -> string" (function
+        | :? (string -> string) as idgen -> Some idgen
+        | :? (obj -> string) as idgen -> Some(fun kind -> idgen kind)
+        | _ -> None)
+
+let internal foptKeygen (name: string) (options: Props) : (unit -> string) option =
+    options
+    |> foptFn name "keygen" "unit -> string" (function
+        | :? (unit -> string) as keygen -> Some keygen
+        | _ -> None)
+
+// ---- waits and outcomes
+
+/// Waits, and ends at once where the caller's signal is cancelled: whether it is.
 /// A `sleep` that was given is asked once the signal was read, and then again.
-let internal fwait (options: Props) (fetchdef: Props) (ms: int) : bool =
-    let signal = signalOf fetchdef
-
+let internal fwait (sleep: (int -> unit) option) (signal: CancellationToken) (ms: int) : bool =
     if not signal.IsCancellationRequested && 0 < ms then
-        match held "sleep" options with
-        | :? (int -> unit) as sleep -> sleep ms
-        | _ when signal.CanBeCanceled -> signal.WaitHandle.WaitOne ms |> ignore
-        | _ -> Thread.Sleep ms
+        match sleep with
+        | Some sleep -> sleep ms
+        | None when signal.CanBeCanceled -> signal.WaitHandle.WaitOne ms |> ignore
+        | None -> Thread.Sleep ms
 
     signal.IsCancellationRequested
 
-/// The time in milliseconds: the `now` option, a function of unit.
-let internal foptNow (options: Props) : unit -> int64 =
-    match held "now" options with
-    | :? (unit -> int64) as now -> now
-    | :? (unit -> int) as now -> now >> int64
-    | :? (unit -> float) as now -> now >> int64
-    | _ -> fun () -> DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+let internal faborted (ctx: Context) : exn =
+    ctx.MakeError("request_aborted", "request aborted")
+
+/// What a request gave, a failure included, for a wrapper that acts on either.
+let internal fattempt (send: unit -> obj) : Result<obj, exn> =
+    try
+        Ok(send ())
+    with err ->
+        Error err
+
+/// The answer, or the failure again, with the stack that it came with.
+let internal fsettle (outcome: Result<obj, exn>) : obj =
+    match outcome with
+    | Ok answer -> answer
+    | Error err ->
+        ExceptionDispatchInfo.Throw err
+        null
+
+/// Whether an operation ended well. An answer of status 400 and up reaches PreDone
+/// before the pipeline raises.
+let internal fsucceeded (ctx: Context) : bool =
+    not (isNull ctx.Result) && ctx.Result.Ok && isNull ctx.Result.Err
+
+/// The entity and the name of a call's operation, `_` for what it has not.
+let internal fcalled (ctx: Context) : string * string =
+    let named (name: string) = if String.IsNullOrEmpty name then "_" else name
+
+    if isNull ctx.Op then
+        "_", "_"
+    else
+        named ctx.Op.Entity, named ctx.Op.Name
+
+/// The newest records of a feature, no more than its `max`.
+[<Sealed>]
+type internal Newest(most: int) =
+    let records = Queue<Props>()
+
+    member _.Add(record: Props) : unit =
+        lock records (fun () ->
+            records.Enqueue record
+
+            while max 0 most < records.Count do
+                records.Dequeue() |> ignore)
+
+    member _.List: Props list = lock records (fun () -> List.ofSeq records)
 
 // ---- headers
 
@@ -93,15 +196,21 @@ let internal fheaderSetDefault (headers: Props) (name: string) (value: string) :
 let internal fpercall (ctx: Context) (names: string list) : unit =
     ctx.Out["percall"] <- textsIn (held "percall" ctx.Out) @ names |> Seq.map box |> Items
 
+/// A header that a feature names through its `headers` option.
+let internal fheaderName (options: Props) (key: string) (alt: string) : string =
+    foptStr (asProps (held "headers" options)) key alt
+
 /// The status of an answer, where it has one.
 let internal fresStatus (answer: obj) : int option =
     match prop "status" answer with
     | null -> None
     | status -> Some(toInt status) |> Option.filter (fun status -> -1 <> status)
 
-/// A header of an answer, where it is a text.
+/// A header of an answer, as its text: a program's own transport may give a number.
 let internal fresHeader (answer: obj) (name: string) : string option =
-    fheaderGet (prop "headers" answer) name |> Option.bind (textOr null >> Option.ofObj)
+    fheaderGet (prop "headers" answer) name
+    |> Option.bind Option.ofObj
+    |> Option.map (headerText name)
 
 // ---- texts
 
