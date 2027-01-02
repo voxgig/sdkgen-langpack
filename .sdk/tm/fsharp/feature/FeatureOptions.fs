@@ -191,9 +191,15 @@ let internal fheaderSetDefault (headers: Props) (name: string) (value: string) :
     if not (isNull headers) && (fheaderGet headers name).IsNone then
         headers[name] <- value
 
-/// Names the headers that a feature wrote anew for this call, which the cache
-/// leaves out of its key.
-let internal fpercall (ctx: Context) (names: string list) : unit =
+/// Writes headers that are each call's own, in place of a caller's. The cache leaves
+/// their names out of its key.
+let internal fheaderRenew (ctx: Context) (headers: (string * string) list) : unit =
+    let names = List.map fst headers
+    dropHeaders ctx.Spec.Headers names
+
+    for name, value in headers do
+        ctx.Spec.Headers[name] <- value
+
     ctx.Out["percall"] <- textsIn (held "percall" ctx.Out) @ names |> Seq.map box |> Items
 
 /// A header that a feature names through its `headers` option.

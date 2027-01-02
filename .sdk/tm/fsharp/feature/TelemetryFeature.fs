@@ -68,15 +68,11 @@ type TelemetryFeature() =
         | :? Props as span when not (isNull ctx.Spec) ->
             let trace, own = textOf span["traceId"], textOf span["spanId"]
 
-            let headers =
+            fheaderRenew
+                ctx
                 [ fheaderName options "trace" "X-Trace-Id", trace
                   fheaderName options "span" "X-Span-Id", own
                   fheaderName options "parent" "traceparent", $"00-{trace}-{own}-01" ]
-
-            for name, value in headers do
-                ctx.Spec.Headers[name] <- value
-
-            fpercall ctx (List.map fst headers)
         | _ -> ()
 
     override _.PreDone(ctx) = close ctx (fsucceeded ctx)

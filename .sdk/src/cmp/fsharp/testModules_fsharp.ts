@@ -19,6 +19,7 @@ const TEST_ORDER = [
   'Steps.fs',
   'Flow.fs',
   'OmniResolver.fs',
+  'feature/Harness.fs',
   '',
   'SharedConfigTest.fs',
   'Main.fs',

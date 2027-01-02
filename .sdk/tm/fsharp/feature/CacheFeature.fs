@@ -258,6 +258,10 @@ type CacheFeature() =
                 failed["json"] <- box (fun () -> fsettle (Error err))
                 failed
             | Ok given ->
+                // No one reads what the replay stands in for.
+                if not (Response.HasBody map) then
+                    release map
+
                 let kept, data = keep map given isUnread
 
                 let entry =

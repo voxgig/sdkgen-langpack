@@ -13,23 +13,7 @@ let private rounds = 200
 let private width = 8
 let private ops = 32
 
-/// Runs this on threads released together, and gives what it raised.
-let private atOnce (body: int -> unit) : exn list =
-    use start = new Barrier(width)
-    let raised = ConcurrentQueue<exn>()
-
-    let threads =
-        [ for n in 1..width ->
-              Thread(fun () ->
-                  try
-                      start.SignalAndWait()
-                      body n
-                  with err ->
-                      raised.Enqueue err) ]
-
-    threads |> List.iter _.Start()
-    threads |> List.iter _.Join()
-    List.ofSeq raised
+let private atOnce = crowd width
 
 /// A live client whose transport answers at once. A project may start a rate limit for
 /// every client, which would hold these requests.

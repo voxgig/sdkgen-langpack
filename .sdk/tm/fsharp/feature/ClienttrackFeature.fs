@@ -48,6 +48,4 @@ type ClienttrackFeature() =
             // What a caller wrote stands.
             fheaderSetDefault ctx.Spec.Headers (fheaderName options "agent" "User-Agent") name
             fheaderSetDefault ctx.Spec.Headers (fheaderName options "client" "X-Client-Id") session
-            let request = fheaderName options "request" "X-Request-Id"
-            ctx.Spec.Headers[request] <- id
-            fpercall ctx [ request ]
+            fheaderRenew ctx [ fheaderName options "request" "X-Request-Id", id ]

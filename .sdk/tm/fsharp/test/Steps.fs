@@ -5,10 +5,12 @@
 module ProjectNameSdk.Test.Steps
 
 open System
+open System.Collections.Concurrent
 open System.Collections.Generic
 open System.IO
 open System.Reflection
 open System.Text
+open System.Threading
 open ProjectNameSdk
 open ProjectNameSdk.Util
 
@@ -74,6 +76,28 @@ type Counted() =
 
         base.Dispose disposing
 
+/// Runs this on so many threads released together, and gives what it raised.
+let crowd (width: int) (body: int -> unit) : exn list =
+    use start = new Barrier(width)
+    let raised = ConcurrentQueue<exn>()
+
+    let threads =
+        [ for n in 1..width ->
+              Thread(fun () ->
+                  try
+                      start.SignalAndWait()
+                      body n
+                  with err ->
+                      raised.Enqueue err) ]
+
+    threads |> List.iter _.Start()
+    threads |> List.iter _.Join()
+    List.ofSeq raised
+
+/// Waits for what another thread is about to do.
+let soon (holds: unit -> bool) : unit =
+    check "it did not happen within 5 s" (SpinWait.SpinUntil(holds, 5000))
+
 let verbs =
     [ "load", "GET"; "create", "POST"; "update", "PUT"; "patch", "PATCH"; "remove", "DELETE" ]
 
@@ -84,6 +108,12 @@ let texted (media: string) (text: string) : Props =
           "headers", mapOf [ "content-type", media ]
           "body", text
           "json", box (fun () -> readJson text) ]
+
+/// An entity of the test's own, by any name.
+type Thing(client: SdkClient, name: string) =
+    inherit ProjectNameEntityBase(client, [], name)
+    do base.Begin()
+    override _.Make() : IEntity = Thing(client, name)
 
 /// A client whose every operation takes the test's point and answer. Its hooks are
 /// the test's alone, so that no feature of the project takes a part.

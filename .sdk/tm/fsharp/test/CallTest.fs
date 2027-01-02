@@ -10,11 +10,6 @@ open System.Threading
 open ProjectNameSdk
 open ProjectNameSdk.Util
 
-type private Thing(client: SdkClient, name: string) =
-    inherit ProjectNameEntityBase(client, [], name)
-    do base.Begin()
-    override _.Make() : IEntity = Thing(client, name)
-
 /// An endpoint for one path, each of whose parameters the call gives.
 let private route (path: string) (point: (string * obj) list) : Props =
     let parts = List.ofArray (path.Trim('/').Split '/')
