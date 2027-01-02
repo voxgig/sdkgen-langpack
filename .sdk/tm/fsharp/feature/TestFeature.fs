@@ -421,8 +421,10 @@ module private Mock =
 
         let mediatype =
             match propAt [ "response"; "media" ] ctx.Point with
-            // A seed with no type is served as the type that the point declares.
-            | :? string as declared when slot.Untyped -> declared
+            // A file with no type, or one that the point does not declare, is served as
+            // the type that it does declare, as a server would.
+            | :? string as declared when slot.Untyped || not (isDeclaredType ctx.Point (essence slot.Type)) ->
+                declared
             | _ -> slot.Type
 
         let headers (length: int64) : (string * obj) list =

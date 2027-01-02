@@ -461,7 +461,8 @@ let private stored (name: string) : Test list =
                               let data = contentOf ("part " + part)
                               let source = fileOf data (textOr null (held "media" field))
 
-                              for file in [ source; data; ArraySegment data ] do
+                              // The last has a type that the read does not declare.
+                              for file in [ source; data; ArraySegment data; fileOf data "application/x-other" ] do
                                   let entity = (entityOf (mocked [ "entity", mapOf [ name, Props() ] ]) name).Value
                                   // A field that the endpoint does not declare can hold a file as well.
                                   let extra = ArraySegment "extra"B
