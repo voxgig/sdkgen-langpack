@@ -366,6 +366,13 @@ let contents =
                       judged harness "title" (create [ "title", 5; "audio", audio ])
                       equal (mapOf [ "title", 5; "audio", wanted ]) (held "data" (List.exactlyOne told.Value)))
 
+          test "in a field that is not declared as one is told of by its size too" (fun () ->
+              let told, sink = keeping ()
+              let harness, create = sending [ sink ]
+              judged harness "title" (create [ "title", ArraySegment "RI"B; "audio", "RIFF"B ])
+              let size = propAt [ "data"; "title"; "size" ] (List.exactlyOne told.Value)
+              equal "2" (textOf size))
+
           test "is not any other value" (fun () ->
               let told, sink = keeping ()
 

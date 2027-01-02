@@ -463,7 +463,10 @@ let private stored (name: string) : Test list =
 
                               for file in [ source; data; ArraySegment data ] do
                                   let entity = (entityOf (mocked [ "entity", mapOf [ name, Props() ] ]) name).Value
-                                  operate entity "create" (pairs (dataOf point) @ [ part, file ]) |> ignore
+                                  // A field that the endpoint does not declare can hold a file as well.
+                                  let extra = ArraySegment "extra"B
+                                  operate entity "create" (pairs (dataOf point) @ [ part, file; "zz_extra", extra ]) |> ignore
+                                  check "the segment was taken apart" (valueOf entity "zz_extra" :? ArraySegment<byte>)
                                   lacks "part " (textIn entity)
 
                                   entity.Match

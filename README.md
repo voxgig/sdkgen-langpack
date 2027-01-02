@@ -1357,7 +1357,8 @@ secrets skip fails the run. The last four are for what F# alone carries: `codec`
 `session`, with an upload session of each dialect, and `signer` and
 `signer-required`, the two signing models with every feature, so with the signer.
 The workflow runs all but `pair`, `basic`, `bare`, `graphql`, `argued`, `acts` and
-`keyed`, and those four for F# alone.
+`keyed`, and those four for F# alone, `codec` under a Turkish locale, in which the
+small letter of `I` is not `i` and 2.5 is written `2,5`.
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`

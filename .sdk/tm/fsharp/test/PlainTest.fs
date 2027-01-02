@@ -307,6 +307,16 @@ let bodies =
               let declared = [ "body", box (kindOf "json") ]
               let said = string (sentBody declared (new StringContent "a=1"))
               check $"another code: {said}" (said.StartsWith "request_body_encode "))
+          test "an array's segment is a file where a form carries it, and elsewhere its numbers" (fun () ->
+              let given = mapOf [ "file", ArraySegment [| 1uy; 2uy |] ]
+
+              for kind, isFile in [ "form", true; "multipart", true; "json", false; "raw", false; "none", false ] do
+                  let file = prop "file" (callForm (mapOf [ "body", mapOf [ "kind", kind ] ]) given)
+                  equal (kind, isFile) (kind, (file :? ArraySegment<byte>))
+
+                  if not isFile then
+                      equal (kind, "[1,2]") (kind, jsonText file))
+
           test "a raw request sends bytes as they are, whatever holds them" (fun () ->
               let bytes = [| 0uy; 1uy; 2uy; 3uy |]
 
