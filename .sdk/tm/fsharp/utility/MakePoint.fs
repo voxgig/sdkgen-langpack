@@ -72,6 +72,20 @@ let private namedParams (asked: Props) (point: Props) : int =
 
 let private actionOf (point: Props) : obj = prop "$action" (prop "select" point)
 
+/// The points that a call chooses among. A binary handle's are those that move its
+/// slot's file: the record's own, which the call may fill as well, answers no file.
+let private candidates (ctx: Context) : Props list =
+    let points = List.ofSeq ctx.Op.Points
+
+    match (if isNull ctx.Ctrl then null else ctx.Ctrl.Transfer) with
+    | null -> points
+    | transfer when not (isNull (held "session" transfer)) -> points
+    | transfer ->
+        let part = prop (if isText "read" (held "direction" transfer) then "response" else "body")
+
+        points
+        |> List.filter (fun point -> isText "raw" (prop "kind" (part point)) && isTrue (prop "binary" (part point)))
+
 let private selectPoint (ctx: Context) : Props =
     let op = ctx.Op
 
@@ -105,11 +119,11 @@ let private selectPoint (ctx: Context) : Props =
     let isSatisfied (point: Props) =
         isActing point && (lacking point).IsEmpty && not (isOutdone ctx asked point)
 
-    match List.ofSeq op.Points with
+    match candidates ctx with
     | [] -> raise (refusal "point_no_points" "\" has no endpoint definitions.")
     // What a point asks for may be more than its path needs, so a lone one is
     // refused for another action alone.
-    | [ only ] when isActing only -> only
+    | [ only ] when 1 = op.Points.Count && isActing only -> only
     | points when List.exists isSatisfied points ->
         // The one whose path the call names most closely, and the first of equals.
         points |> List.filter isSatisfied |> List.maxBy (namedParams asked)

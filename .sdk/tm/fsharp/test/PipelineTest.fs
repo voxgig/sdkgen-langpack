@@ -34,8 +34,15 @@ let rec private keeper (name: string) (kept: List<obj>) : IEntity =
 
 // ---- a point and its spec
 
-let private chosen (op: string) (allow: obj list) (points: Props list) (reqmatch: (string * obj) list) : Props =
+let private moved
+    (transfer: Props)
+    (op: string)
+    (allow: obj list)
+    (points: Props list)
+    (reqmatch: (string * obj) list)
+    : Props =
     let ctx = context op [ "allow", mapOf [ "op", listOf allow ] ]
+    ctx.Ctrl.Transfer <- transfer
 
     ctx.Op <-
         Operation(
@@ -44,6 +51,8 @@ let private chosen (op: string) (allow: obj list) (points: Props list) (reqmatch
 
     ctx.Reqmatch <- mapOf reqmatch
     makePoint ctx
+
+let private chosen op allow points reqmatch : Props = moved null op allow points reqmatch
 
 let private only = mapOf [ "method", "GET"; "parts", items [ "a" ] ]
 
@@ -93,6 +102,27 @@ let points =
               check "the file's" (same file (point [ "version", 2; "id", "d" ]))
               let err = refused "point_no_match" (fun () -> point [ "country", "b" ])
               contains "(missing: version, id)" err.Message)
+          test "a binary handle's call takes only an endpoint that moves its file" (fun () ->
+              let routed (part: string) (exist: obj list) =
+                  mapOf
+                      [ "method", "GET"
+                        "parts", listOf (box "user" :: [ for name in exist -> box ("{" + textOf name + "}") ])
+                        "select", mapOf [ "exist", listOf exist ]
+                        part, mapOf [ "kind", "raw"; "binary", true ] ]
+
+              let given: (string * obj) list = [ "id", "u1"; "kind", "k1" ]
+
+              for direction, part in [ "read", "response"; "write", "body" ] do
+                  let file, record = routed part [ "id"; "kind" ], routed "other" [ "id" ]
+                  let moving = mapOf [ "slot", ""; "direction", direction ]
+                  let point transfer points reqmatch = moved transfer "load" [ "load" ] points reqmatch
+                  check "the file's, in any order" (same file (point moving [ record; file ] given))
+                  let err = refused "point_no_match" (fun () -> point moving [ file; record ] [ "id", "u1" ])
+                  contains "(missing: kind)" err.Message
+
+                  // An upload session's own requests are no file's.
+                  let session = mapOf [ "slot", ""; "direction", direction; "session", Props() ]
+                  check "the record's" (same record (point session [ file; record ] [ "id", "u1" ])))
           test "an allow list names whole methods" (fun () ->
               let ctx = context "update" [ "allow", mapOf [ "method", items [ "GET"; "PUT" ] ]; "base", "http://x" ]
               ctx.Point <- mapOf [ "method", "pu"; "parts", items [ "a" ] ]

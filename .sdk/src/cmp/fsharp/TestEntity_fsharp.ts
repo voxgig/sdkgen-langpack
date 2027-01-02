@@ -5,7 +5,7 @@ import {
   fact, fileContentDigest, flowLoadReadsRecord, flowLoadRoute, flowOwnIdParams, flowRemoveChecked,
   flowSteps, getMatchEntries, invalidRequest, leftWrites, liveEntity, liveExcludedLines,
   liveExcludedSummary, liveFlowNeeds, liveGates, liveIdentity, liveLoadComparesId, liveRepeatsId,
-  liveRouteExamples, liveStepExamples, liveUnrouted, opParams, opReachable, routeCall,
+  liveRouteExamples, liveStepExamples, liveUnrouted, opParams, opReachable, opReadsRecord, routeCall,
   routeDirectPath, routeParams,
 } from '@voxgig/sdkgen'
 
@@ -514,8 +514,9 @@ ${indent(fsCall('excluded', [fsList(liveExcludedLines(plan).map(fsString), 0)]))
       fsString(field ?? 'name'), 'entity']))
   }
 
+  // sdkgen's request may fill the route of a file, whose answer no plain call takes.
   const invalid: any = invalidRequest(props.entity)
-  if (null != invalid) {
+  if (null != invalid && opReadsRecord(props.entity.op?.[invalid.op], Object.keys(invalid.args))) {
     const call = `validateTest (fun client -> client.${accessor}().${memberOf({ o: invalid.op })} `
     tests.push(`${call}${pairList(literals(Object.entries(invalid.args)), call.length)})`)
   }
