@@ -672,10 +672,17 @@ let private placeListed (options: Props) : string list =
         List.map fst entries
     | _ -> []
 
+/// A copy of the options that a caller gives, whose own maps are not written to.
+let internal takenOptions (given: Props) : Props =
+    try
+        formed given |> keptCopy |> asProps
+    with :? ArgumentException as err ->
+        raise (ProjectNameError("options_invalid", $"options: {err.Message}", null))
+
 let internal makeOptions (ctx: Context) : Props =
     let raw = ctx.Options |> orElse Props
     let given = formed raw :?> Props
-    let options = copied given :?> Props
+    let options = takenOptions given
 
     for id in named do
         match readNames id raw with

@@ -18,6 +18,112 @@ open ProjectNameSdk.Test.Slots
 
 // ---- what is sent, and how it arrives
 
+let private needs (kind: string) : unit =
+    if not (makeUtility().Codec.ContainsKey kind) then
+        skip $"this SDK sends no {kind}"
+
+/// The content type and the body that data is sent as, by an endpoint that declares so.
+let private encoded (declared: (string * obj) list) (fields: Props list) (given: (string * obj) list) : string * obj =
+    let ctx = context "create" []
+    ctx.Utility.MultipartBoundary <- fun _ -> "B"
+    ctx.Point <- mapOf [ "body", mapOf (declared @ [ "fields", Items(Seq.cast<obj> fields) ]) ]
+    ctx.Reqdata <- asProps (plainRecord (mapOf given))
+    ctx.Spec <- posting null
+    let body = ctx.Utility.PrepareBody ctx
+    textOf (held "content-type" ctx.Spec.Headers), body
+
+let private linesOf (_: string, body: obj) : string list = (latin.GetString(body :?> byte[])).Split "\r\n" |> List.ofArray
+let private multipart: (string * obj) list = [ "kind", "multipart" ]
+let private form: (string * obj) list = [ "kind", "form" ]
+let private fileField (more: (string * obj) list) : Props = mapOf ([ "name", "f"; "binary", true ] @ more)
+
+/// A file that is read as it goes out.
+type private Remote() =
+    inherit BinarySourceBase("remote", "r.bin", null)
+    override _.Size = Some 2L
+    override _.Replayable = true
+    override _.Open _ = Seq.singleton "ab"B
+
+let bodies =
+    suite
+        "codec: a body of fields"
+        [ test "a name of a field or a file ends neither its quote nor its line" (fun () ->
+              needs "multipart"
+              let name = "a\"b\\c\r\nX-One: 1"
+              let file = BinarySource.Bytes("hi"B, name = "x\"\r\nX-Two: 2.bin", mediatype = "a/b")
+
+              equal
+                  [ "--B"
+                    "Content-Disposition: form-data; name=\"a%22b%5Cc%0D%0AX-One: 1\"; "
+                    + "filename=\"x%22%0D%0AX-Two: 2.bin\""
+                    "Content-Type: a/b"
+                    ""
+                    "hi"
+                    "--B--"
+                    "" ]
+                  (linesOf (encoded multipart [ fileField [ "name", name ] ] [ name, file ])))
+
+          test "a file goes without its folders, and has no name where it gives none" (fun () ->
+              needs "multipart"
+
+              for given, sent in
+                  [ "/a/b.bin", "; filename=\"b.bin\""
+                    "C:\\a\\b.bin", "; filename=\"b.bin\""
+                    "/a/", ""
+                    null, "" ] do
+                  let lines = linesOf (encoded multipart [ fileField [] ] [ "f", BinarySource.Bytes("hi"B, name = given) ])
+                  equal ("Content-Disposition: form-data; name=\"f\"" + sent) lines[1])
+
+          test "a file has its own type, else the one declared, and none that breaks its line" (fun () ->
+              needs "multipart"
+              let typed (own: string) (declared: (string * obj) list) =
+                  encoded multipart [ fileField declared ] [ "f", BinarySource.Bytes("hi"B, mediatype = own) ]
+
+              for own, declared, sent in
+                  [ "a/b", [ "media", box "c/d" ], "a/b"
+                    null, [ "media", box "c/d" ], "c/d"
+                    null, [], "application/octet-stream" ] do
+                  let lines = linesOf (typed own declared)
+                  equal ("Content-Type: " + sent) lines[2]
+
+              for own in [ "a/b\rX-One: 1"; "a/b\nX-One: 1" ] do
+                  contains "line break" (refused "binary_source_refused" (fun () -> typed own [])).Message)
+
+          test "a multipart body has the type that is declared for it, whatever carries it" (fun () ->
+              needs "multipart"
+
+              for declared, sent in
+                  [ [], "multipart/form-data; boundary=B"
+                    [ "media", box "multipart/related; x=1" ], "multipart/related; boundary=B" ] do
+                  let body = multipart @ declared
+                  equal sent (fst (encoded body [ fileField [] ] [ "f", "hi"B ]))
+                  let mediatype, plan = encoded body [ fileField [] ] [ "f", Remote() ]
+                  equal sent mediatype
+                  let said = (plan :?> BodyPlan).Describe()
+                  equal [ box "stream"; sent ] [ for name in [ "binary$"; "type" ] -> held name said ])
+
+          test "a stream is no field of a multipart body without the binary feature" (fun () ->
+              needs "multipart"
+              let send () = encoded multipart [ fileField [] ] [ "f", streamOf "hi" ]
+              contains "\"f\" holds a stream" (refused "binary_feature_inactive" send).Message)
+
+          test "a form takes the bytes of a file, and no file that is read as it goes out" (fun () ->
+              needs "form"
+              let sent (given: obj) = encoded form [ fileField [ "name", "a&b=c" ] ] [ "a&b=c", given ]
+
+              for given in [ box (BinarySource.Bytes "h i"B); "h i"B; ArraySegment("-h i"B, 1, 3) ] do
+                  equal "a%26b%3Dc=h+i" (textOf (snd (sent given)))
+
+              for given in [ box (Remote()); streamOf "hi" ] do
+                  contains "pass its bytes" (refused "binary_source_refused" (fun () -> sent given)).Message)
+
+          test "a form has the type that is declared for it" (fun () ->
+              needs "form"
+              let plain = "application/x-www-form-urlencoded"
+
+              for declared, sent in [ [], plain; [ "media", box (plain + "; charset=UTF-8") ], plain + "; charset=UTF-8" ] do
+                  equal sent (fst (encoded (form @ declared) [] [ "a", 1 ]))) ]
+
 let private contentOf (name: string) : byte[] = latin.GetBytes($"file:{name}\000\255\r\n--")
 let private fileOf (data: byte[]) (media: string) : obj = BinarySource.Bytes(data, mediatype = media)
 
@@ -352,18 +458,20 @@ let private stored (name: string) : Test list =
                       match List.tryFind (fst >> (=) part) reads with
                       | Some(_, read) when isTrue (held "binary" field) ->
                           case $"{name}.create: multipart field \"{part}\" fills its slot offline" (fun _ ->
-                              let entity = (entityOf (mocked [ "entity", mapOf [ name, Props() ] ]) name).Value
                               let data = contentOf ("part " + part)
                               let source = fileOf data (textOr null (held "media" field))
-                              operate entity "create" (pairs (dataOf point) @ [ part, source ]) |> ignore
-                              lacks "part " (textIn entity)
 
-                              entity.Match
-                                  [ for key in (matchOf read).Keys ->
-                                        key, valueOf entity key |> orElse (fun () -> valueOf entity "id") ]
-                              |> ignore
+                              for file in [ source; data; ArraySegment data ] do
+                                  let entity = (entityOf (mocked [ "entity", mapOf [ name, Props() ] ]) name).Value
+                                  operate entity "create" (pairs (dataOf point) @ [ part, file ]) |> ignore
+                                  lacks "part " (textIn entity)
 
-                              equal data ((handleOf entity part).Bytes()))
+                                  entity.Match
+                                      [ for key in (matchOf read).Keys ->
+                                            key, valueOf entity key |> orElse (fun () -> valueOf entity "id") ]
+                                  |> ignore
+
+                                  equal data ((handleOf entity part).Bytes()))
                       | _ -> () ]
 
 /// Each endpoint whose body or answer is no JSON, and whether the suite drives it: it
@@ -604,6 +712,43 @@ let coreReads =
               let hangs () : int = raise (IOException "socket hang up")
               let cut = refused "binary_truncated" (fun () -> core (typed []) (new Broken(file[..39], hangs)))
               lacks "socket hang up" cut.Message)
+
+          test "a file comes with a 200 of its type alone, and any other answer is let go" (fun () ->
+              let read = firstRead ()
+
+              for status, media, code in
+                  [ 201, read.Media, "request_status"
+                    206, read.Media, "request_status"
+                    200, "text/html", "binary_type_unexpected" ] do
+                  let body = new Source "x"
+
+                  let fetch (_: string) (_: Props) : obj =
+                      let headers = mapOf [ "content-type", media ]
+                      mapOf [ "status", status; "statusText", "S"; "headers", headers; "stream", body ]
+
+                  let handle = read.Handle(client [ "base", "http://api.test"; "auth", off; transport fetch ])
+                  refused code handle.Bytes |> ignore
+                  equal 1 body.Released)
+
+          test "a handle says what it lacks without the feature, and which slot is none" (fun () ->
+              let read = firstRead ()
+              let client = tester []
+              let handle = read.Handle client
+              let range = mapOf [ "start", 0; "length", 1 ]
+
+              for what, call in
+                  [ "read a range", (fun () -> handle.Bytes [ "range", range ] |> ignore)
+                    "stream", (fun () -> handle.Stream() |> ignore)
+                    "save", (fun () -> handle.Save "x" |> ignore) ] do
+                  contains $"cannot {what} without" (refused "binary_feature_inactive" call).Message
+
+              match List.tryFind (fun move -> "" <> move.Slot) moves with
+              | None -> ()
+              | Some move ->
+                  let entity = (entityOf client move.Entity).Value
+
+                  for ask in [ (fun (handle: IBinaryHandle) -> handle.Info()); _.Token() ] do
+                      refused "binary_slot_unknown" (fun () -> ask (handleOf entity "ToString")) |> ignore)
 
           test "a file whose call is cancelled as it stalls is no broken one" (fun () ->
               let read = firstRead ()

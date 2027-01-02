@@ -243,13 +243,15 @@ type private Circle() =
 /// and from then on where that form holds a circle, so what the walk gives
 /// never outgrows what it was given. `own` says what an object with a text of
 /// its own becomes, None for its members, and `root` is read for its names
-/// whatever its text.
+/// whatever its text. `Files` says that an array's segment may be a form's file;
+/// it is the list of its numbers elsewhere, as .NET's writer has it.
 type private Walk(own: (obj -> obj) option, root: obj) =
     let forms = Dictionary<obj, obj>(ReferenceEqualityComparer.Instance)
     do forms[Circle.Mark] <- Circle.Mark
     member _.Forms = forms
     member _.Own = own
     member _.Root = root
+    member val Files = false with get, set
     member val Circles = 0 with get, set
     member val Formless = false with get, set
     member val Owned = false with get, set
@@ -486,6 +488,7 @@ and private formOf (walk: Walk) (value: obj) : obj =
     | held, _ when not (same held value || walk.Own.IsSome && hasText value) -> plainIn walk held
     // The writer gives bytes within a body as base64 text.
     | :? (byte[]), _ -> value
+    | :? ArraySegment<byte>, _ when walk.Files -> value
     | _ when isContent value || StructUtils.isfunc value -> walk.Leave value
     | :? Props as map, _ -> plainMap walk map
     | :? Items as list, _ -> plainList walk list
@@ -604,15 +607,25 @@ and internal plain (value: obj) : obj = plainIn (Walk(Some id, null)) value
 /// A value as the server that gets it in a path or a header reads it.
 and internal sentForm (value: obj) : obj = plainIn (Walk(Some ownText, null)) value
 
-/// The names and values of a record, whatever its own text.
-let internal plainRecord (value: obj) : obj = plainIn (Walk(Some id, value)) value
+/// The names and values of a call's record, whatever its own text.
+let internal plainRecord (value: obj) : obj = plainIn (Walk(Some id, value, Files = true)) value
 
 let internal bodyForm (value: obj) : obj = plainIn (Walk(None, null)) value
+
+/// That of what a call sends by this point: a field may be a file where a form or a
+/// multipart body carries it.
+let internal callForm (point: obj) (value: obj) : obj =
+    let isForm =
+        match prop "kind" (prop "body" point) with
+        | Filled("form" | "multipart") -> true
+        | _ -> false
+
+    plainIn (Walk(None, null, Files = isForm)) value
 
 /// Names with their values, from any dictionary, an object or a list of pairs,
 /// where a name may repeat. Null for anything else.
 let internal nameMap (value: obj) : Props =
-    let byName () = asProps (plainRecord value)
+    let byName () = asProps (plainIn (Walk(Some id, value)) value)
 
     match value with
     | null
@@ -723,6 +736,31 @@ let rec private firstFormless (at: string) (value: obj) : (string * obj) option 
     else
         itemsOf value
         |> List.tryPick (fun (name, item) -> firstFormless (if "" = at then name else at + "." + name) item)
+
+/// The place where a form holds itself.
+let rec private circleIn (at: string) (form: obj) : string option =
+    match form with
+    | :? Circle -> Some at
+    | _ ->
+        itemsOf form
+        |> List.tryPick (fun (name, item) -> circleIn (if "" = at then name else at + "." + name) item)
+
+/// A copy of what a caller gives to keep. An ArgumentException says where one that
+/// holds itself does, which has no copy.
+let internal keptCopy (value: obj) : obj =
+    let copy =
+        try
+            Ok(copied value)
+        with :? InsufficientExecutionStackException as err ->
+            Error err
+
+    match copy with
+    | Ok copy -> copy
+    | Error err ->
+        // Past the handler, which runs on top of the stack that is full.
+        match circleIn "" (bodyForm value) with
+        | Some at -> raise (ArgumentException $"the value of \"{at}\" has no JSON form ({Circle.Mark})")
+        | None -> raise err
 
 /// What of an argument a path, a query, a header or a cookie has no text for,
 /// in the words of the call's refusal. None where it has one for all of it. An
@@ -846,7 +884,7 @@ let internal jsonBody (body: obj) (declared: bool) : obj =
 /// has. A file may hold a stream, which is its encoder's to refuse or to send.
 /// An ArgumentException names the first value JSON has no form for.
 let internal formFields (given: obj) (files: bool) : Props =
-    let fields = asProps (bodyForm given) |> orElse Props
+    let fields = asProps (plainIn (Walk(None, null, Files = true)) given) |> orElse Props
 
     let check (at: string) (item: obj) =
         if not (isBytes item || item :? IContent || (files && isRead item)) then

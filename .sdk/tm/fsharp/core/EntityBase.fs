@@ -146,7 +146,12 @@ type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name:
                     )
                 ))
 
-            data <- formed given |> copied
+            data <-
+                try
+                    formed given |> keptCopy
+                with :? ArgumentException as err ->
+                    raise (entctx.MakeError("request_body_encode", $"Data(): {err.Message}"))
+
             utility.FeatureHook entctx "SetData"
 
         utility.FeatureHook entctx "GetData"

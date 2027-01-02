@@ -356,6 +356,7 @@ let contents =
                       [ box source, box typed
                         box "RIFF"B, bytes 4L
                         ReadOnlyMemory "RIFF"B, bytes 4L
+                        ArraySegment("RIFF"B, 1, 2), bytes 2L
                         "RIFF-\u00e9", bytes 7L
                         items [ source; "RI"B; "text"; null ], listOf [ typed; bytes 2L; bytes 4L ] ] do
                       let harness, create = sending [ "strict", strict; sink ]

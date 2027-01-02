@@ -258,7 +258,7 @@ module private Mock =
         mapOf
             [ for name, value in pairs ctx.Reqdata do
                   if RawBody <> name && "$action" <> name then
-                      name, (if List.contains name named then sentForm value else bodyForm value) ]
+                      name, (if List.contains name named then sentForm value else callForm ctx.Point value) ]
 
     /// Merges what a call gives into a stored record. A list takes the place of the
     /// stored one, where the struct port's merge joins the two item by item.

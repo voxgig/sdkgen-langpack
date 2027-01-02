@@ -257,7 +257,8 @@ let bodies =
                     "a=1", "a=1"
                     StringBuilder "a=1", "a=1"
                     mapOf [ "key", [| 1uy |] ], "{\"key\":\"AQ==\"}"
-                    mapOf [ "keys", [ [| 1uy |]; [| 2uy |] ] ], "{\"keys\":[\"AQ==\",\"Ag==\"]}" ] do
+                    mapOf [ "keys", [ [| 1uy |]; [| 2uy |] ] ], "{\"keys\":[\"AQ==\",\"Ag==\"]}"
+                    mapOf [ "key", ArraySegment [| 1uy; 2uy |] ], "{\"key\":[1,2]}" ] do
                   equal want (sentBody [] body))
           test "a value that JSON has no form for is refused, and the error names its place" (fun () ->
               let loop = mapOf [ "n", 1 ]
@@ -298,18 +299,48 @@ let bodies =
               let client = client [ "base", "http://127.0.0.1:1"; "auth", off ]
 
               for body in
-                  [ box typeof<string>
-                    new StringContent "a=1"
-                    new MultipartFormDataContent()
-                    ArraySegment [| 1uy |]
-                    ReadOnlyMemory [| 1uy |] ] do
+                  [ box typeof<string>; new StringContent "a=1"; new MultipartFormDataContent() ] do
                   check $"another body: {body}" (same body (sentBody [] body))
                   let res = client.Direct [ "path", "a"; "method", "POST"; "body", body ]
                   equal "request_body_encode" (codeOf (held "err" res))
 
               let declared = [ "body", box (kindOf "json") ]
               let said = string (sentBody declared (new StringContent "a=1"))
-              check $"another code: {said}" (said.StartsWith "request_body_encode ")) ]
+              check $"another code: {said}" (said.StartsWith "request_body_encode "))
+          test "a raw request sends bytes as they are, whatever holds them" (fun () ->
+              let bytes = [| 0uy; 1uy; 2uy; 3uy |]
+
+              for body in [ box bytes[1..2]; ArraySegment(bytes, 1, 2); Memory(bytes, 1, 2); ReadOnlyMemory(bytes, 1, 2) ] do
+                  let sent = ref null
+
+                  let client =
+                      once [ transport (fun _ fetchdef ->
+                                 sent.Value <- held "body" fetchdef
+                                 answer 200 [] null) ]
+
+                  client.Direct [ "path", "a"; "method", "POST"; "body", body ] |> ignore
+                  equal [| 1uy; 2uy |] (sent.Value :?> byte[])) ]
+
+let circles =
+    suite
+        "plain: a value that holds itself"
+        [ test "is refused as a record, as an option and as a seed, by the place where it does" (fun () ->
+              let ring = mapOf [ "name", "a" ]
+              ring["self"] <- ring
+              let said (at: string) = $"the value of \"{at}\" has no JSON form (a circular reference)"
+              let given = pairs ring
+
+              for entity in entitiesOf (tester []) do
+                  entity.Data [ "id", "e1" ] |> ignore
+                  let err = refused "request_body_encode" (fun () -> entity.Data given)
+                  contains (said "self.self") err.Message
+                  equal "e1" (entity.Data()["id"])
+
+              for make, at in
+                  [ (fun () -> ProjectNameSDK [ "headers", ring ]), "headers.self"
+                    (fun () -> ProjectNameSDK.TestSDK [ "entity", mapOf [ "a", listOf [ ring ] ] ]), "entity.a.0.self" ] do
+                  let err = refused "options_invalid" make
+                  contains (said at) err.Message) ]
 
 // ---- a path, a query, a header and a cookie
 
@@ -1057,9 +1088,11 @@ let fields =
                     StringBuilder "hi", [ "hi" ]
                     text, [ "hi" ]
                     ReadOnlyMemory text, [ "hi" ]
+                    ArraySegment(Encoding.UTF8.GetBytes "-hi-", 1, 2), [ "hi" ]
                     BinarySource.Bytes text, [ "hi" ]
                     [ text; text ], [ "hi"; "hi" ]
                     [ BinarySource.Bytes text; BinarySource.Bytes text ], [ "hi"; "hi" ]
+                    [ ArraySegment text; ArraySegment text ], [ "hi"; "hi" ]
                     7, [ "7" ]
                     2.5, [ "2.5" ]
                     true, [ "true" ]

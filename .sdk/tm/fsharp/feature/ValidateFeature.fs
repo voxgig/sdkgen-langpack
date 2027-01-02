@@ -86,7 +86,7 @@ module private Payloads =
             sent.Remove name |> ignore
 
         if hasBody then
-            canonicalRequest ctx.Point (asProps (bodyForm sent))
+            canonicalRequest ctx.Point (asProps (callForm ctx.Point sent))
         else
             // An object with a text of its own is that text, but in a query what it holds.
             let query = queryForm sent ctx.Point

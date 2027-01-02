@@ -17,8 +17,7 @@ type ProjectNameSDK(?options: (string * obj) list) =
     /// A client of the mock transport, which needs no network. `testopts` are options
     /// of the test feature, such as `entity`, its records, and `sdkopts` the client's.
     static member TestSDK(?testopts: (string * obj) list, ?sdkopts: (string * obj) list) : ProjectNameSDK =
-        // The caller's own maps are not written to.
-        let taken (given: (string * obj) list option) = defaultArg given [] |> props |> copied |> asProps
+        let taken (given: (string * obj) list option) = defaultArg given [] |> mapOf |> takenOptions
         let options = taken sdkopts
         let set (path: string) (value: obj) = StructUtils.setpath (options, path, value) |> ignore
 

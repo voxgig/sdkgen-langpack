@@ -67,7 +67,10 @@ type ProjectNameClientBase() =
                       "params", directParams ctx path (asProps (held "params" args))
                       "query", shallow (held "query" args)
                       "headers", utility.PrepareHeaders ctx
-                      "body", held "body" args
+                      "body",
+                      (match held "body" args with
+                       | body when isBytes body -> box (bytesOf body)
+                       | body -> body)
                       "step", "start" ]
             )
 
