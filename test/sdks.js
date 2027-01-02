@@ -1,6 +1,6 @@
 // Generates this pack's SDKs as a scaffolded project carries them, then builds
 // one and runs its suite: `npm run sdks -- generate <out> [model]`, a model of
-// MODELS below, then `npm run sdks -- run <dart|haskell|lean> <out>`.
+// MODELS below, then `npm run sdks -- run <dart|fsharp|haskell|lean> <out>`.
 // CREATE_SDKGEN names the @voxgig/create-sdkgen package root whose BuildSDK and
 // corpus a project gets.
 
@@ -13,11 +13,12 @@ const { pipeline } = require('node:stream/promises')
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { cmp, Project } = require('@voxgig/sdkgen')
 
-const { OFFLINE, OWN_DOCUMENT, documentExamples, offlineExamples, runExamples } = require('./examples')
+const { OFFLINE, OWN_DOCUMENT, documentExamples, offlineExamples, printed, runExamples } = require('./examples')
 const {
   PKG, TARGETS, CHILD, SHAPES, OWNID, TAKEN, BINARY, GRAPHQL, NUMBERED, ARGUED, ACTS, KEYED, REQUIRED_OPTIONS,
   compile, consumerModel, docsRoot, only,
 } = require('./stage')
+const { CODEC, SESSION } = require('./files')
 
 
 const SCAFFOLD = Path.join('project', 'standard', '.sdk')
@@ -31,10 +32,10 @@ const PAGES = Path.join('.sdk', 'pages')
 
 // Every feature a target of this pack carries, so each SDK this builds
 // compiles and tests them all, not the test feature alone, unless its model
-// names fewer.
-const FEATURES = ['audit', 'cache', 'clienttrack', 'cost', 'debug', 'idempotency',
-  'log', 'metrics', 'netsim', 'paging', 'proxy', 'ratelimit', 'rbac', 'retry',
-  'secrets', 'streaming', 'telemetry', 'timeout']
+// names fewer. F# alone carries `binary`, `hmac` and `validate`.
+const FEATURES = ['audit', 'binary', 'cache', 'clienttrack', 'cost', 'debug', 'hmac',
+  'idempotency', 'log', 'metrics', 'netsim', 'paging', 'proxy', 'ratelimit', 'rbac', 'retry',
+  'secrets', 'streaming', 'telemetry', 'timeout', 'validate']
 
 // The features the reference solardemo SDK generates. A client that switches
 // on any other is refused with feature_unknown, so a test that does so must
@@ -47,13 +48,19 @@ function active(features) {
     features.map((f) => '  ' + f + ': active: true\n').join('') + '}\n'
 }
 
-// Every secrets plugin group, so the vendored sekreto and plugin sources the
-// groups ship are compiled, not only copied. Each target builds the groups
-// sdkgen defines for it.
-const GROUPS = ['aws', 'cloud', 'minivault', 'saas', 'secretspec', 'vault']
+// Every plugin group, so the sources the groups ship, the vendored sekreto and
+// plugin among them, are compiled, not only copied. Each target builds the
+// groups sdkgen defines for it.
+const GROUPS = {
+  binary: ['digest', 'fs', 'resume', 'session-rufh', 'session-tus', 'stream'],
+  secrets: ['aws', 'cloud', 'minivault', 'saas', 'secretspec', 'vault'],
+}
 
-const PLUGINS = 'main: kit: feature: secrets: plugin: {\n' +
-  GROUPS.map((g) => '  ' + g + ': active: true\n').join('') + '}\n'
+function plugins(features) {
+  return features.filter((name) => null != GROUPS[name]).map((name) =>
+    'main: kit: feature: ' + name + ': plugin: {\n' +
+    GROUPS[name].map((g) => "  '" + g + "': active: true\n").join('') + '}\n').join('')
+}
 
 // What a project writes to start every client with the secrets feature.
 const SECRETS_STARTED = 'main: kit: feature: secrets: config: options: active: true\n'
@@ -278,7 +285,8 @@ const LEAN_PLACE_SKIP =
 // Why the primary corpus case that sends its key as given skips, where no
 // set sends one as given where the primary places one.
 const UNRAW_REASON = 'this SDK declares no scheme sending a key as given where its primary places one'
-const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth) \\(' + UNRAW_REASON + '\\)$')
+const UNRAW_SKIP = new RegExp('^skip: (PrimaryUtility > auth-basic|prepareAuth|primary utility: prepareAuth) \\(' +
+  UNRAW_REASON + '\\)$')
 
 // What a secrets suite prints of an endpoint that takes each refresh token once
 // and answers with the next, and of exchanges that send another kind of secret,
@@ -313,11 +321,17 @@ const ROTATED = 'secrets: rotated refresh tokens: sent next 2 of 2, with cache o
 // with it and their keyless cases skip.
 // The seven set models are sdkgen's, one to one, each generating the secrets
 // feature alone, and `keyless` holds the lines their construction and secrets
-// suites print once every set case has run. This pack carries no hmac
-// feature, so the signer's set is built only where no credential is required,
-// and its secrets case skips: two of their lines count one set fewer than
-// sdkgen's. `sets` holds a suite to the skips sdkgen's set lanes allow, and
-// `unraw` marks the two where the corpus's key-as-given case skips.
+// suites print once every set case has run. Without the hmac feature the
+// signer's set is built only where no credential is required, and its secrets
+// case skips: two of their lines count one set fewer than sdkgen's. `signer`
+// and `signer-required` are the same two with it, as sdkgen has them, and
+// `codec` and `session` are `open` with files: those four are F#'s alone.
+// `sets` holds a suite to the skips sdkgen's set lanes allow, and `unraw` marks
+// the four where the corpus's key-as-given case skips.
+// `inert` names the features whose corpus section has no case that the API's
+// operations, and the SDK's other features, can drive, beside those of secrets and
+// hmac, and `blocks` the parts of F#'s binary suite that the files of the API make
+// run.
 const MODELS = {
   open: {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
@@ -461,6 +475,7 @@ const MODELS = {
     auth: "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + SECRETS_STARTED,
     features: FEW,
     started: 'secrets',
+    inert: ['timeout'],
     keyless: [
       'keyless: with auth off, sent 1 request, no credential',
       'keyed: token set, sent 1 request with authorization: Bearer k1',
@@ -491,6 +506,7 @@ const MODELS = {
     entity: GRAPHQL,
     documents: true,
     swept: ['response'],
+    inert: ['cache', 'paging', 'streaming'],
     keyless: [
       'keyless: sent 1 request, no credential',
       'keyless: with auth off, sent 1 request, no credential',
@@ -619,16 +635,51 @@ const MODELS = {
   },
 }
 
-// `open` over other entities.
+// `open` over other entities, and the signing models with the signer.
 Object.assign(MODELS, {
-  argued: { ...MODELS.open, entity: ARGUED, prints: 'id: 1' },
-  acts: { ...MODELS.open, entity: ACTS, prints: null },
+  argued: { ...MODELS.open, entity: ARGUED, prints: 'id: 1', inert: ['cache', 'paging', 'streaming'] },
+  acts: {
+    ...MODELS.open,
+    entity: ACTS,
+    prints: null,
+    inert: ['cache', 'cost', 'debug', 'metrics', 'netsim', 'paging', 'ratelimit', 'retry', 'streaming',
+      'telemetry', 'timeout'],
+  },
   keyed: {
     ...MODELS.open,
     entity: KEYED,
     keyless: [
       ...MODELS.open.keyless,
       'call: 3 call(s) went to the endpoint that asks for more, and 3 to their own without it',
+    ],
+  },
+  codec: {
+    ...MODELS.open,
+    entity: CODEC,
+    blocks: ['', 'arguments', 'disk', 'hardening', 'resume', 'store', 'transport'],
+  },
+  session: { ...MODELS.open, entity: SESSION, blocks: ['session'] },
+  signer: {
+    auth: MODELS.signing.auth,
+    sets: true,
+    unraw: true,
+    keyless: [
+      ...MODELS.signing.keyless.filter((line) => !line.startsWith('secrets: sets asked')),
+      'secrets: sets asked the chain for 4 record(s) of 0 set(s) of several schemes, 1 Basic set(s) ' +
+        "and 1 signing set(s), and spent the caller's token first in 0 client set(s)",
+      'secrets: signed 3 request(s) in authorization, 0 credential header(s) beside it',
+      'hmac: swept 2 operation call(s), 2 direct call(s)',
+    ],
+  },
+  'signer-required': {
+    auth: MODELS['signing-required'].auth,
+    sets: true,
+    unraw: true,
+    keyless: [
+      ...MODELS['signing-required'].keyless.filter((line) => !line.startsWith('sets: refused naming')),
+      'sets: refused naming 2 set(s), and 2 named set(s) without their own options',
+      'secrets: signed 3 request(s) in authorization, 0 credential header(s) beside it',
+      'hmac: swept 2 operation call(s), 2 direct call(s)',
     ],
   },
 })
@@ -656,10 +707,10 @@ function leanMemory(rec) {
   ]
 }
 
-// What dart's feature suite prints of the waits and the attempts a deadline
-// ends, for the features its record says the SDK generates: five waits of
-// netsim's, and one each of ratelimit's, of retry's and of the mock's.
-function dartDeadline(rec) {
+// What dart's and F#'s feature suites print of the waits and the attempts a
+// deadline ends, for the features the record says the SDK generates: five waits
+// of netsim's, and one each of ratelimit's, of retry's and of the mock's.
+function deadline(rec) {
   const has = (name) => (rec.features || FEATURES).includes(name)
   const waits = (has('netsim') ? 5 : 0) + (has('ratelimit') ? 1 : 0) + (has('retry') ? 1 : 0) + 1
   return !has('timeout') ? [] : [
@@ -667,6 +718,27 @@ function dartDeadline(rec) {
       '0 late report\\(s\\) or request\\(s\\)$'),
     ...(has('cost') ?
       [/^cost: 10 timed out request\(s\) charged 10 attempt\(s\) to their operation, 0 to _\.direct$/] : []),
+  ]
+}
+
+// The corpus's features whose cases an ordinary API can drive.
+const CORPUS_FEATURES = ['cache', 'cost', 'debug', 'metrics', 'netsim', 'paging', 'ratelimit', 'retry',
+  'streaming', 'telemetry', 'timeout']
+
+// What F#'s suite prints of the features its record says the SDK generates, of
+// the corpus sections that drive them, of its binary suite, and of the examples
+// of its pages, each of which ran but one of an upload session.
+function fsharpLines(rec) {
+  const has = (name) => (rec.features || FEATURES).includes(name)
+  return [
+    ...deadline(rec),
+    ...(has('timeout') ? [/^timeout: 10 abandoned attempt\(s\), 0 write\(s\) seen by the caller$/] : []),
+    ...CORPUS_FEATURES.filter((name) => has(name) && !(rec.inert || []).includes(name)).map((name) =>
+      new RegExp('^feature\\.' + name + ': ran [1-9]\\d* of \\d+ case\\(s\\) against [1-9]\\d* operation\\(s\\)$')),
+    ...(rec.blocks || []).map((name) =>
+      new RegExp('^binary: ' + ('' === name ? '' : name + ' ') + 'ran [1-9]\\d* case\\(s\\), 0 failed$')),
+    ...['the root README', 'fsharp/README', 'fsharp/REFERENCE'].map((page) =>
+      new RegExp('^examples: ' + page + '\\.md: ran ([1-9]\\d*) of (\\1, .+|\\d+, .+, and compiled \\d+ of an upload session)$')),
   ]
 }
 
@@ -682,19 +754,29 @@ const COVERED = [
     targets: ['dart', 'haskell', 'lean']
   },
   {
+    line: /^paging: 68 case\(s\) walked$/,
+    where: (features) => features.includes('paging'),
+    targets: ['fsharp']
+  },
+  {
     line: /^features: a client held [1-9]\d* setting\(s\) of the model$/,
     where: (features) => 0 < features.length,
-    targets: ['dart', 'haskell', 'lean']
+    targets: ['dart', 'fsharp', 'haskell', 'lean']
   },
-  { line: /^event stream: let go past 64 byte\(s\), at chunk \d+ of 2000$/, targets: ['dart', 'lean'] },
+  {
+    line: /^event stream: let go past 64 byte\(s\), at chunk \d+ of 2000$/,
+    targets: ['dart', 'fsharp', 'lean']
+  },
   {
     line: /^methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused$/,
-    targets: ['dart', 'haskell']
+    targets: ['dart', 'fsharp', 'haskell']
   },
-  { line: /^answers: [1-9]\d* whole and 22 cut short, 0 misread$/, targets: ['dart'] },
-  { line: /^numbers: 4 sent back in [1-9]\d* place\(s\)$/, targets: ['dart', 'haskell', 'lean'] },
-  { line: /^plain: read [1-9]\d* value\(s\)$/, targets: ['dart'] },
+  { line: /^answers: [1-9]\d* whole and 22 cut short, 0 misread$/, targets: ['dart', 'fsharp'] },
+  { line: /^numbers: 4 sent back in [1-9]\d* place\(s\)$/, targets: ['dart', 'fsharp', 'haskell', 'lean'] },
+  { line: /^plain: read [1-9]\d* value\(s\)$/, targets: ['dart', 'fsharp'] },
   { line: /^linked: 28 call\(s\) refused$/, targets: ['dart'] },
+  // F#'s makes one of each write and each load that the API has.
+  { line: /^linked: [1-9]\d* call\(s\) refused$/, targets: ['fsharp'] },
 ]
 
 function covered(target, rec) {
@@ -704,20 +786,20 @@ function covered(target, rec) {
 
 // What a suite prints of requests that meet around a refresh, in each model that
 // has the line on rotated tokens: dart's at steps of its one event loop, and
-// haskell's on threads of their own, which register values to be masked as well.
-// A client of lean's serves one thread.
+// F#'s and haskell's on threads of their own, which register values to be masked
+// as well. A client of lean's serves one thread.
+const LATER = /^secrets: a request refused on the token it carried took the one refreshed since: 1 exchange\(s\)$/
+const THREADS = [
+  /^refresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)$/,
+  /^refusal: ([1-9]\d*) of \1 refused requests shared 1 refresh\(s\)$/,
+  /^placement: ([1-9]\d*) of \1 requests made while a token was refreshed shared 1 refresh\(s\)$/,
+  /^renewal: ([1-9]\d*) of \1 requests past their token's life shared 1 refresh\(s\)$/,
+  /^masking: ([1-9]\d*) of \1 values that \d+ threads registered at once are masked$/,
+]
 const SHARED = {
-  dart: [
-    /^secrets: a request refused on the token it carried took the one refreshed since: 1 exchange\(s\)$/,
-    /^secrets: a refusal at [1-9]\d* step\(s\) around the end of a refresh took its token$/,
-  ],
-  haskell: [
-    /^refresh: ([1-9]\d*) of \1 first requests shared 1 failed refresh\(s\)$/,
-    /^refusal: ([1-9]\d*) of \1 refused requests shared 1 refresh\(s\)$/,
-    /^placement: ([1-9]\d*) of \1 requests made while a token was refreshed shared 1 refresh\(s\)$/,
-    /^renewal: ([1-9]\d*) of \1 requests past their token's life shared 1 refresh\(s\)$/,
-    /^masking: ([1-9]\d*) of \1 values that \d+ threads registered at once are masked$/,
-  ],
+  dart: [LATER, /^secrets: a refusal at [1-9]\d* step\(s\) around the end of a refresh took its token$/],
+  fsharp: [LATER, ...THREADS],
+  haskell: THREADS,
   lean: [],
 }
 
@@ -747,8 +829,9 @@ const SUITES = {
   dart: {
     version: ['dart', '--version'],
     steps: [['dart', 'pub', 'get'], ['dart', 'analyze'], ['dart', 'run', 'test/main.dart']],
-    printed: dartDeadline,
+    printed: deadline,
   },
+  fsharp: { version: ['dotnet', '--version'], steps: [['make', 'test']], printed: fsharpLines },
   // What a test may allocate on average, in MB. Building a client is most of
   // it, and takes far more where it checks every option left unset. Where the
   // model starts a feature, each client checks that feature's options too.
@@ -757,8 +840,8 @@ const SUITES = {
 }
 
 // A tally names a count of passes and of failures, as each suite prints them:
-// dart `pass: 141  fail: 0`, haskell `TOTAL  PASS 1420  FAIL 0`, lean one
-// `PASS n  FAIL m` per executable.
+// dart `pass: 141  fail: 0`, F# `PASS 782 FAIL 0 SKIP 58`, haskell `TOTAL  PASS
+// 1420  FAIL 0`, lean one `PASS n  FAIL m` per executable.
 const TALLY = /\bpass:?[ \t]+(\d+)[ \t]+fail:?[ \t]+(\d+)/gi
 
 // What haskell's runner prints of the memory its SDK tests allocate.
@@ -804,9 +887,9 @@ async function generate(out, env = process.env, name = 'open') {
     }
     compile(consumer)
 
-    const model = (plugins) => consumerModel(consumer.sdk,
+    const model = (grouped) => consumerModel(consumer.sdk,
       CHILD + SHAPES + OWNID + BINARY + (spec.entity || '') + active(features) + spec.auth + (spec.option || '') +
-      (plugins && features.includes('secrets') ? PLUGINS : ''))
+      plugins(features.filter((name) => grouped || 'secrets' !== name)))
 
     const files = await sdkFiles(consumer, model(true))
     if (0 < Object.keys(without).length) {
@@ -848,6 +931,7 @@ async function generate(out, env = process.env, name = 'open') {
       model: name, features, keyless: spec.keyless, swept: spec.swept || SWEPT, without,
       ...(spec.sets ? { sets: true } : {}), ...(spec.unraw ? { unraw: true } : {}),
       ...(spec.started ? { started: spec.started } : {}), ...(spec.documents ? { documents: true } : {}),
+      ...(spec.inert ? { inert: spec.inert } : {}), ...(spec.blocks ? { blocks: spec.blocks } : {}),
       examples: [...(null === spec.prints ? [] : [{ dir: '.', prints: spec.prints || 'id: test01' }]),
         ...(spec.shown || []).map(([entity, op, prints]) =>
           ({ dir: Path.join(PAGES, entity + '-' + op), prints }))],
@@ -1059,8 +1143,7 @@ async function runShown(target, out, shown, tc) {
     console.log('\n$ ' + [cmd, ...args].join(' '))
     return exec(cmd, args, tc.cwd, tc.env)
   })
-  const wrong = results.filter((r) => 0 !== r.code ||
-    !new RegExp('\\b' + r.prints.replace(': ', ': ?') + '\\b').test(r.output))
+  const wrong = results.filter((r) => 0 !== r.code || !printed(r.prints).test(r.output))
   if (0 < wrong.length) {
     throw new Error(target + ': ' + wrong.map((r) => 'the offline example of ' + r.path +
       (0 === r.code ? ' did not print ' + JSON.stringify(r.prints) : ' exited with ' + r.code)).join('; '))
@@ -1197,6 +1280,11 @@ async function compare(target, head, base, name, env = process.env, download = d
     .then((tc) => tc.describe, () => 'no toolchain it could run under')
   const headTc = await under(head)
   const sdk = 'the ' + target + ' SDK'
+
+  if (!Fs.existsSync(Path.join(base, target))) {
+    return { level: 'warning', message: 'no verdict: ' + name + ' has no ' + target + ' SDK; this change ran under ' +
+      headTc }
+  }
 
   try {
     await install(target, base, env, download)

@@ -10,12 +10,14 @@
   "provides": {
     "target": [
       "dart",
+      "fsharp",
       "haskell",
       "lean"
     ]
   },
   "parity": {
     "dart": "FULL",
+    "fsharp": "FULL",
     "haskell": "FULL",
     "lean": "FULL"
   }

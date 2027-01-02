@@ -35,30 +35,8 @@ main: kit: target: fsharp: publish: {
 }
 
 
-main: kit: target: fsharp: feature: carries: {
-  audit: true
-  binary: true
-  cache: true
-  clienttrack: true
-  cost: true
-  debug: true
-  hmac: true
-  idempotency: true
-  log: true
-  metrics: true
-  netsim: true
-  paging: true
-  proxy: true
-  ratelimit: true
-  rbac: true
-  retry: true
-  secrets: true
-  streaming: true
-  telemetry: true
-  test: true
-  timeout: true
-  validate: true
-}
+# The station library has no port for F#.
+main: kit: target: fsharp: feature: carries: station: false
 
 
 main: kit: target: fsharp: make: unix: ['publish']

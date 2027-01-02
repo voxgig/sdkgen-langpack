@@ -29,8 +29,8 @@ let private asks (client: ProjectNameSDK) (n: int) : unit =
     check (textOf (held "err" answer)) (isTrue (held "ok" answer))
 
 /// Registers secrets on half of the threads, while the others do this until each is
-/// registered, and requires every one to be masked after.
-let private whileRegistering (client: ProjectNameSDK) (meanwhile: int -> unit) : unit =
+/// registered, and requires every one to be masked after. Gives how many there were.
+let private whileRegistering (client: ProjectNameSDK) (meanwhile: int -> unit) : int =
     let utility, root = client.GetUtility(), client.GetRootCtx()
     let secrets (n: int) = [ for k in 1..ops -> $"ADDED-SECRET-{n}-{k}" ]
     use left = new CountdownEvent(width / 2)
@@ -46,8 +46,12 @@ let private whileRegistering (client: ProjectNameSDK) (meanwhile: int -> unit) :
                 meanwhile n)
     |> equal []
 
-    for secret in List.collect secrets [ 1 .. width / 2 ] do
+    let added = List.collect secrets [ 1 .. width / 2 ]
+
+    for secret in added do
         equal "[redacted]" (utility.Clean root secret)
+
+    added.Length
 
 /// An entity whose record loads by what its route takes, with that, as a client in
 /// test mode finds it.
@@ -88,20 +92,24 @@ let concurrency =
                       check $"op{k} has another operation" (same one (op k)))
 
           test "every secret is masked, and the longest whole, while others are registered" (fun () ->
-              for _ in 1 .. rounds / 4 do
-                  let client = live ()
-                  let utility, root = client.GetUtility(), client.GetRootCtx()
-                  utility.CleanAdd root "INNER-SECRET"
-                  utility.CleanAdd root "OUTER-INNER-SECRET-TAIL"
+              let masked =
+                  [ for _ in 1 .. rounds / 4 do
+                        let client = live ()
+                        let utility, root = client.GetUtility(), client.GetRootCtx()
+                        utility.CleanAdd root "INNER-SECRET"
+                        utility.CleanAdd root "OUTER-INNER-SECRET-TAIL"
 
-                  whileRegistering client (fun _ ->
-                      let text = "a INNER-SECRET b OUTER-INNER-SECRET-TAIL c"
-                      equal "a [redacted] b [redacted] c" (utility.Clean root text)))
+                        whileRegistering client (fun _ ->
+                            let text = "a INNER-SECRET b OUTER-INNER-SECRET-TAIL c"
+                            equal "a [redacted] b [redacted] c" (utility.Clean root text)) ]
+                  |> List.sum
+
+              printfn $"masking: {masked} of {masked} values that {width / 2} threads registered at once are masked")
 
           test "requests succeed while secrets are registered" (fun () ->
               for _ in 1 .. rounds / 4 do
                   let client = live ()
-                  whileRegistering client (asks client))
+                  whileRegistering client (asks client) |> ignore)
 
           test "loads at once of a client in test mode find their record" (fun () ->
               match loadable.Value with

@@ -43,6 +43,8 @@ ${ops.map((name) => op(ROUTES[name], name)).join('')}  }
 // The operations a target's quick start calls, in order, and on which entity.
 const CALLS = {
   dart: (code) => [...code.matchAll(/client\.(\w+)\(\)\.(\w+)\(/g)].map((m) => m[1] + '.' + m[2]),
+  fsharp: (code) => [...code.matchAll(/client\.(\w+)\(\)\.(\w+)(?=\(| \[)/g)]
+    .map((m) => m[1] + '.' + m[2].toLowerCase()),
   haskell: (code) => [...code.matchAll(/<- Sdk\.(\w+) sdk VNoval[\s\S]*?Sdk\.e([A-Z]\w+) ent/g)]
     .map((m) => m[1][0].toUpperCase() + m[1].slice(1) + '.' + m[2].toLowerCase()),
   lean: (code) => [...code.matchAll(/← (\w+)\.(\w+) sdk /g)].map((m) => m[1] + '.' + m[2]),
@@ -144,6 +146,7 @@ describe('sdkgen-langpack: the entity the root README calls', () => {
       const told = await ownPrograms(extra, /^## Tutorial.*$/m)
       deepStrictEqual(calls(told), all([]))
       ok(told.dart.endsWith('\nfinal client = DemoSDK();\n'), told.dart)
+      ok(told.fsharp.endsWith('\nlet client = DemoSDK()\n'), told.fsharp)
       ok(told.haskell.endsWith('\n  putStrLn "client ready"\n'), told.haskell)
       ok(told.lean.endsWith('\n    IO.println "client ready"\n  ).run ctx\n'), told.lean)
     })
@@ -164,6 +167,12 @@ describe('sdkgen-langpack: the entity the root README calls', () => {
   'method': 'POST',
   'params': {'id': 'example'},
 });`), shown.dart)
+    ok(shown.fsharp.includes(`let result = client.Direct [
+    "path", "/label/{id}/image"
+    "method", "POST"
+    "params", props [ ("id", "example") ]
+]
+`), shown.fsharp)
     ok(shown.haskell.includes(`  params <- jo [("id", Str "example")]
   args <- jo [("path", Str "/label/{id}/image"), ("method", Str "POST"), ("params", params)]
   result <- F.direct sdk args`), shown.haskell)

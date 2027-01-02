@@ -221,8 +221,8 @@ let internal fparseInt (text: string) (alt: int) : int =
     | true, number -> number
     | _ -> alt
 
-/// So many random bytes as hex digits, and never all zeros. They are the system's,
-/// as Random.Shared repeats in processes restored from one snapshot.
+/// So many random bytes as hex digits, and never all zeros. They are the system's: a
+/// generator of the process's own repeats in processes restored from one snapshot.
 let rec internal frandomHex (count: int) : string =
     let bytes = RandomNumberGenerator.GetBytes count
     if Array.forall ((=) 0uy) bytes then frandomHex count else lower (Convert.ToHexString bytes)

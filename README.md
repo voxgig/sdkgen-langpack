@@ -1,8 +1,8 @@
 # @voxgig/sdkgen-langpack
 
 Additional **language targets** for the
-[Voxgig SDK Generator](https://github.com/voxgig/sdkgen): **Dart**, **Haskell**
-and **Lean**.
+[Voxgig SDK Generator](https://github.com/voxgig/sdkgen): **Dart**, **F#**,
+**Haskell** and **Lean**.
 
 ```bash
 npm install --save-dev @voxgig/sdkgen-langpack
@@ -10,7 +10,7 @@ voxgig-sdkgen package add @voxgig/sdkgen-langpack
 npm run generate
 ```
 
-That installs all three targets. The pack needs `@voxgig/sdkgen` 5.13.0 or
+That installs all four targets. The pack needs `@voxgig/sdkgen` 5.13.0 or
 later, so a project updates sdkgen before it updates the pack. To take just
 one:
 
@@ -22,14 +22,14 @@ Generation is unchanged from there. These are ordinary language targets: they
 produce a full SDK with the same entity model, the same operation pipeline and
 the same feature set as any bundled target.
 
-## Why a pack rather than three packages
+## Why a pack rather than four packages
 
-Three languages that nobody releases separately do not need three release
+Four languages that nobody releases separately do not need four release
 trains. One package means one version, one test suite and one type-check lane,
 and a consumer still installs exactly the targets they name.
 
-The trade is real and worth stating: a fix to Dart bumps the version Haskell
-and Lean ship under. If any of these languages later grows its own cadence and
+The trade is real and worth stating: a fix to Dart bumps the version F#,
+Haskell and Lean ship under. If any of these languages later grows its own cadence and
 its own maintainer, splitting it out is the same move that brought it here.
 
 ## Parity
@@ -39,6 +39,7 @@ Declared per target in `sdkgen-package.json`:
 | target | tier | what that means |
 |---|---|---|
 | `dart` | `FULL` | drives the shared corpus for every section |
+| `fsharp` | `FULL` | drives the shared corpus for every section, and its cases for features, for options and for files |
 | `haskell` | `FULL` | drives the shared corpus for every section |
 | `lean` | `FULL` | drives the shared corpus for every section |
 
@@ -54,7 +55,7 @@ does.
 **Where the corpus runs.** The shared corpus is materialised into each project
 as `.sdk/test/test.json`, so a real generated SDK executes it. The `sdks`
 workflow does the same here: it takes the corpus from the published
-`@voxgig/create-sdkgen`, generates the three SDKs with every feature their
+`@voxgig/create-sdkgen`, generates the SDKs with every feature their
 targets carry, builds each and runs its suite. The `build` workflow covers
 generation, component type-checking and per-target behaviour on Node alone, so
 a green `build` is not a green corpus.
@@ -67,7 +68,7 @@ Then construction refuses a client that lacks an option the generated
 config's `credential` list names, naming each one it lacks (an HTTP Basic
 scheme names `username` and `password`), unless its `auth.active` option is
 false, it is in test mode, or its `secrets` or `station` feature is active,
-which supplies the credential. dart and haskell raise the refusal with the code
+which supplies the credential. dart, F# and haskell raise the refusal with the code
 `auth_required`; lean, whose construction errors carry no code, throws an
 `IO.userError` with the same message.
 
@@ -75,9 +76,9 @@ Where several sets of schemes carry a credential and the client names none,
 the refusal names each set in declared order, joining the sets with "or" and
 each set's options with "and": ``set `apiemail` and `apikey`, or `token` ``.
 A client whose set signs is refused with `hmac_inactive` only where the
-project requires its credential, as in sdkgen's own targets from 5.4.0. The
-pack carries no hmac feature, so elsewhere such a client is built and sends
-its requests unsigned.
+project requires its credential, as in sdkgen's own targets from 5.4.0. dart,
+haskell and lean carry no hmac feature, so elsewhere such a client is built and
+sends its requests unsigned. F# carries it, and signs where the client has it on.
 
 ## A 401 or 403 sent without a credential
 
@@ -100,31 +101,32 @@ reads as before.
 A set that signs, or that refreshes its token and holds none while the `secrets`
 feature is off, is marked with the feature it needs, and the message ends by
 naming that feature after any options it names: `request: 401: Unauthorized:
-the hmac feature is not active`. The pack carries no hmac feature, so a
-signing set's message always ends that way. Each target's generated README
+the hmac feature is not active`. dart, haskell and lean carry no hmac feature, so a
+signing set's message always ends that way there. Each target's generated README
 describes the ending for `secrets` where the target carries that feature.
 
 ## An answer that breaks off
 
-A connection can drop before the whole of an answer has come. In `dart`, and in
-`lean`, where `curl` is the transport, such a call fails as one that got no
-answer: where fewer bytes came than the answer's `Content-Length` states, or
-where its last chunk did not come. `dart` fails too where gzip data stops before
-its end. In `haskell` the transport is your `system.fetch`, so it, or the `json`
+A connection can drop before the whole of an answer has come. In `dart` and
+`fsharp`, and in `lean`, where `curl` is the transport, such a call fails as one
+that got no answer: where fewer bytes came than the answer's `Content-Length`
+states, or where its last chunk did not come. `dart` and `fsharp` fail too where
+gzip data stops before its end. In `haskell` the transport is your `system.fetch`, so it, or the `json`
 that it gives, has to raise where an answer breaks off.
 
 An answer that states no length and comes in no chunks ends with its connection,
 and nothing tells the whole of it from a part. JSON that ends early is no JSON,
 and fails with the code `response_json_invalid`. A text, such as an event stream
-that answers a call for JSON, ends early without an error. `dart` still finds
-the end of gzip data there, unless the data has several gzip members.
+that answers a call for JSON, ends early without an error. `dart` and `fsharp`
+still find the end of gzip data there, `dart` unless the data has several gzip
+members.
 
 ## Whole numbers past 2^53
 
-In `dart` a whole number is an `int` of 64 bits, so an id or a time that a program
-passes back goes out in the digits it came in, up to 9223372036854775807. A longer
-one is a `BigInt` where a program gives it, and is rounded where an answer holds
-it.
+In `dart` a whole number is an `int` of 64 bits, and in `fsharp` an `int64`, so an id
+or a time that a program passes back goes out in the digits it came in, up to
+9223372036854775807. A longer one is a `BigInt`, in `fsharp` a `bigint`, where a
+program gives it, and is rounded where an answer holds it.
 
 In `haskell` and `lean` every number is a double, as in JavaScript. A double holds
 each whole number up to 9007199254740992, which is 2^53, and rounds the larger
@@ -153,12 +155,37 @@ target here carries two modules among its components:
 A component passes its own `LANG` to an sdkgen helper that reads a language,
 as in `canonToType(type, LANG)`, and sdkgen loads both modules for its shared
 components. `dart` declares its type names. `lean` declares that it has no
-entity object, no direct call and a fixed feature order. `haskell` and `lean`
-declare that the station library has no port for them, and `dart` what its
+entity object, no direct call and a fixed feature order. `fsharp`, `haskell` and
+`lean` declare that the station library has no port for them, and `dart` what its
 port leaves out.
 
 This is one reason the pack needs sdkgen 4.76.0 or later: an older generator
 kept these answers itself, and reads a `LANG` as a language it does not know.
+
+## F# carries every feature but one
+
+`fsharp` is held to what sdkgen's `csharp` carries. Beside the features that the
+other targets here have, it has three more:
+
+- `validate` checks a call's data against the field types of the model.
+- `hmac` signs each request where the API declares a signing scheme, with SHA-256
+  or SHA-512.
+- `binary` moves files. It reads and writes each slot of an entity in memory, by a
+  stream or to disk, takes up a transfer where it broke off, checks digests, and
+  sends an upload in a session, as tus 1.0.0 or the IETF draft has one.
+
+The model of the target says so in `provides`, `sign` and `codec`. Its
+`feature: carries` leaves out `station`, whose library has no port for F#.
+
+A generated SDK is one project, `<Name>SDK.fsproj`, for .NET 8 and later. It needs
+no package beyond `FSharp.Core`, which comes with the .NET SDK. `make build` builds
+it and `make test` runs its suite, which also runs the examples of its documents
+where `dotnet fsi` can. A program reaches an operation by the entity's name, gives
+pairs of a name and a value, and gets the entity:
+
+```fsharp
+let planet = client.Planet().Load [ ("id", "p01") ]
+```
 
 ## Lean is deliberately different
 
@@ -227,14 +254,15 @@ recording transport: the url, the method, the headers and the body that
 reach the wire, the stages a failure dispatches, and each stage's
 `ctx.out` short-circuit.
 
-## dart, haskell and lean carry the secrets feature
+## Every target carries the secrets feature
 
-All three declare `provides: { sekreto: true }` and ship a vendored
+All four declare `provides: { sekreto: true }` and ship a vendored
 [sekreto](https://github.com/voxgig/sekreto) port — dart under
-`.sdk/tm/dart/lib/feature/secrets/` (34 files), haskell under
+`.sdk/tm/dart/lib/feature/secrets/` (34 files), F# under
+`.sdk/tm/fsharp/feature/secrets/{sekreto,plugin,plugins}` (37 files), haskell under
 `.sdk/tm/haskell/src/feature/secrets/{sekreto,plugin}` (40 files), lean under
-`.sdk/tm/lean/src/feature/secrets/{sekreto,plugin}` (38 files). Every file
-keeps the `VENDORED:` provenance header naming its upstream tag. A project
+`.sdk/tm/lean/src/feature/secrets/{sekreto,plugin}` (38 files). Every file but
+F#'s keeps the `VENDORED:` provenance header naming its upstream tag. A project
 that turns the feature on in its own model —
 
 ```
@@ -252,7 +280,9 @@ the `def: dart:`, `def: haskell:` and `def: lean:` maps; packs consume core
 feature models rather than copying them. The dart and lean entries ship from
 4.10.0 on and the haskell ones from 4.60.0; `engines.sdkgen` here requires
 `>=5.13.0`. Against an sdkgen without a target's entries the feature emits no
-plugin definitions for it, and that target's secrets test says so by name.
+plugin definitions for it, and that target's secrets test says so by name. F# has no
+entries there: the target states its own, of `secrets` and of `binary`, in
+`.sdk/src/cmp/fsharp/plugins_fsharp.ts`.
 
 **Haskell links OpenSSL for a group that needs it.** sekreto's haskell
 plugins reach the network through `tls.c`, and the mini vault through
@@ -294,6 +324,24 @@ vendor`, not a hand copy. `make vendor-audit` lists what upstream ships, in
 a directory a route draws from, that no route takes and no `ignore` pattern
 in `routes.json` excuses; a write run deletes a vendored file no route
 produces any more.
+
+**F#'s copies have no route yet.** No shared tag holds the F# ports of struct,
+omni, plugin and sekreto, so what the target takes of them, under
+`utility/struct/`, `test/vendor/omni/` and `feature/secrets/`, carries no
+header, and no gate compares it. The first tag that holds them gives each file
+its route.
+
+## Moving a project from 0.23 to 0.24
+
+0.24.0 adds the `fsharp` target, and changes nothing in the SDKs of the other three.
+An update of the pack refreshes the targets that a project has, and adds none. To
+take F# too:
+
+```bash
+voxgig-sdkgen package update @voxgig/sdkgen-langpack
+voxgig-sdkgen target add @voxgig/sdkgen-langpack/fsharp
+npm run generate
+```
 
 ## Moving a project from 0.22 to 0.23
 
@@ -1224,20 +1272,21 @@ and generates. `npm run build` compiles with the same options, and the suite
 fails when they, or the TypeScript range this package installs, differ from the
 scaffold's.
 
-All of that is Node and nothing else — no `dart`, no `lake`, no `ghc` is needed
-or looked for, so the suite is green on a machine that could not build a single
-generated SDK. Read a green build as what it is: components that type-check and
+All of that is Node and nothing else — no `dart`, no `dotnet`, no `lake`, no `ghc`
+is needed, so the suite is green on a machine that could not build a single
+generated SDK. One test looks for `dart`, `dotnet` and `ghc`, and runs the test-mode
+examples of the pages with those it finds. Read a green build as what it is: components that type-check and
 targets that generate. Whether you can compile the output is a question about
 your own machine, and `command -v` is the way to ask it.
 
-Where `dart`, `ghc` or `lean` is installed, the `sdks` workflow's commands
+Where `dart`, `dotnet`, `ghc` or `lean` is installed, the `sdks` workflow's commands
 build and run that target's SDK. `CREATE_SDKGEN` names an unpacked
 `@voxgig/create-sdkgen` package, whose test data writer and corpus a scaffolded
 project carries:
 
 ```bash
 CREATE_SDKGEN=/path/to/create-sdkgen npm run sdks -- generate /tmp/sdk
-npm run sdks -- run haskell /tmp/sdk   # or dart, or lean
+npm run sdks -- run haskell /tmp/sdk   # or dart, fsharp or lean
 ```
 
 `run` fails when a command fails, and when the suite prints no pass and fail
@@ -1257,7 +1306,10 @@ for a line of each test that counts what it covered, in the targets that have
 the test: the paging table, the settings of a feature that starts, an event
 stream past its bound, the methods of a direct request and the answers cut
 short, which `COVERED` in `test/sdks.js` lists, and the requests that share a
-refresh and the values that threads register at once, which `SHARED` lists.
+refresh and the values that threads register at once, which `SHARED` lists. F#'s
+suite prints a line for each feature that the shared corpus drives, for each part of
+its binary suite and for the examples of each page as well, and `run fsharp` fails
+where one of them ran nothing.
 `run haskell` fails as well when its tests allocate more memory on average than
 the harness allows, because that figure rises first when a client takes longer
 to create. A command that prints nothing for eight minutes is stopped, and the
@@ -1266,9 +1318,9 @@ test-mode examples of the READMEs, which under `required` show each operation
 but `remove`, and fails where one does not print the record its call reads or
 writes. It reports the toolchain it ran under.
 
-`generate` turns every secrets plugin group on, and every feature unless the
-model names fewer, so each suite compiles the vendored sekreto and plugin
-sources its groups ship. Its second argument names the model: `open`, the
+`generate` turns on every plugin group of `secrets` and `binary`, and every feature
+unless the model names fewer, so each suite compiles the sources its groups ship,
+the vendored sekreto and plugin among them. Its second argument names the model: `open`, the
 default, an API with a bearer `token` it does not require; `required`, an API
 key in an `api_key` header that the project requires, so a client built without
 it is refused, and an entity whose ids are numbers; `public`, an API declaring
@@ -1300,8 +1352,12 @@ refreshes its token with the client's credentials or with a refresh token; and
 client schemes that each declare a scope, a key beside each kind of scheme that
 refreshes its token, and a scheme whose name is another's with a `+` after it. Under
 these, a secrets case whose set the model lacks skips by name, and any other
-secrets skip fails the run. The workflow runs all but `pair`, `basic`, `bare`,
-`graphql`, `argued`, `acts` and `keyed`.
+secrets skip fails the run. The last four are for what F# alone carries: `codec`,
+`open` with entities that read and write files and bodies that are not JSON,
+`session`, with an upload session of each dialect, and `signer` and
+`signer-required`, the two signing models with every feature, so with the signer.
+The workflow runs all but `pair`, `basic`, `bare`, `graphql`, `argued`, `acts` and
+`keyed`, and those four for F# alone.
 
 lean's groups compile C against libcurl: where the C compiler finds no
 `libcurl.so`, `generate` builds lean without them and says so, and `run lean`
@@ -1334,8 +1390,8 @@ npx voxgig-sdkgen package check .
 
 ## Provenance
 
-All three targets were generated from the same trees that shipped inside
-`@voxgig/sdkgen`. Before each moved, its output was compared file by file
+`fsharp` was written here. The other three were generated from the same trees that
+shipped inside `@voxgig/sdkgen`. Before each moved, its output was compared file by file
 against the bundled version from the same model:
 
 | target | files generated | differences |

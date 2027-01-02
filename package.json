@@ -1,7 +1,7 @@
 {
   "name": "@voxgig/sdkgen-langpack",
   "version": "0.23.0",
-  "description": "Additional language targets for the Voxgig SDK Generator: Dart, Haskell and Lean.",
+  "description": "Additional language targets for the Voxgig SDK Generator: Dart, F#, Haskell and Lean.",
   "type": "commonjs",
   "license": "MIT",
   "keywords": [
@@ -9,6 +9,7 @@
     "sdkgen",
     "sdkgen-package",
     "dart",
+    "fsharp",
     "haskell",
     "lean"
   ],

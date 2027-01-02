@@ -1,4 +1,4 @@
-# Generates the dart, haskell and lean SDKs from this pack, builds each with
+# Generates the dart, F#, haskell and lean SDKs from this pack, builds each with
 # its own toolchain, and runs the suite it ships. build.yml runs on Node alone,
 # so a template that breaks a generated SDK stays green there.
 
@@ -41,12 +41,20 @@ jobs:
     # refresh token. `bound`: keys bound to records that meet as environment
     # names, two client schemes, a key beside each kind that refreshes its
     # token, and a scheme whose name is another's with a `+` after it.
+    # F# alone carries the features of the last four: `codec` and `session`
+    # are `open` with files and with upload sessions, and `signer` and
+    # `signer-required` the two signing models with the hmac feature.
     strategy:
       fail-fast: false
       matrix:
-        target: [dart, haskell, lean]
+        target: [dart, fsharp, haskell, lean]
         model: [open, required, public, query, cookie, moved, few, two-required, two-served, signing,
           signing-required, client, refresh, bound]
+        include:
+          - { target: fsharp, model: codec }
+          - { target: fsharp, model: session }
+          - { target: fsharp, model: signer }
+          - { target: fsharp, model: signer-required }
 
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -103,6 +111,13 @@ jobs:
           unzip -q dartsdk-linux-x64-release.zip
           echo "$RUNNER_TEMP/dart-sdk/bin" >> "$GITHUB_PATH"
           dart-sdk/bin/dart --version
+
+      # The SDK and its suite run on .NET 8, whichever release builds them.
+      - name: Install .NET
+        if: ${{ matrix.target == 'fsharp' }}
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
+        with:
+          dotnet-version: '8.0.x'
 
       # The generated library needs only boot packages, so any ghc builds it.
       - name: Install ghc

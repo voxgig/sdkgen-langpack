@@ -381,8 +381,9 @@ type private Target =
 let private opsOf (entity: string) : (string * Props list) list =
     [ for op, def in pairs (asProps (propAt [ "entity"; entity; "op" ] config)) -> op, mapsIn (prop "points" def) ]
 
-/// The first operation that a plain 200 completes, without arguments or with each that
-/// its paths take. Its answer is a record where the test needs one.
+/// The first operation that a plain 200 completes: without arguments, with each that its
+/// paths take, or with what one of its endpoints needs, its action among them. Its
+/// answer is a record where the test needs one.
 let private target (isRecord: bool) : Target option =
     let given = credential [ apikey ]
     let plain: Scenario = fun _ _ _ -> props [ "id", "i1" ] |> answered 200 []
@@ -411,7 +412,7 @@ let private target (isRecord: bool) : Target option =
                         |> List.collect (propAt [ "args"; "params" ] >> mapsIn)
                         |> List.map (fun arg -> textOf (held "name" arg), box "p1")
 
-                    for given in [ []; List.distinctBy fst routed ] do
+                    for given in [] :: List.distinctBy fst routed :: List.map neededArgs points do
                         { Entity = name
                           Op = op
                           Given = given

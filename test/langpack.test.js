@@ -1,7 +1,7 @@
-// The language pack's suite: dart, haskell and lean.
+// The language pack's suite: dart, F#, haskell and lean.
 //
-// ONE PACKAGE, THREE TARGETS. `sdkgen-package.json` lists all three in
-// `provides.target`, so a single `package add` installs all three and a
+// ONE PACKAGE, FOUR TARGETS. `sdkgen-package.json` lists them all in
+// `provides.target`, so a single `package add` installs them all and a
 // consumer wanting one asks for it by path
 // (`target add @voxgig/sdkgen-langpack/dart`). This suite exercises the first
 // form, because it is the one that would break silently: a target present in
@@ -28,7 +28,7 @@ const { spawnSync } = require('node:child_process')
 const { stageConsumer, generateInto } = require('@voxgig/sdkgen/testkit')
 const { ReadmeRefEvents, isCallerArg, requiredOptions } = require('@voxgig/sdkgen')
 
-const { OFFLINE, codeBlocks, documentExamples, offlineExamples, runExamples } = require('./examples')
+const { OFFLINE, codeBlocks, documentExamples, offlineExamples, printed, runExamples } = require('./examples')
 const {
   PKG, TARGETS, ACTS, BINARY, CHILD, GRAPHQL, SHAPES, NUMBERED, PLANET_PARENT, REQUIRED_OPTIONS, compile,
   consumerModel, docsRoot, named, only,
@@ -73,9 +73,18 @@ main: kit: flow: BasicOddFlow: {
 // EVERY ENTITY OPERATION RETURNS THE ENTITY, whose record an accessor reads.
 // These are the checks sdkgen's generate.test.ts runs over its bundled targets.
 // lean has no entity object, so it returns the record and is not read here.
-const ACCESSOR = { dart: 'data()', haskell: 'eDataGet' }
+const ACCESSOR = { dart: 'data()', fsharp: 'Data()', haskell: 'eDataGet' }
 
-const RETURNS = (target) => ({
+const FSHARP_HOLDS = /\bthis entity, which then holds the record\b/
+
+const RETURNS = (target) => 'fsharp' === target ? {
+  load: /\bthis entity, whose `Data\(\)` reads the record\b/,
+  list: /\bentities, one per record\b/,
+  create: FSHARP_HOLDS,
+  update: FSHARP_HOLDS,
+  patch: FSHARP_HOLDS,
+  remove: /\bthis entity, marked as deleted\b/,
+} : ({
   load: new RegExp('\\bthe entity, whose record `' +
     ACCESSOR[target].replace(/[()]/g, '\\$&') + '` reads\\b'),
   list: /\bentities, one per record\b|\bone entity per record\b/,
@@ -275,6 +284,7 @@ const AUTH_MODELS = {
 // Where each target places a credential, sweeps for one, and declares one.
 const AUTH_FILES = {
   dart: ['lib/utility/PrepareAuthUtility.dart', 'test/clean_test.dart', 'lib/Config.dart'],
+  fsharp: ['utility/PrepareAuth.fs', 'test/CleanTest.fs', 'core/Config.fs'],
   haskell: ['src/SdkRuntime.hs', 'test/TClean.hs', 'src/SdkConfig.hs'],
   lean: ['src/SdkUtility.lean', 'test/TClean.lean', 'src/SdkConfig.lean'],
 }
@@ -301,13 +311,16 @@ function optionTables(text) {
 
 // The branch each model is there to show.
 const DOC_MODEL_SHOWS = {
-  crud: [['dart/README.md', 'client.Planet().remove('], ['haskell/README.md', 'Sdk.eRemove ']],
-  singleton: [['dart/README.md', 'client.Ambient().load()'],
+  crud: [['dart/README.md', 'client.Planet().remove('], ['fsharp/README.md', 'client.Planet().Remove ['],
+    ['haskell/README.md', 'Sdk.eRemove ']],
+  singleton: [['dart/README.md', 'client.Ambient().load()'], ['fsharp/README.md', 'client.Ambient().Load()'],
     ['haskell/README.md', 'Sdk.eLoad ent arg ctrl']],
-  nested: [['dart/README.md', '### 3. Load a satellite'],
+  nested: [['dart/README.md', '### 3. Load a satellite'], ['fsharp/README.md', '### 3. Load a satellite'],
     ['haskell/README.md', '### 3. Load a satellite']],
-  graphql: [['dart/README.md', 'client.Tier().list('], ['haskell/README.md', 'Sdk.eList ']],
-  actions: [['dart/README.md', 'client.Planet().list('], ['haskell/README.md', 'Sdk.eList ']],
+  graphql: [['dart/README.md', 'client.Tier().list('], ['fsharp/README.md', 'client.Tier().List('],
+    ['haskell/README.md', 'Sdk.eList ']],
+  actions: [['dart/README.md', 'client.Planet().list('], ['fsharp/README.md', 'client.Planet().List('],
+    ['haskell/README.md', 'Sdk.eList ']],
 }
 
 // Each heading under a reference's `### Operations`, with the paragraph below it.
@@ -337,6 +350,12 @@ const EXAMPLE = {
     reads: /\.data\(\)/,
     print: /\bprint\(/,
     bound: /^\s*(?:final|var)\s+(\w+)\s*=/,
+  },
+  fsharp: {
+    call: /\.(Load|List|Create|Update|Patch|Remove)(?=\(| \[)/,
+    reads: /\.Data\(\)/,
+    print: /\bprintfn\b/,
+    bound: /^\s*let\s+(\w+)\s*=/,
   },
   haskell: {
     call: /\bSdk\.e(Load|List|Create|Update|Patch|Remove)\b/,
@@ -398,27 +417,32 @@ const DOC_MODEL_LEADS = { crud: 'planet', singleton: 'ambient', nested: 'planet'
 const OFFLINE_CALLS = [
   ['ring', 'load', 'test01', {
     dart: "client.Ring().load({'planet_id': 'test01'})",
+    fsharp: 'client.Ring().Load [ ("planet_id", "test01") ]',
     haskell: 'arg <- jo [("planet_id", Str "test01")]',
     lean: 'Ring.load sdk (← newMap #[("planet_id", .str "test01")]) (← emptyMap)',
   }],
   ['moon', 'list', 'test01', {
     dart: "client.Moon().list({'planet_id': 'example'})",
+    fsharp: 'client.Moon().List [ ("planet_id", "example") ]',
     haskell: 'arg <- jo [("planet_id", Str "example")]',
     lean: 'Moon.list sdk (← newMap #[("planet_id", .str "example")]) (← emptyMap)',
   }],
   ['moon', 'patch', 'test01', {
     dart: "client.Moon().patch({'id': 'test01', 'planet_id': 'example', 'title': 'example'})",
+    fsharp: 'client.Moon().Patch [\n    "id", "test01"\n    "planet_id", "example"\n    "title", "example"\n]',
     haskell: 'arg <- jo [("id", Str "test01"), ("planet_id", Str "example"), ("title", Str "example")]',
     lean: 'Moon.patch sdk (← emptyMap) (← newMap #[("id", .str "test01"), ' +
       '("planet_id", .str "example"), ("title", .str "example")]) (← emptyMap)',
   }],
   ['comet', 'load', '1', {
     dart: "client.Comet().load({'id': 1})",
+    fsharp: 'client.Comet().Load [ ("id", 1) ]',
     haskell: 'arg <- jo [("id", VNum 1)]',
     lean: 'Comet.load sdk (← newMap #[("id", .num 1)]) (← emptyMap)',
   }],
   ['comet', 'update', '1', {
     dart: "client.Comet().update({'id': 1, 'title': 'example'})",
+    fsharp: 'client.Comet().Update [ "id", 1; "title", "example" ]',
     haskell: 'arg <- jo [("id", VNum 1), ("title", Str "example")]',
     lean: 'Comet.update sdk (← emptyMap) (← newMap #[("id", .num 1), ("title", .str "example")]) (← emptyMap)',
   }],
@@ -428,7 +452,10 @@ function onPath(cmd) {
   return 0 === spawnSync('sh', ['-c', 'command -v ' + cmd], { stdio: 'ignore' }).status
 }
 
-const TOOL = { dart: 'dart', haskell: 'ghc' }
+const TOOL = { dart: 'dart', fsharp: 'dotnet', haskell: 'ghc' }
+
+// What a program outside the SDK's own suite needs first.
+const PREPARE = { dart: ['dart', 'pub', 'get', '--offline'], fsharp: ['make', 'build'] }
 
 
 // Neither haskell's Value nor its Entity has a Show instance, so `print` takes
@@ -1014,7 +1041,7 @@ describe('sdkgen-langpack', () => {
 
 
   // dart declares every operation Future<dynamic>, so its doc comment says what
-  // the operation returns; haskell's Entity type declares it.
+  // the operation returns; F#'s class and haskell's Entity type declare it.
   test('each operation is declared to return the entity', async () => {
     const out = await docs('crud')
     const expect = RETURNS('dart')
@@ -1032,6 +1059,14 @@ describe('sdkgen-langpack', () => {
       }
     }
     deepStrictEqual(declared.sort(), Object.keys(expect).sort(), 'dart: the operations declared')
+
+    const members = [...String(out['fsharp/entity/PlanetEntity.fs']).matchAll(
+      /^ +member this\.(Load|List|Create|Update|Patch|Remove)\(.*\) : (.+) =$/gm)]
+    for (const [, op, type] of members) {
+      if ('PlanetEntity' + ('List' === op ? ' list' : '') !== type) wrong.push('fsharp ' + op + ': ' + type)
+    }
+    deepStrictEqual(members.map((m) => m[1].toLowerCase()).sort(), Object.keys(expect).sort(),
+      'fsharp: the operations declared')
 
     const types = Fs.readFileSync(Path.join(PKG, '.sdk', 'tm', 'haskell', 'src', 'SdkTypes.hs'), 'utf8')
     const fields = []
@@ -1119,10 +1154,11 @@ describe('sdkgen-langpack', () => {
     const { files } = await make(docsRoot())
     const call = {
       dart: "client.Trip().list({'\\$filter': 'example'})",
+      fsharp: 'client.Trip().List [ ("$filter", "example") ]',
       haskell: '<- jo [("$filter", Str "example")]',
       lean: 'Trip.list sdk (← newMap #[("$filter", .str "example")])',
     }
-    const LISTS = { dart: /\.list\(/, haskell: /\bSdk\.eList /, lean: /\bTrip\.list / }
+    const LISTS = { dart: /\.list\(/, fsharp: /\.List\b/, haskell: /\bSdk\.eList /, lean: /\bTrip\.list / }
     for (const target of TARGETS) {
       const codes = ['README.md', target + '/README.md', target + '/REFERENCE.md']
         .flatMap((path) => codeBlocks(files[path], target))
@@ -1163,13 +1199,13 @@ describe('sdkgen-langpack', () => {
       const { update, patch } = model.main.kit.entity.planet.op
       for (const op of nb ? [update, patch] : []) op.points[0].nb = true
       const { files } = await generateInto(consumer, { model, root: docsRoot() })
-      return Object.fromEntries(['dart', 'haskell'].map((target) => [target,
+      return Object.fromEntries(['dart', 'fsharp', 'haskell'].map((target) => [target,
         [...String(files[target + '/REFERENCE.md']).matchAll(/(?:\/\/|--) (fields to update|only the fields to change)$/gim)]
           .map((m) => m[1].toLowerCase())]))
     }
     const each = ['fields to update', 'only the fields to change']
-    deepStrictEqual(await comments(false), { dart: each, haskell: each })
-    deepStrictEqual(await comments(true), { dart: [], haskell: [] })
+    deepStrictEqual(await comments(false), { dart: each, fsharp: each, haskell: each })
+    deepStrictEqual(await comments(true), { dart: [], fsharp: [], haskell: [] })
   })
 
 
@@ -1179,8 +1215,10 @@ describe('sdkgen-langpack', () => {
     { skip: null == requiredOptions && 'the installed sdkgen gives no example of a required option' }, async () => {
       const READY = "main: kit: feature: ready: { active: true, title: 'Ready', " +
         "config: { options: { active: false }, optspec: level: '`$STRING`' }, option: level: desc: 'How much.' }\n"
-      const MAKES = { dart: /\bDemoSDK\(/, haskell: /\bSdk\.newSdk\b/, lean: /\bSdk\.newSdk\b/ }
-      const LIVE = { dart: 3, haskell: 10, lean: 4 }
+      const MAKES = {
+        dart: /\bDemoSDK\(/, fsharp: /\bDemoSDK [[(]/, haskell: /\bSdk\.newSdk\b/, lean: /\bSdk\.newSdk\b/,
+      }
+      const LIVE = { dart: 3, fsharp: 4, haskell: 10, lean: 4 }
       const SET = ['buffer', '16777216', 'ratio', '0.5', 'region', 'eu-west-1', 'sandbox', 'shard', 'span', 'count',
         'from', 'tags', 'zones', 'west', 'east', 'weight']
       const make = async (extra) => (await generateInto(consumer, {
@@ -1213,15 +1251,17 @@ describe('sdkgen-langpack', () => {
     })
 
 
-  // A project installs one target alone, so each carries its own copy.
+  // A project installs one target alone, so each carries its own copy. F# reads
+  // both from sdkgen, which did not export them when the others were written.
   test('the targets plan their examples and word a rule alike', () => {
+    const OWN = ['dart', 'haskell', 'lean']
     const text = (target, file, name) => {
       const src = Fs.readFileSync(Path.join(PKG, '.sdk', 'src', 'cmp', target, file + '_' + target + '.ts'), 'utf8')
       return null == name ? src : new RegExp('^function ' + name + '\\([\\s\\S]*?^}$', 'm').exec(src)?.[0]
     }
     for (const [file, name, targets] of [
-      ['mockExample', null, TARGETS],
-      ['ReadmeErrors', 'unauthenticated', TARGETS],
+      ['mockExample', null, OWN],
+      ['ReadmeErrors', 'unauthenticated', OWN],
     ]) {
       const texts = targets.map((target) => text(target, file, name))
       ok(texts[0], file + ': no ' + name)
@@ -1254,14 +1294,14 @@ describe('sdkgen-langpack', () => {
                 { cwd: Path.join(dir, target), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
               return { code: res.status, output: String(res.stdout) + String(res.stderr) }
             }
-            if ('dart' === target) {
-              const got = exec(['dart', 'pub', 'get', '--offline'])
-              strictEqual(got.code, 0, 'dart pub get failed:\n' + got.output)
+            if (null != PREPARE[target]) {
+              const got = exec(PREPARE[target])
+              strictEqual(got.code, 0, PREPARE[target].join(' ') + ' failed:\n' + got.output)
             }
             for (const res of await runExamples(target, Path.join(dir, target), examples, exec)) {
               strictEqual(res.code, 0, shape + ' ' + res.path + ' ' + target +
                 ': the example failed:\n' + res.output)
-              ok(/\bid: ?test01\b/.test(res.output), shape + ' ' + res.path + ' ' + target +
+              ok(printed('id: test01').test(res.output), shape + ' ' + res.path + ' ' + target +
                 ': the example printed no seeded record:\n' + res.output)
             }
           }
@@ -1315,7 +1355,7 @@ describe('sdkgen-langpack', () => {
     const { files } = await generateInto(consumer, {
       model: consumerModel(consumer.sdk, LIST_ONLY), root: docsRoot(),
     })
-    const VERBS = { dart: '`list`', haskell: '`eList`', lean: '`list`' }
+    const VERBS = { dart: '`list`', fsharp: '`list`', haskell: '`eList`', lean: '`list`' }
     for (const target of TARGETS) {
       const intro = String(files[target + '/README.md']).split('\n## ')[0]
       ok(intro.includes('(' + VERBS[target] + ')'),
@@ -1329,25 +1369,27 @@ describe('sdkgen-langpack', () => {
   // The rows come from sdkgen's optionDocs, less what a runtime does not read.
   test('each options table lists what the constructor takes', async () => {
     const LISTED = ['apikey', 'token', 'username', 'password', 'server.name', 'server.variable']
+    // F# lists them for every API, as sdkgen's own targets do.
+    const SERVER = ['server.name', 'server.variable']
     const LISTS = {
-      off: { dart: [], haskell: [], lean: [] },
-      bearer: { dart: ['token'], haskell: ['token'], lean: ['token'] },
-      query: { dart: ['apikey'], haskell: ['apikey'], lean: ['apikey'] },
+      off: { dart: [], fsharp: SERVER, haskell: [], lean: [] },
+      bearer: { dart: ['token'], fsharp: ['token', ...SERVER], haskell: ['token'], lean: ['token'] },
+      query: { dart: ['apikey'], fsharp: ['apikey', ...SERVER], haskell: ['apikey'], lean: ['apikey'] },
       basic: {
-        dart: ['password', 'username'], haskell: ['password', 'username'], lean: ['password', 'username'],
+        dart: ['password', 'username'], fsharp: ['password', 'username', ...SERVER],
+        haskell: ['password', 'username'], lean: ['password', 'username'],
       },
-      server: {
-        dart: ['server.name', 'server.variable'], haskell: ['server.name', 'server.variable'],
-        lean: ['server.name', 'server.variable'],
-      },
+      server: { dart: SERVER, fsharp: SERVER, haskell: SERVER, lean: SERVER },
     }
     for (const [shape, extra] of Object.entries(AUTH_MODELS)) {
       const { files } = await generateInto(consumer, {
         model: consumerModel(consumer.sdk, extra), root: docsRoot(),
       })
       for (const target of TARGETS) {
+        // F#'s table of a direct call's arguments names each as it is given.
         const tables = ['README.md', 'REFERENCE.md']
           .flatMap((page) => optionTables(files[target + '/' + page]))
+          .filter((rows) => 'path' !== rows[0].name)
         ok(0 < tables.length, shape + ' ' + target + ': no options table')
         for (const rows of tables) {
           const names = rows.map((r) => r.name)
@@ -1477,7 +1519,7 @@ describe('sdkgen-langpack', () => {
         'needs: { nonesuch: true } }'),
       root: docsRoot(),
     })
-    for (const target of ['dart', 'haskell']) {
+    for (const target of ['dart', 'fsharp', 'haskell']) {
       const ref = String(files[target + '/REFERENCE.md'])
       ok(/^\| `test` \| [^|]+ \| /m.test(ref), target + ': the reference lists no test feature')
       ok(!/`elsewhere`/.test(ref), target + ': the reference lists a feature that does not apply')
@@ -1491,6 +1533,7 @@ describe('sdkgen-langpack', () => {
     const TESTING = 'main: kit: feature: test: config: options: active: true\n'
     const SWITCH = {
       dart: ["final client = DemoSDK({\n  'feature': {\n    'test': {'active': true},\n  },\n});\n", /'ready': \{/],
+      fsharp: ['let client = DemoSDK [ ("feature", props [ ("test", props [ ("active", true) ]) ]) ]\n', /\("ready",/],
       haskell: ['  featureTest <- jo [("active", VBool True)]\n  feature <- jo [("test", featureTest)]\n', /\("ready",/],
     }
     const some = await generateInto(consumer, {
@@ -1521,7 +1564,7 @@ describe('sdkgen-langpack', () => {
     op.update.points[0].bf = ['title']
     const { files } = await generateInto(consumer, { model, root: docsRoot() })
     const plain = await docs('crud')
-    for (const target of ['dart', 'haskell']) {
+    for (const target of ['dart', 'fsharp', 'haskell']) {
       ok(String(files[target + '/REFERENCE.md']).includes(`### Field Usage by Operation
 
 This table shows the fields that a call of each operation takes, not those it returns.
@@ -1543,6 +1586,7 @@ This table shows the fields that a call of each operation takes, not those it re
   // how the message ends.
   test('each README names the features that leave a 401 without an ending', async () => {
     const paragraph = (readme) => /^An operation answered `401`[\s\S]*?\n\n/m.exec(readme)?.[0]
+    const plain = {}
     const feature = (name) => 'main: kit: feature: ' + name + ": { active: true, title: '" + name + "' }\n"
     for (const [names, said] of [
       [[], null],
@@ -1554,7 +1598,12 @@ This table shows the fields that a call of each operation takes, not those it re
         model: consumerModel(consumer.sdk, AUTH_MODELS.bearer + '\n' + names.map(feature).join('')),
         root: docsRoot(),
       })
-      const texts = TARGETS.map((target) => paragraph(String(files[target + '/README.md'])))
+      const told = (target) => paragraph(String(files[target + '/README.md']))
+      // F# carries no `station`, so its paragraph leaves that feature out.
+      const carried = names.filter((name) => 'station' !== name)
+      const texts = TARGETS.filter((target) => 'fsharp' !== target).map(told)
+      plain[names] = texts[0]
+      strictEqual(told('fsharp'), plain[carried], names + ': fsharp')
       ok(null != texts[0], names + ': no paragraph on a 401')
       deepStrictEqual(texts.slice(1), texts.slice(0, -1), names + ': the targets\' paragraphs differ')
       ok(texts[0].includes("or where it carries one the caller set under the scheme's own name."),
@@ -1570,8 +1619,10 @@ This table shows the fields that a call of each operation takes, not those it re
     const kinds = ['request_notfound', 'request_auth', 'request_ratelimit', 'request_invalid', 'request_graphql']
     const howto = '### Send a GraphQL document of your own'
     const row = { dart: '| `graphql` | `(query, [variables, ctrl]) -> Future<Map>` |',
+      fsharp: '| `Graphql` | `(query, ?variables, ?ctrl) : Props` |',
       haskell: '| `graphql` | `Client -> String -> Value -> Value -> IO Value` |' }
     const heading = { dart: '#### `graphql(query, [variables, ctrl]) -> Future<Map>`',
+      fsharp: '#### `Graphql(query, ?variables, ?ctrl) : Props`',
       haskell: '#### `graphql :: Client -> String -> Value -> Value -> IO Value`' }
     for (const target of TARGETS) {
       const [readme, ref] = ['README', 'REFERENCE'].map((name) => String(out[target + '/' + name + '.md']))
@@ -1597,6 +1648,7 @@ This table shows the fields that a call of each operation takes, not those it re
   test('each error section names what the SDK\'s error holds, in its own language', async () => {
     const said = {
       dart: ['err.code', 'err.status', 'err.notFound', 'err.message'],
+      fsharp: ['err.Code', 'err.Status', 'err.NotFound', 'err.Message'],
       haskell: ['errCode failure', 'errStatus failure', 'errNotFound failure', 'errMsg failure'],
       lean: ['getprop err (.str "code") .noval', 'getprop err (.str "status") .noval',
         'SdkUtility.errNotFound err', 'getprop err (.str "message") .noval'],
@@ -1622,7 +1674,7 @@ This table shows the fields that a call of each operation takes, not those it re
       '| `brightest` | `load` | `GET /star/brightest` | none |',
       '| `image` | `update` | `PUT /scan/{id}/image` | `id`, `if_match`, `$body` |',
     ]
-    const call = { dart: "'\\$action': 'by_label'", haskell: '("$action", Str "by_label")',
+    const call = { dart: "'\\$action': 'by_label'", fsharp: '"$action", "by_label"', haskell: '("$action", Str "by_label")',
       lean: '("$action", .str "by_label")' }
     for (const target of TARGETS) {
       const [readme, ref] = ['README', 'REFERENCE'].map((name) => String(out[target + '/' + name + '.md']))
@@ -1660,6 +1712,9 @@ main: kit: entity: planet: op: create: points: [ {
       dart: 'A call of `image` sends its body unencoded, as `image/png`: pass it as `$body`, a `String`, a `Uint8List`, ' +
         'a `List<int>` of bytes, a `ByteBuffer` or a `Stream<List<int>>`. A stream is read in full ' +
         'before the request is sent, so that a retry sends the same bytes.\n',
+      fsharp: 'A call of `image` sends its body unencoded, as `image/png`: pass it as `$body`, a `byte[]`, ' +
+        'a `string` or a `Stream`. A `Stream` is read in full before the request is sent, so that a retry sends ' +
+        'the same bytes.\n',
       haskell: 'A call of `image` sends its body unencoded, as `image/png`: pass it as `$body`, ' +
         'a `VStr` holding the bytes.',
       lean: 'A call of `image` takes a binary `image/png` body, which this SDK cannot send yet.',
@@ -1683,7 +1738,7 @@ main: kit: entity: planet: op: create: points: [ {
       root: docsRoot(),
     })
     const cells = (row) => row.split(/(?<!\\)\|/).length
-    for (const target of ['dart', 'haskell']) {
+    for (const target of ['dart', 'fsharp', 'haskell']) {
       for (const page of ['README.md', 'REFERENCE.md']) {
         const lines = String(files[target + '/' + page]).split('\n')
         const broken = []
@@ -1711,7 +1766,7 @@ main: kit: entity: planet: op: create: points: [ {
     })).files
 
     const only = await docs(LIST_ONLY)
-    for (const [target, op] of [['dart', 'list'], ['haskell', 'eList']]) {
+    for (const [target, op] of [['dart', 'list'], ['fsharp', 'List'], ['haskell', 'eList']]) {
       const readme = String(only[target + '/README.md'])
       const iface = readme.split('### Entity interface')[1].split('###')[0]
       ok(/All entities share the same/.test(iface), target + ': one entity shares its own interface')
@@ -1727,13 +1782,13 @@ main: kit: entity: planet: op: create: points: [ {
     'lean: the README has no section for the comet entity')
 
     const mixed = await docs(CHILD)
-    for (const target of ['dart', 'haskell']) {
+    for (const target of ['dart', 'fsharp', 'haskell']) {
       ok(/Each entity has only the operations its model declares/.test(String(mixed[target + '/README.md'])),
         target + ': entities with different operations are said to share one interface')
       const ref = String(mixed[target + '/REFERENCE.md'])
       const moon = (ref.split(/^## (?:Moon\b.*|MoonEntity)$/m)[1] || '').split(/^## /m)[0]
       ok('' !== moon, target + ': no moon section in the reference')
-      ok(/The match must include `planet_id`\./.test(moon) && !/list all records/.test(moon),
+      ok(/The match must (?:include|name) `planet_id`\./.test(moon) && !/lists? (?:them )?all/.test(moon),
         target + ': the moon list is said to need no argument')
     }
   })
@@ -1749,22 +1804,26 @@ main: kit: entity: planet: op: create: points: [ {
       .matchAll(/^### (\d+)\. (.*)$/gm)].map((m) => m[1] + ' ' + m[2])
 
     const only = await docs(LIST_ONLY)
-    for (const target of ['dart', 'haskell']) {
+    for (const target of ['dart', 'fsharp', 'haskell']) {
       deepStrictEqual(steps(only[target + '/README.md']), ['1 Create a client', '2 List comet records'],
         target + ': the list-only tutorial steps')
     }
     const crud = await docs('')
-    for (const target of ['dart', 'haskell']) {
+    for (const target of ['dart', 'fsharp', 'haskell']) {
       deepStrictEqual(steps(crud[target + '/README.md']).slice(-1), ['4 Create, update, and patch'],
         target + ': the last step names the operations it shows')
     }
 
     const quick = (files, target) => ['README.md', target + '/README.md']
-      .map((path) => codeBlocks(files[path], target).find((code) => /newSdk|SDK\(/.test(code)))
+      .map((path) => codeBlocks(files[path], target).find((code) => /newSdk|\bDemoSDK(?:\(| \[)/.test(code)))
     const server = await docs(AUTH_MODELS.server)
     for (const code of quick(server, 'dart')) {
       ok(/'server': \{'variable': \{'tenant': '<tenant>'\}\},/.test(code) && !/'version'/.test(code),
         'dart: the quick start does not pass the required server variable alone:\n' + code)
+    }
+    for (const code of quick(server, 'fsharp')) {
+      ok(code.includes('("server", props [ ("variable", props [ ("tenant", "<tenant>") ]) ])') && !/"version"/.test(code),
+        'fsharp: the quick start does not pass the required server variable alone:\n' + code)
     }
     for (const code of quick(server, 'haskell')) {
       ok(code.includes('serverVariable <- jo [("tenant", Str "<tenant>")]') &&
@@ -1776,6 +1835,11 @@ main: kit: entity: planet: op: create: points: [ {
       ok(code.includes("'username': Platform.environment['DEMO_APIKEY'],") &&
         code.includes("'password': Platform.environment['DEMO_SECRET'],"),
       'dart: the quick start does not pass the Basic user and password:\n' + code)
+    }
+    for (const code of quick(basic, 'fsharp')) {
+      ok(code.includes('"username", Environment.GetEnvironmentVariable "DEMO_APIKEY"') &&
+        code.includes('"password", Environment.GetEnvironmentVariable "DEMO_SECRET"'),
+      'fsharp: the quick start does not pass the Basic user and password:\n' + code)
     }
     for (const code of quick(basic, 'haskell')) {
       ok(code.includes('msecret <- lookupEnv "DEMO_SECRET"') &&
@@ -1843,7 +1907,7 @@ main: kit: entity: planet: op: create: points: [ {
       const mixed = await docs([[OTHERS[0]], [OTHERS[1], PARAM, OTHERS[2]], [OTHERS[3]]])
       const others = await docs(OTHERS.map((link) => [link]))
 
-      for (const target of ['dart', 'haskell']) {
+      for (const target of ['dart', 'fsharp', 'haskell']) {
         ok(tutorial(plain, target).includes('### 3. Load a satellite'),
           target + ': the string form shows no nested load')
         ok(!/satellite/i.test(tutorial(others, target)),
@@ -1860,11 +1924,11 @@ main: kit: entity: planet: op: create: points: [ {
 
 
   // sdkgen's explanation has no row for a pack language's entity state.
-  test('dart and haskell explain their entity state, lean has none to explain', async () => {
+  test('dart, F# and haskell explain their entity state, lean has none to explain', async () => {
     const { files } = await generateInto(consumer, {
       model: consumerModel(consumer.sdk, ''), root: docsRoot(),
     })
-    for (const [target, make] of [['dart', '`make()`'], ['haskell', '`eMake`']]) {
+    for (const [target, make] of [['dart', '`make()`'], ['fsharp', '`Make()`'], ['haskell', '`eMake`']]) {
       const state = String(files[target + '/README.md']).split('### Entity state')[1]
       ok(null != state, target + ': the README has no entity state section')
       ok(state.split('\n### ')[0].includes('Call ' + make), target + ': the section names no ' + make)
@@ -1941,6 +2005,7 @@ main: kit: entity: planet: op: create: points: [ {
     const named = {
       dart: (files) => /final List<dynamic> credential = <dynamic>\[\s*'token',\s*\];/
         .test(String(files['dart/lib/Config.dart'])),
+      fsharp: (files) => String(files['fsharp/core/Config.fs']).includes('"credential", listOf [ "token" ]'),
       haskell: (files) => String(files['haskell/src/SdkConfig.hs'])
         .includes('("credential", (CVList [(CVStr "token")]))'),
       lean: (files) => String(files['lean/src/SdkConfig.lean'])
@@ -2881,6 +2946,7 @@ describe('the test mock in the templates', () => {
   // Where each mock wraps a listed record under the key its transform reads.
   const WRAP = {
     dart: ['dart/lib/feature/test/TestFeature.dart', '<String, dynamic>{itemkey: item}'],
+    fsharp: ['fsharp/feature/TestFeature.fs', 'Seq.map (fun record -> box (mapOf [ key, record ]))'],
     haskell: ['haskell/src/SdkFeatures.hs', 'jo [(k, i)]'],
     lean: ['lean/src/SdkRuntime.lean', 'newMap #[(key, item)]'],
   }
@@ -2896,6 +2962,8 @@ describe('the test mock in the templates', () => {
   // `body.data.<field>` is answered in full.
   const SPLIT = {
     dart: ['dart/lib/feature/test/TestFeature.dart', "m.group(1)!.split('.').reversed"],
+    fsharp: ['fsharp/feature/TestFeature.fs', "List.foldBack (fun name inner -> box (mapOf [ name, inner ])) " +
+      "(List.ofArray (path.Split '.'))"],
     haskell: ['haskell/src/SdkFeatures.hs', "reverse (splitOnChar '.' inner)"],
     lean: ['lean/src/SdkRuntime.lean', '(inner.splitOn ".").foldrM'],
   }

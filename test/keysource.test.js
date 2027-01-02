@@ -16,28 +16,40 @@ const TM = Path.join(PKG, '.sdk', 'tm')
 // function that draws them, with the source it reads.
 const ROWS = {
   dart: {
+    roots: ['dart/lib'],
     draws: [
       ['dart/lib/feature/idempotency/IdempotencyFeature.dart', /return randomHex\(24\);/g, 1],
       ['dart/lib/feature/clienttrack/ClienttrackFeature.dart', /\+ randomHex\(18\);/g, 1],
     ],
     helper: ['dart/lib/utility/RandomUtility.dart', /Random\.secure\(\)/],
   },
+  fsharp: {
+    roots: ['fsharp/core', 'fsharp/utility', 'fsharp/feature'],
+    draws: [
+      ['fsharp/feature/IdempotencyFeature.fs', /\(fun \(\) -> frandomHex 12\)/g, 1],
+      ['fsharp/feature/ClienttrackFeature.fs', /\+ "-" \+ frandomHex 9\)/g, 1],
+    ],
+    helper: ['fsharp/feature/FeatureOptions.fs', /\bRandomNumberGenerator\.GetBytes count\b/],
+  },
   haskell: {
+    roots: ['haskell/src'],
     draws: [['haskell/src/SdkFeatures.hs', /_ -> .*\brandomHex (?:24|18)$/gm, 2]],
     helper: ['haskell/src/SdkRuntime.hs', /^randomBytes = randomBytesFrom "\/dev\/urandom"$/m],
   },
   lean: {
+    roots: ['lean/src'],
     draws: [['lean/src/SdkFeatures.lean', /← randomHex (?:12|9)\b/g, 3]],
     helper: ['lean/src/SdkFeature.lean', /IO\.getRandomBytes/],
   },
 }
 
-// Generators that a constant or a count starts, and dart's own.
-const ORDINARY = /\bRandom\(\)|\bnewIORef 123456789\b|\bnextSeq\b|\bgenId : SIO|\bmkStdGen\b/
+// Generators that a constant or a count starts, and dart's and .NET's own.
+const ORDINARY = /\bRandom\(\)|\bRandom\.Shared\b|\bnewIORef 123456789\b|\bnextSeq\b|\bgenId : SIO|\bmkStdGen\b/
 
 // Retries and made-up records may repeat.
 const MAY_REPEAT = ['dart/lib/Context.dart', 'dart/lib/feature/retry/RetryFeature.dart',
-  'dart/lib/feature/test/TestFeature.dart']
+  'dart/lib/feature/test/TestFeature.dart', 'fsharp/core/Context.fs', 'fsharp/feature/RetryFeature.fs',
+  'fsharp/feature/TestFeature.fs']
 
 
 function read(file) {
@@ -66,8 +78,7 @@ describe('keys and ids come from the system\'s random source', () => {
       const [file, source] = row.helper
       ok(source.test(read(file)), file + ' does not read ' + source)
 
-      const root = target + ('dart' === target ? '/lib' : '/src')
-      deepStrictEqual(sources(root).filter((path) =>
+      deepStrictEqual(row.roots.flatMap(sources).filter((path) =>
         !MAY_REPEAT.includes(path) && ORDINARY.test(read(path))), [])
     })
   }

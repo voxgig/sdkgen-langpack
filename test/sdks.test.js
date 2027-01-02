@@ -15,6 +15,8 @@ const {
 
 const SET_MODELS = ['two-required', 'two-served', 'signing', 'signing-required', 'client', 'refresh', 'bound']
 const SHAPE_MODELS = ['argued', 'acts', 'keyed']
+const FILE_MODELS = ['codec', 'session']
+const SIGNER_MODELS = ['signer', 'signer-required']
 
 
 // No lake reports this, so a suite run with it never passes.
@@ -39,6 +41,9 @@ before(() => {
   Fs.writeFileSync(Path.join(decoy, 'dart'), '#!/bin/sh\n' +
     'case "$1 $2" in "run example/"*) exec sh program.sh;; "run "*) exec sh suite.sh;; esac\n' +
     'echo "Dart SDK version: 0.0.0 (fake)"\n', { mode: 0o755 })
+  // `dotnet fsi` plays an example, and `make test` the suite.
+  Fs.writeFileSync(Path.join(decoy, 'dotnet'), '#!/bin/sh\n' +
+    '[ "$1" = fsi ] && exec sh program.sh\necho "0.0.0 (fake)"\n', { mode: 0o755 })
   fakeExe(Path.join(decoy, 'ghc'), 'fake ghc 0.0.0')
 })
 
@@ -84,6 +89,18 @@ const DEADLINE_LINES = [
   'cost: 10 timed out request(s) charged 10 attempt(s) to their operation, 0 to _.direct',
 ]
 
+// What F#'s suite prints of deadlines, of the corpus and of its pages' examples.
+const FSHARP_LINES = [
+  ...DEADLINE_LINES,
+  'timeout: 10 abandoned attempt(s), 0 write(s) seen by the caller',
+  ...['cache', 'cost', 'debug', 'metrics', 'netsim', 'paging', 'ratelimit', 'retry', 'streaming', 'telemetry',
+    'timeout'].map((name) => 'feature.' + name + ': ran 3 of 4 case(s) against 2 operation(s)'),
+  'examples: the root README.md: ran 3 of 3, 1 of them with a request of its own, and built 1 client(s)',
+  'examples: fsharp/README.md: ran 25 of 25, 2 of them with a request of its own, and built 4 client(s)',
+  'examples: fsharp/REFERENCE.md: ran 33 of 34, 0 of them with a request of its own, and built 2 client(s), ' +
+    'and compiled 1 of an upload session',
+]
+
 // What a primary corpus prints for the two sections a run requires.
 const PRIMARY_LINE = 'primary.makePoint: ran 22 of 22 case(s)'
 const CLEAN_LINE = 'primary.clean: ran 4 of 4 case(s)'
@@ -107,6 +124,16 @@ const COVERED_LINES = {
     'plain: read 18 value(s)',
     'linked: 28 call(s) refused',
   ],
+  fsharp: [
+    'paging: 68 case(s) walked',
+    'features: a client held 66 setting(s) of the model',
+    'event stream: let go past 64 byte(s), at chunk 8 of 2000',
+    'methods: HEAD, OPTIONS, PURGE went out as given, and TRACE was refused',
+    'answers: 10 whole and 22 cut short, 0 misread',
+    'numbers: 4 sent back in 20 place(s)',
+    'plain: read 46 value(s)',
+    'linked: 28 call(s) refused',
+  ],
   haskell: [
     'paging: 60 case(s) walked',
     'features: a client held 31 setting(s) of the model',
@@ -123,7 +150,7 @@ const COVERED_LINES = {
 
 function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LINES]) {
   const out = Path.join(tmp, name)
-  for (const target of ['dart', 'haskell', 'lean']) {
+  for (const target of ['dart', 'fsharp', 'haskell', 'lean']) {
     Fs.mkdirSync(Path.join(out, target), { recursive: true })
   }
   const lean = Path.join(out, 'lean')
@@ -142,14 +169,14 @@ function fakeSdk(name, pin, passUnder, memory = [...MEMORY_LINES, ...PRIMARY_LIN
 // requires of that target alone and the construction and secrets lines, then a
 // tally that passes.
 function suiteSdk(name, target, lines, contract = CONTRACT_LINES, alloc = ['SDK    ALLOC 20 MB a test'],
-  deadline = DEADLINE_LINES, covered = COVERED_LINES[target]) {
+  own = 'fsharp' === target ? FSHARP_LINES : DEADLINE_LINES, covered = COVERED_LINES[target]) {
   const out = Path.join(tmp, name + '-' + target)
   const dir = Path.join(out, target)
   Fs.mkdirSync(dir, { recursive: true })
   Fs.writeFileSync(Path.join(dir, 'lean-toolchain'), 'leanprover/lean4:v4.32.1\n')
   Fs.writeFileSync(Path.join(dir, 'suite.sh'),
     [...('lean' === target ? MEMORY_LINES : []), ...('haskell' === target ? alloc : []),
-      ...('dart' === target ? deadline : []), ...contract, ...covered, ...lines, 'PASS 3  FAIL 0']
+      ...(['dart', 'fsharp'].includes(target) ? own : []), ...contract, ...covered, ...lines, 'PASS 3  FAIL 0']
       .map((line) => "echo '" + line.replace(/'/g, "'\\''") + "'\n").join(''))
   Fs.writeFileSync(Path.join(dir, 'Makefile'), 'test:\n\t@sh suite.sh\n')
   return out
@@ -265,14 +292,16 @@ describe('sdks.js runs a lean SDK under the release it pins', () => {
   })
 
 
-  test('dart and haskell pin nothing, so install has nothing to fetch', async () => {
+  test('dart, F# and haskell pin nothing, so install has nothing to fetch', async () => {
     const f = fakeSdk('f', 'leanprover/lean4:v4.32.1')
 
     strictEqual(await install('dart', f, env()), null)
+    strictEqual(await install('fsharp', f, env()), null)
     strictEqual(await install('haskell', f, env()), null)
 
     strictEqual((await toolchain('dart', f, env())).describe,
       'Dart SDK version: 0.0.0 (fake) from PATH')
+    strictEqual((await toolchain('fsharp', f, env())).describe, '0.0.0 (fake) from PATH')
     strictEqual((await toolchain('haskell', f, env())).describe,
       'fake ghc 0.0.0 from PATH')
   })
@@ -330,6 +359,17 @@ describe('sdks.js runs a lean SDK under the release it pins', () => {
 
     strictEqual(v.level, 'warning', v.message)
     match(v.message, /^no verdict: the toolchain the lean SDK on main pins did not install \(no network\); this change ran under Lean \(version 4\.32\.1, fake\)/)
+  })
+
+
+  test('a base branch that has no such target gives no verdict', async () => {
+    const head = suiteSdk('new-head', 'fsharp', [])
+    const base = suiteSdk('new-base', 'haskell', PRIMARY_LINES)
+
+    const v = await compare('fsharp', head, base, 'main', env(), refuse)
+
+    strictEqual(v.level, 'warning', v.message)
+    strictEqual(v.message, 'no verdict: main has no fsharp SDK; this change ran under 0.0.0 (fake) from PATH')
   })
 
 
@@ -488,7 +528,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   test('only the models that require the credential refuse a keyless client', () => {
     deepStrictEqual(Object.keys(MODELS),
       ['open', 'required', 'public', 'pair', 'basic', 'query', 'cookie', 'moved', 'few', 'bare', 'graphql',
-        ...SET_MODELS, ...SHAPE_MODELS])
+        ...SET_MODELS, ...SHAPE_MODELS, ...FILE_MODELS, ...SIGNER_MODELS])
     ok(!MODELS.open.auth.includes('required'))
     ok(MODELS.moved.auth.startsWith(MODELS.open.auth))
     ok(!MODELS.moved.keyless.some((line) => line.startsWith('keyless: refused')))
@@ -620,7 +660,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
   })
 
   test('the set models are sdkgen\'s, each generating the secrets feature alone', () => {
-    deepStrictEqual(Object.keys(MODELS).filter((n) => MODELS[n].sets), SET_MODELS)
+    deepStrictEqual(Object.keys(MODELS).filter((n) => MODELS[n].sets), [...SET_MODELS, ...SIGNER_MODELS])
     for (const name of SET_MODELS) {
       deepStrictEqual(MODELS[name].features, ['secrets'], name)
       match(MODELS[name].auth, /^main: kit: config: auth: (active: true|\{\n {2}active: true)$/m, name)
@@ -641,10 +681,22 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
     ok(MODELS['two-required'].keyless.includes('keyless: refused without token'))
   })
 
+  test('the signer models are the signing ones with every feature, and count its set', () => {
+    for (const name of SIGNER_MODELS) {
+      const signing = MODELS[name.replace('signer', 'signing')]
+      strictEqual(MODELS[name].auth, signing.auth, name)
+      strictEqual(MODELS[name].features, undefined, name)
+      ok(MODELS[name].unraw, name)
+      ok(MODELS[name].keyless.some((line) => line.startsWith('secrets: signed 3 request(s)')), name)
+      ok(!signing.keyless.some((line) => line.startsWith('secrets: signed')), name)
+    }
+    ok(FEATURES.includes('hmac'))
+  })
+
   test('generate refuses a model it does not know, before writing anything', async () => {
     const out = Path.join(tmp, 'unknown-model')
     await rejects(generate(out, env(), 'closed'),
-      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, bare, graphql, two-required, two-served, signing, signing-required, client, refresh, bound, argued, acts, keyed\)/)
+      /unknown model: closed \(the models are open, required, public, pair, basic, query, cookie, moved, few, bare, graphql, two-required, two-served, signing, signing-required, client, refresh, bound, argued, acts, keyed, codec, session, signer, signer-required\)/)
     ok(!Fs.existsSync(out))
   })
 })
@@ -653,7 +705,7 @@ describe('sdks.js requires the lines a keyless construction test and a clean swe
 describe('sdks.js reads the line each primary corpus section prints', () => {
   const URL_LINE = 'primary.makeUrl: ran 6 of 6 case(s)'
 
-  for (const target of ['dart', 'haskell', 'lean']) {
+  for (const target of ['dart', 'fsharp', 'haskell', 'lean']) {
 
     test(target + ' passes where each section ran every case it declares', async () => {
       const out = suiteSdk('corpus-ran', target, [URL_LINE, ...PRIMARY_LINES])
@@ -696,11 +748,13 @@ describe('sdks.js holds a set model\'s suites to the skips sdkgen\'s set lanes a
   const PREPARE_LINE = 'primary.prepareAuth: ran 4 of 4 case(s)'
   const SET_SKIPPED = {
     dart: 'skip: secrets sets > several schemes (every set of this SDK holds one scheme)',
+    fsharp: 'skip: secrets: sets: Basic alone (no set of this SDK sends HTTP Basic alone)',
     haskell: 'skip: secrets sets: Basic alone (no set of this SDK sends HTTP Basic alone)',
     lean: 'skip: secrets sets: signs alone (no set of this SDK signs alone with the hmac feature generated)',
   }
   const UNRAW_SKIPPED = {
     dart: 'skip: PrimaryUtility > auth-basic (' + UNRAW_REASON + ')',
+    fsharp: 'skip: primary utility: prepareAuth (' + UNRAW_REASON + ')',
     haskell: 'skip: prepareAuth (' + UNRAW_REASON + ')',
     lean: 'skip: prepareAuth (' + UNRAW_REASON + ')',
   }
@@ -712,7 +766,7 @@ describe('sdks.js holds a set model\'s suites to the skips sdkgen\'s set lanes a
     return out
   }
 
-  for (const target of ['dart', 'haskell', 'lean']) {
+  for (const target of ['dart', 'fsharp', 'haskell', 'lean']) {
 
     test(target + ' passes a set model whose secrets tests skip only for a set the SDK lacks', async () => {
       const out = setSdk('set-ok', target, { sets: true }, [PREPARE_LINE, SET_SKIPPED[target]])
@@ -764,7 +818,7 @@ describe('sdks.js holds a set model\'s suites to the skips sdkgen\'s set lanes a
 describe('sdks.js requires the lines the map refusal and an unnamed exchange print', () => {
   const [MAP_LINE, UNNAMED_LINE] = CONTRACT_LINES
 
-  for (const target of ['dart', 'haskell', 'lean']) {
+  for (const target of ['dart', 'fsharp', 'haskell', 'lean']) {
 
     test(target + ' passes where both print, and a base branch run is held to neither', async () => {
       strictEqual((await run(target, suiteSdk('contract-all', target, PRIMARY_LINES), env()))
@@ -802,7 +856,7 @@ describe('sdks.js requires the lines the map refusal and an unnamed exchange pri
 
 describe('sdks.js requires the lines of what sdkgen 5.7.0 and 5.8.0 changed', () => {
 
-  for (const target of ['dart', 'haskell', 'lean']) {
+  for (const target of ['dart', 'fsharp', 'haskell', 'lean']) {
     test(target + ' fails without any one of them, unless it is a base branch\'s', async () => {
       const all = COVERED_LINES[target]
       for (const [i, line] of all.entries()) {
@@ -850,6 +904,7 @@ describe('sdks.js requires the lines the secrets suites print of refreshed token
     ],
     lean: [],
   }
+  REFRESH_LINES.fsharp = [REFRESH_LINES.dart[0], ...REFRESH_LINES.haskell]
 
   function refreshSdk(name, target, lines, keyless = [ROTATED]) {
     const out = suiteSdk('refreshed-' + name, target, [...PRIMARY_LINES, ...lines])
@@ -858,7 +913,7 @@ describe('sdks.js requires the lines the secrets suites print of refreshed token
     return out
   }
 
-  for (const target of ['dart', 'haskell', 'lean']) {
+  for (const target of ['dart', 'fsharp', 'haskell', 'lean']) {
     const all = [ROTATED, ...REFRESH_LINES[target]]
 
     test(target + ' passes where all of them print, and fails without any one', async () => {
@@ -947,14 +1002,64 @@ describe('sdks.js requires the lines dart prints of what a deadline ends', () =>
 })
 
 
+describe('sdks.js requires the lines F#\'s suite prints', () => {
+
+  function fsharpSdk(name, lines, rec) {
+    const out = suiteSdk('own-' + name, 'fsharp', PRIMARY_LINES, CONTRACT_LINES, [], lines)
+    Fs.mkdirSync(Path.join(out, '.sdk'), { recursive: true })
+    Fs.writeFileSync(Path.join(out, RECORD), JSON.stringify(rec))
+    return out
+  }
+
+  test('a run fails without any one of them, or where a section or a page ran fewer', async () => {
+    strictEqual((await run('fsharp', fsharpSdk('all', FSHARP_LINES, {}), env())).tallies.length, 1)
+    for (const [i, line] of FSHARP_LINES.entries()) {
+      const wanted = new RegExp('^Error: fsharp: the suite printed no line matching \\^' + line.split(/[:.]/)[0])
+      const less = line.replace(/\bran \d+ of/, 'ran 0 of')
+      for (const [name, lines] of [
+        ['none', FSHARP_LINES.filter((other) => line !== other)],
+        ...(less === line ? [] : [['less', FSHARP_LINES.map((other) => line === other ? less : other)]]),
+      ]) {
+        const out = fsharpSdk(name + '-' + i, lines, {})
+        if ('less' === name && line.includes('REFERENCE')) continue
+        await rejects(run('fsharp', out, env()), wanted)
+        strictEqual((await run('fsharp', out, env(), false)).tallies.length, 1)
+      }
+    }
+  })
+
+  test('a section that no operation of the API drives is the record\'s to name', async () => {
+    const lines = FSHARP_LINES.filter((line) => !line.startsWith('feature.cache'))
+    strictEqual((await run('fsharp', fsharpSdk('inert', lines, { inert: ['cache'] }), env())).tallies.length, 1)
+    await rejects(run('fsharp', fsharpSdk('not-inert', lines, { inert: ['paging'] }), env()),
+      /no line matching \^feature\\\.cache/)
+  })
+
+  test('a record with files asks for each part of the binary suite that it names', async () => {
+    const blocks = ['', 'store']
+    const ran = ['binary: ran 106 case(s), 0 failed', 'binary: store ran 24 case(s), 0 failed']
+    const at = (name, lines) => fsharpSdk('files-' + name, [...FSHARP_LINES, ...lines], { blocks })
+    strictEqual((await run('fsharp', at('all', ran), env())).tallies.length, 1)
+    for (const [name, lines] of [['one', ran.slice(0, 1)], ['none', [ran[0].replace('106', '0'), ran[1]]],
+      ['failed', [ran[0], ran[1].replace('0 failed', '1 failed')]]]) {
+      await rejects(run('fsharp', at(name, lines), env()), /no line matching \^binary: /)
+    }
+    deepStrictEqual(Object.keys(MODELS).filter((name) => MODELS[name].blocks), FILE_MODELS)
+    deepStrictEqual(MODELS.session.blocks, ['session'])
+  })
+})
+
+
 describe('sdks.js builds and runs the offline examples of the READMEs', () => {
   const EXAMPLE = {
     dart: "final client = DemoSDK.test({});\nprint((await client.Planet().load({'id': 'test01'})).data());\n",
+    fsharp: 'let client = DemoSDK.TestSDK [ ("entity", seeds) ]\n' +
+      'printfn "%O" (client.Planet().Load [ ("id", "test01") ])\n',
     haskell: 'main :: IO ()\nmain = Sdk.testSdk0 >>= \\sdk -> Sdk.eLoad ent arg ctrl\n',
     lean: 'def main : IO Unit := do\n  let sdk ← Sdk.testSdk0 seed\n  let planet ← Planet.load sdk arg ctrl\n',
   }
-  const PAGES = { dart: ['README.md', 'dart/README.md'], haskell: ['README.md', 'haskell/README.md'],
-    lean: ['lean/README.md'] }
+  const PAGES = { dart: ['README.md', 'dart/README.md'], fsharp: ['README.md', 'fsharp/README.md'],
+    haskell: ['README.md', 'haskell/README.md'], lean: ['lean/README.md'] }
 
   // An SDK whose pages show the example, and whose stand-in for the toolchain
   // builds a program that prints `printed`, then exits with `code`.
@@ -980,14 +1085,16 @@ describe('sdks.js builds and runs the offline examples of the READMEs', () => {
     return out
   }
 
-  for (const target of ['dart', 'haskell', 'lean']) {
+  for (const target of ['dart', 'fsharp', 'haskell', 'lean']) {
 
     test(target + ' passes where each prints its record, however often it runs', async () => {
       const out = exampleSdk('ran', target, '{id:test01}')
       for (const _ of [1, 2]) {
         match((await run(target, out, env())).output, /PASS 3 {2}FAIL 0/)
       }
-      strictEqual((await run(target, exampleSdk('spaced', target, '{id: test01, title: x}'), env())).note, null)
+      for (const [name, record] of [['spaced', '{id: test01, title: x}'], ['json', '{\\"id\\": \\"test01\\"}']]) {
+        strictEqual((await run(target, exampleSdk(name, target, record), env())).note, null)
+      }
     })
 
     test(target + ' fails where one prints no record, fails, or is not there', async () => {

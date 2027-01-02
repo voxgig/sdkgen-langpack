@@ -21,6 +21,13 @@ const OFFLINE = {
     seeds: (name, key) => new RegExp("SDK\\.test\\(\\{\\s*'entity': \\{\\s*'" + name +
       "': \\{\\s*'" + key + "': \\{"),
   },
+  fsharp: {
+    pages: ['README.md', 'fsharp/README.md'],
+    client: /SDK\.TestSDK(?: \[|\(\))/,
+    call: /\bclient\.\w+\(\)\.(?:Load|List|Create|Update|Patch|Remove)\b/,
+    seeds: (name, key) => new RegExp('\\blet record = props \\[[\\s\\S]*SDK\\.TestSDK \\[\\s*' +
+      '\\("entity", props \\[\\s*\\("' + name + '", props \\[ \\("' + key + '", record\\) \\]\\)'),
+  },
   haskell: {
     pages: ['README.md', 'haskell/README.md'],
     client: /\bSdk\.testSdk/,
@@ -46,6 +53,11 @@ const OWN_DOCUMENT = {
   dart: {
     call: /\bawait client\.graphql\(/,
     program: (code) => "final client = DemoSDK({'token': 'k1', 'base': 'http://127.0.0.1:1'});\n" + code,
+    prints: /^request failed: /m,
+  },
+  fsharp: {
+    call: /\bclient\.Graphql\(/,
+    program: (code) => 'let client = DemoSDK [ "token", "k1"; "base", "http://127.0.0.1:1" ]\n' + code,
     prints: /^request failed: /m,
   },
   haskell: {
@@ -97,6 +109,14 @@ const PROGRAMS = {
       return ['dart', 'run', file]
     })
   },
+  // A page opens its modules once, above the first block that names them.
+  fsharp: (dir, examples) => examples.map(({ code }, i) => {
+    const file = 'readme' + i + '.fsx'
+    const opens = ['DemoSdk', 'Voxgig.Struct'].map((name) => 'open ' + name + '\n')
+    Fs.writeFileSync(Path.join(dir, file), '#r "bin/Debug/net8.0/DemoSDK.dll"\n' +
+      opens.filter((line) => !code.includes(line)).join('') + code)
+    return ['dotnet', 'fsi', '--exec', '--nologo', file]
+  }),
   haskell: (dir, examples) => {
     Fs.writeFileSync(Path.join(dir, 'readme.mk'), HASKELL_RULE)
     return examples.map(({ code }, i) => {
@@ -122,6 +142,13 @@ moreLeancArgs = ["-O0"]
 }
 
 
+// A member of a record such as `id: test01`, as a target prints one: `{id:test01}`,
+// `id: test01` or `"id": "test01"`.
+function printed(member) {
+  return new RegExp('\\b' + member.replace(': ', '"?: ?"?') + '\\b')
+}
+
+
 // Runs each example in turn. `exec` runs a command in `dir`, and answers its
 // exit code and what it printed.
 async function runExamples(target, dir, examples, exec) {
@@ -133,4 +160,4 @@ async function runExamples(target, dir, examples, exec) {
 }
 
 
-module.exports = { OFFLINE, OWN_DOCUMENT, codeBlocks, documentExamples, offlineExamples, runExamples }
+module.exports = { OFFLINE, OWN_DOCUMENT, codeBlocks, documentExamples, offlineExamples, printed, runExamples }

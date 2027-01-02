@@ -43,6 +43,11 @@ const SECTION_LOOKUP =
   /getSpec|get_spec|GetSpec|getspec|spec\.|spec\[|primary|runsection|runset|runSet|_runset|_g\(|_sec\(/
 
 
+// F#'s suite passes a name to functions of its own that look it up, and a long
+// call stands over two lines.
+const FSHARP_LOOKUP = (section) => new RegExp('\\b(?:section|contexts|runset)\\s+"' + section + '"')
+
+
 function corpusSources(lang) {
   const found = []
   const walk = (dir) => {
@@ -80,7 +85,8 @@ describe('parity tiers are true, not just declared', () => {
           `${lang}: declares FULL but its suite never loads the shared corpus`)
 
         const lines = src.split('\n')
-        const missing = CORPUS_SECTIONS.filter((section) =>
+        const missing = CORPUS_SECTIONS.filter((section) => 'fsharp' === lang ?
+          !FSHARP_LOOKUP(section).test(src) :
           !lines.some((l) => l.includes(section) && SECTION_LOOKUP.test(l)))
 
         deepStrictEqual(missing, [],

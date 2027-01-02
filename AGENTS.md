@@ -12,8 +12,8 @@ of this repository.** A list of available compilers describes the machine it
 was written on, and it is wrong as soon as it is read anywhere else.
 
 **Never conclude that something cannot be built, run or verified without
-checking the CURRENT environment first.** `command -v dart lake ghc` settles
-it in a second. The reverse holds just as firmly: a note anywhere in this
+checking the CURRENT environment first.** `command -v dart dotnet lake ghc`
+settles it in a second. The reverse holds just as firmly: a note anywhere in this
 repository saying a tool "was not available" is a fact about the environment
 that note was written in, and never about yours. A target recorded as
 unverified because some earlier machine lacked its compiler can usually just
@@ -21,8 +21,8 @@ be verified.
 
 This matters here specifically. The suite type-checks every target's
 components and generates a staged consumer project, all on Node alone — so it
-runs green with no `dart`, no `lake` and no `ghc` anywhere on the machine. A
-green build is not a compiled Dart, Haskell or Lean SDK, and whether you can
+runs green with no `dart`, `dotnet`, `lake` or `ghc` anywhere on the machine. A
+green build is not a compiled Dart, F#, Haskell or Lean SDK, and whether you can
 produce one is a question about your environment that only your environment
 answers. The `sdks` workflow is the check that compiles them, and its
 commands, in the README's Developing section, run it wherever the toolchain is
@@ -73,7 +73,7 @@ fallback the vendoring runner clones past, not a dependency any install reads.
 
 ## A target's language is in its own modules
 
-From the pack's floor on, sdkgen answers nothing about dart, haskell or lean
+From the pack's floor on, sdkgen answers nothing about dart, F#, haskell or lean
 from tables of its own, and nothing here may ask it to. What the generator
 needs to know of a language comes from the target:
 
