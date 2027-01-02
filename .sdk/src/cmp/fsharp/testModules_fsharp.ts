@@ -16,10 +16,11 @@ const TEST_ORDER = [
 ]
 
 
+// The files that Test_fsharp writes stand beside those that a template gives.
 function testModules(_model: any, _target: any, source: string[],
   compileOrder: (files: string[], order: string[]) => string[]): string[] {
-  return compileOrder(source.filter((path) => path.startsWith('test/')).map((path) => path.slice('test/'.length)),
-    TEST_ORDER)
+  const copied = source.filter((path) => path.startsWith('test/')).map((path) => path.slice('test/'.length))
+  return compileOrder([...copied, 'CleanTest.fs'], TEST_ORDER)
 }
 
 

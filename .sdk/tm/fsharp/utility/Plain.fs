@@ -40,6 +40,14 @@ let internal isBytes (value: obj) : bool =
     | :? ArraySegment<byte> -> true
     | _ -> false
 
+/// The bytes of such a value.
+let internal bytesOf (value: obj) : byte[] =
+    match value with
+    | :? ReadOnlyMemory<byte> as data -> data.ToArray()
+    | :? Memory<byte> as data -> data.ToArray()
+    | :? ArraySegment<byte> as data -> data.ToArray()
+    | _ -> value :?> byte[]
+
 /// Content read piece by piece. A list of byte arrays is several values.
 let internal isRead (value: obj) : bool =
     match value with

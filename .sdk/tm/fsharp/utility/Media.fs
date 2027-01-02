@@ -183,4 +183,5 @@ let internal rawBodyOf (ctx: Context) (sources: Props) : obj =
                     + "which the binary feature streams."
                 )
             )
+    | body when isBytes body -> bytesOf body
     | body -> body

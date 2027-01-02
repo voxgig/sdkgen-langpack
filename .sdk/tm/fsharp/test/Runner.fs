@@ -450,23 +450,28 @@ let translated (given: Props) : Props =
 
     map
 
-/// A client with features of a test's own. Where this SDK retires the option that
-/// takes them, each active one joins once the client is built.
-let extendedClient (given: Props) (features: BaseFeature list) : ProjectNameSDK =
+/// A client of options at this SDK's paths, with features of a test's own. Where this
+/// SDK retires the option that takes them, each active one joins once the client is
+/// built.
+let private extended (given: Props) (features: BaseFeature list) : ProjectNameSDK =
+    let map = given |> cleared |> filled [] |> orElse Props |> shallow
     let entry = SdkOption.entry "extend"
 
     if isNull entry || isNull entry.Retired then
-        let map = atPath given |> orElse Props |> shallow
         place map (pathOf "extend") (Items(features |> Seq.map box))
         ProjectNameSDK(pairs map)
     else
-        let client = ProjectNameSDK(pairs (atPath given))
+        let client = ProjectNameSDK(pairs map)
 
         for feature in features do
             if feature.Active then
                 client.GetUtility().FeatureAdd (client.GetRootCtx()) feature
 
         client
+
+/// The same of options that a test writes at the generator's paths.
+let extendedClient (given: Props) (features: BaseFeature list) : ProjectNameSDK =
+    extended (asGiven given) features
 
 /// A message that names an option by a former name, renamed as this SDK sets it.
 let renamedText (text: string) : string =
@@ -572,20 +577,21 @@ let placedBy (client: ProjectNameSDK) (key: string) : Placed option =
     |> List.tryHead
 
 /// Where this SDK carries the signer, a client that would sign has it on.
-let signed (given: Props) : Props =
-    if isNull (propAt [ "feature"; "hmac" ] config) || not (signs given) then
+let private signed (given: Props) : Props =
+    if not (carries "hmac" && signs given) then
         given
     else
         let map = copy given :?> Props
-        place map "feature.hmac.active" true
+        place map (pathOf "feature.hmac.active") true
         map
 
-/// A live client of options whose credential it places alone where this SDK places
-/// one, else one that signs where this SDK signs.
-let keyedClient (given: Props) : ProjectNameSDK =
+/// A live client, with features of a test's own, whose credential it places alone
+/// where this SDK places one, else one that signs where this SDK signs.
+let keyedWith (features: BaseFeature list) (given: Props) : ProjectNameSDK =
     let options = asGiven given
-    let options = keyed placing options |> Option.defaultWith (fun () -> signed options)
-    ProjectNameSDK(options |> cleared |> filled [] |> pairs)
+    extended (keyed placing options |> Option.defaultWith (fun () -> signed options)) features
+
+let keyedClient: Props -> ProjectNameSDK = keyedWith []
 
 // What this SDK can be asked: its lists and loads, or its writes where it declares
 // neither.

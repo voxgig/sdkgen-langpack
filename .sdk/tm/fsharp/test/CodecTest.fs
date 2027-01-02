@@ -599,7 +599,7 @@ type private Elsewhere() =
               if carries "retry" then
                   "feature", mapOf [ "retry", mapOf [ "active", true; "delay", mapOf [ "min", 1 ] ] ] ]
 
-        client (pairs (signed (over (credential [ secret; secret ]) (mapOf own))))
+        keyedClient (over (credential [ secret; secret ]) (mapOf own))
 
     /// That the API was sent the credential, and the other origin was not.
     member _.Bare() : unit =

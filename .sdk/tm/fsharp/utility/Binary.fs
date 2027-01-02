@@ -34,12 +34,10 @@ let internal itemText (value: obj) : string =
     | text -> text
 
 let internal toBytes (value: obj) : byte[] =
-    match value with
-    | :? (byte[]) as data -> data
-    | :? ReadOnlyMemory<byte> as data -> data.ToArray()
-    | :? Memory<byte> as data -> data.ToArray()
-    | :? ArraySegment<byte> as data -> data.ToArray()
-    | _ -> Encoding.UTF8.GetBytes(itemText value)
+    if isBytes value then
+        bytesOf value
+    else
+        Encoding.UTF8.GetBytes(itemText value)
 
 /// The path of the first file source anywhere in a value, and "" for the value
 /// itself.
