@@ -85,12 +85,10 @@ module internal Session =
                     "phase", phase
                     "headers", mapOf [ for name, value in headers -> name, box value ] ] ]
 
-    let keepAnswer (transfer: Props) (headers: obj) : unit =
-        match asProps (held "session" transfer), headers with
-        | null, _ -> ()
-        | session, (:? Props as headers) ->
-            session["answer"] <- mapOf [ for kv in headers -> lower kv.Key, box (textOf kv.Value) ]
-        | session, _ -> session["answer"] <- Props()
+    let keepAnswer (transfer: Props) (headers: Props) : unit =
+        match asProps (held "session" transfer) with
+        | null -> ()
+        | session -> session["answer"] <- headers |> orElse Props
 
     let answerOf (transfer: Props) : Props =
         asProps (propAt [ "session"; "answer" ] transfer) |> orElse Props
@@ -141,16 +139,13 @@ type internal Prefix(source: BinarySourceBase) =
 [<Sealed>]
 type internal SourceCursor(source: BinarySourceBase) =
     let guard = obj ()
-    let mutable prefix = Some(Prefix source)
+    let prefix = Prefix source
     let mutable reader: IEnumerator<byte[]> = null
     let mutable pending: byte[] = null
     let mutable at = 0L
 
     [<VolatileField>]
     let mutable isSpent = false
-
-    let feed (from: int64) (chunk: byte[]) : unit =
-        prefix |> Option.iter (fun prefix -> prefix.Feed(from, chunk))
 
     let cut (chunk: byte[]) (most: int64) : byte[] =
         if most < chunk.LongLength then
@@ -183,22 +178,14 @@ type internal SourceCursor(source: BinarySourceBase) =
                 if part.Length < chunk.Length then
                     pending <- chunk[part.Length ..]
 
-                feed at part
+                prefix.Feed(at, part)
                 at <- at + part.LongLength
                 part)
 
     member _.Source = source
     member _.Spend() : unit = isSpent <- true
 
-    /// The digest of the source up to an offset. Once it cannot be had, it is never had
-    /// again.
-    member _.DigestAt(ctx: Context, offset: int64) : string option =
-        let digest = prefix |> Option.bind (fun prefix -> prefix.DigestAt(ctx, offset))
-
-        if digest.IsNone then
-            prefix <- None
-
-        digest
+    member _.DigestAt(ctx: Context, offset: int64) : string option = prefix.DigestAt(ctx, offset)
 
     member _.Read(ctx: Context, start: int64, length: int64) : seq<byte[]> =
         seq {
@@ -209,7 +196,7 @@ type internal SourceCursor(source: BinarySourceBase) =
 
                 while 0L < left && chunks.MoveNext() do
                     let part = cut chunks.Current left
-                    feed (start + length - left) part
+                    prefix.Feed(start + length - left, part)
                     left <- left - part.LongLength
                     part
             else
@@ -360,12 +347,12 @@ type private Upload
           Limit = dialect.Limit answer
           Completes = completes answer }
 
-    /// An offset that the server states: within what was sent and the size. One behind
-    /// what it acknowledged is a rewind, which no later success forgives.
+    /// An offset that the server states: within what was sent. One behind what it
+    /// acknowledged is a rewind, which no later success forgives.
     let stated (said: HeaderNumber) : int64 =
         match said with
         | PastSafe -> raise (unfit ())
-        | Number at when at <= size && at <= max sent acked ->
+        | Number at when at <= max sent acked ->
             if at < acked then
                 rewinds <- rewinds + 1L
 

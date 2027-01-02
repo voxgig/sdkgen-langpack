@@ -170,12 +170,14 @@ let private reading (block: Block) (move: Move) : Test list =
               (Seq.last seen))
 
       if has "stream" then
-          case "Stream gives the file a chunk at a time" (fun depot ->
+          case "Stream gives the file a chunk at a time, and reports the last" (fun depot ->
               let handle = depot.Handle []
-              use stream = handle.Stream()
+              let seen = List<Props>()
+              use stream = handle.Stream(ctrl = [ told seen ])
               equal depot.File.Length (held "size" (handle.Info()))
               equal depot.File (contentIn stream)
               equal depot.File.Length (held "size" stream.Info)
+              equal depot.File.Length (held "count" (Seq.last seen))
               equal 0 (stream.Read(Array.zeroCreate<byte> 9, 0, 9)))
 
           case "Stream fails on its last read when bytes are missing, and on each one after it" (fun _ ->
@@ -189,7 +191,8 @@ let private reading (block: Block) (move: Move) : Test list =
               use got = new MemoryStream()
               let each (chunk: byte[]) : unit = got.Write(chunk, 0, chunk.Length)
               check "Pipe gives another entity" (same entity (handle.Pipe each))
-              equal depot.File (got.ToArray())
+              handle.Pipe(Action<byte[]> each) |> ignore
+              equal (Array.append depot.File depot.File) (got.ToArray())
               use into = new MemoryStream()
               handle.Pipe into |> ignore
               equal depot.File (into.ToArray()))
@@ -378,7 +381,7 @@ let private writing (block: Block) (move: Move) : Test list =
 
       case "write: false refuses before any request, by handle and by operation" (fun depot ->
           let entity, handle = depot.On [ "write", false ] []
-          refused "binary_denied" (fun () -> handle.Put given) |> ignore
+          refused "binary_denied" (fun () -> handle.Put(given, [ "digest", "md5" ])) |> ignore
 
           for body in [ given; box content ] do
               let args = pairs (dataOf move.Point) @ [ RawBody, body ]
@@ -398,8 +401,8 @@ let private writing (block: Block) (move: Move) : Test list =
               refused "binary_source_refused" (put given "md5") |> ignore
 
               if has "stream" then
-                  refused "binary_source_refused" (put (BinarySource.Stream(client, seq [ content ])) "sha-256")
-                  |> ignore
+                  let once = BinarySource.Stream(client, seq [ content ])
+                  refused "binary_source_refused" (put once "sha-256") |> ignore
 
               equal 0 depot.Asked.Length)
       else
@@ -489,6 +492,7 @@ let private writing (block: Block) (move: Move) : Test list =
 
               let put () = (move.Handle client).Put(BinarySource.Stream(client, breaks))
               let err = refused "binary_source_refused" put
+              contains "the source broke mid-send" (string err.Cause)
               lacks "the source broke mid-send" (err.Message + Voxgig.Struct.StructUtils.jsonify (err.ToRecord()))
               equal 0 depot.Asked.Length)
       else

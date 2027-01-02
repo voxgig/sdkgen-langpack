@@ -89,10 +89,14 @@ let private reading (move: Move) : Test list =
           refused "binary_digest_mismatch" ((digested "sha-256=:not base64!:").On []).Bytes |> ignore
           let other, right = sha "sha-256" [| 120uy |], sha "sha-256" file
 
-          for value in [ $"{other}, {right}"; $"__proto__=:AAAA:, x=1, {right}" ] do
+          for value, algorithm in
+              [ $"{other}, {right}", "sha-256"
+                $"__proto__=:AAAA:, x=1, {right}", "sha-256"
+                "SHA-256" + right.Substring 7, "sha-256"
+                other + ", " + sha "sha-512" file, "sha-512" ] do
               let handle = (digested value).On []
               equal file (handle.Bytes())
-              equal (has "digest") (propAt [ "digest"; "verified" ] (handle.Info())))
+              equal (mapOf [ "algorithm", algorithm; "verified", has "digest" ]) (held "digest" (handle.Info())))
 
       case "an error's body is read to 64 KiB, and the rest let go" (fun () ->
           let tape = new Tape(blank 1024 1024)
@@ -247,6 +251,8 @@ let private reading (move: Move) : Test list =
               let tape = new Tape(blank 64 1024)
               use stream = ((answers 200 [] tape).On []).Stream()
               let buffer = Array.zeroCreate<byte> 1024
+              equal 0 (stream.Read(buffer, 0, 0))
+              check "a read of nothing took a piece" (tape.Taken <= 1)
 
               for _ in 1..3 do
                   equal 1024 (stream.Read(buffer, 0, 1024))
@@ -518,16 +524,19 @@ let private resuming (move: Move) : Test list =
           equal full (File.ReadAllBytes(folder.File "g.bin"))
           equal 2 served.Count)
 
-      for title, reply in
-          [ "no validator", (fun () -> rest 5000 [ "etag", null ])
-            "a weak validator", (fun () -> rest 5000 [ "etag", "W/\"k1\"" ])
-            "another validator", (fun () -> rest 5000 [ "etag", "\"k2\"" ])
-            "another first byte", (fun () -> rest 4000 [])
-            "another total", (fun () -> rest 5000 [ "content-range", "bytes 5000-19999/30000" ])
-            "no total", (fun () -> rest 5000 [ "content-range", "bytes 5000-19999/*" ]) ] do
+      for title, first, name, value in
+          [ "no validator", 5000, "etag", null
+            "a weak validator", 5000, "etag", box "W/\"k1\""
+            "another validator", 5000, "etag", "\"k2\""
+            "another first byte", 4000, "accept-ranges", "bytes"
+            "another last byte", 5000, "content-range", "bytes 5000-18999/20000"
+            "another total", 5000, "content-range", "bytes 5000-19999/30000"
+            "no total", 5000, "content-range", "bytes 5000-19999/*" ] do
           keeping $"a token takes only its own continuation, and the partial stays as it was: {title}" (fun kept ->
-              let _, _, resume = kept.Resume [] reply
+              let tape = new Tape(pieces [ full[first..] ])
+              let _, _, resume = kept.Resume [] (fun () -> continuing move first [ name, value ] tape)
               refused "binary_resume_invalid" resume |> ignore
+              equal 1 tape.Released
               untouched kept)
 
       keeping "a token takes no other version where the restart option is false" (fun kept ->
@@ -535,11 +544,127 @@ let private resuming (move: Move) : Test list =
           refused "binary_changed" resume |> ignore
           untouched kept)
 
-      keeping "a token is for its own record" (fun kept ->
+      keeping "a token that does not fit the download is refused before any request, saying why" (fun kept ->
+          let served, handle, _ = kept.Resume [] (fun () -> rest 5000 [])
+
+          for name, value, why in
+              [ "binary$", box "session", "it is not a resume token"
+                "entity", "another", "it is for another entity or slot"
+                "slot", "another", "it is for another entity or slot"
+                "match", mapOf [ "id", "another" ], "it is for another record"
+                "etag", "W/\"k1\"", "it holds no strong validator"
+                "etag", null, "it holds no strong validator"
+                "offset", 0, "its offset is not within its size"
+                "offset", full.Length, "its offset is not within its size"
+                "size", null, "its offset is not within its size"
+                "sha256", "abc", "it does not bind its partial file's content" ] do
+              let save () = handle.Save(kept.Path, [ "resume", over kept.Token (mapOf [ name, value ]) ])
+              contains why (refused "binary_resume_invalid" save).Message
+
+          equal 0 served.Count
+          untouched kept)
+
+      keeping "a token is for its record in any order of its names, and as an error shows it" (fun kept ->
+          let matching = asProps (held "match" kept.Token)
+          let turned = over kept.Token (mapOf [ "match", mapOf (List.rev (pairs matching)) ])
+          let hidden: (string * obj) list = [ "values", listOf [ yield! matching.Values ]; "min", 1 ]
           let served = Served(move, (fun _ _ _ -> rest 5000 []))
-          let other = over kept.Token (mapOf [ "match", mapOf [ "id", "another" ] ])
-          refused "binary_resume_invalid" (fun () -> (served.On []).Save(kept.Path, [ "resume", other ])) |> ignore
-          equal 0 served.Count)
+          let handle = move.Handle(served.Client [] [ "clean", mapOf hidden ])
+          let shown = mapOf [ for name, _ in pairs matching -> name, box "[redacted]" ]
+
+          for token in [ turned; over kept.Token (mapOf [ "match", shown ]) ] do
+              File.WriteAllBytes(kept.Part, head)
+              handle.Save(kept.Path, [ "resume", token; "overwrite", true ]) |> ignore
+              equal full (File.ReadAllBytes kept.Path))
+
+      keeping "an answer of 200 is a whole file, whatever range it names" (fun kept ->
+          let given: (string * obj) list = [ "content-range", "bytes 5000-19999/20000" ]
+          let _, _, resume = kept.Resume [] (fun () -> opening move given full)
+          resume () |> ignore
+          equal full (File.ReadAllBytes kept.Path))
+
+      keeping "a new version in place of the rest starts the file again, and the progress says so" (fun kept ->
+          let seen = List<Props>()
+          let _, handle, _ = kept.Resume [] (fun () -> opening move [ "etag", "\"k2\"" ] full)
+          handle.Save(kept.Path, [ "resume", kept.Token ], [ told seen ]) |> ignore
+          equal full (File.ReadAllBytes kept.Path)
+          equal [ box 1; true ] [ for name in [ "attempt"; "restarted" ] -> held name (Seq.last seen) ])
+
+      case "a file that started again is gone on with under its new validator" (fun folder ->
+          let next: (string * obj) list = [ "etag", "\"k2\"" ]
+
+          let served =
+              Served(
+                  move,
+                  fun count _ _ ->
+                      match count with
+                      | 1 -> cut []
+                      | 2 -> opening move next (new Tape(breaking head))
+                      | _ -> rest 5000 next
+              )
+
+          (served.On []).Save(folder.File "g.bin") |> ignore
+          equal full (File.ReadAllBytes(folder.File "g.bin"))
+          equal [ null; box "\"k1\""; "\"k2\"" ] (served.Header "if-range"))
+
+      case "a range that the caller asked for is one answer, and no more is asked for" (fun folder ->
+          let served =
+              Served(move, (fun _ _ _ -> continuing move 5000 [] (new Tape(breaking full[5000..9999]))))
+
+          let save () = (served.On []).Save(folder.File "g.bin", [ "range", mapOf [ "start", 5000; "length", 15000 ] ])
+          refused "binary_truncated" save |> ignore
+          equal 1 served.Count
+          equal [] folder.Names)
+
+      for attempts in [ 3; 4 ] do
+          case $"a request for the rest that gets no answer is one of the attempts: {attempts}" (fun folder ->
+              let served =
+                  Served(
+                      move,
+                      fun count _ _ ->
+                          match count with
+                          | 1 -> cut []
+                          | 4 -> rest 5000 []
+                          | _ -> raise (IOException "no route")
+                  )
+
+              let save () = (served.On [ "attempts", attempts ]).Save(folder.File "g.bin")
+
+              if 3 = attempts then
+                  broken save |> ignore
+              else
+                  save () |> ignore
+
+              equal attempts served.Count
+              equal [ for _ in 4..attempts -> "g.bin" ] folder.Names)
+
+      case "a cancel as the rest is asked for ends the loop" (fun folder ->
+          use stop = new CancellationTokenSource()
+
+          let served =
+              Served(
+                  move,
+                  fun count _ _ ->
+                      if 1 = count then
+                          cut []
+                      else
+                          stop.Cancel()
+                          raise (IOException "no route")
+              )
+
+          let save () = (served.On []).Save(folder.File "g.bin", ctrl = [ "signal", stop.Token ])
+          refused "request_aborted" save |> ignore
+          equal 2 served.Count
+          equal [] folder.Names)
+
+      for title, body in
+          [ "none of it came", (fun _ -> raise (IOException "cut at /local/x"))
+            "all of it came", breaking full ] do
+          case $"a body that broke once {title} keeps no partial file" (fun folder ->
+              let handle = Served(move, (fun _ _ _ -> opening move [] (new Tape(body)))).On [ "attempts", 1 ]
+              let err = broken (fun () -> handle.Save(folder.File "g.bin", [ "keepPartial", true ]))
+              equal [ null; null ] [ err.Resume; handle.Token() ]
+              equal [] folder.Names)
 
       keeping "a digest of the rest alone never verifies the file" (fun kept ->
           let _, handle, resume = kept.Resume [] (fun () -> rest 5000 [ "content-digest", sha "sha-256" tail ])
@@ -591,6 +716,30 @@ let private resuming (move: Move) : Test list =
               let _, _, resume = kept.Resume [] (fun () -> rest 5000 [ "content-digest", wrong ])
               refused "binary_digest_mismatch" resume |> ignore
               check "the file is there" (not (File.Exists kept.Path)))
+
+          keeping "a digest with the rest of a file that cannot be read fails closed" (fun kept ->
+              let keeps: (string * obj) list = [ "keepPartial", true ]
+
+              let fails (name: string) (path: string) (opts: (string * obj) list) =
+                  let unread () = rest 5000 [ name, "sha-256=:?:" ]
+                  let served = if opts.IsEmpty then broken' [] unread else Served(move, (fun _ _ _ -> unread ()))
+                  let handle = served.On []
+                  refused "binary_digest_mismatch" (fun () -> handle.Save(path, opts @ keeps)) |> ignore
+                  equal null (handle.Token())
+
+              // The one of a part is read with the answer's head, before the partial is touched.
+              fails "content-digest" kept.Path [ "resume", kept.Token ]
+              untouched kept
+              fails "repr-digest" kept.Path [ "resume", kept.Token ]
+              equal [] kept.Folder.Names
+              fails "content-digest" (kept.Folder.File "g.bin") []
+              equal [] kept.Folder.Names)
+
+          keeping "a coded rest's own digest is never verified" (fun kept ->
+              let coded: (string * obj) list = [ "content-encoding", "gzip"; "content-digest", wrong ]
+              let _, _, resume = kept.Resume [ "identity", false ] (fun () -> rest 5000 coded)
+              resume () |> ignore
+              equal full (File.ReadAllBytes kept.Path))
 
           keeping "a digest of the rest is not the one that digest.required asks for" (fun kept ->
               let _, _, resume = kept.Resume required (fun () -> rest 5000 [ "content-digest", sha "sha-256" tail ])
@@ -874,6 +1023,11 @@ let private writing (move: Move) : Test list =
               let source = streamed (Some 3L) (seq [ some 3; some 2 ])
               refused "binary_source_refused" (fun () -> put (Served(move, reads)) [] source) |> ignore
               check $"{got} of the 3 bytes went" (got < 3))
+
+          case "a size that is no count of bytes is refused" (fun () ->
+              let source = streamed (Some(-1L)) (seq [ some 3 ])
+              let err = refused "binary_source_refused" (fun () -> put (taking (List())) [] source)
+              contains "whole number of bytes" err.Message)
 
           case "a stream that declares no bytes and gives some sends nothing" (fun () ->
               let served = taking (List())

@@ -10,12 +10,16 @@ open System.Text
 open System.Text.Json
 open System.Threading
 open ProjectNameSdk
+open ProjectNameSdk.Feature
 open ProjectNameSdk.Util
 open ProjectNameSdk.Test.Slots
 open ProjectNameSdk.Test.BinarySupport
 
 let private size = 5000
 let private content (seed: int) : byte[] = Array.init size (fun at -> byte (at * 13 + seed))
+
+let private digest (data: byte[]) : string =
+    Convert.ToBase64String(Security.Cryptography.SHA256.HashData data)
 
 /// An entity whose instance is an upload session, and the dialect of its requests.
 type private Ref =
@@ -150,13 +154,29 @@ type private Host(it: Ref) =
             | Says(status, headers, record) ->
                 answer status [ for name, value in this.Typed headers -> name, box value ] record)
 
+/// A stream in pieces that no append ends with.
+let private streamed (client: ProjectNameSDK) (data: byte[]) : BinarySourceBase =
+    BinarySource.Stream(client, Seq.chunkBySize 700 data, size = data.LongLength)
+
+/// Bytes in pieces of 300 that can be read again, of the size that a case gives them, and
+/// the offset that each reading began at.
+type private Reread(data: byte[], stated: int) =
+    inherit BinarySourceBase("bytes", null, "")
+    let opened = List<int64>()
+    member _.Opened = List.ofSeq opened
+    override _.Size = Some(int64 stated)
+    override _.Replayable = true
+    override this.Open ctx = this.OpenAt(ctx, 0L)
+
+    override _.OpenAt(_, offset) =
+        opened.Add offset
+        Seq.chunkBySize 300 data[int offset ..]
+
 /// What a case sends: bytes, and the sources that this SDK has the plugins for.
 let private sources: (string * (ProjectNameSDK -> Folder -> byte[] -> obj)) list =
-    let pieces (data: byte[]) : seq<byte[]> = Seq.chunkBySize 500 data
-
     [ "bytes", (fun _ _ data -> data)
       "a file", (fun client folder data -> BinarySource.Path(client, folder.With("up.bin", data)))
-      "a stream", (fun client _ data -> BinarySource.Stream(client, pieces data, size = data.LongLength)) ]
+      "a stream", (fun client _ data -> streamed client data) ]
 
 let private sent =
     sources
@@ -213,7 +233,26 @@ let private served (block: Block) (it: Ref) : Test list =
               else
                   equal [ "?0"; "?0"; "?0"; "?0"; "?1" ] (host.Stated "upload-complete")
 
-              equal [ size; size ] [ for name in [ "count"; "total" ] -> held name (Seq.last seen) ])
+              equal size (held "count" (Seq.last seen))
+              equal [ size ] (List.distinct [ for report in seen -> held "total" report ]))
+          (chunks 1000)
+
+      case
+          "an append that is redirected is read again, and its bytes are in the digest once"
+          (fun host client _ ->
+              let _, session = openOn it client size
+
+              host.OnAppend <-
+                  fun _ _ ->
+                      if 1 = host.Count then
+                          Some(Says(307, [ "Location", (List.last host.Appends).Target ], null))
+                      else
+                          None
+
+              session.Send(Reread(content 26, size)) |> ignore
+              equal (content 26) host.Held
+              equal 6 host.Count
+              equal (digest (content 26)) (held "sha256" (session.Token())))
           (chunks 1000)
 
       for name, source in sent do
@@ -494,7 +533,66 @@ let private scripted (block: Block) (it: Ref) : Test list =
               equal (if it.IsTus then [] else [ "?1" ]) (host.Stated "upload-complete")
               check "the server does not hold the upload complete" host.IsComplete)
 
+      for name, source in sent do
+          case $"the token of an upload that failed has the digest of what the server holds: {name}" (fun host ->
+              use folder = new Folder()
+              let client = clientOf host (bounded 2000 2)
+              let _, session = openOn it client size
+              let held' = if isStream name then 2000 else 600
+
+              host.OnAppend <-
+                  fun body _ ->
+                      match host.Count with
+                      | 1 when isStream name -> None
+                      | 1 ->
+                          host.Take (Array.truncate held' body) false
+                          Some Leaves
+                      | 2 -> says 500 []
+                      | _ -> None
+
+              let code = if isStream name then "binary_source_spent" else "request_status"
+              refused code (fun () -> session.Send(source client folder (content 27))) |> ignore
+              let token = session.Token()
+              equal held' (held "offset" token)
+              equal (digest (Array.truncate held' (content 27))) (held "sha256" token)
+              let resumed = box (session.Resume token) :?> IBinarySession
+              resumed.Send(source client folder (content 27)) |> ignore
+              equal (content 27) host.Held)
+
+      case "a source that can be read again is read once, its digest with it" (fun host ->
+          let source = Reread(content 28, size)
+          (opened host (chunks 1000)).Send source |> ignore
+          equal (content 28) host.Held
+          equal [ 0L; 1000L; 2000L; 3000L; 4000L ] source.Opened)
+
+      case "a source that ends before the size it gives is refused" (fun host ->
+          let client = clientOf host (bounded 5000 2)
+          let _, session = openOn it client (size + 9)
+          let err = refused "binary_source_refused" (fun () -> session.Send(Reread(content 29, size + 9)))
+          contains "ended 9 bytes before the size" err.Message
+          equal (content 29) host.Held)
+
       if has "stream" then
+          case "a stream is never gone on with from behind where it stands" (fun host ->
+              let client = clientOf host (chunks 1000)
+              let _, session = openOn it client size
+
+              host.OnAppend <-
+                  fun body _ ->
+                      host.Take (Array.truncate 600 body) false
+                      says 204 (host.Offset @ host.Completes false)
+
+              refused "binary_source_spent" (fun () -> session.Send(streamed client (content 30))) |> ignore
+              equal (1, 600) (host.Count, host.Held.Length))
+
+          case "a stream that was let go gives no more" (fun host ->
+              let client = clientOf host []
+              let tape = new Tape(blank 9 10)
+              let cursor = SourceCursor(BinarySource.Stream(client, tape, size = 90L))
+              cursor.Release()
+              refused "binary_source_spent" (fun () -> List.ofSeq (cursor.Read(client.GetRootCtx(), 0L, 90L))) |> ignore
+              equal (0, 1) (tape.Taken, tape.Released))
+
           case "a stream that declares no bytes and gives some is refused, unsent" (fun host ->
               let client = clientOf host []
               let _, session = openOn it client 0
@@ -632,6 +730,20 @@ let private scripted (block: Block) (it: Ref) : Test list =
           conflicts (fun () -> session.Send(content 19)) |> ignore
           check $"{host.Count} appends" (host.Count <= 6))
 
+      case "a rewind is not forgiven by the appends that follow it" (fun host ->
+          let session = opened host (bounded 1000 2)
+
+          host.OnAppend <-
+              fun _ _ ->
+                  if 3 = host.Count then
+                      host.Held <- [||]
+                      says 409 host.Offset
+                  else
+                      None
+
+          conflicts (fun () -> session.Send(content 31)) |> ignore
+          equal 4 host.Count)
+
       for name, source in sent do
           case $"a progress function that raises changes nothing: {name}" (fun host ->
               use folder = new Folder()
@@ -705,7 +817,6 @@ let private scripted (block: Block) (it: Ref) : Test list =
           host.OnAppend <- fun _ _ -> if 2 = host.Count then says 500 [] else None
           broken (fun () -> session.Send(content 22)) |> ignore
           let token = session.Token()
-          let digest (data: byte[]) = Convert.ToBase64String(Security.Cryptography.SHA256.HashData data)
           equal 1000 (held "offset" token)
           equal (digest (Array.truncate 1000 (content 22))) (held "sha256" token)
           let _, other = it.On(clientOf host (chunks 1000))
@@ -782,6 +893,10 @@ let private scripted (block: Block) (it: Ref) : Test list =
           (snd (it.On client)).Resume token |> ignore
           let root = client.GetRootCtx()
           equal (items [ "[redacted]"; "[redacted]" ]) (root.Utility.Clean root (items [ url; id ])))
+
+      case "the chunk option of a call is before the client's" (fun host ->
+          (opened host (chunks 1000)).Send(content 25, [ "chunk", 2000 ]) |> ignore
+          equal [ 2000; 2000; 1000 ] [ for asked in host.Appends -> asked.Body.Length ])
 
       case "a chunk option of 0 takes the default chunk" (fun host ->
           (opened host (chunks 0)).Send(content 25) |> ignore

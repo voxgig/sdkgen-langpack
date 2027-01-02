@@ -309,6 +309,7 @@ type Served(move: Move, reply: int -> string -> Props -> obj) =
 
     member _.Calls = script.Calls
     member _.Count = script.Calls.Length
+    member _.Header(name: string) = script.Header name
     member _.Client (own: (string * obj) list) (more: (string * obj) list) = script.Client own (single @ more)
     member this.On(own: (string * obj) list) : IBinaryHandle = move.Handle(this.Client own [])
 
