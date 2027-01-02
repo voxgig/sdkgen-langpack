@@ -238,10 +238,16 @@ let private scriptOf (blocks: Block list) (results: string) : string =
 
     script.AppendLine("documented.Save()").ToString()
 
-/// The `dotnet` that runs this program.
+/// The `dotnet` that runs this program, or the one of its runtime where it runs by itself.
+/// A runtime can be a link into another .NET, whose older F# loads no file of a newer one.
 let private dotnet =
+    let own = Environment.ProcessPath
     let root = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."))
-    root, Path.Combine(root, (if OperatingSystem.IsWindows() then "dotnet.exe" else "dotnet"))
+
+    if "dotnet" = Path.GetFileNameWithoutExtension own then
+        Path.GetDirectoryName own, own
+    else
+        root, Path.Combine(root, (if OperatingSystem.IsWindows() then "dotnet.exe" else "dotnet"))
 
 let private outcomesOf (blocks: Block list) : Outcome list =
     let folder = Directory.CreateTempSubdirectory "examples-"
