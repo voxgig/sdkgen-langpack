@@ -5,8 +5,8 @@ import {
 } from '@voxgig/sdkgen'
 
 import { LANG } from './Language_fsharp'
-import { fenced, fsPairLet, opHead, printed } from './readme_fsharp'
-import { fsString } from './utility_fsharp'
+import { examplePairs, fenced, fsEachListed, fsPairCall, fsPairLet, opHead, printed } from './readme_fsharp'
+import { fsString, indent } from './utility_fsharp'
 
 
 const cap = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
@@ -29,13 +29,12 @@ const errors: ErrorsWording = {
   }),
 
   entity: (x) => {
-    const { v, arg } = exampleParts(LANG, x)
-    const call = opHead(x.ent, x.op) + ('' === arg ? '()' : ' ' + arg)
-    const body = 'list' === x.op ?
-      `    for ${v} in ${call} do\n        ${printed(v)}` :
-      `    let ${v} = ${call}\n    ${printed(v)}`
+    const { v } = exampleParts(LANG, x)
+    const given = examplePairs(x)
+    const body = 'list' === x.op ? fsEachListed(v, x.ent, given) :
+      `${fsPairLet(v, opHead(x.ent, x.op), given)}\n${printed(v)}`
     return 'An entity operation raises an error where it fails, which `try` … `with` handles:\n\n' +
-      fenced(`try\n${body}\nwith err ->\n    printfn $"${x.op} failed: {err.Message}"`)
+      fenced(`try\n${indent(body)}\nwith err ->\n    printfn $"${x.op} failed: {err.Message}"`)
   },
 
   direct: (route) => errorsDirectLead('Direct()', 'raise', 'the result as a map') +
@@ -70,10 +69,10 @@ const explanation: ExplanationWording = {
     .replace('a F# class', 'an F# class'),
 
   entityState: (x) => {
-    const { v, factory, arg } = exampleParts(LANG, x)
+    const { v, factory } = exampleParts(LANG, x)
     const op = cap(x.op)
-    return explainState(op, 'fsharp', `let ${v} = ${factory}
-${v}.${op}${'' === arg ? '()' : ' ' + arg} |> ignore
+    return explainState(op, LANG.name, `let ${v} = ${factory}
+${fsPairCall(`${v}.${op}`, examplePairs(x))} |> ignore
 
 // ${v}.Data() gives the record that ${op} left in it
 // ${v}.Match() gives the last match`, 'Make()')

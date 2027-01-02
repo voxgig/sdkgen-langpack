@@ -5,13 +5,14 @@ namespace ProjectNameSdk
 
 open System
 open System.Collections.Generic
+open System.Text.Json.Serialization
 open System.Threading
 open ProjectNameSdk.Util
 
 /// An entity of this SDK, which its own class adds the operations to. As with the
 /// client, its constructor only calls Begin.
-[<AbstractClass; AllowNullLiteral>]
-type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name: string) =
+[<AbstractClass; AllowNullLiteral; JsonConverter(typeof<EntityJson>)>]
+type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name: string, typename: string) =
     // `active` is the one option of an entity: any other name starts the match, so
     // `client.Moon [ "planet_id", "p01" ]` says whose moon it is.
     let entopts =
@@ -279,7 +280,7 @@ type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name:
                 guarded (fun () -> source |> Option.map _.Dispose()) |> ignore
         }
 
-    override _.ToString() = name + " " + Voxgig.Struct.StructUtils.jsonify (data, 0)
+    override _.ToString() = typename + " " + Voxgig.Struct.StructUtils.jsonify (data, 0)
 
     abstract Make: unit -> IEntity
 
@@ -299,5 +300,6 @@ type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name:
         member this.Deleted() = deleted
 
     interface IHeld with
+        member _.TypeName = typename
         member _.HeldData() = data
         member _.Absorb given = takeData given

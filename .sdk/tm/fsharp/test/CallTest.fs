@@ -5,6 +5,7 @@ module ProjectNameSdk.Test.CallTest
 
 open System
 open System.Collections.Generic
+open System.Text.Json
 open System.Text.RegularExpressions
 open System.Threading
 open ProjectNameSdk
@@ -440,3 +441,30 @@ let streams =
                   |> Seq.length
 
               equal 1 count) ]
+
+let written =
+    suite
+        "call: an entity that is written"
+        [ test "is its record, by any type that holds it, and names the entity" (fun () ->
+              for entity in entitiesOf (tester []) do
+                  let letters (text: string) =
+                      String.filter Char.IsLetterOrDigit (text.ToLowerInvariant())
+
+                  entity.Data [ "id", "e1"; "size", 2 ] |> ignore
+                  let typename = (entity :> IHeld).TypeName
+                  equal (letters (entity.GetName())) (letters typename)
+                  let record = mapOf [ "id", "e1"; "size", box 2; "voxgig$entity", typename ]
+
+                  for text in
+                      [ JsonSerializer.Serialize entity
+                        JsonSerializer.Serialize(entity :> IEntity)
+                        JsonSerializer.Serialize(box entity) ] do
+                      equal record (readJson text)
+
+                  equal (items [ record ]) (readJson (JsonSerializer.Serialize [ entity ]))
+                  equal (typename + " {\"id\":\"e1\",\"size\":2}") (string entity))
+
+          test "is the value itself, where its record is no map" (fun () ->
+              let entity = entityBy "zzmoon" [] (tester [])
+              (entity :> IHeld).Absorb "text"
+              equal "\"text\"" (JsonSerializer.Serialize(entity :> IEntity))) ]

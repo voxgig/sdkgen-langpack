@@ -8,7 +8,7 @@ import {
 } from '@voxgig/sdkgen'
 
 import { OPERATIONS, entityOperation } from './EntityOperation_fsharp'
-import { fsString } from './utility_fsharp'
+import { fsString, indent } from './utility_fsharp'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -38,9 +38,9 @@ const Entity = cmp(function Entity(props: any) {
           EntityName: entity.Name,
           entityname: entity.name,
           EntyClass: cls,
-          '#Slots': ({ indent }: any) => 0 === slots.length ? undefined :
-            Content({ indent }, slotModules(model.const.Name, entity, cls, slots)),
-          '#Members': ({ indent }: any) => Content({ indent }, members.join('\n')),
+          '#Slots': () => 0 === slots.length ? undefined :
+            Content(slotModules(model.const.Name, entity, cls, slots)),
+          '#Members': () => Content(indent(members.join('\n'))),
         }
       })
     })

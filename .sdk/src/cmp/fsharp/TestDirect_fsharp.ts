@@ -67,7 +67,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
     const missing = liveDirectGetOnly(model, entity, `direct-${op}-${entity.name}`, [...new Set(ids)])
     return fsList(missing.map((miss) => `{ Id = ${fsString(miss.key)}
   Line = ${fsString(liveExcludedLines({ excluded: [miss] })[0])}
-  Reason = ${fsString(liveExcludedSummary({ excluded: [miss] }))} }`))
+  Reason = ${fsString(liveExcludedSummary({ excluded: [miss] }))} }`), 0)
   }
 
   const graphql = (op: string, point: any) => {
@@ -75,7 +75,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
     return fsCall('directGraphql', [
       fsString(op), 'facts', fsString(liveGetOnlyReason(point) ?? ''), fsString(point.gq.doc),
       pairs(variables.map((one) => [one.name, liveIdKey(entity.name, one.from || one.name)])),
-      fsList(variables.filter((one) => String(one.gqltype || '').endsWith('!')).map((one) => fsString(one.name))),
+      fsList(variables.filter((one) => String(one.gqltype || '').endsWith('!')).map((one) => fsString(one.name)), 0),
     ])
   }
 
@@ -89,7 +89,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
     const ids = given ? [] : null == found ? params.map(key) :
       [...routeOf(list).params, ...params.filter((param) => param.n !== found.param)].map(key)
     const source = 0 < params.length && given ?
-      `(Examples ${pairs(params.map((param) => [param.n, param.ex]))})` :
+      `(Examples ${pairs(params.map((param) => [param.n, param.ex]), 10)})` :
       null == found ? 'Ids' : `(Listed(list, ${fsString(found.param)}, ${fsString(found.field)}))`
     return fsCall('directLoad', ['facts', writeOnly(op, ids), 'load', source])
   })

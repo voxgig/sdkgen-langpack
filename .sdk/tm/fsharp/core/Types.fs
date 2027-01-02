@@ -8,7 +8,7 @@ open System.Text.Json
 open System.Text.Json.Serialization
 
 /// What the pipeline needs of an entity. The entity base has all of it.
-[<AllowNullLiteral>]
+[<AllowNullLiteral; JsonConverter(typeof<EntityJson>)>]
 type IEntity =
     abstract GetName: unit -> string
     abstract Make: unit -> IEntity
@@ -21,12 +21,37 @@ type IEntity =
     abstract Deleted: unit -> bool
 
 /// The record as it is held, for the SDK's own use.
-[<AllowNullLiteral>]
-type internal IHeld =
+and [<AllowNullLiteral>] internal IHeld =
+    /// The entity's name as its type has it, such as `Planet`.
+    abstract TypeName: string
     /// No hook runs, and nothing is copied.
     abstract HeldData: unit -> obj
     /// Data, without the copy that it gives back.
     abstract Absorb: given: obj -> unit
+
+/// An entity as JSON: its record, marked with the entity's name.
+and internal EntityJson() =
+    inherit JsonConverter<IEntity>()
+
+    override _.CanConvert kind =
+        typeof<IEntity>.IsAssignableFrom kind
+
+    override _.Read(_, _, _) =
+        raise (JsonException "An entity is not read from JSON.")
+
+    override _.Write(writer, entity, options) =
+        let record =
+            match entity with
+            | :? IHeld as held ->
+                match held.HeldData() with
+                | :? Props as data ->
+                    let marked = Props data
+                    marked["voxgig$entity"] <- held.TypeName
+                    box marked
+                | data -> data
+            | _ -> entity.Data()
+
+        JsonSerializer.Serialize(writer, record, options)
 
 /// A stream that is only read.
 [<AbstractClass; AllowNullLiteral>]

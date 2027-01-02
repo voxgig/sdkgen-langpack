@@ -1,6 +1,6 @@
 import {
   cmp, Content, entityIdField, entityItemsPhrase, entityOpPhrase, entityOps, entityPrimaryOp,
-  exampleParts, fact, matchExampleItems, requiredItems,
+  fact, matchExampleItems, requiredItems,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,9 +9,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { LANG } from './Language_fsharp'
 import {
-  clientLet, fenced, fsPairCall, fsPairLet, opHead, opens, printed, shownOptions, typed, varOf,
+  clientLet, examplePairs, fenced, fsEachListed, fsPairLet, opHead, opens, printed, shownOptions, typed,
+  varOf,
 } from './readme_fsharp'
 
 
@@ -32,8 +32,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
       const match = requiredItems(entity, 'list').map((item: any): [string, string] =>
         [item.name, typed(item.type)])
       parts.push(`// List all ${entityItemsPhrase(Name)}: an entity for each record\n` +
-        `for ${own} in ${fsPairCall(opHead(entity, 'list'), 0 === match.length ? null : match)} do\n` +
-        `    ${printed(own)}`)
+        fsEachListed(own, entity, 0 === match.length ? null : match))
     }
 
     if (ops.includes('load')) {
@@ -47,9 +46,9 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
     }
 
     if (null != primary && 'list' !== primary && 'load' !== primary) {
-      const { arg } = exampleParts(LANG, { model, ent: entity, op: primary, idF })
+      const given = examplePairs({ model, ent: entity, op: primary, idF })
       parts.push(`// ${entityOpPhrase(primary, Name.toLowerCase())}\n` +
-        `let ${own} = ${opHead(entity, primary)}${'' === arg ? '()' : ' ' + arg}\n${printed(own)}`)
+        `${fsPairLet(own, opHead(entity, primary), given)}\n${printed(own)}`)
     }
   }
 

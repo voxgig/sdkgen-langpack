@@ -12,7 +12,7 @@ import { fsharpAccessor } from './Language_fsharp'
 import { fileLang } from './fileexample_fsharp'
 import { declarePlugins } from './plugins_fsharp'
 import {
-  fenced, fsPairCall, fsPairLet, opHead, printed, typeCell, typed, varOf,
+  fenced, fsEachListed, fsPairLet, opHead, typeCell, typed, varOf,
 } from './readme_fsharp'
 
 
@@ -97,8 +97,7 @@ ${fenced(fsPairLet(own, opHead(entity, 'load'), 0 === match.length ? null : matc
         [item.name, typed(item.type)])
       Content(`#### Example: List
 
-${fenced(`for ${own} in ${fsPairCall(opHead(entity, 'list'), 0 === match.length ? null : match)} do\n` +
-    `    ${printed(own)}`)}`)
+${fenced(fsEachListed(own, entity, 0 === match.length ? null : match))}`)
     }
 
     if (ops.includes('create')) {

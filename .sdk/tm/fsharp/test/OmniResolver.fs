@@ -24,6 +24,7 @@ type HeldEntity(name: string, record: obj) =
         member _.Deleted() = false
 
     interface IHeld with
+        member _.TypeName = name
         member _.HeldData() = record
         member _.Absorb _ = ()
 

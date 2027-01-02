@@ -28,8 +28,7 @@ function fsScalar(val: any): string {
 }
 
 
-// A JSON value in the SDK's own maps and lists, which starts `indent` levels in: on
-// one line where that holds it.
+// A JSON value in the SDK's own maps and lists, `indent` levels in.
 function fsValue(val: any, indent: number = 0): string {
   if (null == val || 'object' !== typeof val) return fsScalar(val)
   const isList = Array.isArray(val)
@@ -56,11 +55,20 @@ function indent(text: string, columns = 4): string {
 }
 
 
-// A list of expressions that starts at this column: on one line where that holds it.
-function fsList(items: string[], column = 0): string {
+// A list of expressions: on one line where that holds it, else from the column that it
+// starts at, or as a block where no column is known.
+function fsList(items: string[], column?: number): string {
   if (0 === items.length) return '[]'
   const line = `[ ${items.join('; ')} ]`
-  return fits(line, column) ? line : `[ ${indent(items.join('\n'), column + 2).trim()} ]`
+  return fits(line, column) ? line :
+    undefined === column ? `[\n${indent(items.join('\n'))}\n]` :
+      `[ ${indent(items.join('\n'), column + 2).trim()} ]`
+}
+
+
+function fsLet(head: string, items: string[]): string {
+  const line = `${head} = ${fsList(items, 0)}`
+  return fits(line) ? line : `${head} =\n    ${fsList(items, 4)}`
 }
 
 
@@ -87,6 +95,7 @@ function xmlText(text: string): string {
 export {
   fits,
   fsCall,
+  fsLet,
   fsList,
   fsMethod,
   fsString,

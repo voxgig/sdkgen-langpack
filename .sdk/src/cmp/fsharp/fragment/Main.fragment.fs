@@ -12,9 +12,7 @@ open ProjectNameSdk.Util
 type ProjectNameSDK(?options: (string * obj) list) =
     inherit ProjectNameClientBase()
     do base.Construct(defaultArg options [])
-
     // <[SLOT]>
-
     // #Secrets
     /// A client of the mock transport, which needs no network. `testopts` are options
     /// of the test feature, such as `entity`, its records, and `sdkopts` the client's.

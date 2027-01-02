@@ -10,7 +10,8 @@ import {
 
 import { LANG } from './Language_fsharp'
 import {
-  clientLet, credentialPairs, fenced, fsPairCall, fsPairLet, opHead, printed, testExample, varOf,
+  clientLet, credentialPairs, fenced, fsEachListed, fsPairLet, opHead, printed, signer, testExample,
+  variablePairs, varOf,
 } from './readme_fsharp'
 import { failed } from './Wording_fsharp'
 import { fsString } from './utility_fsharp'
@@ -22,17 +23,17 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const env = fact(kit, 'env')
   const auth = fact(kit, 'auth')
   const server = fact(kit, 'server')
+  const route = directRoute(model)
+  const asked: [string, any][] = [
+    ['path', fsString(route.path)],
+    ['method', fsString(route.method)],
+    ['params', [[route.param, '"example"']]],
+  ]
 
   if (graphqlApi(model)) {
     ReadmeHowtoGraphql({ target })
   }
   else {
-    const route = directRoute(model)
-    const asked: [string, any][] = [
-      ['path', fsString(route.path)],
-      ['method', fsString(route.method)],
-      ['params', [[route.param, '"example"']]],
-    ]
     Content(`### Make a direct HTTP request
 
 For endpoints that no entity covers:
@@ -59,10 +60,9 @@ printfn "%s" (StructUtils.jsonify (fetchdef["headers"]))`)}`)
   const test = testExample(model, entity, primaryOp)
   const own = entity ? varOf(entity) : ''
   const tried = !(entity && primaryOp) ?
-    fsPairLet('result', 'client.Direct', [['path', '"/api/resource"'], ['method', '"GET"']]) +
-    '\nprintfn "%O" result["status"]' :
+    fsPairLet('result', 'client.Direct', asked) + '\nprintfn "%O" result["status"]' :
     'list' === primaryOp ?
-      `for ${own} in ${fsPairCall(opHead(entity, 'list'), test.call)} do\n    ${printed(own)}` :
+      fsEachListed(own, entity, test.call) :
       fsPairLet(own, opHead(entity, primaryOp), test.call) + `\n${printed(own)}`
 
   Content(`### Use test mode
@@ -72,8 +72,11 @@ Create a mock client for unit tests: no server required.${test.isSeeded ? ` A re
 
 ${fenced(`${test.client}\n\n${tried}`)}`)
 
-  // A client that requires its credential is given it here as well.
-  const required = credentialPairs(model, target, (id) => auth.credential.includes(optionPath(model, id)))
+  // A client that requires its credential, or signs each request with it, is given it here
+  // as well.
+  const isSigning = signer(model, target)?.on
+  const required = credentialPairs(model, target, (id) =>
+    isSigning || auth.credential.includes(optionPath(model, id)))
   const options = clientPairs(model, target, LANG, [
     ...required,
     ['base', '"http://localhost:8080"'],
@@ -102,6 +105,7 @@ ${clientLet(model, options)}`)}`)
     const switches = optionPath(model, 'feature')
     const extended = clientPairs(model, target, LANG, [
       ...required,
+      ...variablePairs(model),
       ['feature', [['logger', [['active', 'true']]]]],
       ['extend', 'items [ logger ]'],
     ])

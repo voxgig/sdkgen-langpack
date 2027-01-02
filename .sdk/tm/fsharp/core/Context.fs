@@ -411,8 +411,10 @@ and [<AllowNullLiteral>] ProjectNameError(code: string, msg: string, ctx: Contex
         record
 
     override this.ToString() =
+        let code = if "" = this.Code then "" else $"[{this.Code}] "
+
         let text =
-            $"{this.GetType().FullName}: [{this.Code}] {this.Message} (status {this.Status}) spec="
+            $"{this.GetType().FullName}: {code}{this.Message} (status {this.Status}) spec="
             + StructUtils.jsonify (this.SpecVal, 0)
 
         match this.StackTrace with

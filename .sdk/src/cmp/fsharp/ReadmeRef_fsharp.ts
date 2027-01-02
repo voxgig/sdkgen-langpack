@@ -16,8 +16,7 @@ import { fsharpAccessor } from './Language_fsharp'
 import { fileLang } from './fileexample_fsharp'
 import { declarePlugins } from './plugins_fsharp'
 import {
-  clientLet, fenced, fsPairCall, fsPairLet, opHead, opens, printed, quickOptions, typeCell, typed,
-  varOf,
+  clientLet, fenced, fsEachListed, fsPairLet, opHead, opens, quickOptions, typeCell, typed, varOf,
 } from './readme_fsharp'
 import { fsString } from './utility_fsharp'
 
@@ -264,7 +263,7 @@ ${each(fields).map((field: any) => `| \`${field.n}\` | \`${typeCell(field.t)}\` 
         call: (op: string, args: any[]) => {
           const given = args.map((item): [string, string] => [item.name, typed(item.type, item.text)])
           return 'list' === op ?
-            `for ${own} in ${fsPairCall(opHead(entity, op), given)} do\n    ${printed(own)}` :
+            fsEachListed(own, entity, given) :
             fsPairLet(own, opHead(entity, op), given)
         },
       })
@@ -284,7 +283,7 @@ ${each(fields).map((field: any) => `| \`${field.n}\` | \`${typeCell(field.t)}\` 
         if ('list' === op) {
           const match = requiredItems(entity, op).map((item: any): [string, string] =>
             [item.name, typed(item.type)])
-          code = `for ${own} in ${fsPairCall(head, 0 === match.length ? null : match)} do\n    ${printed(own)}`
+          code = fsEachListed(own, entity, 0 === match.length ? null : match)
         }
         else if ('create' === op) {
           code = fsPairLet(own, head, requestExampleItems(entity, op)
@@ -294,11 +293,13 @@ ${each(fields).map((field: any) => `| \`${field.n}\` | \`${typeCell(field.t)}\` 
         else if ('update' === op || 'patch' === op) {
           const given = ownFirst(requestExampleItems(entity, op)
             .filter((item: any) => !item.optional || item.name === idF)).map(valued)
-          const rest = fieldsComment(entity.op[op], op, '// ').trim()
+          const rest = fieldsComment(entity.op[op], op, '').trim()
+          // A list that holds no pair cannot hold a line of its own for a comment.
           code = '' === rest ? fsPairLet(own, head, given) :
+            0 === given.length ? `let ${own} = ${head} [ (* ${rest} *) ]` :
             `let ${own} = ${head} [\n` + given.map(([name, value]) =>
               `    ${1 === given.length ? '(' : ''}${fsString(name)}, ${value}${1 === given.length ? ')' : ''}\n`)
-              .join('') + `    ${rest}\n]`
+              .join('') + `    // ${rest}\n]`
         }
         else {
           const match = ownFirst(matchExampleItems(entity, op, idF)).map(valued)

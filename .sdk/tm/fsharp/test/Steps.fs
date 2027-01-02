@@ -152,7 +152,7 @@ let texted (media: string) (text: string) : Props =
 
 /// An entity of the test's own, by any name.
 type Thing(client: SdkClient, name: string) =
-    inherit ProjectNameEntityBase(client, [], name)
+    inherit ProjectNameEntityBase(client, [], name, name)
     do base.Begin()
     override _.Make() : IEntity = Thing(client, name)
 

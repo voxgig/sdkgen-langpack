@@ -31,6 +31,7 @@ import { PrepareAuth } from './PrepareAuth_fsharp'
 import { Schema } from './Schema_fsharp'
 
 import { groupExcludes } from './plugins_fsharp'
+import { indent } from './utility_fsharp'
 
 
 const SECRETS = `/// The chain of stores that the secrets feature asks, for any other secret that a
@@ -75,8 +76,8 @@ const Main = cmp(async function Main(props: any) {
         from: Path.normalize(__dirname + '/../../../src/cmp/fsharp/fragment/Main.fragment.fs'),
         replace: {
           ...stdrep, ProjectName: Name,
-          '#Secrets': ({ indent }: any) => null == targetFeatures(model, target).secrets ? undefined :
-            Content({ indent }, SECRETS),
+          '#Secrets': () => null == targetFeatures(model, target).secrets ? undefined :
+            Content(indent(SECRETS)),
         },
       }, () => {
         each(getModelPath(model, `main.${KIT}.entity`), (entity: any) => MainEntity({ target, entity }))

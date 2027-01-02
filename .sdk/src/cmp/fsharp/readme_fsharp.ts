@@ -1,6 +1,6 @@
-import type { OptionPairs } from '@voxgig/sdkgen'
+import type { ExampleInput, OptionPairs } from '@voxgig/sdkgen'
 import {
-  canonToType, clientPairs, credentialIds, exampleValue, fact, featureDocs, mockExample,
+  canonToType, clientPairs, credentialIds, exampleParts, exampleValue, fact, featureDocs, mockExample,
   serverVariableOption,
 } from '@voxgig/sdkgen'
 
@@ -23,9 +23,8 @@ function pairLine(given: OptionPairs): string {
 }
 
 
-// The pairs that a call takes, this many columns in: on one line where that holds
-// them, else a line for each. A value that is pairs of its own is a `props`, and a
-// pair may have a note beside it.
+// A call's pairs, this many columns in: on one line where that holds them. A pair may
+// have a note beside it.
 function pairList(given: OptionPairs, column = 0): string {
   const line = pairLine(given)
   const isNoted = given.some(([, , note]) => null != note)
@@ -51,6 +50,14 @@ function fsPairLet(name: string, head: string, given: OptionPairs | null): strin
 }
 
 
+function examplePairs(x: ExampleInput): OptionPairs | null {
+  const call = LANG.call!
+  const grammar = { ...call.grammar, map: (given: [string, string][]) => JSON.stringify(given) }
+  const { arg } = exampleParts({ ...LANG, call: { ...call, grammar } }, x)
+  return '' === arg ? null : JSON.parse(arg)
+}
+
+
 function opHead(ent: any, op: string): string {
   return `client.${fsharpAccessor(nom(ent, 'Name'))}().${op.charAt(0).toUpperCase() + op.slice(1)}`
 }
@@ -58,7 +65,7 @@ function opHead(ent: any, op: string): string {
 
 function varOf(ent: any): string {
   const name = LANG.call!.varName(ent.name)
-  return ['client', 'err', 'item', 'record', 'result'].includes(name) ? name + '_' : name
+  return ['client', 'err', 'item', 'record', 'records', 'result'].includes(name) ? name + '_' : name
 }
 
 
@@ -69,6 +76,15 @@ function typed(type: any, text = 'example'): string {
 
 
 const printed = (name: string): string => `printfn "%s" (StructUtils.jsonify (${name}.Data()))`
+
+
+// The head of a loop holds one line, so a longer call has its result named first.
+function fsEachListed(own: string, ent: any, given: OptionPairs | null): string {
+  const call = fsPairCall(opHead(ent, 'list'), given, `for ${own} in `.length)
+  const isLong = call.includes('\n')
+  return (isLong ? `let records = ${call}\n\n` : '') +
+    `for ${own} in ${isLong ? 'records' : call} do\n    ${printed(own)}`
+}
 
 
 // The modules that this code names. A page opens them before its first use of each.
@@ -93,6 +109,14 @@ function fenced(code: string): string {
 const SIGNER = 'feature.hmac.active'
 
 
+// The feature that signs, where the primary scheme asks for it: whether every client
+// starts with it, which then needs the scheme's options for any request.
+function signer(model: any, target: any): { on: boolean } | undefined {
+  return !fact(model.main[KIT], 'schemes').some((one: any) => one.primary && 'hmac' === one.kind) ? undefined :
+    featureDocs(model, target).find((one: any) => 'hmac' === one.name)
+}
+
+
 // Those of the primary scheme's options that are asked for, each read from the
 // environment. Where the scheme signs, the feature that does is beside them, unless every
 // client starts with it.
@@ -104,9 +128,15 @@ function credentialPairs(model: any, target: any, isShown: (id: string, at: numb
     .map((id, at): [string, string] =>
       [id, `Environment.GetEnvironmentVariable ${fsString([env.apikey, env.secret][at])}`])
     .filter(([id], at) => isShown(id, at))
-  const isSigned = fact(kit, 'schemes').some((one: any) => one.primary && 'hmac' === one.kind) &&
-    featureDocs(model, target).some((one: any) => 'hmac' === one.name && !one.on)
-  return 0 < given.length && isSigned ? [...given, [SIGNER, 'true']] : given
+  return 0 < given.length && false === signer(model, target)?.on ? [...given, [SIGNER, 'true']] : given
+}
+
+
+// The server variables that have no default, which a live client is refused without.
+function variablePairs(model: any): [string, any][] {
+  const variables = fact(model.main[KIT], 'server').filter((one: any) => one.required)
+  return 0 === variables.length ? [] : [[serverVariableOption(model),
+    variables.map((one: any) => [one.name, fsString(`<${one.name}>`)])]]
 }
 
 
@@ -115,14 +145,9 @@ function credentialPairs(model: any, target: any, isShown: (id: string, at: numb
 // model requires, a feature's where `on` names it.
 function quickOptions(model: any, target: any, showKey: boolean, showSecret: boolean,
   own: [string, any][] = [], on: string[] = []): OptionPairs {
-  const variables = fact(model.main[KIT], 'server').filter((one: any) => one.required)
   const given = credentialPairs(model, target, (_id, at) => [showKey, showSecret][at])
     .filter(([id]) => !own.some(([other]) => id === other))
-  if (0 < variables.length) {
-    given.push([serverVariableOption(model),
-      variables.map((one: any) => [one.name, fsString(`<${one.name}>`)])])
-  }
-  return clientPairs(model, target, LANG, [...given, ...own], on)
+  return clientPairs(model, target, LANG, [...given, ...variablePairs(model), ...own], on)
 }
 
 
@@ -160,7 +185,9 @@ const typeCell = (type: any): string => canonToType(type, LANG).replace(/\|/g, '
 export {
   clientLet,
   credentialPairs,
+  examplePairs,
   fenced,
+  fsEachListed,
   fsPairCall,
   fsPairLet,
   opHead,
@@ -169,8 +196,10 @@ export {
   printed,
   quickOptions,
   shownOptions,
+  signer,
   testExample,
   typeCell,
   typed,
+  variablePairs,
   varOf,
 }

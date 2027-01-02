@@ -54,11 +54,15 @@ function fileLang(model: any, entity: any, target: any): FileLang {
   const reader = slots.find((slot: any) => null != slot.read)
   const writer = slots.find((slot: any) => null != slot.write)
 
+  // A part is asked of a version, and no example can name the one that a server holds.
+  const isWhole = null != reader && slotMatchItems(entity, reader, 'read')
+    .some((item: any) => 'if-range' === item.name.toLowerCase())
   const read = null == reader ? undefined : program(matched(reader, 'read') + (!feature ?
     `let content = ${handle(reader.name)}.Bytes()\nprintfn "%d bytes" content.Length` :
     `let handle = ${handle(reader.name)}
-let head = handle.Bytes [ ("range", props [ "start", 0; "length", 4 ]) ]
-printfn "%d bytes of %s" head.Length (StructUtils.jsonify (handle.Info()))`))
+let ${isWhole ? 'content' : 'head'} = handle.Bytes${isWhole ? '()' :
+      ' [ ("range", props [ "start", 0; "length", 4 ]) ]'}
+printfn "%d bytes of %s" ${isWhole ? 'content' : 'head'}.Length (StructUtils.jsonify (handle.Info()))`))
 
   const mediatype = null == writer ? undefined : slotMedia(entity, writer).write
   const isTyped = null != mediatype && !mediatype.includes('*')
@@ -68,7 +72,7 @@ printfn "%d bytes of %s" head.Length (StructUtils.jsonify (handle.Info()))`))
 ${handle(writer.name)}.Put(source${canDigest ? ', [ ("digest", "sha-256") ]' : ''}) |> ignore`)
 
   const file = fsString(entity.name + '.bin')
-  const resume = null == reader ? undefined : program(matched(reader, 'read') +
+  const resume = null == reader || isWhole ? undefined : program(matched(reader, 'read') +
     `let handle = ${handle(reader.name)}
 
 try

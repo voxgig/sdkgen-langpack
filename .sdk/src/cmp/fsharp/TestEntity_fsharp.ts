@@ -12,7 +12,7 @@ import {
 import { KIT, getModelPath, nom } from '@voxgig/apidef'
 
 import { LANG, fsharpAccessor } from './Language_fsharp'
-import { fits, fsCall, fsList, fsMethod, fsString, fsValue, indent } from './utility_fsharp'
+import { fits, fsCall, fsLet, fsList, fsMethod, fsString, fsValue, indent } from './utility_fsharp'
 
 
 const OPERATIONS = ['load', 'list', 'remove', 'create', 'update', 'patch']
@@ -31,17 +31,18 @@ const literals = (given: [string, any][]): Pair[] =>
   given.map(([name, value]) => ({ name, expr: fsValue(value) }))
 
 
+const pairItems = (given: Pair[]): string[] =>
+  given.map(({ name, expr, when }) => null == when ? `${fsString(name)}, ${expr}` :
+    `if ${when} then\n    ${fsString(name)}, ${expr}\n`)
+
+
 // A list of pairs that starts at this column: on one line where it fits.
-function pairList(given: Pair[], column: number): string {
-  return fsList(given.map(({ name, expr, when }) => null == when ? `${fsString(name)}, ${expr}` :
-    `if ${when} then\n    ${fsString(name)}, ${expr}\n`), column)
-}
+const pairList = (given: Pair[], column: number): string => fsList(pairItems(given), column)
 
 
 function binding(name: string, given: Pair[]): string {
-  const head = `let ${name}: (string * obj) list =`
-  const line = `${head} ${pairList(given, 0)}`
-  return fits(line) ? line : `${head}\n    ${pairList(given, 4)}\n`
+  const text = fsLet(`let ${name}: (string * obj) list`, pairItems(given))
+  return fits(text) ? text : text + '\n'
 }
 
 
@@ -81,6 +82,15 @@ class FlowBody {
     this.lines.push('livePace ()')
     this.let(name, `${call}(${isShort ? list : args})${read}`,
       `${call}${0 === given.length ? '()' : ' ' + (isShort ? list : args)} |> ignore`)
+  }
+
+  // The pairs of a call that has this much on its line: a name for them where that does
+  // not hold them.
+  passed(name: string, pairs: Pair[], taken: number): string {
+    const list = pairList(pairs, taken)
+    if (!list.includes('\n')) return list
+    this.lines.push(binding(name, pairs))
+    return name
   }
 
   check(what: string, holds: string, when = '') {
@@ -155,7 +165,7 @@ function flowText(entity: any, flow: any): string {
     body.lines.push(`exampleIds ids ${pairList(literals(needs.examples), 15)}`)
   }
   if (0 < needs.keys.length) {
-    body.lines.push(`needIds facts.Entid ids ${fsList(needs.keys.map(fsString))}`)
+    body.lines.push(fsCall('needIds', ['facts.Entid', 'ids', fsList(needs.keys.map(fsString), 0)]))
   }
 
   const made = new Set<string>()
@@ -243,9 +253,10 @@ const STEP: Record<string, (body: FlowBody, step: any) => void> = {
   create(body, step) {
     const { ref, ent, data } = stepNames(body.entity, step)
     const given = getMatchEntries(step).map(([name, key]) => ({ name, expr: held(key, 'ids') }))
-    const fresh = `newRecord facts setup ${fsString(ref)} `
+    const create = (pairs: string) => `${ent}.Create(newRecord facts setup ${fsString(ref)} ${pairs}).Data()`
+    const pairs = body.passed('given', given, `let ${data} = ${create('')}`.length)
     body.lines.push('livePace ()')
-    body.let(data, `${ent}.Create(${fresh}${pairList(given, fresh.length)}).Data()`)
+    body.let(data, create(pairs))
     if (null != body.entity.id) {
       body.check('the created record has its identity', `not (isNull (${held(body.field, data)}))`)
     }
@@ -418,7 +429,7 @@ function fileBody(entity: any, flow: any): string {
       }
       else if ('put' === file.dir) {
         const sent = once([...given, ...action(file), { name: key(file), expr: source(file) }])
-        const put = `(at matching).${memberOf(step)} ${pairList(sent, 24)} |> ignore`
+        const put = `(at matching).${memberOf(step)} ${body.passed('sent', sent, 31)} |> ignore`
         lines.push(...('text' === file.content ? [live(put)] : [put, 'run.Moved()']))
       }
       else if ('slot' === file.via) {
@@ -430,14 +441,15 @@ function fileBody(entity: any, flow: any): string {
           fsMethod('run.Same', [content(file), digest, read]), 'run.Moved()')
       }
       else {
-        const read = held('$body', `((at matching).Load(${pairList(once([...given, ...action(file)]), 24)}).Data())`)
+        const asked = body.passed('asked', once([...given, ...action(file)]), 44)
+        const read = held('$body', `((at matching).Load(${asked}).Data())`)
         lines.push(live(null == file.size ? `check "the text is read" ("" <> textOf (${read}))` :
           fsMethod('run.SameText', [content(file), digest, read])))
       }
     }
   }
 
-  lines.push('', `run.Report ${fsList(leftWrites(flow).map(fsString))}`)
+  lines.push('', fsCall('run.Report', [fsList(leftWrites(flow).map(fsString), 0)]))
   return body.text()
 }
 
@@ -481,7 +493,7 @@ ${flowText(entity, flow)}
       const name = getOnly ? 'basicGetOnly' : 'basicLive'
       if (runs) flowFunction(name, plan.flow)
       return `if ${getOnly ? 'isGetOnly' : 'isLive'} () then
-${indent(fsCall('excluded', [fsList(liveExcludedLines(plan).map(fsString))]))}
+${indent(fsCall('excluded', [fsList(liveExcludedLines(plan).map(fsString), 0)]))}
 
     ${runs ? `${name} setup` : `skip ${fsString(liveExcludedSummary(plan))}`}`
     })
@@ -498,8 +510,8 @@ ${indent(fsCall('excluded', [fsList(liveExcludedLines(plan).map(fsString))]))}
     opReachable(entity.op?.patch, ['id', ...given('patch')])) {
     const field = Object.values(entity.fields || {}).map((one: any) => one.n).find((name) =>
       name !== entityDataIdField(entity) && 'id' !== name && !name.endsWith('$') && !given('patch').includes(name))
-    tests.push(`patchTest facts ${fsList(given('create').map(fsString))} ${fsList(given('patch').map(fsString))} ` +
-      `${fsString(field ?? 'name')} entity`)
+    tests.push(fsCall('patchTest', ['facts', ...['create', 'patch'].map((op) => fsList(given(op).map(fsString), 0)),
+      fsString(field ?? 'name'), 'entity']))
   }
 
   const invalid: any = invalidRequest(props.entity)
@@ -513,7 +525,7 @@ ${indent(fsCall('excluded', [fsList(liveExcludedLines(plan).map(fsString))]))}
   if (0 < params.length) {
     const { rest, rivals } = routeCall(create)
     const values = (args: any[]) => pairList(literals(args.map(({ name, value }) => [name, value])), 0)
-    tests.push(fsCall('createRouteTest', ['facts', values(params), values(rest), fsList(rivals.map(fsString)),
+    tests.push(fsCall('createRouteTest', ['facts', values(params), values(rest), fsList(rivals.map(fsString), 0),
       `(fun client own data ctrl -> client.${accessor}(own).Create(data, ctrl) |> ignore)`]))
     const path = routeDirectPath(model, create)
     if ('' !== path) tests.push(fsCall('directRouteTest', [fsString(path), values(params)]))
@@ -542,7 +554,7 @@ let private facts: EntityFacts =
       File = ${fsString(Entity + 'TestData.json')}
       Entid = ${fsString(env.entid[entity.name])}
       Field = ${fsString(entityRecordIdField(entity))}
-      Ids = ${fsList(ids.map(fsString))} }
+      Ids = ${fsList(ids.map(fsString), 12)} }
 
 let private entity: Accessor = fun client -> client.${accessor}()
 

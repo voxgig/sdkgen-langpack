@@ -10,8 +10,10 @@ import {
 } from '@voxgig/apidef'
 
 import {
-  clientLet, fenced, fsPairCall, fsPairLet, opHead, opens, printed, shownOptions, typed, varOf,
+  clientLet, fenced, fsEachListed, fsPairCall, fsPairLet, opHead, opens, printed, shownOptions, typed,
+  varOf,
 } from './readme_fsharp'
+import { indent } from './utility_fsharp'
 
 
 const article = (name: string) => (/^[aeiou]/i.test(name) ? 'an ' : 'a ') + name
@@ -27,7 +29,7 @@ function pairsOf(items: any[], idF: string | null): [string, string][] {
 
 
 const attempted = (op: string, body: string) =>
-  `try\n    ${body}\nwith err ->\n    printfn $"${op} failed: {err.Message}"`
+  `try\n${indent(body)}\nwith err ->\n    printfn $"${op} failed: {err.Message}"`
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -50,9 +52,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
         title: `List ${name} records`,
         text: '`List` gives an F# list of entities, one per record, and raises an error where it\n' +
           'fails. An entity\'s `Data()` reads its record.',
-        code: attempted('list', `for ${own} in ` +
-          fsPairCall(opHead(entity, 'list'), 0 === match.length ? null : match) + ' do\n' +
-          `        ${printed(own)}`),
+        code: attempted('list', fsEachListed(own, entity, 0 === match.length ? null : match)),
       })
     }
 
@@ -77,7 +77,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
           `so its \`${parent}\` goes with the id.\n` : '') +
           '`Load` gives the entity, which holds its record, and raises an error where it fails.',
         code: attempted('load', fsPairLet(held, opHead(loaded, 'load'), 0 === match.length ? null : match) +
-          `\n    ${printed(held)}`),
+          `\n${printed(held)}`),
       })
     }
 

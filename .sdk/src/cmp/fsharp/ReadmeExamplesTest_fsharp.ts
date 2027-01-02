@@ -1,16 +1,16 @@
 import type { Grammar } from '@voxgig/sdkgen'
 import {
-  cmp, each, Content, File, entityIdField, entityOps, entitySession, entitySlots, exampleParts,
+  cmp, each, Content, File, entityIdField, entityOps, entitySession, entitySlots,
   exampleValue, fact, fileExampleText, fileMethods, matchExampleItems, ownFetchLoad,
   requestExampleItems, requiredItems, slotMatchItems, slotMedia,
 } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { LANG, fsharpAccessor } from './Language_fsharp'
+import { fsharpAccessor } from './Language_fsharp'
 import { declarePlugins } from './plugins_fsharp'
-import { opHead } from './readme_fsharp'
-import { fsList, fsString } from './utility_fsharp'
+import { examplePairs, fsPairLet, opHead } from './readme_fsharp'
+import { fsLet, fsList, fsString, indent } from './utility_fsharp'
 
 
 const JSON_GRAMMAR: Grammar = {
@@ -66,17 +66,37 @@ function attempts(model: any): number {
 }
 
 
+// The records that the examples of its slots read. A slot whose route names no record
+// reads the entity's first, so each argument's value is an id as well.
+function slotRecordsOf(entity: any): Record<string, any>[] {
+  const named: Record<string, any> = {}
+  const slots = entitySlots(entity)
+  for (const slot of slots) {
+    for (const way of (['read', 'write'] as const).filter((way) => null != slot[way])) {
+      for (const item of slotMatchItems(entity, slot, way)) {
+        named[item.name] = plainValue(item.type, fileExampleText(entity, item))
+      }
+    }
+  }
+  const given = Object.values(named).filter((value) => 'object' !== typeof value)
+  return 0 === slots.length ? [] : ['example_id', ...given.map(String)].map((id) => ({ ...named, id }))
+}
+
+
 // How many records the documents name by one id, each with other arguments beside it. A
 // client is seeded with one of them, so the examples need as many seeds.
 function seedCount(entities: any[]): number {
-  return Math.max(1, ...entities.map((one) => Math.max(...[...byId(recordsOf(one)).values()]
+  return Math.max(1, ...entities.map((one) => Math.max(...[...byId(one).values()]
     .map((records) => records.length))))
 }
 
 
-function byId(records: Record<string, any>[]): Map<string, Record<string, any>[]> {
+function byId(entity: any): Map<string, Record<string, any>[]> {
+  const records = recordsOf(entity)
+  const ofSlots = slotRecordsOf(entity)
+    .map((one) => ({ ...records.find((other) => one.id === String(other.id)), ...one }))
   const held = new Map<string, Record<string, any>[]>()
-  for (const record of records) {
+  for (const record of [...ofSlots, ...records]) {
     const same = held.get(String(record.id)) ?? []
     if (!same.some((one) => JSON.stringify(one) === JSON.stringify(record))) same.push(record)
     held.set(String(record.id), same)
@@ -85,12 +105,20 @@ function byId(records: Record<string, any>[]): Map<string, Record<string, any>[]
 }
 
 
-// What the examples read: each entity's records, this one of those that share an id, and
-// the content of each slot. Where a download resumes, the mock cuts each attempt of a
-// first save short, so that the example has a token to resume from.
-function seedOf(model: any, entities: any[], target: any, at: number): any {
+// Each seed of a client. Where a download resumes, the mock cuts each attempt of a first
+// save short, so that the example has a token to resume from. A file that is only read
+// whole needs a seed that cuts none.
+function seedsOf(model: any, entities: any[], target: any): any[] {
   const { plugins } = fileMethods(model, target)
   const resumes = plugins.includes('fs') && plugins.includes('resume')
+  const whole = Array.from({ length: seedCount(entities) }, (_, at) => seedOf(entities, resumes, at))
+  const net = { body: { cut: { after: 8, times: attempts(model) } } }
+  return [...(resumes && whole[0].binary ? whole.map((one) => ({ ...one, net })) : []), ...whole]
+}
+
+
+// Each entity's records, this one of those that share an id, and each slot's content.
+function seedOf(entities: any[], resumes: boolean, at: number): any {
   const content = 'Example file content' +
     (resumes ? ', long enough to break and resume a download.' : '.')
   const entity: Record<string, any> = {}
@@ -98,38 +126,19 @@ function seedOf(model: any, entities: any[], target: any, at: number): any {
 
   for (const one of entities) {
     const records: Record<string, any> = entity[one.name] = {}
-    for (const [id, same] of byId(recordsOf(one))) {
+    for (const [id, same] of byId(one)) {
       records[id] = same[at] ?? same[0]
     }
 
-    const slots = entitySlots(one)
-    const named: Record<string, any> = {}
-    const contents: Record<string, any> = {}
-    for (const slot of slots) {
-      for (const way of (['read', 'write'] as const).filter((way) => null != slot[way])) {
-        for (const item of slotMatchItems(one, slot, way)) {
-          named[item.name] = plainValue(item.type, fileExampleText(one, item))
-        }
-      }
-      contents['' === slot.name ? '$body' : slot.name] =
-        { data: content, type: slotMedia(one, slot).read || 'application/octet-stream' }
-    }
-    if (0 < slots.length) {
-      // A slot whose route names no record reads the entity's first.
-      const given = Object.values(named).filter((value) => 'object' !== typeof value)
-      for (const id of ['example_id', ...given.map(String)]) {
-        records[id] = { ...records[id], ...named, id }
-      }
+    const contents = Object.fromEntries(entitySlots(one).map((slot: any) =>
+      ['' === slot.name ? '$body' : slot.name,
+      { data: content, type: slotMedia(one, slot).read || 'application/octet-stream' }]))
+    if (0 < Object.keys(contents).length) {
       binary[one.name] = Object.fromEntries(Object.keys(records).map((id) => [id, contents]))
     }
   }
 
-  return {
-    entity,
-    ...(0 === Object.keys(binary).length ? {} : { binary }),
-    ...(!resumes || 0 === Object.keys(binary).length ? {} :
-      { net: { body: { cut: { after: 8, times: attempts(model) } } } }),
-  }
+  return { entity, ...(0 === Object.keys(binary).length ? {} : { binary }) }
 }
 
 
@@ -150,8 +159,8 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const sessions = entities.filter((one: any) => null != entitySession(one))
     .map((one: any) => fsharpAccessor(one.Name)).sort()
   const own = ownFetchLoad(model)
-  const load = null == own ? 'null' :
-    `(${opHead(own.ent, 'load')}${loadArgs(own)}).Data()`
+  const load = null == own ? ' null' : '\n' + indent(fsPairLet('loaded', opHead(own.ent, 'load'),
+    examplePairs({ model, ent: own.ent, op: 'load', idF: own.idF })) + '\n\nloaded.Data()')
 
   File({ name: 'ExampleFacts.' + target.ext }, () => Content(
     `// ${Name} SDK test: what the model says of the examples in the documents.
@@ -171,20 +180,14 @@ let sessions: string list =
 /// The records and the files that the examples read, as the options of a client in test
 /// mode. Each seed holds one of the records that the documents name by the same id.
 let seeds: string list =
-    ${fsList(Array.from({ length: seedCount(entities) }, (_, at) =>
-    `"""${JSON.stringify(seedOf(model, entities, target, at))}"""`), 4)}
+    ${fsList(seedsOf(model, entities, target).map((one) => `"""${JSON.stringify(one)}"""`), 4)}
 
 /// Where a client's options hold a transport of the program's own, and the record that
 /// an operation reads through one.
-let fetch: string list = ${fsList((own?.at ?? []).map(fsString))}
+${fsLet('let fetch: string list', (own?.at ?? []).map(fsString))}
 
-let load (${null == own ? '_' : 'client'}: ${Name}SDK) : Props = ${load}
+let load (${null == own ? '_' : 'client'}: ${Name}SDK) : Props =${load}
 `))
-
-  function loadArgs(held: any): string {
-    const { arg } = exampleParts(LANG, { model, ent: held.ent, op: 'load', idF: held.idF } as any)
-    return '' === arg ? '()' : ' ' + arg
-  }
 })
 
 

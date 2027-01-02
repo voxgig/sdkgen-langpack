@@ -3,7 +3,7 @@ import { Content, File, cmp, fact, isAuthActive, liveStrict, liveStrictNote } fr
 
 import { KIT } from '@voxgig/apidef'
 
-import { fsList, fsString } from './utility_fsharp'
+import { fsLet, fsString } from './utility_fsharp'
 
 
 // What the model says of a live run, which the harness reads.
@@ -25,11 +25,11 @@ ${liveStrictNote(strict, '///')}
 let strict = ${strict}
 
 /// The variables of the environment that give the credential, by its slots.
-let credential: string list = ${fsList(credential.map(fsString))}
+${fsLet('let credential: string list', credential.map(fsString))}
 
 /// The variables of the server's URL, each with the one of the environment that gives
 /// it, and its default.
-let server: (string * string * string) list = ${fsList(server.map((one) =>
+${fsLet('let server: (string * string * string) list', server.map((one) =>
     [one.name, env.server[one.name], String(one.dflt ?? '')].map(fsString).join(', ')))}
 `))
 })
