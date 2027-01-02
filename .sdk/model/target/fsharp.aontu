@@ -7,7 +7,7 @@ main: kit: target: fsharp: {
   base: 'BASE'
   srcfeature: false
 
-  provides: { sekreto: true, option: 5 }
+  provides: { sekreto: true, schema: true, option: 5 }
 
   deps: &: {
     kind: *'prod' | string
@@ -53,6 +53,7 @@ main: kit: target: fsharp: feature: carries: {
   telemetry: true
   test: true
   timeout: true
+  validate: true
 }
 
 
