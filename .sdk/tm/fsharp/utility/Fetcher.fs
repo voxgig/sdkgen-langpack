@@ -15,12 +15,14 @@ open System.Net
 open System.Net.Http
 open System.Net.Http.Headers
 open System.Net.Security
+open System.Net.Sockets
 open System.Security.Cryptography
 open System.Security.Cryptography.X509Certificates
 open System.Text
 open System.Text.Json
 open System.Text.RegularExpressions
 open System.Threading
+open System.Threading.Tasks
 open ProjectNameSdk
 
 // ---- trust
@@ -228,6 +230,38 @@ type private Route =
       Trust: Trust option
       File: bool }
 
+/// The connection to a proxy of https. The platform's trust judges its certificate:
+/// the client's own belongs to the API.
+let private secured (host: string) (ctx: SocketsHttpConnectionContext) (token: CancellationToken) : Task<Stream> =
+    task {
+        let client = new TcpClient(NoDelay = true)
+
+        try
+            do! client.ConnectAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token)
+            let stream = new SslStream(client.GetStream())
+            do! stream.AuthenticateAsClientAsync(SslClientAuthenticationOptions(TargetHost = host), token)
+            return stream :> Stream
+        with err ->
+            client.Dispose()
+            return raise err
+    }
+
+let private useProxy (handler: SocketsHttpHandler) (url: string) (trusts: bool) : unit =
+    let proxy = WebProxy url
+    let address = proxy.Address
+
+    // .NET passes over the user and the password that a proxy's URL holds.
+    if "" <> address.UserInfo then
+        let parts = address.UserInfo.Split(':', 2) |> Array.map Uri.UnescapeDataString
+        proxy.Credentials <- NetworkCredential(parts[0], String.Concat(Array.skip 1 parts))
+
+    if trusts && address.Scheme = Uri.UriSchemeHttps then
+        proxy.Address <- UriBuilder(address, Scheme = Uri.UriSchemeHttp).Uri
+        handler.ConnectCallback <- fun ctx token -> ValueTask<Stream>(secured address.IdnHost ctx token)
+
+    handler.Proxy <- proxy
+    handler.UseProxy <- true
+
 let private clientOf (route: Route) : HttpClient =
     // No client keeps a cookie: the whole program shares it, and .NET adds its own
     // to a request that sends a Cookie header. Each redirect is followed in this SDK.
@@ -243,8 +277,7 @@ let private clientOf (route: Route) : HttpClient =
         handler.AutomaticDecompression <- DecompressionMethods.Deflate
 
     if "" <> route.Proxy then
-        handler.Proxy <- WebProxy route.Proxy
-        handler.UseProxy <- true
+        useProxy handler route.Proxy route.Trust.IsSome
 
     match route.Trust with
     | Some trust ->

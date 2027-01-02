@@ -7,8 +7,10 @@ open System
 open System.Collections.Generic
 open System.Collections.ObjectModel
 open System.IO
+open System.Net.Sockets
 open System.Security.Cryptography.X509Certificates
 open System.Text
+open System.Threading
 open Voxgig.Struct
 open ProjectNameSdk
 open ProjectNameSdk.Util
@@ -882,6 +884,36 @@ let private trusting (origin: Origin) (tls: (string * obj) list) : Props =
 let private pinOf (certificate: X509Certificate2) : string =
     certificate.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256)
 
+/// Joins the connection to the server that its CONNECT names.
+let private joined (asked: Asked) : Answer =
+    fun stream ->
+        use server = new TcpClient("127.0.0.1", int (asked.Target.Split(':')[1]))
+        send stream "HTTP/1.1 200 OK\r\n\r\n"
+
+        let back () : unit =
+            try
+                server.GetStream().CopyTo stream
+            with
+            | :? IOException
+            | :? ObjectDisposedException -> ()
+
+        Thread(back, IsBackground = true).Start()
+        stream.CopyTo(server.GetStream())
+
+/// Whether a request that goes by this proxy comes to the server.
+let private arrives (proxy: string) (origin: Origin) (tls: (string * obj) list) : bool =
+    let root = (quiet [ "base", origin.Base; "tls", mapOf tls ]).GetRootCtx()
+    let ctx = root.Utility.MakeContext (mapOf [ "opname", "direct" ]) root
+    let asked = origin.Asked.Length
+
+    try
+        defaultFetch ctx (origin.Base + "/x") (mapOf [ "method", "GET"; "headers", Props(); "proxy", proxy ])
+        |> release
+    with _ ->
+        ()
+
+    asked < origin.Asked.Length
+
 let trust =
     suite
         "tls"
@@ -923,4 +955,42 @@ let trust =
                   check "followed" (not (isNull (held "err" answer)))
                   lacks "fingerprint" ((held "err" answer :?> exn).Message)
 
-              equal (2, 0) (api.Asked.Length, away.Asked.Length)) ]
+              equal (2, 0) (api.Asked.Length, away.Asked.Length))
+
+          test "a proxy's own certificate is none of the option's to judge" (fun () ->
+              use local = selfSigned "127.0.0.1"
+              use other = selfSigned "other.example.test"
+              use own = selfSigned "127.0.0.1"
+              use trusted = new Origin(answered 200 [], local)
+              use misnamed = new Origin(answered 200 [], other)
+              use plain = new Origin(joined)
+              use secure = new Origin(joined, own)
+
+              for origin, tls, isSent in
+                  [ trusted, [ "fingerprint", box (pinOf local) ], true
+                    trusted, [ "ca", local.ExportCertificatePem() ], true
+                    trusted, [ "fingerprint", pinOf own ], false
+                    misnamed, [ "fingerprint", pinOf other ], false ] do
+                  equal (show tls, isSent) (show tls, arrives plain.Base origin tls)
+
+              equal 4 plain.Asked.Length
+
+              // The platform trusts no certificate of these tests.
+              for certificate in [ local; own ] do
+                  check "sent" (not (arrives secure.Base trusted [ "fingerprint", pinOf certificate ]))
+
+              equal 0 secure.Asked.Length)
+
+          test "a proxy that asks for them is given the user and the password of its URL" (fun () ->
+              let asks (asked: Asked) : Answer =
+                  match asked.Header "proxy-authorization" with
+                  | null -> bytes 407 [ "Proxy-Authenticate", "Basic realm=\"x\"" ] [||]
+                  | _ -> answered 200 [] asked
+
+              use proxy = new Origin(asks)
+              use origin = new Origin(answered 200 [])
+              check "past the proxy" (not (arrives (proxy.Base.Replace("//", "//us%3Aer:pa%20ss@")) origin []))
+
+              equal
+                  [ null; "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes "us:er:pa ss") ]
+                  [ for asked in proxy.Asked -> asked.Header "proxy-authorization" ]) ]
