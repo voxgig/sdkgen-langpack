@@ -165,8 +165,10 @@ type ProjectNameClientBase() =
             let made = rawContext "prepare" args
             let fetchdef = prepare made args
             ctx <- rawContext "direct" args
-            // A refusal is about the token that the request was made with.
-            ctx.Out["secrets"] <- held "secrets" made.Out
+            // A refusal is about the token that the request was made with, and what it
+            // waited for that counts to its deadline.
+            for note in [ "secrets"; "timeout_waited" ] do
+                ctx.Out[note] <- held note made.Out
 
             match fetched ctx (textOr "" (held "url" fetchdef)) fetchdef with
             | null -> raise (ctx.MakeError("direct_no_response", "response: undefined"))

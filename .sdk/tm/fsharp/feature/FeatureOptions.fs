@@ -133,19 +133,19 @@ let internal faborted (ctx: Context) : exn =
     abortError ctx
 
 /// What a request gave, a failure included, for a wrapper that acts on either.
-let internal fattempt (send: unit -> obj) : Result<obj, exn> =
+let internal fattempt (send: unit -> 'T) : Result<'T, exn> =
     try
         Ok(send ())
     with err ->
         Error err
 
 /// The answer, or the failure again, with the stack that it came with.
-let internal fsettle (outcome: Result<obj, exn>) : obj =
+let internal fsettle (outcome: Result<'T, exn>) : 'T =
     match outcome with
     | Ok answer -> answer
     | Error err ->
         ExceptionDispatchInfo.Throw err
-        null
+        Unchecked.defaultof<'T>
 
 /// Whether an operation ended well. An answer of status 400 and up reaches PreDone
 /// before the pipeline raises.

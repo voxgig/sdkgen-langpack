@@ -7,6 +7,7 @@ namespace ProjectNameSdk.Feature
 
 open System
 open System.Threading
+open System.Threading.Tasks
 open Voxgig.Plugin
 open Voxgig.Sekreto
 open Voxgig.Struct
@@ -23,26 +24,57 @@ type internal Found(values: Map<string, string>, token: string, renewed: bool) =
     /// Whether the call refreshed the token since its request was made.
     member _.Renewed = renewed
 
+/// One run of work that calls share.
+[<Sealed; AllowNullLiteral>]
+type private Flight<'T>(work: unit -> 'T) =
+    let landed = TaskCompletionSource<Result<'T, exn>>()
+    let mutable taken = 0
+    let mutable worker = 0
+
+    let fly () : unit =
+        Volatile.Write(&worker, Environment.CurrentManagedThreadId)
+        let outcome = fattempt work
+        Volatile.Write(&worker, 0)
+        landed.SetResult outcome
+
+    /// Whether the work is over within so many milliseconds. The first who waits runs
+    /// it, and on a thread of its own where that caller may leave, since it goes on for
+    /// the others.
+    member _.Wait(ms: int, signal: CancellationToken) : bool =
+        if 0 = Interlocked.Exchange(&taken, 1) then
+            if ms = Timeout.Infinite && not signal.CanBeCanceled then
+                fly ()
+            else
+                beside fly |> ignore
+        elif Environment.CurrentManagedThreadId = Volatile.Read &worker then
+            // A store or a transport of the caller's that asks its own client.
+            failwith "secrets: what finds the credential makes a request that needs it"
+
+        0 = Task.WaitAny([| landed.Task :> Task |], ms, signal)
+
+    member _.Outcome: Result<'T, exn> = landed.Task.Result
+
 /// Work that all who ask while it runs share: its answer, or its failure. An answer
 /// that is kept serves everyone after as well.
 [<Sealed>]
-type private Flight<'T>(gate: obj, work: unit -> 'T, isKept: 'T -> bool) =
-    let mutable running: Lazy<'T> = null
+type private Flights<'T>(gate: obj, work: unit -> 'T, isKept: 'T -> bool) =
+    let mutable running: Flight<'T> = null
 
-    member _.Join() : Lazy<'T> =
+    let fly () : 'T =
+        let mutable kept = false
+
+        try
+            let answer = work ()
+            kept <- isKept answer
+            answer
+        finally
+            if not kept then
+                lock gate (fun () -> running <- null)
+
+    member _.Join() : Flight<'T> =
         lock gate (fun () ->
             if isNull running then
-                running <-
-                    lazy
-                        (let mutable kept = false
-
-                         try
-                             let answer = work ()
-                             kept <- isKept answer
-                             answer
-                         finally
-                             if not kept then
-                                 lock gate (fun () -> running <- null))
+                running <- Flight fly
 
             running)
 
@@ -386,15 +418,16 @@ type internal Credentials(root: Context, options: Props, plugins: Definition lis
 
     let refreshing =
         exchange
-        |> Option.map (fun exchange -> Flight<string>(gate, refreshed exchange, (fun _ -> false)))
+        |> Option.map (fun exchange -> Flights<string>(gate, refreshed exchange, (fun _ -> false)))
 
     /// A token that is neither the one refused nor past its time: the one held, else
-    /// what the refresh that runs brings, else a new refresh's.
-    let renew (exchange: Exchange) (refused: string) : string =
+    /// what the refresh that runs brings, else a new refresh's. The wait raises where
+    /// the call ends before the refresh does.
+    let renew (exchange: Exchange) (refused: string) (wait: Flight<string> -> unit) : Result<string, exn> =
         if "live" <> root.Client.Mode then
             let token = "test-" + exchange.Response
             lock gate (fun () -> found <- Found(found.Values, token, false))
-            token
+            Ok token
         else
             let held, flight =
                 lock gate (fun () ->
@@ -404,8 +437,10 @@ type internal Credentials(root: Context, options: Props, plugins: Definition lis
                         found.Token, None)
 
             match flight with
-            | Some flight -> flight.Value
-            | None -> held
+            | None -> Ok held
+            | Some flight ->
+                wait flight
+                flight.Outcome
 
     // ---- one look through the chain
 
@@ -454,13 +489,30 @@ type internal Credentials(root: Context, options: Props, plugins: Definition lis
                         "" <> token)
 
                 if not isHeld then
-                    renew exchange "" |> ignore
+                    renew exchange "" (fun flight -> flight.Wait(Timeout.Infinite, CancellationToken.None) |> ignore)
+                    |> fsettle
+                    |> ignore
 
             records |> List.forall (fun (id, _, isSent) -> not isSent || values.ContainsKey id)
 
-    let looking = Flight<bool>(gate, look, (fun hit -> cache && hit))
+    let looking = Flights<bool>(gate, look, (fun hit -> cache && hit))
 
     // ---- a call
+
+    /// A wait that the call leaves once the signal is cancelled.
+    let leaving (ctx: Context) (signal: CancellationToken) (wait: unit -> unit) : unit =
+        try
+            wait ()
+        with :? OperationCanceledException when signal.IsCancellationRequested ->
+            raise (faborted ctx)
+
+    /// Before its request a call waits until it is cancelled, or past its deadline.
+    let before (ctx: Context) (flight: Flight<'T>) : unit =
+        leaving ctx ctx.Ctrl.Token (fun () -> ctx.Client.Await ctx (fun ms signal -> flight.Wait(ms, signal)))
+
+    /// The request's signal is cancelled at the deadline of its attempt as well.
+    let within (ctx: Context) (signal: CancellationToken) (flight: Flight<'T>) : unit =
+        leaving ctx signal (fun () -> flight.Wait(Timeout.Infinite, signal) |> ignore)
 
     let noteOf (ctx: Context) : Found =
         match held "secrets" ctx.Out with
@@ -481,14 +533,13 @@ type internal Credentials(root: Context, options: Props, plugins: Definition lis
         member _.Resolve(ctx) =
             // A call that passes the client's one credential itself needs none found.
             if not (lone && isOwned ctx) then
-                looking.Join().Value |> ignore
+                let look = looking.Join()
+                before ctx look
+                look.Outcome |> fsettle |> ignore
 
                 // A renewal that fails leaves the token for the API to judge.
                 if lock gate isExpired then
-                    try
-                        exchange |> Option.iter (fun exchange -> renew exchange "" |> ignore)
-                    with _ ->
-                        ()
+                    exchange |> Option.iter (fun exchange -> renew exchange "" (before ctx) |> ignore)
 
                 ctx.Out["secrets"] <- lock gate (fun () -> found)
 
@@ -531,12 +582,13 @@ type internal Credentials(root: Context, options: Props, plugins: Definition lis
 
                 let renewed =
                     if isSpent && count < exchange.Retries then
-                        // The API's own refusal is the more useful answer: a failure of
-                        // the exchange is a symptom.
                         try
-                            Some(renew exchange token)
+                            // The API's own refusal is the more useful answer: a failure
+                            // of the exchange is a symptom.
+                            renew exchange token (within ctx (signalOf fetchdef)) |> Result.toOption
                         with _ ->
-                            None
+                            release answer
+                            reraise ()
                     else
                         None
 

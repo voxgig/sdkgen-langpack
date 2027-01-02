@@ -931,6 +931,163 @@ let exchange =
               equal (formedAs "test-access_token") (prepared client)
               equal 0 wire.Calls.Length) ]
 
+// ---- a call that waits
+
+/// An API whose token endpoint answers once it is let go, with a refresh token as well.
+type private Withheld(?life: int) =
+    let wire = Wire(?life = life)
+    let entered = new SemaphoreSlim 0
+    let release = new ManualResetEventSlim()
+
+    member val Refused = "STALE01" with get, set
+    member _.Wire = wire
+    member _.Entered = entered
+    member _.Release = release
+
+    member this.Client (given: Props) (features: (string * obj) list) : ProjectNameSDK =
+        wire.Reply <-
+            fun call reply ->
+                if call.Url.EndsWith "/auth/token" then
+                    entered.Release() |> ignore
+                    release.Wait()
+                    let access = (held "json" reply :?> (unit -> obj)) () :?> Props
+                    let next = (textOf access["access_token"]).Replace("ACCESS", "NEXT")
+                    answer 200 [] (over access (mapOf [ "refresh_token", next ]))
+                elif formedAs this.Refused = call.Auth then
+                    answer 401 [] (Props())
+                else
+                    reply
+
+        let store = Store [ "refresh_token", refresh ]
+        let exchange = mapOf [ "active", box true; endpoint ]
+        let _, own = withSecrets [ chainOf store; "name", "refresh_token"; "exchange", exchange ]
+        let feature = over (asProps own) (mapOf features)
+        keyedClient (over given (mapOf [ "base", at; transport wire.Fetch; "feature", feature ]))
+
+/// Each reason for a call to wait for a refresh, with a client whose next call has it.
+let private reasons: (string * ((string * obj) list -> Withheld * ProjectNameSDK)) list =
+    [ "no token yet",
+      fun features ->
+          let api = Withheld()
+          api, api.Client (Props()) features
+      "a refused token",
+      fun features ->
+          let api = Withheld()
+          api, api.Client (cred "STALE01" null) features
+      "a token past its life",
+      fun features ->
+          let api = Withheld(61)
+          let client = api.Client (Props()) features
+          api.Release.Set()
+          succeeds client "/before"
+          api.Entered.Wait()
+          api.Release.Reset()
+          Thread.Sleep 1100
+          api, client ]
+
+/// Requires that what the refresh brought serves the next calls: its token, and after
+/// a refusal of that its refresh token.
+let private isKept (api: Withheld) (client: ProjectNameSDK) : unit =
+    let count = api.Wire.Refreshes.Length
+    succeeds client "/next"
+    equal count api.Wire.Refreshes.Length
+    api.Refused <- $"ACCESS0{count}"
+    succeeds client "/refused"
+    let last = List.last api.Wire.Refreshes
+    equal (count + 1, $"NEXT0{count}") (api.Wire.Refreshes.Length, textOf (prop "refresh_token" last.Fields))
+
+let waits =
+    suite
+        "secrets: a call that waits"
+        [ case "leaves a refresh once it is cancelled, and the others get what it brings" (fun () ->
+              let left =
+                  [ for reason, make in reasons do
+                        for starts in [ true; false ] do
+                            let api, client = make []
+                            use source = new CancellationTokenSource()
+                            let ctrl = mapOf [ "signal", source.Token ]
+                            let leaves () = client.Direct [ "path", "/left"; "ctrl", ctrl ]
+                            let stays () = direct client "/stays"
+                            let one = beside (if starts then leaves else stays)
+                            api.Entered.Wait()
+                            let other = beside (if starts then stays else leaves)
+                            Thread.Sleep 50
+                            source.Cancel()
+                            let left, stayed = if starts then one, other else other, one
+                            check $"{reason}: the cancelled call waits on" (left.Wait 5000)
+                            equal (reason, "request_aborted") (reason, codeOf (held "err" left.Result))
+                            check $"{reason}: the other call left too" (not stayed.IsCompleted)
+                            api.Release.Set()
+                            equal (reason, null) (reason, held "err" stayed.Result)
+                            isKept api client
+                            reason ]
+
+              printfn $"secrets: {left.Length} cancelled call(s) left a refresh, which went on")
+
+          case "leaves it at the deadline of timeout too" (fun () ->
+              needs [ "timeout" ]
+
+              for reason, make in reasons do
+                  let api, client = make [ "timeout", mapOf [ "active", true; "ms", 1000 ] ]
+                  let answer = direct client "/left"
+                  equal (reason, "timeout") (reason, codeOf (held "err" answer))
+                  api.Release.Set()
+                  isKept api client)
+
+          case "has one deadline for its wait and its request" (fun () ->
+              needs [ "timeout" ]
+              let api = Withheld()
+              let client = api.Client (Props()) [ "timeout", mapOf [ "active", true; "ms", 900 ] ]
+              let reply = api.Wire.Reply
+              api.Release.Set()
+
+              api.Wire.Reply <-
+                  fun call given ->
+                      Thread.Sleep 600
+                      reply call given
+
+              equal "timeout" (codeOf (held "err" (direct client "/thing"))))
+
+          case "leaves a lookup once it is cancelled, which goes on for the others" (fun () ->
+              let entered, release = new ManualResetEventSlim(), new ManualResetEventSlim()
+
+              let store =
+                  Store(
+                      [ for id in slotIds scheme -> id, "CHAIN01" ],
+                      Before =
+                          fun _ ->
+                              entered.Set()
+                              release.Wait()
+                  )
+
+              let wire = Wire()
+              let client = live wire (Props()) [ chainOf store ]
+              use source = new CancellationTokenSource()
+              let ctrl = mapOf [ "signal", source.Token ]
+              let left = beside (fun () -> client.Direct [ "path", "/left"; "ctrl", ctrl ])
+              entered.Wait()
+              let stayed = beside (fun () -> direct client "/stays")
+              source.Cancel()
+              check "the cancelled call waits on" (left.Wait 5000)
+              equal "request_aborted" (codeOf (held "err" left.Result))
+              release.Set()
+              equal null (held "err" stayed.Result)
+              equal (1, slotIds scheme) (wire.Api.Length, store.Asked))
+
+          case "is refused where the lookup itself makes it" (fun () ->
+              let said = ref ""
+              let own = ref null
+
+              let store =
+                  Store(
+                      [ for id in slotIds scheme -> id, "CHAIN01" ],
+                      Before = fun _ -> said.Value <- fails own.Value "/inner"
+                  )
+
+              own.Value <- live (Wire()) (Props()) [ chainOf store ]
+              succeeds own.Value "/outer"
+              contains "secrets: what finds the credential makes a request that needs it" said.Value) ]
+
 // ---- a redirect of the exchange
 
 /// An origin whose token endpoint answers with a redirect, and another origin. Each

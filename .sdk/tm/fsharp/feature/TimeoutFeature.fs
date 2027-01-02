@@ -1,6 +1,7 @@
 // ProjectName SDK feature: timeout - a deadline for each attempt, its answer's body
-// included. Past it the call fails with a `timeout` error and the request is
-// cancelled, and what the attempt still writes or gives reaches no one.
+// included, and what the call waited for before its first one. Past it the call fails
+// with a `timeout` error and the request is cancelled, and what the attempt still
+// writes or gives reaches no one.
 
 namespace ProjectNameSdk.Feature
 
@@ -67,12 +68,37 @@ type TimeoutFeature() =
     let mutable count = 0
     let mutable last = 0
 
+    let passed (ctx: Context) (ms: int) : exn =
+        Interlocked.Increment &count |> ignore
+        last <- ms
+        ctx.MakeError("timeout", $"Request exceeded timeout of {ms}ms")
+
+    /// How long the call has waited for what its first attempt needs.
+    let waited (ctx: Context) : int64 =
+        match held "timeout_waited" ctx.Out with
+        | :? int64 as ms -> ms
+        | _ -> 0L
+
+    /// A wait before the request, in the time that the first attempt has. A file
+    /// transfer has no deadline.
+    let before (ms: int) (ctx: Context) (wait: int -> CancellationToken -> bool) : unit =
+        let start = now ()
+        let used = waited ctx
+        let isTransfer = not (isNull (transferOf ctx null))
+        let left = if isTransfer then Timeout.Infinite else int (max 0L (int64 ms - used))
+
+        if not (wait left ctx.Ctrl.Token) then
+            raise (passed ctx ms)
+
+        ctx.Out["timeout_waited"] <- used + now () - start
+
     let within (ms: int) (inner: Context -> string -> Props -> obj) (ctx: Context) (url: string) (fetchdef: Props) =
         let signal = signalOf fetchdef
         // It runs from here: a caller that is paused before the wait would else find
         // a late answer there and take it. The attempt notes when it ended, so a late
         // one is a timeout however late the caller looks.
-        let start = now ()
+        let start = now () - waited ctx
+        ctx.Out.Remove "timeout_waited" |> ignore
         let arrived = ref Int64.MaxValue
         let apart = Apart(ctx, fetchdef)
         let bound = CancellationTokenSource.CreateLinkedTokenSource signal
@@ -118,9 +144,7 @@ type TimeoutFeature() =
             if not landed && signal.IsCancellationRequested then
                 raise (faborted ctx)
 
-            Interlocked.Increment &count |> ignore
-            last <- ms
-            raise (ctx.MakeError("timeout", $"Request exceeded timeout of {ms}ms"))
+            raise (passed ctx ms)
 
     /// How many attempts met the deadline, and the deadline of the last one.
     member _.Count = count
@@ -130,6 +154,9 @@ type TimeoutFeature() =
         now <- foptNow this.Name given
         let ms = foptInt given "ms" 30000
         let inner = ctx.Utility.Fetcher
+
+        if 0 < ms then
+            ctx.Client.Await <- before ms
 
         ctx.Utility.Fetcher <-
             fun ctx url fetchdef ->

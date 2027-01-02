@@ -203,7 +203,10 @@ The \`signal\` of a call cancels its request in flight. The call then raises an 
 the code \`request_aborted\`, whose \`Cause\` is the cancellation. One that is cancelled
 before it starts sends nothing. \`Stream\` takes the signal in its \`callopts\`, and ends
 without an error where it is cancelled.
-
+${features.some((one: any) => 'secrets' === one.name) ? `
+One that waits for its credential leaves that wait, and the lookup or the refresh goes
+on for the other calls that wait for it.
+` : ''}
 `)
     }
 

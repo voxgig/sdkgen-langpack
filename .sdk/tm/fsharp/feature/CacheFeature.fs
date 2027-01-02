@@ -255,7 +255,7 @@ type CacheFeature() =
                 // The operation meets the failure as it would without the cache.
                 passBy ()
                 let failed = shallow map
-                failed["json"] <- box (fun () -> fsettle (Error err))
+                failed["json"] <- box (fun () -> (fsettle (Error err): obj))
                 failed
             | Ok given ->
                 // No one reads what the replay stands in for.

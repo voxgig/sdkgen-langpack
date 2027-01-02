@@ -7,6 +7,7 @@ module ProjectNameSdk.Test.ConcurrencyTest
 
 open System
 open System.Collections.Concurrent
+open System.Diagnostics
 open System.Text
 open System.Threading
 open ProjectNameSdk
@@ -123,6 +124,69 @@ let concurrency =
                       for _ in 1..25 do
                           operate (entityOf client name).Value "load" args |> ignore)
                   |> equal []) ]
+
+// ---- more calls than the program's thread pool has threads
+
+let private many = 64
+
+/// A client with this feature alone, whose transport does this before each answer.
+let private occupied (feature: (string * obj) list) (before: unit -> unit) : ProjectNameSDK =
+    let fetch (_: string) (_: Props) : obj =
+        before ()
+        answer 200 [] (mapOf [ "ok", true ])
+
+    let features = [ for name in [ "ratelimit"; "secrets"; "timeout" ] -> name, box off ]
+    once [ transport fetch; "feature", over (mapOf features) (mapOf feature) ]
+
+/// Requires of requests that are answered once all of them are sent that none reaches
+/// its limit before, as it waits for a thread.
+let private sentAtOnce (name: string) (feature: (string * obj) list) (send: ProjectNameSDK -> int -> unit) : unit =
+    use sent = new CountdownEvent(many)
+
+    let client =
+        occupied feature (fun () ->
+            sent.Signal() |> ignore
+            sent.Wait 20000 |> ignore)
+
+    let raised = crowd many (send client)
+    printfn $"{name}: {many - raised.Length} of {many} sent at once"
+    equal [] raised
+
+let private limited (ms: int) : (string * obj) list =
+    [ "timeout", mapOf [ "active", true; "ms", ms ] ]
+
+let threads =
+    suite
+        "concurrency: threads"
+        [ test "each of many requests ends at its own deadline" (fun () ->
+              needs [ "timeout" ]
+              let released = new ManualResetEventSlim()
+              let client = occupied (limited 50) released.Wait
+              let clock = Stopwatch.StartNew()
+              let ended = ref 0
+
+              crowd many (fun n ->
+                  let answer = client.Direct [ "path", $"p{n}" ]
+
+                  if "timeout" = codeOf (held "err" answer) && clock.ElapsedMilliseconds < 10000L then
+                      Interlocked.Increment ended |> ignore)
+              |> equal []
+
+              released.Set()
+              printfn $"limits: {ended.Value} of {many} calls ended at their deadline"
+              equal many ended.Value)
+
+          test "each of many requests is sent at once, whatever its deadline" (fun () ->
+              needs [ "timeout" ]
+              sentAtOnce "attempts" (limited 5000) asks)
+
+          test "each of many file transfers is sent at once" (fun () ->
+              sentAtOnce "transfers" [] (fun client n ->
+                  let utility, root = client.GetUtility(), client.GetRootCtx()
+                  let transfer = mapOf [ "slot", "file"; "direction", "read" ]
+                  let fetchdef = mapOf [ "method", "GET"; "headers", Props(); "transfer", transfer ]
+                  let ctx = utility.MakeContext (mapOf [ "opname", "load" ]) root
+                  utility.Fetcher ctx $"http://h/e{n}" fetchdef |> ignore)) ]
 
 // ---- requests that share a refresh
 

@@ -40,7 +40,13 @@ let deadlines =
 
           test "a deadline of 0 or less is none" (fun () ->
               for ms in [ 0; -5 ] do
-                  check "the call failed" ((limited ms (slow 30)).Run "load").Ok)
+                  let harness = limited ms (slow 30)
+                  check "the call failed" (harness.Run "load").Ok
+                  let ctx = harness.Root.Utility.MakeContext (mapOf [ "opname", "load" ]) harness.Root
+
+                  harness.Root.Client.Await ctx (fun left _ ->
+                      equal Timeout.Infinite left
+                      true))
 
           test "what a transport raises is the call's failure" (fun () ->
               let ran = (limited 20000 (fun ctx _ _ -> raise (ctx.MakeError("netsim_conn", "reset")))).Run "load"
@@ -108,6 +114,36 @@ let deadlines =
                   equal "timeout" (harness.Run "load").Code
                   Thread.Sleep 100
                   equal 1 asked.Value)
+
+          test "what a call waits for before its request is in the time of its first attempt" (fun () ->
+              let clock = Clock()
+              let harness = Harness([ "timeout", [ "ms", 20000; clock.Now ] ], fine)
+              let root, utility = harness.Root, harness.Root.Utility
+              let ctx = utility.MakeContext (mapOf [ "opname", "load" ]) root
+              let given = ref 0
+
+              let waits (ctx: Context) (takes: int) : int =
+                  root.Client.Await ctx (fun ms _ ->
+                      given.Value <- ms
+                      clock.Advance takes
+                      true)
+
+                  given.Value
+
+              let ask () =
+                  utility.Fetcher ctx "http://api.test/a" (mapOf [ "method", "GET"; "headers", Props() ])
+
+              equal [ 20000; 14000; 6000; 0 ] [ for takes in [ 6000; 8000; 10000; 0 ] -> waits ctx takes ]
+              refused "timeout" ask |> ignore
+              equal 200 (prop "status" (ask ()))
+              equal 1 (countOf harness)
+              let err = refused "timeout" (fun () -> root.Client.Await ctx (fun _ _ -> false))
+              contains "Request exceeded timeout of 20000ms" err.Message
+              equal (2, 20000) (countOf harness, (harness.Feature<TimeoutFeature>()).Ms)
+
+              // A file transfer has no deadline.
+              let file = utility.MakeContext (mapOf [ "opname", "load"; "ctrl", mapOf (moving "file" []) ]) root
+              equal Timeout.Infinite (waits file 0))
 
           test "calls at once each have their own" (fun () ->
               let harness = limited 1 (slow 20000)

@@ -184,7 +184,7 @@ let private readBare (ctx: Context) (body: obj) (most: int64) : byte[] option =
     | Some signal ->
         let read =
             try
-                let reading = Task.Run((fun () -> readWithin body most signal), signal)
+                let reading = beside (fun () -> readWithin body most signal)
                 reading.WaitAsync(signal).GetAwaiter().GetResult()
             with :? OperationCanceledException when signal.IsCancellationRequested ->
                 // A read that stalls may hold the stream's own lock.

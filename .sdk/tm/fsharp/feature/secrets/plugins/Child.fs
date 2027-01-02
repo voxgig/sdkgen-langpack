@@ -5,6 +5,7 @@ open System.Diagnostics
 open System.IO
 open System.Text
 open System.Threading
+open System.Threading.Tasks
 open Voxgig.Sekreto
 
 /// How a plugin asks a store that is a program.
@@ -48,19 +49,27 @@ module internal Child =
         use child = Process.Start start
         child.StandardInput.Close()
 
-        // Both at once, or a child that fills the one not read never ends.
-        let read (stream: Stream) =
-            backgroundTask {
-                let! text = Bytes.readall MAXTEXT stream CancellationToken.None
+        let read (stream: Stream) () : byte[] option =
+            let text = Bytes.readall MAXTEXT stream
 
-                if text.IsNone then
-                    child.Kill true
+            if text.IsNone then
+                child.Kill true
 
-                return text
-            }
+            text
 
-        let out, why = read child.StandardOutput.BaseStream, read child.StandardError.BaseStream
-        let out, why = out.GetAwaiter().GetResult(), why.GetAwaiter().GetResult()
+        // Both at once, or a child that fills the one not read never ends. The
+        // other has a thread of its own, for a lookup's callers can hold every
+        // one of the pool.
+        let why =
+            Task.Factory.StartNew(
+                read child.StandardError.BaseStream,
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default
+            )
+
+        let out = read child.StandardOutput.BaseStream ()
+        let why = why.GetAwaiter().GetResult()
         child.WaitForExit()
 
         match out, why with

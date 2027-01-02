@@ -227,12 +227,13 @@ let internal release (answer: obj) : unit =
 /// Runs this beside its caller, on a thread of its own: a busy pool would use up the
 /// time that it has.
 let internal beside (work: unit -> 'T) : Task<'T> =
-    Task.Factory.StartNew(
-        work,
-        CancellationToken.None,
-        TaskCreationOptions.LongRunning,
-        TaskScheduler.Default
-    )
+    let apart = TaskCreationOptions.LongRunning ||| TaskCreationOptions.DenyChildAttach
+
+    try
+        Task.Factory.StartNew(work, CancellationToken.None, apart, TaskScheduler.Default)
+    with :? TaskSchedulerException ->
+        // No thread is to be had.
+        Task.Run work
 
 /// A stream whose read ends by itself once this signal is cancelled.
 type internal IHearing =
@@ -632,7 +633,7 @@ let internal signalOf (fetchdef: Props) : CancellationToken =
 /// Reads a body that should hold nothing, until the caller's signal ends it.
 let internal readOut (ctx: Context) (body: Stream) (signal: CancellationToken) : unit =
     try
-        Task.Run(fun () -> body.ReadByte()).WaitAsync(signal).GetAwaiter().GetResult()
+        (beside body.ReadByte).WaitAsync(signal).GetAwaiter().GetResult()
         |> ignore
     with :? OperationCanceledException when signal.IsCancellationRequested ->
         raise (abortError ctx)

@@ -337,6 +337,11 @@ and [<AbstractClass; AllowNullLiteral>] SdkClient() =
     /// The secrets feature's, where it is active.
     member val internal Credentials: ICredentials = null with get, set
 
+    /// Runs what a call waits for before its request. The wait is given the
+    /// milliseconds and the signal that end it, and says whether it ended by itself.
+    member val internal Await: Context -> (int -> CancellationToken -> bool) -> unit =
+        (fun ctx wait -> wait Timeout.Infinite ctx.Ctrl.Token |> ignore) with get, set
+
     /// A copy of the client's options.
     abstract Options: unit -> Props
 

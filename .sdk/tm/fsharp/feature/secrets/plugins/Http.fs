@@ -5,7 +5,6 @@ open System.IO
 open System.Net.Http
 open System.Text
 open System.Threading
-open System.Threading.Tasks
 open Voxgig.Plugin
 open Voxgig.Sekreto
 
@@ -15,19 +14,19 @@ type Answer = { Status: int; Body: obj }
 module internal Bytes =
 
     /// What a stream gives to its end, or none once it gives more than the limit.
-    let readall (limit: int) (stream: Stream) (stop: CancellationToken) : Task<byte[] option> =
-        backgroundTask {
-            use out = new MemoryStream()
-            let chunk = Array.zeroCreate 65536
-            let mutable more = true
+    let readall (limit: int) (stream: Stream) : byte[] option =
+        use out = new MemoryStream()
+        let chunk = Array.zeroCreate<byte> 65536
 
-            while more do
-                let! size = stream.ReadAsync(Memory chunk, stop)
-                out.Write(chunk, 0, size)
-                more <- 0 < size && out.Length <= int64 limit
+        let rec read () =
+            let size = stream.Read(chunk, 0, chunk.Length)
+            out.Write(chunk, 0, size)
 
-            return if out.Length <= int64 limit then Some(out.ToArray()) else None
-        }
+            if 0 < size && out.Length <= int64 limit then
+                read ()
+
+        read ()
+        if out.Length <= int64 limit then Some(out.ToArray()) else None
 
 /// How a plugin asks a store over HTTP.
 module Http =
@@ -43,6 +42,8 @@ module Http =
                 UseProxy = false,
                 AllowAutoRedirect = false,
                 UseCookies = false,
+                // An answer that is let go closes its connection at once.
+                MaxResponseDrainSize = 0,
                 PooledConnectionLifetime = TimeSpan.FromMinutes 2.0,
                 RequestHeaderEncodingSelector =
                     HeaderEncodingSelector<HttpRequestMessage>(fun _ _ -> Encoding.Latin1)
@@ -104,27 +105,30 @@ module Http =
         let where = (url.Split '?')[0]
         let unreachable (why: string) : 'never = fail ("cannot reach " + where + ": " + why)
 
-        let exchange (stop: CancellationToken) =
-            backgroundTask {
-                use message = request verb url headers body
-                use! response = client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, stop)
-                let status = int response.StatusCode
+        // On the caller's thread: a lookup's callers can hold every one of the pool.
+        let exchange (stop: CancellationToken) : int * byte[] option =
+            use message = request verb url headers body
+            use response = client.Send(message, HttpCompletionOption.ResponseHeadersRead, stop)
+            let status = int response.StatusCode
 
-                if List.contains status REDIRECTS then
-                    unreachable "unexpected redirect"
+            if List.contains status REDIRECTS then
+                unreachable "unexpected redirect"
 
-                use! stream = response.Content.ReadAsStreamAsync stop
-                let! read = Bytes.readall MAXBODY stream stop
-                return status, read
-            }
+            use _ = stop.Register(fun () -> response.Dispose())
+            use stream = response.Content.ReadAsStream stop
+            let read = Bytes.readall MAXBODY stream
+            // One that is let go reads as if it were at its end.
+            stop.ThrowIfCancellationRequested()
+            status, read
 
         let status, read =
+            use limit = new CancellationTokenSource(TimeSpan.FromSeconds seconds)
+
             try
-                use limit = new CancellationTokenSource(TimeSpan.FromSeconds seconds)
-                (exchange limit.Token).GetAwaiter().GetResult()
+                exchange limit.Token
             with
             | :? SekretoError -> reraise ()
-            | :? OperationCanceledException -> unreachable ("no answer in " + string seconds + " seconds")
+            | _ when limit.IsCancellationRequested -> unreachable ("no answer in " + string seconds + " seconds")
             | err -> unreachable (err.GetBaseException().Message)
 
         match read with
