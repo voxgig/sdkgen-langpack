@@ -43,7 +43,7 @@ const varName: LanguageCall['varName'] = (name) => {
 
 // The client's own members, and .NET's, which an entity's accessor must not meet.
 const CLIENT_MEMBERS = new Set([
-  'Binary', 'Construct', 'Direct', 'Equals', 'Features', 'Finalize',
+  'Binary', 'Construct', 'Credentials', 'Direct', 'Equals', 'Features', 'Finalize',
   'GetHashCode', 'GetRootCtx', 'GetType', 'GetUtility', 'Graphql',
   'MemberwiseClone', 'Mode', 'Options', 'Prepare', 'Secrets', 'Signer',
   'TestSDK', 'ToString',

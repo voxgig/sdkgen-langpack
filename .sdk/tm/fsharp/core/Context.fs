@@ -311,6 +311,14 @@ and [<AllowNullLiteral>] BaseFeature() =
     abstract PreUnexpected: ctx: Context -> unit
     default _.PreUnexpected _ = ()
 
+/// The credentials that the secrets feature finds.
+and [<AllowNullLiteral>] internal ICredentials =
+    /// Finds what a request of this call sends, and keeps it on the call's context.
+    abstract Resolve: ctx: Context -> unit
+
+    /// What was found for an option's record, by its id, and "" for none.
+    abstract Held: ctx: Context * id: string -> string
+
 /// The client, without its entities.
 and [<AbstractClass; AllowNullLiteral>] SdkClient() =
     [<JsonIgnore>]
@@ -326,8 +334,8 @@ and [<AbstractClass; AllowNullLiteral>] SdkClient() =
     /// The binary feature, where it is active.
     member val internal Binary: IBinaryTransfers = null with get, set
 
-    /// What the secrets feature resolved for a record, where it is active.
-    member val internal Secrets: (string -> string option) option = None with get, set
+    /// The secrets feature's, where it is active.
+    member val internal Credentials: ICredentials = null with get, set
 
     /// A copy of the client's options.
     abstract Options: unit -> Props

@@ -78,8 +78,8 @@ let rec internal overlay (beneath: obj) (over: obj) : obj =
 let private untabled (options: Props) : Context =
     Context(mapOf [ "options", options ], null)
 
-/// The secrets and station features supply the credential at the transport, after
-/// the constructor's check and the auth step.
+/// The secrets and station features supply the credential for each call, after the
+/// constructor's check.
 let internal secretsActive (options: Props) : bool =
     SdkOption.secretsActive (untabled options)
 

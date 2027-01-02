@@ -324,7 +324,7 @@ let internal getOnlyRefusal (url: string) (method: string) : ProjectNameError op
 /// 300 as HttpClient follows it, beside the statuses that every target follows.
 let private redirects = [ 300; 301; 302; 303; 307; 308 ]
 
-let private mostHops = 5
+let internal mostHops = 5
 
 /// What another origin is not sent: the names that every client drops, and
 /// whatever the SDK holds as a secret, by its name or by its value. Without a
@@ -575,13 +575,7 @@ let private sendOnce (ctx: Context) (trust: Trust option) (url: string) (fetchde
     request.Content <- contentOf (held "body" fetchdef)
     setHeaders request fetchdef
 
-    // A bound in milliseconds, for a caller beneath the timeout feature.
     let signal = signalOf fetchdef
-    use bound = CancellationTokenSource.CreateLinkedTokenSource signal
-
-    match toInt (held "timeout" fetchdef) with
-    | ms when 0 < ms -> bound.CancelAfter ms
-    | _ -> ()
 
     let raw =
         not (isNull ctx) && isText "raw" (prop "kind" (prop "response" ctx.Point))
@@ -631,7 +625,7 @@ let private sendOnce (ctx: Context) (trust: Trust option) (url: string) (fetchde
                 else
                     HttpCompletionOption.ResponseContentRead
 
-            client.Send(request, whole, bound.Token)
+            client.Send(request, whole, signal)
         with
         | :? OperationCanceledException as err -> raise (ended err)
         // Once the headers are here, only the read of the body can fail.

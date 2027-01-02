@@ -20,22 +20,19 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   // Every scheme a set names is placed as its entry says, so each placement
   // one of them uses needs its code. A project's auth alone is the primary's.
   const placed = fact(model.main[KIT], 'schemes').filter((s: any) => 'hmac' !== s.kind)
-  const wheres = [...new Set([authFact.in, ...placed.map((s: any) => s.in)])]
   const basic = (authFact.basic && 'header' === authFact.in) ||
     placed.some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuth.' + target.ext }, () => {
-      Content(render({ Name: model.const.Name, suppressed: authFact.suppressed, wheres, basic }))
+      Content(render({ Name: model.const.Name, suppressed: authFact.suppressed, basic }))
     })
   })
 })
 
 
-function render(spec: { Name: string, suppressed: boolean, wheres: string[], basic: boolean }): string {
+function render(spec: { Name: string, suppressed: boolean, basic: boolean }): string {
   const Name = spec.Name
-  const query = spec.wheres.includes('query')
-  const cookie = spec.wheres.includes('cookie')
 
   // makeSpec calls prepareAuth unconditionally, so it stays where a project
   // switches auth off.
@@ -56,39 +53,15 @@ let internal prepareAuth (ctx: Context) : Spec =
 `
   }
 
-  const place = `/// Sets the credential where its scheme places it.
-let private place (spec: Spec) (at: Placement) (value: string) : unit =
-    let inHeader () =
-        dropHeaders spec.Headers [ at.Name ]
-        spec.Headers[at.Name] <- value
-` + (query || cookie ? `
-    match at.Where with
-` + (query ? `    | "query" -> spec.Query[at.Name] <- value
-` : '') + (cookie ? `    | "cookie" ->
-        // A cookie has no header of its own: its pair sits in the cookie header.
-        setCookies spec.Headers (sentCookies spec.Headers [ at.Name ] @ [ at.Name + "=" + value ])
-` : '') + `    | _ -> inHeader ()
-` : `
-    inHeader ()
-`)
-
-  const basic = `/// HTTP Basic joins the user and the password, base64-encoded. The password may
-/// be empty (RFC 7617): Lob, for one, documents the key as the user with a blank
-/// password (\`curl -u key:\`).
+  const basic = `/// The password may be empty (RFC 7617): Lob, for one, documents the key as the
+/// user with a blank password (\`curl -u key:\`).
 let private basicCredential (ctx: Context) (scheme: Props) : string option =
     let given (slot: string) : string =
-        match SdkOption.slotId slot scheme with
-        | null -> ""
-        | id -> SdkOption.text ctx id
+        SdkOption.slotId slot scheme |> SdkOption.heldOption ctx |> textOr ""
 
     match given "user" with
     | "" -> None
-    | user ->
-        let pair = Encoding.UTF8.GetBytes(user + ":" + given "pass") |> Convert.ToBase64String
-        // The joined, encoded pair is a wire form neither credential's own
-        // registration covers.
-        ctx.Utility.CleanAdd ctx pair
-        Some pair
+    | user -> Some(basicPair ctx user (given "pass"))
 
 `
 
@@ -98,42 +71,16 @@ let private basicCredential (ctx: Context) (scheme: Props) : string option =
 [<AutoOpen>]
 module ${Name}Sdk.Util.PrepareAuth
 
-open System
-${spec.basic ? `open System.Text
-` : ''}open ${Name}Sdk
+open ${Name}Sdk
 
-type private Placement =
-    { Where: string
-      Name: string
-      Prefix: string }
-
-/// Where a scheme sends its credential, and under what name. A set of one scheme
-/// takes the client's auth.name and auth.prefix options, beneath which makeOptions
-/// sets the scheme's own.
-let private placement (ctx: Context) (scheme: Props) (lone: bool) : Placement =
-    let auth = held "auth" scheme
-    let where = prop "in" auth |> textOr "header"
-    let asked = if lone then SdkOption.text ctx "auth.name" else ""
-    let name = if "" = asked then prop "name" auth |> textOr "" else asked
-
-    { Where = where
-      Name = if "header" = where then lower name else name
-      Prefix =
-        if lone then
-            SdkOption.text ctx "auth.prefix"
-        else
-            prop "prefix" auth |> textOr "" }
-
-${place}
-${spec.basic ? basic : ''}/// What a scheme sends, from the option of its record. Not the held value, as in
-/// ts: the secrets feature resolves at the transport, after this step, and places
-/// there what it holds.
+${spec.basic ? basic : ''}/// What a scheme sends: what the secrets feature found for its record, else its
+/// option's value.
 let private credential (ctx: Context) (scheme: Props) : string option =
 ${spec.basic ? `    if isText "basic" (held "kind" scheme) then
         basicCredential ctx scheme
     else
-        SdkOption.credentialOption ctx scheme |> (|Filled|_|)
-` : `    SdkOption.credentialOption ctx scheme |> (|Filled|_|)
+        SdkOption.credentialId scheme |> SdkOption.heldOption ctx |> (|Filled|_|)
+` : `    SdkOption.credentialId scheme |> SdkOption.heldOption ctx |> (|Filled|_|)
 `}
 /// Whether one of these names is one the scheme sends under.
 let private carries (ctx: Context) (scheme: Props) (lone: bool) (names: string list) : bool =
@@ -142,8 +89,8 @@ let private carries (ctx: Context) (scheme: Props) (lone: bool) (names: string l
 /// Whether the set's credential went onto this request, kept on the call's context
 /// for the error a 401 or 403 becomes, with the feature it needed and lacked. A
 /// scheme this step did not place counts as sent where what the caller set carries
-/// it, and with every one so carried there is no mark. None where the secrets or
-/// station feature places the credential, later and perhaps on another thread.
+/// it, and with every one so carried there is no mark. None where the credential may
+/// come from the secrets or the station feature, and not from an option.
 let private credentialMark
     (ctx: Context)
     (set: Props)
@@ -202,11 +149,7 @@ let private turnOf (ctx: Context) (lone: bool) (off: bool) (own: string list) (s
         Lacking(scheme, Some "hmac")
     else
         match credential ctx scheme with
-        | Some value ->
-            let at = placement ctx scheme lone
-            // A raw credential (an empty prefix, as an apiKey scheme has) goes in
-            // as it is; only another prefix (Bearer, Basic) is joined by a space.
-            Sends(at, (if "header" = at.Where && "" <> at.Prefix then at.Prefix + " " + value else value))
+        | Some value -> Sends(placement ctx scheme lone, value)
         // The secrets feature refreshes a token where the caller holds none.
         | None when isText "secrets" (held "feature" scheme) -> Lacking(scheme, Some "secrets")
         | None -> Lacking(scheme, None)
@@ -245,11 +188,14 @@ let internal prepareAuth (ctx: Context) : Spec =
             spec.Query.Remove name |> ignore
 
     // What the caller set carries, read before the credentials go in.
-    registerCaller ctx own
+    registerCaller ctx
     let carried = sentNames ctx
 
     for at, value in sends do
-        place spec at value
+        if "query" = at.Where then
+            spec.Query[at.Name] <- value
+        else
+            placeHeader spec.Headers at value
 
     // A client with auth switched off sends no credential, and is marked as such.
     if off || not (List.forall isSigned turns) then

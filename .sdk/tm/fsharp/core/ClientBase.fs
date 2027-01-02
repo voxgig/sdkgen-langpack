@@ -37,8 +37,7 @@ type ProjectNameClientBase() =
         ctx.Out["direct"] <- args
         ctx
 
-    let prepare (args: Props) : Props =
-        let ctx = rawContext "prepare" args
+    let prepare (ctx: Context) (args: Props) : Props =
         let path = textOr "" (held "path" args)
 
         let verb =
@@ -77,6 +76,9 @@ type ProjectNameClientBase() =
         // its own default format. A caller's own accept wins.
         if not (ctx.Spec.Headers.Keys |> Seq.exists (fun name -> "accept" = lower name)) then
             ctx.Spec.Headers["accept"] <- "application/json"
+
+        if not (isNull ctx.Client.Credentials) then
+            ctx.Client.Credentials.Resolve ctx
 
         utility.PrepareAuth ctx |> ignore
         utility.MakeFetchDef ctx
@@ -160,8 +162,11 @@ type ProjectNameClientBase() =
 
         try
             let args = readArgs given
-            let fetchdef = prepare args
+            let made = rawContext "prepare" args
+            let fetchdef = prepare made args
             ctx <- rawContext "direct" args
+            // A refusal is about the token that the request was made with.
+            ctx.Out["secrets"] <- held "secrets" made.Out
 
             match fetched ctx (textOr "" (held "url" fetchdef)) fetchdef with
             | null -> raise (ctx.MakeError("direct_no_response", "response: undefined"))
@@ -268,7 +273,11 @@ type ProjectNameClientBase() =
     override _.Options() = asProps (copied options)
     override _.GetUtility() = utility.Copy()
     override _.GetRootCtx() = rootctx
-    override _.Prepare(fetchargs) = readArgs fetchargs |> prepare
+
+    override _.Prepare(fetchargs) =
+        let args = readArgs fetchargs
+        prepare (rawContext "prepare" args) args
+
     override _.Direct(fetchargs) = allowed "direct" (fun () -> request fetchargs)
 
     /// Sends a GraphQL document. This passes the features by, as Direct does, and

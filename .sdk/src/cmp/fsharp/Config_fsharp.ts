@@ -19,7 +19,9 @@ import {
 
 import { LANG } from './Language_fsharp'
 
-import { fsString, fsValue } from './utility_fsharp'
+import { pluginDefs } from './plugins_fsharp'
+
+import { fsList, fsString, fsValue } from './utility_fsharp'
 
 
 // The compiler takes far longer over a nested list than over the same text.
@@ -58,26 +60,24 @@ let private shared = lazy (makeConfig ())
 /// One for the process, made on first use. No one may write to it.
 let sharedConfig () : Props = shared.Value
 
-/// The plugins of a feature that the model switches on.
-let featurePlugins (name: string) : obj list =
-    match name with
-${features.map((f: any) => [f.name, pluginNames(f)]).filter(([, plugins]: any) => 0 < plugins.length)
-        .map(([name, plugins]: any) => `    | ${fsString(name)} -> [ ${plugins.join('; ')} ]
-`).join('')}    | _ -> []
-
 let makeFeature (name: string) : BaseFeature =
     match name with
-${features.map((f: any) => `    | ${fsString(f.name)} -> ${nom(f, 'Name')}Feature()
+${features.map((f: any) => `    | ${fsString(f.name)} ->${construct(f)}
 `).join('')}    | _ -> BaseFeature()
 `)
   })
 })
 
 
-// Only the active plugins: the source of any other is not in this SDK.
-function pluginNames(feature: any): string[] {
-  return each(feature.plugin).filter((plugin: any) => true === plugin.active)
-    .flatMap((plugin: any) => Object.keys(plugin.def?.fsharp || {})).sort()
+// A feature, with the plugins that the model switches on.
+function construct(feature: any): string {
+  const name = nom(feature, 'Name') + 'Feature'
+  const plugins = pluginDefs(feature)
+  return 0 === plugins.length ? ` ${name}()` : `
+        ${name}(
+            Plugins =
+                ${fsList(plugins, 16)}
+        )`
 }
 
 

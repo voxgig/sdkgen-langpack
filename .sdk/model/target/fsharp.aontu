@@ -7,7 +7,7 @@ main: kit: target: fsharp: {
   base: 'BASE'
   srcfeature: false
 
-  provides: { option: 5 }
+  provides: { sekreto: true, option: 5 }
 
   deps: &: {
     kind: *'prod' | string
@@ -48,6 +48,7 @@ main: kit: target: fsharp: feature: carries: {
   ratelimit: true
   rbac: true
   retry: true
+  secrets: true
   streaming: true
   telemetry: true
   test: true

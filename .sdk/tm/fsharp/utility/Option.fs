@@ -370,20 +370,15 @@ let authSet (ctx: Context) : Props =
 let setSchemes (set: Props) : Props list =
     mapsIn (held "scheme" set)
 
-/// A credential's value: what the secrets feature resolved, else the option's.
+/// A credential's value: what the secrets feature found, else the option's.
 let heldOption (ctx: Context) (id: string) : obj =
-    if isNull id then
-        null
-    else
-        let resolved =
-            Option.ofObj ctx
-            |> Option.bind (fun ctx -> Option.ofObj ctx.Client)
-            |> Option.bind _.Secrets
-            |> Option.bind (fun secrets -> secrets id)
+    let found =
+        if isNull id || isNull ctx || isNull ctx.Client || isNull ctx.Client.Credentials then
+            ""
+        else
+            ctx.Client.Credentials.Held(ctx, id)
 
-        match resolved with
-        | Some value when not (String.IsNullOrEmpty value) -> value
-        | _ -> option ctx id
+    if "" = found then option ctx id else found
 
 /// The id of the option that a slot of a scheme reads.
 let slotId (slot: string) (scheme: Props) : string =

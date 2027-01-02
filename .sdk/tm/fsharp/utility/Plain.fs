@@ -752,6 +752,21 @@ let internal headerMap (value: obj) : Props =
                   name,
                   (if isNull value || (textless value name).IsSome then value else headerText name value) ]
 
+/// A part of a form body: letters, digits and `*-._` as they are, a space as `+`,
+/// any other byte as %HH.
+let internal formEscape (data: byte[]) : string =
+    let out = StringBuilder()
+
+    for one in data do
+        match char one with
+        | ' ' -> out.Append '+'
+        | ('*' | '-' | '.' | '_') as plain -> out.Append plain
+        | plain when Char.IsAsciiLetterOrDigit plain -> out.Append plain
+        | _ -> out.Append('%').Append(Convert.ToHexString [| one |])
+        |> ignore
+
+    out.ToString()
+
 /// A URL's or a path's route, its query with the ?, and its fragment with the #.
 let internal partUrl (url: string) : string * string * string =
     let bare = url.Split('#')[0]

@@ -163,7 +163,7 @@ let run (parts: string[]) : int =
               | Passed when Array.isEmpty parts -> ()
               | Passed -> printfn $"ok   {name}"
               | Failed text -> printfn $"FAIL {name}\n{text}"
-              | Left reason -> printfn $"skip: {name}: {reason}"
+              | Left reason -> printfn $"skip: {name} ({reason})"
 
               outcome ]
 

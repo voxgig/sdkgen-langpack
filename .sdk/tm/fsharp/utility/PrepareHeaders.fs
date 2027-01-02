@@ -141,6 +141,54 @@ let internal directCtrl (fetchargs: Props) : Props =
 
     ctrl
 
+// ---- where a credential goes
+
+type internal Placement =
+    { Where: string
+      Name: string
+      Prefix: string }
+
+    /// What a header holds of a credential: one without a prefix, as an apiKey scheme
+    /// has it, goes in as it is, and a prefix (Bearer, Basic) is joined by a space.
+    member this.Text(value: string) : string =
+        if "header" = this.Where && "" <> this.Prefix then
+            this.Prefix + " " + value
+        else
+            value
+
+/// Where a scheme sends its credential, and under what name. A set of one scheme
+/// takes the client's auth.name and auth.prefix options, beneath which makeOptions
+/// sets the scheme's own.
+let internal placement (ctx: Context) (scheme: Props) (lone: bool) : Placement =
+    let auth = held "auth" scheme
+    let where = prop "in" auth |> textOr "header"
+    let asked = if lone then SdkOption.text ctx "auth.name" else ""
+    let name = if "" = asked then prop "name" auth |> textOr "" else asked
+
+    { Where = where
+      Name = if "header" = where then lower name else name
+      Prefix =
+        if lone then
+            SdkOption.text ctx "auth.prefix"
+        else
+            prop "prefix" auth |> textOr "" }
+
+/// Writes a credential in its header, or as its pair of the cookie header, in place
+/// of what stands there.
+let internal placeHeader (headers: Props) (at: Placement) (value: string) : unit =
+    if "cookie" = at.Where then
+        setCookies headers (sentCookies headers [ at.Name ] @ [ at.Name + "=" + value ])
+    else
+        dropHeaders headers [ at.Name ]
+        headers[at.Name] <- at.Text value
+
+/// HTTP Basic joins the user and the password, base64-encoded. The pair is a form
+/// that neither one's own registration covers.
+let internal basicPair (ctx: Context) (user: string) (pass: string) : string =
+    let pair = Convert.ToBase64String(toBytes (user + ":" + pass))
+    ctx.Utility.CleanAdd ctx pair
+    pair
+
 // ---- what gives way to the client's credential
 
 /// The names, decoded, and the values of the query that a path holds.
@@ -257,12 +305,10 @@ let internal registerQuery (ctx: Context) (url: string) (args: Props) : unit =
 
 /// A value that the caller sends under a scheme's name is a credential: a
 /// redirect to another origin and a cleaned copy drop only what the registry
-/// knows. A parameter that the call does not pass itself may yet give way to what
-/// the secrets feature resolves, so that feature registers those it leaves.
-let internal registerCaller (ctx: Context) (own: string list) : unit =
+/// knows.
+let internal registerCaller (ctx: Context) : unit =
     let spec = ctx.Spec
     let names = credentialNames ctx (configSets ctx)
-    let resolves = isTrue (SdkOption.featureOption ctx "secrets" "active")
 
     for name, value in pairs spec.Headers do
         registerNamed ctx names (placed "header" name) [ value ]
@@ -272,7 +318,6 @@ let internal registerCaller (ctx: Context) (own: string list) : unit =
         registerNamed ctx names (placed "cookie" name) [ value; Uri.UnescapeDataString value ]
 
     for name, value in pairs spec.Query do
-        if not resolves || List.contains (placed "query" name) own then
-            registerNamed ctx names (placed "query" name) [ value ]
+        registerNamed ctx names (placed "query" name) [ value ]
 
     registerQuery ctx spec.Path spec.Params

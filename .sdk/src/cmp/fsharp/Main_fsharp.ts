@@ -3,11 +3,12 @@ import * as Path from 'node:path'
 
 import {
   cmp, each,
-  File, Copy, Folder, Fragment,
+  Content, File, Copy, Folder, Fragment,
   codecExcludes,
   copiedFiles,
   inactiveFeatureExcludes,
   pluginExcludes,
+  targetFeatures,
   LICENSE_EXCLUDE,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
@@ -29,6 +30,18 @@ import { Package } from './Package_fsharp'
 import { PrepareAuth } from './PrepareAuth_fsharp'
 import { Schema } from './Schema_fsharp'
 
+import { groupExcludes } from './plugins_fsharp'
+
+
+const SECRETS = `/// The chain of stores that the secrets feature asks, for any other secret that a
+/// program keeps there, and none where the feature is off.
+member this.Secrets() : Voxgig.Sekreto.Sekreto option =
+    match this.Credentials with
+    | :? Feature.Credentials as held -> Some held.Chain
+    | _ -> None
+
+`
+
 
 const Main = cmp(async function Main(props: any) {
   const { target } = props
@@ -38,7 +51,8 @@ const Main = cmp(async function Main(props: any) {
   const from = 'tm/' + target.name
   const exclude = [
     LICENSE_EXCLUDE, VERSION_EXCLUDE, TEST_CONTROL_EXCLUDE,
-    ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model), ...codecExcludes(model),
+    ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model), ...groupExcludes(model),
+    ...codecExcludes(model),
   ]
 
   Package({ target, copied: copiedFiles(props.ctx$, from, exclude) })
@@ -59,7 +73,11 @@ const Main = cmp(async function Main(props: any) {
     File({ name: Name + 'SDK.' + target.ext }, () => {
       Fragment({
         from: Path.normalize(__dirname + '/../../../src/cmp/fsharp/fragment/Main.fragment.fs'),
-        replace: { ...stdrep, ProjectName: Name },
+        replace: {
+          ...stdrep, ProjectName: Name,
+          '#Secrets': ({ indent }: any) => null == targetFeatures(model, target).secrets ? undefined :
+            Content({ indent }, SECRETS),
+        },
       }, () => {
         each(getModelPath(model, `main.${KIT}.entity`), (entity: any) => MainEntity({ target, entity }))
       })
