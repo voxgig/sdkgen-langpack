@@ -43,7 +43,9 @@ jobs:
     # token, and a scheme whose name is another's with a `+` after it.
     # F# alone carries the features of the last four: `codec` and `session`
     # are `open` with files and with upload sessions, and `signer` and
-    # `signer-required` the two signing models with the hmac feature.
+    # `signer-required` the two signing models with the hmac feature. `codec`
+    # runs as on a Turkish system, where the small letter of `I` is `ı` and
+    # 2.5 is written `2,5`: no name or number that an SDK sends follows that.
     strategy:
       fail-fast: false
       matrix:
@@ -51,7 +53,7 @@ jobs:
         model: [open, required, public, query, cookie, moved, few, two-required, two-served, signing,
           signing-required, client, refresh, bound]
         include:
-          - { target: fsharp, model: codec }
+          - { target: fsharp, model: codec, locale: tr_TR.UTF-8 }
           - { target: fsharp, model: session }
           - { target: fsharp, model: signer }
           - { target: fsharp, model: signer-required }
@@ -141,6 +143,8 @@ jobs:
 
       - name: Build and run the ${{ matrix.target }} suite
         id: suite
+        env:
+          LC_ALL: ${{ matrix.locale }}
         run: npm run sdks -- run ${{ matrix.target }} "$RUNNER_TEMP/sdk"
 
       # Tells a failure this change brings from one the base branch has too:
@@ -152,6 +156,7 @@ jobs:
           BASE: ${{ github.base_ref }}
           TARGET: ${{ matrix.target }}
           MODEL: ${{ matrix.model }}
+          LC_ALL: ${{ matrix.locale }}
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$BASE"
