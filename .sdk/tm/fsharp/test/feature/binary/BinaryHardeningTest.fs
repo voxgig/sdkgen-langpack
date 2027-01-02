@@ -784,7 +784,9 @@ let private writing (move: Move) : Test list =
                               said status [ "location", "/moved" ]
                       )
 
-                  let client = served.Client [] [ "feature", mapOf [ "retry", retry ] ]
+                  // By its key, a POST too may be sent again.
+                  let headers = mapOf [ "idempotency-key", "k1" ]
+                  let client = served.Client [] [ "headers", headers; "feature", mapOf [ "retry", retry ] ]
                   let source = BinarySource.Path(client, path)
                   let err = refused "binary_source_refused" (fun () -> (move.Handle client).Put source)
                   contains "changed size" err.Message
