@@ -6,100 +6,12 @@ module ProjectNameSdk.Test.BinaryArgumentsTest
 open System
 open System.Collections.Generic
 open System.IO
-open System.Text.RegularExpressions
 open ProjectNameSdk
 open ProjectNameSdk.Util
 open ProjectNameSdk.Test.Slots
 open ProjectNameSdk.Test.BinarySupport
 
 let private file = latin.GetBytes("FILE-" + String('z', 995))
-
-/// An argument that an endpoint takes outside its path, with a value of its own.
-type private Arg =
-    { Kind: string
-      Name: string
-      Wire: string
-      IsNeeded: bool
-      Value: obj }
-
-    member this.Changed: Arg =
-        let value: obj =
-            match this.Value with
-            | :? int as number -> box (number + 100)
-            | :? string as text -> $"{text}x"
-            | value -> value
-
-        { this with Value = value }
-
-let private routed = [ "query"; "header"; "cookie" ]
-let private declared (kind: string) (point: Props) : Props list = mapsIn (propAt [ "args"; kind ] point)
-let private allOf (point: Props) : Props list = "params" :: routed |> List.collect (fun kind -> declared kind point)
-let private nameOf (arg: Props) : string = textOf (held "name" arg)
-
-/// The nth argument's value, where its type is a plain one.
-let private plainValue (arg: Props) (at: int) : obj =
-    match Regex.Replace(textOf (held "type" arg), "[^A-Z]", "") with
-    | "STRING"
-    | "ANY" -> $"a{at}"
-    | "INTEGER"
-    | "NUMBER" -> box (10 + at)
-    | "BOOLEAN" -> true
-    | _ -> null
-
-/// Those that hold one plain value, each by a name that no other has.
-let private argsOf (point: Props) : Arg list =
-    let names = allOf point |> List.map nameOf
-
-    [ for kind in routed do
-          for arg in declared kind point do
-              kind, arg ]
-    |> List.fold
-        (fun args (kind, arg) ->
-            let name = nameOf arg
-            let value = plainValue arg args.Length
-            let isSet = isTransferHeader arg || List.contains (lower (wireOf arg)) setHeaders
-
-            if isNull value || ("header" = kind && isSet) || 1 <> (names |> List.filter ((=) name)).Length then
-                args
-            else
-                args
-                @ [ { Kind = kind
-                      Name = name
-                      Wire = wireOf arg
-                      IsNeeded = List.contains name (chosenBy point)
-                      Value = value } ])
-        []
-
-let private cased (kind: string) (name: string) : string = if "header" = kind then lower name else name
-
-/// What a request carries of these arguments, each under any name of its own.
-let private carried (args: Arg list) (url: string) (headers: Props) : string list =
-    let pairsOf (kind: string) (between: char) (text: string) =
-        [ for pair in text.Split between do
-              let at = pair.IndexOf '='
-
-              if 0 < at then
-                  kind, Uri.UnescapeDataString(pair.Substring(0, at).Trim()), Uri.UnescapeDataString(pair.Substring(at + 1)) ]
-
-    let isAsked (kind: string) (name: string) =
-        not ("header" = kind && List.contains name setHeaders)
-        && args
-           |> List.exists (fun arg -> kind = arg.Kind && (name = cased kind arg.Name || name = cased kind arg.Wire))
-
-    List.sort
-        [ for kind, name, value in
-              [ yield! pairsOf "query" '&' (url.Substring(url.IndexOf '?' + 1))
-
-                for kv in headers do
-                    "header", lower kv.Key, textOf kv.Value
-
-                    if "cookie" = lower kv.Key then
-                        yield! pairsOf "cookie" ';' (textOf kv.Value) ] do
-              if isAsked kind name then
-                  $"{kind} {name}={value}" ]
-
-let private expected (args: Arg list) : string list =
-    List.sort [ for arg in args -> $"{arg.Kind} {cased arg.Kind arg.Wire}={wireText arg.Value}" ]
 
 let private named (args: Arg list) : Props = mapOf [ for arg in args -> arg.Name, arg.Value ]
 

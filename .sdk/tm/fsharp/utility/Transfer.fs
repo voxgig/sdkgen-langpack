@@ -652,11 +652,17 @@ let internal transferTimeout (ctx: Context) (kind: string) (ms: int) : ProjectNa
 /// The timer behind one timed exchange.
 [<Sealed>]
 type private TransferWatch(ctx: Context, connect: int, idle: int, caller: CancellationToken) =
-    let cancel = new CancellationTokenSource()
-    let follow = caller.Register(fun () -> cancel.Cancel())
-
-    let lapse =
+    let signal () =
         TaskCompletionSource<bool> TaskCreationOptions.RunContinuationsAsynchronously
+
+    let cancel = new CancellationTokenSource()
+    let lapse = signal ()
+    let quit = signal ()
+
+    let follow =
+        caller.Register(fun () ->
+            cancel.Cancel()
+            quit.TrySetResult true |> ignore)
 
     let guard = obj ()
     let mutable timer: Timer = null
@@ -686,6 +692,10 @@ type private TransferWatch(ctx: Context, connect: int, idle: int, caller: Cancel
 
     member _.Token = cancel.Token
     member _.Lapse: Task = lapse.Task
+
+    /// Done once the caller gave the call up.
+    member _.Quit: Task = quit.Task
+
     member _.Expired = expired
 
     member _.Arm(kind: string) : unit =
@@ -709,10 +719,14 @@ type private TransferWatch(ctx: Context, connect: int, idle: int, caller: Cancel
 
 /// A request's body arms the idle limit anew with each chunk that passes. An
 /// answer's arms it for each read, and clears it when the read returns. A lapse
-/// fails the read that waits on it, and the stream reads nothing more.
+/// or a cancel fails the read that waits, and the stream reads nothing more.
 [<Sealed>]
 type private TickingStream(inner: Stream, watch: TransferWatch, settles: bool) =
     inherit ReadStream()
+
+    // A read that was given up on goes on, so what it writes to is no one else's: the
+    // transport uses its own buffers again.
+    let mutable held: byte[] = Array.empty
 
     let mutable ended = false
     let mutable released = 0
@@ -738,13 +752,21 @@ type private TickingStream(inner: Stream, watch: TransferWatch, settles: bool) =
             if settles then
                 watch.Arm "idle"
 
-            let pending = inner.ReadAsync(buffer, offset, count, watch.Token)
-            Task.WaitAny(pending, watch.Lapse) |> ignore
+            if held.Length < count then
+                held <- Array.zeroCreate count
+
+            let pending = inner.ReadAsync(held, 0, count, watch.Token)
+            Task.WaitAny(pending, watch.Lapse, watch.Quit) |> ignore
 
             if not (isNull watch.Expired) then
                 raise watch.Expired
 
-            pending.GetAwaiter().GetResult()
+            if not pending.IsCompleted then
+                raise (OperationCanceledException watch.Token)
+
+            let n = pending.GetAwaiter().GetResult()
+            Buffer.BlockCopy(held, 0, buffer, offset, n)
+            n
         with _ ->
             finish ()
 
@@ -792,11 +814,13 @@ let private timed = ConditionalWeakTable<Props, obj>()
 /// exchange, and fails it with `timeout`.
 let internal timedTransfer (ctx: Context) (fetchdef: Props) (send: Context -> Props -> obj) : obj =
     let struct (connect, idle) = transferLimits ctx
+    let signal = signalOf fetchdef
+    let isEndless = connect <= 0 && idle <= 0 && not signal.CanBeCanceled
 
-    if fst (timed.TryGetValue fetchdef) || (connect <= 0 && idle <= 0) then
+    if fst (timed.TryGetValue fetchdef) || isEndless then
         send ctx fetchdef
     else
-        let watch = TransferWatch(ctx, connect, idle, signalOf fetchdef)
+        let watch = TransferWatch(ctx, connect, idle, signal)
 
         let ticking (body: Stream) : Stream =
             new TickingStream(body, watch, false)

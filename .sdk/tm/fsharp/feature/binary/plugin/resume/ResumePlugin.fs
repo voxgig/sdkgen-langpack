@@ -34,7 +34,7 @@ module private ResumeToken =
     /// that an error carries is a cleaned copy, its match too.
     let check (call: BinaryCall) (given: obj) : Props =
         let ctx = call.Ctx
-        let token = asProps (formed given)
+        let token = nameMap (formed given)
         let refuse (why: string) : 'a = raise (invalid ctx why)
         let isHeld (name: string) (text: string) = isText text (held name token)
 

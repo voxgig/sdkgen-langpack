@@ -7,7 +7,9 @@ open System.Collections.Generic
 open System.IO
 open System.IO.Compression
 open System.Security.Cryptography
+open System.Text.Json
 open System.Text.RegularExpressions
+open System.Threading
 open ProjectNameSdk
 open ProjectNameSdk.Util
 open ProjectNameSdk.Test.Slots
@@ -48,7 +50,12 @@ type Script(reply: int -> string -> Props -> obj) =
 
     /// What each request had for this header, or null.
     member this.Header(name: string) : obj list =
-        [ for _, fetchdef in this.Calls -> Feature.FeatureOptions.fheaderGet (held "headers" fetchdef) name |> Option.toObj ]
+        [ for _, fetchdef in this.Calls ->
+              Feature.FeatureOptions.fheaderGet (held "headers" fetchdef) name |> Option.toObj ]
+
+/// What a client is given besides where one body serves one attempt: a project may start
+/// retry for every client.
+let single: (string * obj) list = [ "feature", mapOf [ "retry", off ] ]
 
 /// An answer whose body is bytes, a stream, or nothing.
 let carrying (status: int) (headers: (string * obj) list) (body: obj) : Props =
@@ -62,6 +69,18 @@ let carrying (status: int) (headers: (string * obj) list) (body: obj) : Props =
           "statusText", (if status < 400 then "OK" else "ERR")
           "headers", mapOf headers
           "stream", stream ]
+
+/// A client in test mode, of the mock's own options, whose binary feature is on.
+let mocked (given: (string * obj) list) : ProjectNameSDK =
+    ProjectNameSDK.TestSDK(given, pairs (atPath (mapOf [ "feature", mapOf [ "binary", mapOf [ "active", true ] ] ])))
+
+/// The mock's options where a slot holds this seed.
+let seeds (move: Move) (seed: obj) : (string * obj) list =
+    let slot = if "" = move.Slot then RawBody else move.Slot
+    let record (held: Props) = mapOf [ move.Entity, mapOf [ "p1", held ] ]
+    [ "entity", record (matchOf move.Point); "binary", record (mapOf [ slot, seed ]) ]
+
+let seeding (move: Move) (seed: obj) : ProjectNameSDK = mocked (seeds move seed)
 
 /// The plugins that this SDK was generated with.
 let private plugins =
@@ -98,6 +117,50 @@ type Block(name: string, lack: string option) =
 
 /// Why a block of reads has nothing to drive, if so.
 let noRead = if reads.IsEmpty then Some "this SDK declares no binary slot to read" else None
+
+/// What a call raised, where any of the SDK's own errors will do.
+let broken (call: unit -> 'T) : ProjectNameError =
+    match raised call with
+    | :? ProjectNameError as err -> err
+    | err -> raise err
+
+/// A token as a program may keep it.
+let keptForms: (string * (Props -> obj)) list =
+    [ "as it is", box
+      "read back from JSON", (fun token -> box (readJson (JsonSerializer.Serialize token)))
+      "read back by .NET", (fun token -> box (JsonSerializer.SerializeToElement token)) ]
+
+/// A body given piece by piece, the first by 1 and its end by an empty one. It counts
+/// the pieces taken and the times it was let go.
+type Tape(piece: int -> byte[]) =
+    inherit ReadStream()
+    let mutable held: byte[] = [||]
+    let mutable taken = 0
+    let mutable released = 0
+    member _.Taken = Volatile.Read &taken
+    member _.Released = Volatile.Read &released
+
+    override _.Read(buffer: byte[], offset: int, count: int) : int =
+        if 0 = held.Length then
+            taken <- taken + 1
+            held <- piece taken
+
+        let size = min held.Length count
+        Array.blit held 0 buffer offset size
+        held <- held[size..]
+        size
+
+    override _.Dispose(disposing: bool) =
+        if disposing then
+            Interlocked.Increment &released |> ignore
+
+        base.Dispose disposing
+
+let pieces (parts: byte[] list) (at: int) : byte[] = if at <= parts.Length then parts[at - 1] else [||]
+let blank (count: int) (size: int) : int -> byte[] = pieces (List.replicate count (Array.zeroCreate size))
+
+/// These bytes, and then a connection that broke.
+let breaking (part: byte[]) (at: int) : byte[] = if 1 = at then part else raise (IOException "cut at /local/x")
 
 let sha (algorithm: string) (data: byte[]) : string =
     let hash = if "sha-512" = algorithm then SHA512.HashData data else SHA256.HashData data
@@ -239,6 +302,188 @@ type Depot(move: Move) =
 
     interface IDisposable with
         member _.Dispose() = (origin :> IDisposable).Dispose()
+
+/// A scripted server of one slot.
+type Served(move: Move, reply: int -> string -> Props -> obj) =
+    let script = Script reply
+
+    member _.Calls = script.Calls
+    member _.Count = script.Calls.Length
+    member _.Client (own: (string * obj) list) (more: (string * obj) list) = script.Client own (single @ more)
+    member this.On(own: (string * obj) list) : IBinaryHandle = move.Handle(this.Client own [])
+
+    /// Every request answered alike.
+    new(move: Move, status: int, headers: (string * obj) list, body: obj) =
+        Served(move, (fun _ _ _ -> carrying status (("content-type", box move.Media) :: headers) body))
+
+/// A file that takes some answers to arrive.
+let full: byte[] = Array.init 20000 (fun at -> byte (at * 11 + 17))
+
+/// The whole of it under a strong validator, each header as the case says.
+let opening (move: Move) (given: (string * obj) list) (body: obj) : obj =
+    let headers =
+        mapOf [ "content-type", move.Media; "etag", "\"k1\""; "content-length", string full.Length ]
+
+    carrying 200 (pairs (over headers (mapOf given))) body
+
+/// The rest of it from this byte on, each header as the case says, and left out as null.
+let continuing (move: Move) (first: int) (given: (string * obj) list) (body: obj) : obj =
+    let headers =
+        mapOf
+            [ "content-type", move.Media
+              "etag", "\"k1\""
+              "content-range", $"bytes {first}-{full.Length - 1}/{full.Length}"
+              "content-length", string (full.Length - first) ]
+
+    let headers = pairs (over headers (mapOf given)) |> List.filter (snd >> isNull >> not)
+    carrying 206 headers body
+
+/// A Save that broke at 5,000 bytes and kept its partial file.
+type Kept(move: Move) =
+    let folder = new Folder()
+    let path = folder.File "k.bin"
+
+    let handle =
+        Served(move, (fun _ _ _ -> opening move [] (new Tape(breaking full[..4999])))).On [ "attempts", 1 ]
+
+    let err =
+        refused "binary_truncated" (fun () -> handle.Save(path, [ "keepPartial", true ]))
+
+    let token = handle.Token()
+
+    member _.Folder = folder
+    member _.Path = path
+    member _.Error = err
+    member _.Token = token
+    member _.Part = folder.File(textOf (held "part" token))
+    member this.Bytes = File.ReadAllBytes this.Part
+
+    /// A Save that goes on from the token, on a server that answers so.
+    member _.Resume (own: (string * obj) list) (reply: unit -> obj) : Served * IBinaryHandle * (unit -> IEntity) =
+        let served = Served(move, (fun _ _ _ -> reply ()))
+        let handle = served.On own
+        served, handle, (fun () -> handle.Save(path, [ "resume", token ]))
+
+    interface IDisposable with
+        member _.Dispose() = (folder :> IDisposable).Dispose()
+
+/// An argument that an endpoint takes outside its path, with a value of its own.
+type Arg =
+    { Kind: string
+      Name: string
+      Wire: string
+      IsNeeded: bool
+      Value: obj }
+
+    member this.Changed: Arg =
+        let value: obj =
+            match this.Value with
+            | :? int as number -> box (number + 100)
+            | :? string as text -> $"{text}x"
+            | value -> value
+
+        { this with Value = value }
+
+let private routed = [ "query"; "header"; "cookie" ]
+let declared (kind: string) (point: Props) : Props list = mapsIn (propAt [ "args"; kind ] point)
+let allOf (point: Props) : Props list = "params" :: routed |> List.collect (fun kind -> declared kind point)
+let nameOf (arg: Props) : string = textOf (held "name" arg)
+
+/// The nth argument's value, where its type is a plain one.
+let plainValue (arg: Props) (at: int) : obj =
+    match Regex.Replace(textOf (held "type" arg), "[^A-Z]", "") with
+    | "STRING"
+    | "ANY" -> $"a{at}"
+    | "INTEGER"
+    | "NUMBER" -> box (10 + at)
+    | "BOOLEAN" -> true
+    | _ -> null
+
+/// Those that hold one plain value, each by a name that no other has.
+let argsOf (point: Props) : Arg list =
+    let names = allOf point |> List.map nameOf
+
+    [ for kind in routed do
+          for arg in declared kind point do
+              kind, arg ]
+    |> List.fold
+        (fun args (kind, arg) ->
+            let name = nameOf arg
+            let value = plainValue arg args.Length
+            let isSet = isTransferHeader arg || List.contains (lower (wireOf arg)) setHeaders
+
+            if isNull value || ("header" = kind && isSet) || 1 <> (names |> List.filter ((=) name)).Length then
+                args
+            else
+                args
+                @ [ { Kind = kind
+                      Name = name
+                      Wire = wireOf arg
+                      IsNeeded = List.contains name (chosenBy point)
+                      Value = value } ])
+        []
+
+let private cased (kind: string) (name: string) : string = if "header" = kind then lower name else name
+
+/// What a request carries of these arguments, each under any name of its own.
+let carried (args: Arg list) (url: string) (headers: Props) : string list =
+    let pairsOf (kind: string) (between: char) (text: string) =
+        [ for pair in text.Split between do
+              let at = pair.IndexOf '='
+
+              if 0 < at then
+                  let name = Uri.UnescapeDataString(pair.Substring(0, at).Trim())
+                  kind, name, Uri.UnescapeDataString(pair.Substring(at + 1)) ]
+
+    let isAsked (kind: string) (name: string) =
+        not ("header" = kind && List.contains name setHeaders)
+        && args
+           |> List.exists (fun arg -> kind = arg.Kind && (name = cased kind arg.Name || name = cased kind arg.Wire))
+
+    List.sort
+        [ for kind, name, value in
+              [ yield! pairsOf "query" '&' (url.Substring(url.IndexOf '?' + 1))
+
+                for kv in headers do
+                    "header", lower kv.Key, textOf kv.Value
+
+                    if "cookie" = lower kv.Key then
+                        yield! pairsOf "cookie" ';' (textOf kv.Value) ] do
+              if isAsked kind name then
+                  $"{kind} {name}={value}" ]
+
+let expected (args: Arg list) : string list =
+    List.sort [ for arg in args -> $"{arg.Kind} {cased arg.Kind arg.Wire}={wireText arg.Value}" ]
+
+/// What a request would send of its body.
+let contentIn (body: obj) : byte[] =
+    match body with
+    | :? Stream as stream ->
+        use held = new MemoryStream()
+        stream.CopyTo held
+        held.ToArray()
+    | :? string as text -> Text.Encoding.UTF8.GetBytes text
+    | :? (byte[]) as data -> data
+    | _ -> [||]
+
+/// Each operation whose multipart body has a file part, and that part's field.
+let multiparts: (string * string * Props * string) list =
+    [ for name in names do
+          for op in writes do
+              for point in pointsOf name op |> List.filter (isReached name op) do
+                  if "multipart" = kindIn "body" point then
+                      let files = mapsIn (propAt [ "body"; "fields" ] point) |> List.filter (held "binary" >> isTrue)
+
+                      match files with
+                      | field :: _ -> name, op, point, textOf (held "name" field)
+                      | [] -> () ]
+
+/// Why a block of every kind of transfer has nothing to drive, if so.
+let noMove =
+    if moves.IsEmpty && multiparts.IsEmpty then
+        Some "this SDK declares no binary slot"
+    else
+        None
 
 /// Fewer bytes than the answer declares, as a stream that only ends.
 let short (size: int) (headers: (string * obj) list) : string -> Props -> obj =

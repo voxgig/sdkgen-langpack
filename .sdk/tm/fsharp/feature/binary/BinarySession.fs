@@ -632,7 +632,7 @@ type internal BinarySessions(settings: Props, dialects: SessionDialect list, own
 
     let resume (call: BinarySession) (given: obj) : IEntity =
         let ctx = call.Ctx
-        let token = asProps (formed given)
+        let token = nameMap (formed given)
 
         let refuse (why: string) : 'a =
             raise (ctx.MakeError("binary_resume_invalid", $"The resume token {why}."))
@@ -642,6 +642,9 @@ type internal BinarySessions(settings: Props, dialects: SessionDialect list, own
 
         if not (isText "session" (held "binary$" token)) then
             refuse "is not an upload session's"
+
+        if not (isNull (held "slot" token)) then
+            refuse "is a binary slot's"
 
         if
             not (isText (call.Entity.GetName()) (held "entity" token))

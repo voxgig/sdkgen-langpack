@@ -349,6 +349,22 @@ type internal PathSource(ctx: Context, path: string, name: string, mediatype: st
                 chunk
         }
 
+/// The calls on a partial file.
+type internal DiskCalls =
+    { Read: FileStream -> byte[] -> int64 -> int
+      Write: FileStream -> byte[] -> int64 -> unit
+      Cut: FileStream -> int64 -> unit
+      Sync: FileStream -> unit }
+
+[<RequireQualifiedAccess>]
+module internal Disk =
+    /// A test replaces some of them to make a disk fail.
+    let mutable calls =
+        { Read = fun file buffer at -> RandomAccess.Read(file.SafeFileHandle, buffer.AsSpan(), at)
+          Write = fun file data at -> RandomAccess.Write(file.SafeFileHandle, ReadOnlySpan data, at)
+          Cut = fun file size -> file.SetLength size
+          Sync = fun file -> file.Flush true }
+
 /// A partial file: its open handle, what it is, and a running SHA-256 of what it holds.
 [<NoEquality; NoComparison>]
 type private PartFile =
@@ -397,7 +413,7 @@ module internal BinaryFs =
 
             while isMore && at < size do
                 let buffer = Array.zeroCreate<byte> (int (min (int64 chunkSize) (size - at)))
-                let count = RandomAccess.Read(file.SafeFileHandle, buffer.AsSpan(), at)
+                let count = Disk.calls.Read file buffer at
                 isMore <- 0 < count
                 at <- at + int64 count
 
@@ -642,7 +658,7 @@ module internal BinaryFs =
 
             member _.Write chunk =
                 try
-                    RandomAccess.Write(opened.SafeFileHandle, ReadOnlySpan chunk, size)
+                    Disk.calls.Write opened chunk size
                 with err ->
                     // A chunk is kept whole or not at all. A partial that cannot be cut
                     // back has the size of what it holds.
@@ -650,7 +666,7 @@ module internal BinaryFs =
 
                     if size < now then
                         try
-                            opened.SetLength size
+                            Disk.calls.Cut opened size
                         with _ ->
                             size <- now
 
@@ -660,7 +676,7 @@ module internal BinaryFs =
                 hash.AppendData chunk
 
             member _.Truncate() =
-                opened.SetLength 0L
+                Disk.calls.Cut opened 0L
                 size <- 0L
                 hash.Dispose()
                 hash <- hashing ()
@@ -670,7 +686,7 @@ module internal BinaryFs =
 
             member _.Keep() =
                 try
-                    opened.Flush true
+                    Disk.calls.Sync opened
                 with _ ->
                     ()
 
@@ -681,7 +697,7 @@ module internal BinaryFs =
 
             member _.Commit() =
                 try
-                    opened.Flush true
+                    Disk.calls.Sync opened
                     close ()
                 with err ->
                     raise (failed "written" err)

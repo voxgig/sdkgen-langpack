@@ -1,0 +1,942 @@
+// ProjectName SDK test: what a transfer must hold to where a server, a file system or a
+// caller's own code misbehaves.
+
+module ProjectNameSdk.Test.BinaryHardeningTest
+
+open System
+open System.Collections.Generic
+open System.IO
+open System.Text
+open System.Threading
+open ProjectNameSdk
+open ProjectNameSdk.Util
+open ProjectNameSdk.Test.Slots
+open ProjectNameSdk.Test.BinarySupport
+
+let private block = Block("hardening", noMove)
+
+/// A caller's stream that fails at its last flush, or at each write.
+type private Full(isFlushed: bool) =
+    inherit MemoryStream()
+    let full () : unit = raise (IOException "No space left on device")
+
+    override _.Write(data: byte[], offset: int, count: int) : unit =
+        if isFlushed then base.Write(data, offset, count) else full ()
+
+    override _.Flush() = if isFlushed then full ()
+
+let private file = Array.init 1000 (fun at -> byte (at * 3 + 1))
+let private failing' (_: Props) : unit = failwith "the caller's own fault"
+let private raising: (string * obj) list = [ "progress", box failing' ]
+let private names' (name: string) : string * obj = "content-disposition", box (named name)
+
+let private reading (move: Move) : Test list =
+    let case (title: string) (body: unit -> unit) = block.Case $"{move.Label}: {title}" body
+    let typed (headers: (string * obj) list) = ("content-type", box move.Media) :: headers
+    let answers (status: int) headers (body: obj) = Served(move, status, headers, body)
+    let digested (value: string) = answers 200 [ "repr-digest", value ] file
+
+    [ case "a 204, a 300 and a redirect past the limit are their status's errors" (fun () ->
+          for status, body in [ 204, null; 300, box file ] do
+              let err = refused "request_status" ((answers status [] body).On []).Bytes
+              equal status err.Status
+
+          let served = Served(move, (fun _ url _ -> carrying 302 (typed [ "location", url ]) file))
+          let err = refused "request_status" (served.On []).Bytes
+          equal (302, 6) (err.Status, served.Count))
+
+      case "a Content-Range other than the range asked for, or that cannot be read, is refused" (fun () ->
+          let ranged (range: (string * obj) list) (header: string) : byte[] =
+              let served = answers 206 [ "content-range", header; "content-length", "10" ] file[..9]
+              (served.On []).Bytes [ "range", props range ]
+
+          let first: (string * obj) list = [ "start", 0; "length", 10 ]
+          equal file[..9] (ranged first "bytes 0-9/1000")
+
+          for range, header in
+              [ [ "last", box 10 ], "bytes 0-9/*"
+                first, "bytes 0-9/5"
+                [ "start", 5; "length", 3 ], "bytes 7-5/*"
+                first, "bytes 0-9/99999999999999999999"
+                first, "bytes +0-9/10"
+                first, "bytes 0x0-9/10" ] do
+              equal (header, "binary_truncated") (header, codeOf (raised (fun () -> ranged range header))))
+
+      case "a Content-Length not all digits is undeclared, and one that is too great is refused" (fun () ->
+          equal file (((answers 200 [ "content-length", "0x10" ] file).On []).Bytes())
+          let huge = answers 200 [ "content-length", "99999999999999999999" ] file
+          refused "binary_too_large" (huge.On []).Bytes |> ignore)
+
+      case "a body that breaks off is truncated, and its cause is never shown" (fun () ->
+          let tape = new Tape(breaking file[..4])
+          let err = refused "binary_truncated" ((answers 200 [ "content-length", "10" ] tape).On []).Bytes
+          check "the cause is lost" (err.Cause :? IOException)
+          lacks "/local/x" (quoted err))
+
+      if has "stream" then
+          case "a size.max that is no whole number takes its default" (fun () ->
+              for most in [ -1.0; nan; infinity; 1.5 ] do
+                  use stream = ((answers 200 [] file).On [ "size", mapOf [ "max", most ] ]).Stream()
+                  equal file (contentIn stream))
+
+      case "a range that ends past 2^53 is refused before any request" (fun () ->
+          let served = answers 200 [] file
+          let range = props [ "start", 9007199254740991L; "length", 2 ]
+          refused "binary_range_invalid" (fun () -> (served.On []).Bytes [ "range", range ]) |> ignore
+          equal 0 served.Count)
+
+      case "a digest that cannot be read fails closed, and of two the last counts" (fun () ->
+          refused "binary_digest_mismatch" ((digested "sha-256=:not base64!:").On []).Bytes |> ignore
+          let other, right = sha "sha-256" [| 120uy |], sha "sha-256" file
+
+          for value in [ $"{other}, {right}"; $"__proto__=:AAAA:, x=1, {right}" ] do
+              let handle = (digested value).On []
+              equal file (handle.Bytes())
+              equal (has "digest") (propAt [ "digest"; "verified" ] (handle.Info())))
+
+      case "an error's body is read to 64 KiB, and the rest let go" (fun () ->
+          let tape = new Tape(blank 1024 1024)
+          let served = Served(move, (fun _ _ _ -> carrying 500 [ "content-type", "application/json" ] tape))
+          let err = refused "request_status" (served.On []).Bytes
+          equal 500 err.Status
+          check $"{tape.Taken} KiB were read" (tape.Taken <= 64 + 3)
+          soon (fun () -> 1 = tape.Released))
+
+      case "the explain record holds neither the transfer nor its content" (fun () ->
+          let content = latin.GetBytes "CANARY-h13-CANARY"
+          let explain = Props()
+          ((answers 200 [] content).On []).Bytes(ctrl = [ "explain", explain ]) |> ignore
+          let fetchdef = asProps (held "fetchdef" explain)
+          check "no explain record" (not (isNull fetchdef))
+          equal [ false; false ] [ for name in [ "transfer"; "reopen" ] -> fetchdef.ContainsKey name ]
+          lacks "CANARY" (Voxgig.Struct.StructUtils.jsonify explain))
+
+      case "a download that is refused lets its body go" (fun () ->
+          for status, media, code in
+              [ 200, "text/html", "binary_type_unexpected"
+                304, move.Media, "request_status" ] do
+              let tape = new Tape(blank 10 100)
+              let served = Served(move, (fun _ _ _ -> carrying status [ "content-type", media ] tape))
+              refused code (served.On []).Bytes |> ignore
+              soon (fun () -> 1 = tape.Released))
+
+      for shape, wait in [ "as the connect limit lapses", 0; "after the connect limit", 50 ] do
+          case $"an answer that comes {shape} is let go, once" (fun () ->
+              let tape = new Tape(blank 4 100)
+
+              let late (_: int) (_: string) (fetchdef: Props) : obj =
+                  (signalOf fetchdef).WaitHandle.WaitOne 5000 |> ignore
+                  Thread.Sleep wait
+                  carrying 200 (typed []) tape
+
+              refused "timeout" (Served(move, late).On [ "connect", 20 ]).Bytes |> ignore
+              soon (fun () -> 0 < tape.Released)
+              Thread.Sleep 20
+              equal 1 tape.Released)
+
+      case "the feature keeps nothing of a call that ended" (fun () ->
+          let kept = List<WeakReference>()
+
+          let fetch (_: string) (fetchdef: Props) : obj =
+              kept.Add(WeakReference(held "transfer" fetchdef))
+              carrying 200 (typed []) file
+
+          let client = moving "http://api.test" [] (transport fetch :: single)
+
+          // On a thread of its own, whose stack is gone with it.
+          let run () =
+              let entity, handle = move.On client
+              handle.Bytes() |> ignore
+              kept.Add(WeakReference entity)
+
+          let apart = Thread run
+          apart.Start()
+          apart.Join()
+
+          soon (fun () ->
+              GC.Collect()
+              GC.WaitForPendingFinalizers()
+              kept |> Seq.exists _.IsAlive |> not)
+
+          GC.KeepAlive client)
+
+      case "a fetch of the caller's own is asked not to follow, and its own redirect is refused" (fun () ->
+          let served = answers 302 [ "location", "http://elsewhere.test/f" ] null
+          refused "binary_redirect_refused" (served.On []).Bytes |> ignore
+          equal "manual" (held "redirect" (snd served.Calls.Head))
+
+          let followed (_: int) (_: string) (_: Props) : obj =
+              let answer = carrying 200 (typed []) file
+              over answer (mapOf [ "redirected", true; "url", "http://elsewhere.test/f" ])
+
+          refused "binary_redirect_refused" (Served(move, followed).On []).Bytes |> ignore)
+
+      case "a coded answer's digest is never verified, and a coding of identity alone is none" (fun () ->
+          let coded (coding: string) =
+              answers 200 [ "content-encoding", coding; "repr-digest", sha "sha-256" file ] file
+
+          let handle = (coded "gzip").On [ "identity", false ]
+          equal file (handle.Bytes())
+          let unverified = mapOf [ "algorithm", "sha-256"; "verified", false; "reason", "coded" ]
+          equal unverified (held "digest" (handle.Info()))
+          let strict = [ "identity", box false; "digest", mapOf [ "required", true ] ]
+          refused "binary_digest_required" ((coded "gzip").On strict).Bytes |> ignore
+
+          for coding in [ "identity, identity"; " IDENTITY ,identity" ] do
+              let handle = (coded coding).On []
+              equal file (handle.Bytes())
+              equal (has "digest") (propAt [ "digest"; "verified" ] (handle.Info())))
+
+      if "" <> move.Slot then
+          case "Info and Token refuse a slot that the entity does not have" (fun () ->
+              let entity = placed (moving "http://api.test" [] []) move.Entity move.Point
+
+              for slot in [ "toString"; "GetHashCode"; "__proto__" ] do
+                  refused "binary_slot_unknown" (fun () -> (handleOf entity slot).Info()) |> ignore
+                  refused "binary_slot_unknown" (fun () -> (handleOf entity slot).Token()) |> ignore)
+
+      case "a progress function that raises changes no read" (fun () ->
+          let served = answers 200 [] file
+          equal file ((served.On []).Bytes(ctrl = raising))
+
+          if has "stream" then
+              use stream = (served.On []).Stream(ctrl = raising)
+              equal file (contentIn stream)
+
+          equal (if has "stream" then 2 else 1) served.Count)
+
+      if has "stream" then
+          case "a Stream that is left, read or not, lets its body go once" (fun () ->
+              for pieces, times in [ 0, 1; 0, 2; 1, 1 ] do
+                  let tape = new Tape(blank 64 1024)
+                  let stream = ((answers 200 [] tape).On []).Stream()
+                  let buffer = Array.zeroCreate<byte> 1024
+
+                  for _ in 1..pieces do
+                      equal 1024 (stream.Read(buffer, 0, 1024))
+
+                  for _ in 1..times do
+                      stream.Dispose()
+
+                  soon (fun () -> 1 = tape.Released))
+
+          case "a slow reader holds the download back" (fun () ->
+              let tape = new Tape(blank 64 1024)
+              use stream = ((answers 200 [] tape).On []).Stream()
+              let buffer = Array.zeroCreate<byte> 1024
+
+              for _ in 1..3 do
+                  equal 1024 (stream.Read(buffer, 0, 1024))
+                  Thread.Sleep 5
+
+              check $"{tape.Taken} pieces were taken for 3 read" (tape.Taken <= 3 + 3))
+
+          case "Pipe into a stream whose last flush fails is the failure of a write" (fun () ->
+              let piped (sink: Full) =
+                  broken (fun () -> ((answers 200 [] file).On []).Pipe sink)
+
+              let flushed = new Full(true)
+              let atFlush, atWrite = piped flushed, piped (new Full(false))
+              equal file (flushed.ToArray())
+              equal (atWrite.Code, atWrite.Message) (atFlush.Code, atFlush.Message))
+
+          case "a Stream that fails as it is read raises the SDK's own error, with its prefix" (fun () ->
+              let served = answers 200 [ "content-length", "1001"; "repr-digest", sha "sha-256" [||] ] file
+              use stream = (served.On []).Stream()
+              let err = refused "binary_truncated" (fun () -> contentIn stream)
+              contains "ProjectNameSDK: load: The server sent 1000 of the 1001 bytes" err.Message
+
+              if has "digest" then
+                  use stream = ((digested (sha "sha-256" [||])).On []).Stream()
+                  let err = refused "binary_digest_mismatch" (fun () -> contentIn stream)
+                  contains "ProjectNameSDK: load: The file does not match its sha-256 digest" err.Message)
+
+          if carries "metrics" && carries "audit" then
+              case "a Stream is recorded as handed over, without a count of its bytes" (fun () ->
+                  let on = mapOf [ "active", true ]
+                  let features = mapOf [ "retry", box off; "metrics", on; "audit", on ]
+                  let client = (answers 200 [] file).Client [] [ "feature", features ]
+                  let handle = move.Handle client
+
+                  let total () = show (memberOf (shown client "metrics" "Total") "Bytes")
+                  let last () = Seq.last (shown client "audit" "Records" :?> seq<Props>)
+                  let recorded () = [ for name in [ "streamed"; "bytes" ] -> held name (last ()) ]
+                  equal file (contentIn (handle.Stream()))
+                  lacks "Read" (total ())
+                  equal [ box true; null ] (recorded ())
+                  handle.Bytes() |> ignore
+                  contains "Read = 1000L" (total ())
+                  equal [ null; box 1000 ] (recorded ())
+
+                  if has "fs" then
+                      use folder = new Folder()
+                      handle.Save(folder.File "saved.bin") |> ignore
+                      contains "Read = 2000L" (total ())) ]
+
+let private saving (move: Move) : Test list =
+    let case (title: string) (body: Folder -> unit) =
+        block.Case $"{move.Label}: {title}" (fun () ->
+            use folder = new Folder()
+            body folder)
+
+    let answers (status: int) headers (body: obj) = Served(move, status, headers, body)
+
+    [ case "a 304 to a conditional Save leaves the file as it was" (fun folder ->
+          let path = folder.With("keep.bin", latin.GetBytes "mine")
+          let opts: (string * obj) list = [ "overwrite", true; "ifNoneMatch", "\"v1\"" ]
+          let save () = ((answers 304 [ "etag", "\"v1\"" ] null).On []).Save(path, opts)
+          equal 304 (refused "request_status" save).Status
+          equal "mine" (File.ReadAllText path)
+          equal [ "keep.bin" ] folder.Names)
+
+      case "a missing folder and a long name are refused before any request, and no path is shown" (fun folder ->
+          for path, secret in
+              [ Path.Combine(folder.Path, "no-such-folder", "x.bin"), "no-such-folder"
+                folder.File(String('n', 300) + ".bin"), "nnnnnnnn" ] do
+              let served = answers 200 [] file
+              let explain = Props()
+              let save () = (served.On []).Save(path, ctrl = [ "explain", explain ])
+              let err = refused "binary_path_refused" save
+              equal 0 served.Count
+              let text = quoted err + Voxgig.Struct.StructUtils.jsonify explain
+              lacks folder.Path text
+              lacks secret text)
+
+      if not (OperatingSystem.IsWindows()) then
+          case "a special file is never a destination, nor a source" (fun folder ->
+              let pipe = folder.File "pipe"
+              use made = Diagnostics.Process.Start("mkfifo", [ pipe ])
+              made.WaitForExit()
+              let served = answers 200 [] file
+              let save () = (served.On []).Save(pipe, [ "overwrite", true ])
+              refused "binary_path_refused" save |> ignore
+              equal 0 served.Count
+              let client = served.Client [] []
+
+              for path in [ pipe; "/dev/zero" ] do
+                  refused "binary_source_refused" (fun () -> BinarySource.Path(client, path)) |> ignore)
+
+      case "a server's name of 250 bytes saves whole, and one of 300 is cut at a character" (fun folder ->
+          for name in [ String('a', 246) + ".bin"; String('é', 150) + ".bin" ] do
+              use folder = new Folder()
+              ((answers 200 [ names' name ] file).On []).SaveInto folder.Path |> ignore
+              let saved = List.exactlyOne folder.Names
+              check saved (Encoding.UTF8.GetByteCount saved <= 255)
+              check saved (saved = name || name.StartsWith(saved, StringComparison.Ordinal)))
+
+      for header, saved in
+          [ "attachment; filename=\".bashrc\"", "bashrc"
+            named "invoice\u202etxt.exe", "invoicetxt.exe"
+            named "a\u0085b\u2028c.bin", "abc.bin"
+            named "pay\u061cpal\u200b.exe", "paypal.exe"
+            named "\ufeffreport.pdf", "report.pdf"
+            "attachment; filename=\"plain.bin\"; filename*=UTF-8''bad%ZZ.bin", "plain.bin"
+            "attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"", "safe.txt; filename=UTF-8''evil.exe"
+            "attachment; filename=\"a.bin\"; xfilename*=UTF-8''b.bin", "a.bin"
+            "attachment; xfilename=evil.bin", null
+            named "\u3000", null
+            named "\u200b", null ] do
+          let said = Voxgig.Struct.StructUtils.jsonify header
+
+          case $"a name in {said} saves as {saved}" (fun folder ->
+              let save () = ((answers 200 [ "content-disposition", header ] file).On []).SaveInto folder.Path
+
+              if isNull saved then
+                  refused "binary_path_refused" save |> ignore
+                  equal [] folder.Names
+              else
+                  save () |> ignore
+                  equal [ saved ] folder.Names)
+
+      case "a progress function that raises changes no Save, and is told last once the record is kept" (fun folder ->
+          let served = answers 200 [] file
+          let handle = served.On []
+          let statuses = List<obj>()
+
+          let told (_: Props) : unit =
+              statuses.Add(held "status" (handle.Info()))
+              failwith "the caller's own fault"
+
+          handle.Save(folder.File "p.bin", ctrl = [ "progress", box told ]) |> ignore
+          equal file (File.ReadAllBytes(folder.File "p.bin"))
+          equal [ "p.bin" ] folder.Names
+          equal (1, 200) (served.Count, toInt (Seq.last statuses)))
+
+      case "a body that breaks off leaves no partial file" (fun folder ->
+          let tape = new Tape(breaking file[..99])
+          let served = answers 200 [ "content-length", "1000" ] tape
+          let save () = (served.On [ "attempts", 1 ]).Save(folder.File "p.bin")
+          refused "binary_truncated" save |> ignore
+          equal [] folder.Names)
+
+      case "a cancel from another thread ends a Save that stalls, and leaves nothing" (fun folder ->
+          use depot = new Depot(move)
+          depot.Fails Stall
+          use stop = new CancellationTokenSource()
+          let started = Environment.TickCount64
+          let stops (_: Props) : unit = stop.CancelAfter 50
+          let ctrl: (string * obj) list = [ "signal", stop.Token; "progress", box stops ]
+          refused "request_aborted" (fun () -> (depot.Handle []).Save(folder.File "s.bin", ctrl = ctrl)) |> ignore
+          let took = Environment.TickCount64 - started
+          check $"it took {took} ms" (took < 5000L)
+          equal [] folder.Names)
+
+      case "a server's name never replaces a file, whatever overwrite says" (fun folder ->
+          let path = folder.With("mine.bin", latin.GetBytes "mine")
+          let named' = answers 200 [ names' "mine.bin" ] file
+
+          for more in [ []; [ "name", box "mine.bin" ] ] do
+              let opts = ("overwrite", box true) :: more
+              let err = refused "binary_exists" (fun () -> (named'.On []).SaveInto(folder.Path, opts))
+              contains "mine.bin" err.Message
+              contains "server" err.Message
+              lacks folder.Path (quoted err)
+              equal "mine" (File.ReadAllText path)
+
+          let opts: (string * obj) list = [ "overwrite", true; "name", "mine.bin" ]
+          ((answers 200 [] file).On []).SaveInto(folder.Path, opts) |> ignore
+          equal file (File.ReadAllBytes path)) ]
+
+/// The answers of one Save in order: the first byte of each, and its body.
+let private looped (move: Move) (folder: Folder) own ctrl (bodies: (int * (int -> byte[])) list) =
+    let tapes = [ for _, piece in bodies -> new Tape(piece) ]
+    let atAsk = List<int>()
+
+    let reply (count: int) (_: string) (_: Props) : obj =
+        if 1 < count then
+            atAsk.Add tapes[count - 2].Released
+
+        match fst bodies[count - 1] with
+        | 0 -> opening move [] tapes[count - 1]
+        | first -> continuing move first [] tapes[count - 1]
+
+    let path = folder.File "r.bin"
+    let save () = (Served(move, reply).On own).Save(path, ctrl = ctrl)
+
+    // Each answer that the loop leaves is let go once, and before the rest is asked for.
+    let letGo () =
+        equal (List.replicate (bodies.Length - 1) 1) atAsk
+        equal [ for _ in tapes -> 1 ] [ for tape in tapes -> tape.Released ]
+
+    path, save, letGo
+
+let private resuming (move: Move) : Test list =
+    let case (title: string) (body: Folder -> unit) =
+        block.Case $"{move.Label}: {title}" (fun () ->
+            use folder = new Folder()
+            body folder)
+
+    let keeping (title: string) (body: Kept -> unit) =
+        block.Case $"{move.Label}: {title}" (fun () ->
+            use kept = new Kept(move)
+            body kept)
+
+    let cut (given: (string * obj) list) : obj = opening move given (new Tape(breaking full[..4999]))
+    let rest (first: int) (given: (string * obj) list) : obj = continuing move first given full[first..]
+    let head, tail = full[..4999], full[5000..]
+
+    // A first answer that breaks off, and then these.
+    let broken' (given: (string * obj) list) (next: unit -> obj) =
+        Served(move, (fun count _ _ -> if 1 = count then cut given else next ()))
+
+    let untouched (kept: Kept) : unit =
+        equal head kept.Bytes
+        equal [ Path.GetFileName kept.Part ] kept.Folder.Names
+
+    [ for title, own, bodies in
+          [ "two cuts", [], [ 0, breaking head; 5000, breaking full[5000..9999]; 10000, pieces [ full[10000..] ] ]
+            "a body that only ends short", [], [ 0, pieces [ head ]; 5000, pieces [ tail ] ]
+            "a stall past the idle limit",
+            [ "idle", box 200 ],
+            [ 0,
+              (fun at ->
+                  if 2 = at then
+                      Thread.Sleep 600
+
+                  pieces [ head; tail ] at)
+              5000, pieces [ tail ] ] ] do
+          case $"each answer that the loop leaves is let go once: {title}" (fun folder ->
+              let path, save, letGo = looped move folder own [] bodies
+              save () |> ignore
+              equal full (File.ReadAllBytes path)
+              letGo ())
+
+      case "each answer that the loop leaves is let go once: a continuation that is refused" (fun folder ->
+          let _, save, letGo = looped move folder [] [] [ 0, breaking head; 5001, pieces [ tail ] ]
+          refused "binary_truncated" save |> ignore
+          letGo ())
+
+      case "each answer that the loop leaves is let go once: a cancel" (fun folder ->
+          use stop = new CancellationTokenSource()
+          let stops (_: Props) : unit = stop.Cancel()
+          let ctrl: (string * obj) list = [ "signal", stop.Token; "progress", box stops ]
+          let _, save, _ = looped move folder [] ctrl [ 0, pieces [ head; tail ] ]
+          refused "request_aborted" save |> ignore
+          equal [] folder.Names)
+
+      case "a progress function that raises is no broken body" (fun folder ->
+          let served = broken' [] (fun () -> rest 5000 [])
+          (served.On []).Save(folder.File "g.bin", ctrl = raising) |> ignore
+          equal full (File.ReadAllBytes(folder.File "g.bin"))
+          equal 2 served.Count)
+
+      for title, reply in
+          [ "no validator", (fun () -> rest 5000 [ "etag", null ])
+            "a weak validator", (fun () -> rest 5000 [ "etag", "W/\"k1\"" ])
+            "another validator", (fun () -> rest 5000 [ "etag", "\"k2\"" ])
+            "another first byte", (fun () -> rest 4000 [])
+            "another total", (fun () -> rest 5000 [ "content-range", "bytes 5000-19999/30000" ])
+            "no total", (fun () -> rest 5000 [ "content-range", "bytes 5000-19999/*" ]) ] do
+          keeping $"a token takes only its own continuation, and the partial stays as it was: {title}" (fun kept ->
+              let _, _, resume = kept.Resume [] reply
+              refused "binary_resume_invalid" resume |> ignore
+              untouched kept)
+
+      keeping "a token takes no other version where the restart option is false" (fun kept ->
+          let _, _, resume = kept.Resume [ "restart", false ] (fun () -> opening move [ "etag", "\"k2\"" ] full)
+          refused "binary_changed" resume |> ignore
+          untouched kept)
+
+      keeping "a token is for its own record" (fun kept ->
+          let served = Served(move, (fun _ _ _ -> rest 5000 []))
+          let other = over kept.Token (mapOf [ "match", mapOf [ "id", "another" ] ])
+          refused "binary_resume_invalid" (fun () -> (served.On []).Save(kept.Path, [ "resume", other ])) |> ignore
+          equal 0 served.Count)
+
+      keeping "a digest of the rest alone never verifies the file" (fun kept ->
+          let _, handle, resume = kept.Resume [] (fun () -> rest 5000 [ "content-digest", sha "sha-256" tail ])
+          resume () |> ignore
+          equal full (File.ReadAllBytes kept.Path)
+          equal [ "k.bin" ] kept.Folder.Names
+          check "it is verified" (not (isTrue (propAt [ "digest"; "verified" ] (handle.Info())))))
+
+      keeping "a continuation that sends more than it declared is final" (fun kept ->
+          let more = Array.append tail (Array.zeroCreate 100)
+          let served, _, resume = kept.Resume [] (fun () -> continuing move 5000 [] more)
+          refused "binary_truncated" resume |> ignore
+          equal 1 served.Count
+          equal [] kept.Folder.Names)
+
+      case "a continuation that starts elsewhere is final" (fun folder ->
+          let served = broken' [] (fun () -> rest 6000 [])
+          refused "binary_truncated" (fun () -> (served.On []).Save(folder.File "g.bin")) |> ignore
+          equal 2 served.Count
+          equal [] folder.Names)
+
+      for title, given in
+          [ "another media type", [ "content-type", box "text/html" ]
+            "a coded one", [ "content-encoding", box "gzip" ] ] do
+          case $"a continuation is checked as the first answer is: {title}" (fun folder ->
+              let save (opts: (string * obj) list) =
+                  let served = broken' [] (fun () -> rest 5000 given)
+                  let save () = (served.On []).Save(folder.File "g.bin", opts)
+                  let err = refused "binary_type_unexpected" save
+                  equal 2 served.Count
+                  err
+
+              save [] |> ignore
+              equal [] folder.Names
+              let err = save [ "keepPartial", true ]
+              let part = textOf (held "part" err.Resume)
+              equal [ part ] folder.Names
+              equal head (File.ReadAllBytes(folder.File part))
+              use kept = new Kept(move)
+              let _, _, resume = kept.Resume [] (fun () -> rest 5000 given)
+              refused "binary_type_unexpected" resume |> ignore
+              untouched kept)
+
+      if has "digest" then
+          let wrong = sha "sha-256" [| 120uy |]
+          let required: (string * obj) list = [ "digest", mapOf [ "required", true ] ]
+
+          keeping "a wrong digest of the rest fails closed" (fun kept ->
+              let _, _, resume = kept.Resume [] (fun () -> rest 5000 [ "content-digest", wrong ])
+              refused "binary_digest_mismatch" resume |> ignore
+              check "the file is there" (not (File.Exists kept.Path)))
+
+          keeping "a digest of the rest is not the one that digest.required asks for" (fun kept ->
+              let _, _, resume = kept.Resume required (fun () -> rest 5000 [ "content-digest", sha "sha-256" tail ])
+              refused "binary_digest_required" resume |> ignore
+              untouched kept)
+
+          for algorithm in [ "sha-256"; "sha-512" ] do
+              keeping $"a digest of the whole file verifies what was resumed: {algorithm}" (fun kept ->
+                  let verifiable () = rest 5000 [ "repr-digest", sha algorithm full ]
+                  let _, handle, resume = kept.Resume required verifiable
+                  resume () |> ignore
+                  equal full (File.ReadAllBytes kept.Path)
+                  equal (mapOf [ "algorithm", algorithm; "verified", true ]) (held "digest" (handle.Info())))
+
+          keeping "a wrong digest of the whole file fails closed" (fun kept ->
+              let _, _, resume = kept.Resume [] (fun () -> rest 5000 [ "repr-digest", wrong ])
+              refused "binary_digest_mismatch" resume |> ignore
+              check "the file is there" (not (File.Exists kept.Path)))
+
+          case "the digests hold within the loop of one Save too" (fun folder ->
+              let save (first: (string * obj) list) (next: (string * obj) list) () =
+                  let handle = (broken' first (fun () -> rest 5000 next)).On []
+                  handle.Save(folder.File "g.bin") |> ignore
+                  handle
+
+              refused "binary_digest_mismatch" (save [] [ "content-digest", wrong ]) |> ignore
+              equal [] folder.Names
+              let whole: (string * obj) list = [ "repr-digest", sha "sha-256" full ]
+              let handle = save whole [ "content-digest", sha "sha-256" tail ] ()
+              equal full (File.ReadAllBytes(folder.File "g.bin"))
+              equal true (propAt [ "digest"; "verified" ] (handle.Info())))
+
+      keeping "a partial that is a link, has a second name or other content is refused, unasked" (fun kept ->
+          use elsewhere = new Folder()
+          let served, handle, _ = kept.Resume [] (fun () -> rest 5000 [])
+
+          let refuses (path: string) (token: Props) : unit =
+              refused "binary_resume_invalid" (fun () -> handle.Save(path, [ "resume", token ])) |> ignore
+              equal 0 served.Count
+
+          let part, away = kept.Part, kept.Part + ".away"
+          let victim = elsewhere.With("victim.bin", kept.Bytes)
+          File.Move(part, away)
+          File.CreateSymbolicLink(part, victim) |> ignore
+          refuses kept.Path kept.Token
+          equal head (File.ReadAllBytes victim)
+          File.Delete part
+          File.Move(away, part)
+
+          if not (OperatingSystem.IsWindows()) then
+              use linked = Diagnostics.Process.Start("ln", [ part; elsewhere.File "hard" ])
+              linked.WaitForExit()
+              refuses kept.Path kept.Token
+              File.Delete(elsewhere.File "hard")
+
+          let other = Array.mapi (fun at one -> if 100 = at then ~~~one else one) kept.Bytes
+          File.WriteAllBytes(part, other)
+          refuses kept.Path kept.Token
+          equal other kept.Bytes
+          File.WriteAllBytes(part, head)
+          refuses (kept.Folder.File "z.bin") kept.Token
+          refuses (kept.Folder.File "k") kept.Token
+          refuses kept.Path (over kept.Token (mapOf [ "sha256", null ]))
+          untouched kept)
+
+      keeping "a partial swapped for a link as it is written is never moved into place" (fun kept ->
+          use elsewhere = new Folder()
+          let victim = elsewhere.With("victim.bin", latin.GetBytes "mine")
+          let _, handle, _ = kept.Resume [] (fun () -> rest 5000 [])
+          let mutable isSwapped = false
+
+          let swaps (_: Props) : unit =
+              if not isSwapped then
+                  isSwapped <- true
+                  File.Move(kept.Part, kept.Part + ".away")
+                  File.CreateSymbolicLink(kept.Part, victim) |> ignore
+
+          let save () = handle.Save(kept.Path, [ "resume", kept.Token ], [ "progress", box swaps ])
+          refused "binary_resume_invalid" save |> ignore
+          check "no progress was told" isSwapped
+          equal "mine" (File.ReadAllText victim)
+          check "the destination was written" (not (File.Exists kept.Path)))
+
+      case "a failed Save's token is on its error, and stays as the slot saves another file" (fun folder ->
+          let served =
+              Served(
+                  move,
+                  fun count _ fetchdef ->
+                      if 1 = count then cut []
+                      elif isNull (propAt [ "headers"; "range" ] fetchdef) then opening move [] full
+                      else rest 5000 []
+              )
+
+          let handle = served.On [ "attempts", 1 ]
+          let save () = handle.Save(folder.File "a.bin", [ "keepPartial", true ])
+          let err = refused "binary_truncated" save
+          equal 5000 (held "offset" err.Resume)
+          lacks folder.Path (quoted err)
+
+          // The error masks a credential that the token's match holds.
+          let token = handle.Token()
+          equal token (over err.Resume (mapOf [ "match", held "match" token ]))
+          handle.Save(folder.File "b.bin") |> ignore
+          equal token (handle.Token())
+          handle.Save(folder.File "a.bin", [ "resume", err.Resume ]) |> ignore
+          equal full (File.ReadAllBytes(folder.File "a.bin"))
+          equal null (handle.Token())
+          equal [ "a.bin"; "b.bin" ] folder.Names) ]
+
+let private writing (move: Move) : Test list =
+    let case (title: string) (body: unit -> unit) = block.Case $"{move.Label}: {title}" body
+    let said (status: int) (headers: (string * obj) list) : obj =
+        answer status (("content-type", box "application/json") :: headers) (mapOf [ "id", "p1" ])
+
+    // A server that takes all that it is sent, in order.
+    let taking (sent: List<byte[]>) =
+        Served(
+            move,
+            fun _ _ fetchdef ->
+                sent.Add(contentIn (held "body" fetchdef))
+                said 200 []
+        )
+
+    let put (served: Served) ctrl (source: ProjectNameSDK -> obj) : IBinaryHandle =
+        let client = served.Client [] []
+        let handle = move.Handle client
+        handle.Put(source client, ctrl = ctrl) |> ignore
+        handle
+
+    let streamed (size: int64 option) (given: obj) (client: ProjectNameSDK) : obj =
+        BinarySource.Stream(client, given, ?size = size)
+
+    let some (size: int) : byte[] = Array.zeroCreate size
+
+    [ case "an upload that is answered 202 is done" (fun () ->
+          let served = Served(move, (fun _ _ _ -> said 202 [ "retry-after", "0" ]))
+          let handle = put served [] (fun _ -> file)
+          equal (1, 202) (served.Count, toInt (held "status" (handle.Info()))))
+
+      case "a progress function that raises changes no Put, and Info has the bytes sent" (fun () ->
+          let sent = List<byte[]>()
+          equal 300 (held "size" ((put (taking sent) raising (fun _ -> some 300)).Info()))
+
+          if has "stream" then
+              let handle = put (taking sent) raising (streamed (Some 400L) (seq [ some 400 ]))
+              equal 400 (held "size" (handle.Info()))
+
+          equal (if has "stream" then [ 300; 400 ] else [ 300 ]) [ for data in sent -> data.Length ])
+
+      if has "fs" then
+          case "a file that is gone since it was named is refused, and no path is shown" (fun () ->
+              use folder = new Folder()
+              let path = folder.With("secret-source.bin", file)
+
+              let gone (client: ProjectNameSDK) : obj =
+                  let source = BinarySource.Path(client, path)
+                  File.Delete path
+                  source
+
+              let err = refused "binary_source_refused" (fun () -> put (taking (List())) [] gone)
+              lacks folder.Path (quoted err)
+              lacks "secret-source" (quoted err))
+
+          case "a file that another took the place of, or a pipe, is refused at once" (fun () ->
+              use folder = new Folder()
+              let path = folder.With("source.bin", file)
+
+              let replaced (replace: unit -> unit) (client: ProjectNameSDK) : obj =
+                  let source = BinarySource.Path(client, path)
+                  replace ()
+                  source
+
+              let other () = File.Move(folder.With("other.bin", some file.Length), path, true)
+              refused "binary_source_refused" (fun () -> put (taking (List())) [] (replaced other)) |> ignore
+
+              if not (OperatingSystem.IsWindows()) then
+                  let pipe () =
+                      File.Delete path
+                      use made = Diagnostics.Process.Start("mkfifo", [ path ])
+                      made.WaitForExit()
+
+                  let started = Environment.TickCount64
+                  refused "binary_source_refused" (fun () -> put (taking (List())) [] (replaced pipe)) |> ignore
+                  check "the open waited" (Environment.TickCount64 - started < 5000L))
+
+          for status, retry in
+              [ 307, off
+                if carries "retry" then
+                    503, mapOf [ "active", true; "delay", mapOf [ "min", 1; "max", 2 ] ] ] do
+              case $"an empty file that has grown as it is sent again is refused: {status}" (fun () ->
+                  use folder = new Folder()
+                  let path = folder.With("grown.bin", [||])
+
+                  let served =
+                      Served(
+                          move,
+                          fun _ _ _ ->
+                              File.WriteAllText(path, "late")
+                              said status [ "location", "/moved" ]
+                      )
+
+                  let client = served.Client [] [ "feature", mapOf [ "retry", retry ] ]
+                  let source = BinarySource.Path(client, path)
+                  refused "binary_source_refused" (fun () -> (move.Handle client).Put source) |> ignore
+                  equal 1 served.Count)
+
+      if has "stream" then
+          for size in [ 10L; 3L ] do
+              case $"a stream that declares {size} bytes and gives 5 is refused" (fun () ->
+                  let source = streamed (Some size) (seq [ some 5 ])
+                  refused "binary_source_refused" (fun () -> put (taking (List())) [] source) |> ignore)
+
+          case "a stream longer than it declares gives no request all of that length" (fun () ->
+              let mutable got = 0
+
+              let reads (_: int) (_: string) (fetchdef: Props) : obj =
+                  let body = held "body" fetchdef :?> Stream
+                  let mutable last = body.ReadByte()
+
+                  while 0 <= last do
+                      got <- got + 1
+                      last <- body.ReadByte()
+
+                  said 200 []
+
+              let source = streamed (Some 3L) (seq [ some 3; some 2 ])
+              refused "binary_source_refused" (fun () -> put (Served(move, reads)) [] source) |> ignore
+              check $"{got} of the 3 bytes went" (got < 3))
+
+          case "a stream that declares no bytes and gives some sends nothing" (fun () ->
+              let served = taking (List())
+              let source = streamed (Some 0L) (seq [ some 3 ])
+              refused "binary_source_refused" (fun () -> put served [] source) |> ignore
+              equal 0 served.Count)
+
+          case "a source that fills one buffer again for each piece has each sent as it was given" (fun () ->
+              let refilled () =
+                  seq {
+                      let piece = some 1000
+
+                      for value in [ 1uy; 2uy; 3uy; 0uy ] do
+                          Array.Fill(piece, value)
+
+                          if 0uy < value then
+                              piece
+                  }
+
+              let want = Array.concat [ for value in [ 1uy; 2uy; 3uy ] -> Array.replicate 1000 value ]
+
+              for source in
+                  [ streamed (Some 3000L) (refilled ())
+                    streamed None (refilled ())
+                    (fun _ -> refilled ()) ] do
+                  let sent = List<byte[]>()
+                  put (taking sent) [] source |> ignore
+                  equal want (Seq.exactlyOne sent))
+
+          for isAhead in [ true; false ] do
+              let whence = if isAhead then "before it" else "as it stalls"
+
+              case $"a bare stream ends with a call that is cancelled {whence}, and none of it is sent" (fun () ->
+                  use stop = new CancellationTokenSource()
+
+                  if isAhead then
+                      stop.Cancel()
+
+                  let stream = new Source("tape", stalls = true, ends = (fun _ -> stop.CancelAfter 20))
+                  let served = taking (List())
+                  let started = Environment.TickCount64
+                  let send () = put served [ "signal", stop.Token ] (fun _ -> stream)
+                  refused "request_aborted" send |> ignore
+                  check "it waited" (Environment.TickCount64 - started < 5000L)
+                  equal 0 served.Count
+
+                  if not isAhead then
+                      soon (fun () -> 0 < stream.Released))
+
+          for size in [ 0L; 10L ] do
+              case $"a Put given up on as its stream stalls ends at once: {size} bytes" (fun () ->
+                  use depot = new Depot(move)
+                  use stop = new CancellationTokenSource()
+                  use never = new ManualResetEventSlim()
+
+                  let stalls =
+                      seq {
+                          stop.CancelAfter 50
+                          never.Wait 20000 |> ignore
+                          some (int size)
+                      }
+
+                  let client = depot.Client [] []
+                  let source = BinarySource.Stream(client, stalls, size = size)
+                  let started = Environment.TickCount64
+                  let send () = (move.Handle client).Put(source, ctrl = [ "signal", stop.Token ])
+                  refused "request_aborted" send |> ignore
+                  let took = Environment.TickCount64 - started
+                  never.Set()
+                  check $"it took {took} ms" (took < 5000L))
+
+          case "an upload that is answered early lets its stream go" (fun () ->
+              let tape = new Tape(fun _ -> some 1024)
+              let served = Served(move, (fun _ _ _ -> said 413 []))
+              equal 413 (refused "request_status" (fun () -> put served [] (streamed None tape))).Status
+              soon (fun () -> 1 = tape.Released))
+
+          case "a read that lands after its call ended is not reported" (fun () ->
+              use arrives = new ManualResetEventSlim()
+
+              let late =
+                  seq {
+                      some 1024
+                      arrives.Wait 20000 |> ignore
+                      some 1024
+                  }
+
+              let served =
+                  Served(
+                      move,
+                      fun _ _ fetchdef ->
+                          let body = held "body" fetchdef :?> Stream
+                          body.Read(some 1024, 0, 1024) |> ignore
+                          beside (fun () -> body.Read(some 1024, 0, 1024)) |> ignore
+                          said 413 []
+                  )
+
+              let seen = List<Props>()
+              refused "request_status" (fun () -> put served [ told seen ] (streamed None late)) |> ignore
+              equal 1 seen.Count
+              // Reports come at most ten a second.
+              Thread.Sleep 150
+              arrives.Set()
+              Thread.Sleep 20
+              equal 1 seen.Count)
+
+          case "a slow transport holds the upload back" (fun () ->
+              let tape = new Tape(fun _ -> some 1024)
+              let mutable taken = 0
+
+              let slow (_: int) (_: string) (fetchdef: Props) : obj =
+                  let body = held "body" fetchdef :?> Stream
+
+                  for _ in 1..2 do
+                      body.Read(some 1024, 0, 1024) |> ignore
+                      Thread.Sleep 5
+
+                  taken <- tape.Taken
+                  said 413 []
+
+              refused "request_status" (fun () -> put (Served(move, slow)) [] (streamed None tape)) |> ignore
+              check $"{taken} pieces were taken for 2 read" (1 <= taken && taken <= 2 + 3)) ]
+
+let private posting (name: string, op: string, point: Props, field: string) : Test =
+    block.Case $"{labelOf name op point}: a multipart body follows a 303 alone, as a GET" (fun () ->
+        let post (status: int) : Script =
+            let script =
+                Script(fun count _ _ ->
+                    let headers: (string * obj) list = [ "content-type", "application/json"; "location", "/elsewhere" ]
+                    answer (if 1 = count then status else 200) headers (mapOf [ "id", "p1" ]))
+
+            let entity = (entityOf (script.Client [] single) name).Value
+            operate entity op (pairs (dataOf point) @ [ field, BinarySource.Bytes file ]) |> ignore
+            script
+
+        for status in [ 301; 302 ] do
+            refused "binary_redirect_refused" (fun () -> post status) |> ignore
+
+        equal [ "GET" ] [ for _, fetchdef in (post 303).Calls.Tail -> held "method" fetchdef ])
+
+let hardening =
+    block.Suite(fun () ->
+        [ match reads with
+          | [] -> ()
+          | read :: _ ->
+              yield! reading read
+
+              if has "fs" then
+                  yield! saving read
+
+                  if has "resume" then
+                      yield! resuming read
+
+          match moves |> List.filter (_.IsRead >> not) with
+          | [] -> ()
+          | write :: _ -> yield! writing write
+
+          for one in List.truncate 1 multiparts do
+              posting one ])

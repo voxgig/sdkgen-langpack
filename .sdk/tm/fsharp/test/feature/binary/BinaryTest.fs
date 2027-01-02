@@ -428,17 +428,6 @@ let private writing (block: Block) (move: Move) : Test list =
               contains "stream plugin" (refused "binary_feature_inactive" stream).Message) ]
 
 /// A point of a multipart body that has a field for a file, and that field's name.
-let private multiparts: (string * string * Props * string) list =
-    [ for name in names do
-          for op in writes do
-              for point in pointsOf name op |> List.filter (isReached name op) do
-                  if "multipart" = kindIn "body" point then
-                      let files = mapsIn (propAt [ "body"; "fields" ] point) |> List.filter (held "binary" >> isTrue)
-
-                      match files with
-                      | field :: _ -> name, op, point, textOf (held "name" field)
-                      | [] -> () ]
-
 let private multipart (block: Block) (name: string, op: string, point: Props, field: string) : Test =
     block.Case $"{labelOf name op point}: a multipart body carries its file part" (fun () ->
         use origin = new Origin(fun _ -> json 200 "{\"id\":\"p1\"}")
@@ -459,14 +448,7 @@ let private multipart (block: Block) (name: string, op: string, point: Props, fi
         contains "filename=\"part.bin\"" body
         contains (latin.GetString content) body)
 
-let private moved =
-    let lack =
-        if moves.IsEmpty && multiparts.IsEmpty then
-            Some "this SDK declares no binary slot"
-        else
-            None
-
-    Block("", lack)
+let private moved = Block("", noMove)
 
 let slots =
     moved.Suite(fun () ->
@@ -479,15 +461,6 @@ let slots =
 // ---- in test mode, against the mock's store of bytes
 
 let private stored (move: Move) : byte[] = Array.init 1000 (fun at -> byte (at * 13 + move.Slot.Length))
-
-let private mocked (seeds: (string * obj) list) : ProjectNameSDK =
-    ProjectNameSDK.TestSDK(seeds, pairs (atPath (mapOf [ "feature", mapOf [ "binary", mapOf [ "active", true ] ] ])))
-
-/// A client whose slot holds this seed.
-let private seeding (move: Move) (seed: obj) : ProjectNameSDK =
-    let slot = if "" = move.Slot then RawBody else move.Slot
-    let record (held: Props) = mapOf [ move.Entity, mapOf [ "p1", held ] ]
-    mocked [ "entity", record (matchOf move.Point); "binary", record (mapOf [ slot, seed ]) ]
 
 let private seedOf (move: Move) (more: (string * obj) list) : Props =
     mapOf ([ "data", box (stored move); "type", move.Media ] @ more)
@@ -502,11 +475,13 @@ let private readingStore (block: Block) (move: Move) : Test list =
           equal whole (handle.Bytes())
           let info = handle.Info()
           equal whole.Length (held "size" info)
-          check $"""no entity tag: {held "etag" info}""" (Regex.IsMatch(textOf (held "etag" info), "^\"[0-9a-f]{32}\"$"))
+          let etag = textOf (held "etag" info)
+          check $"no entity tag: {etag}" (Regex.IsMatch(etag, "^\"[0-9a-f]{32}\"$"))
           equal (has "digest") (propAt [ "digest"; "verified" ] info))
 
       case "a slot may be seeded with bytes of any form" (fun () ->
-          let forms: obj list = [ whole; ReadOnlyMemory whole; mapOf [ "data", ReadOnlyMemory whole; "type", move.Media ] ]
+          let typed = mapOf [ "data", ReadOnlyMemory whole; "type", move.Media ]
+          let forms: obj list = [ whole; ReadOnlyMemory whole; typed ]
 
           for seed in forms do
               equal whole ((move.Handle(seeding move seed)).Bytes()))
