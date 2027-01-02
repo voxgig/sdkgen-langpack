@@ -79,6 +79,20 @@ let points =
               refused "point_op_allow" (fun () -> point "episode.load:video" acting) |> ignore
               check "the operation of its entity" (same audio (point "episode.load" acting))
               check "the operation" (same plain (point "load" [ "id", "e1" ])))
+          test "a call goes to the endpoint whose path it fills, wherever a parameter stands in it" (fun () ->
+              let asking (parts: obj list) (exist: obj list) =
+                  mapOf [ "method", "GET"; "parts", listOf parts; "select", mapOf [ "exist", listOf exist ] ]
+
+              // Each needs a key, which no call gives.
+              let city = asking [ "air?city={city}&country={country}" ] [ "city"; "country"; "key" ]
+              let code = asking [ "air?code={code}" ] [ "code"; "key" ]
+              let file = asking [ "air"; "v{version}"; "{id}.json" ] [ "version"; "id"; "key" ]
+              let point reqmatch = chosen "load" [ "load" ] [ city; code; file ] reqmatch
+              check "the city's" (same city (point [ "city", "a"; "country", "b" ]))
+              check "the code's" (same code (point [ "code", "c" ]))
+              check "the file's" (same file (point [ "version", 2; "id", "d" ]))
+              let err = refused "point_no_match" (fun () -> point [ "country", "b" ])
+              contains "(missing: version, id)" err.Message)
           test "an allow list names whole methods" (fun () ->
               let ctx = context "update" [ "allow", mapOf [ "method", items [ "GET"; "PUT" ] ]; "base", "http://x" ]
               ctx.Point <- mapOf [ "method", "pu"; "parts", items [ "a" ] ]

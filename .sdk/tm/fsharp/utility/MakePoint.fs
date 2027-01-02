@@ -27,13 +27,15 @@ let private ownPoint (points: Props list) : Props =
     points
     |> List.minBy (fun point -> not (endsInParam point), (partsOf point).Length)
 
-/// The parameters of a point's path that neither the call nor its entity gives.
+/// The parameters of a point's path that neither the call nor its entity gives,
+/// those inside a segment (`{id}.json`) and in a query of the path's own among them.
 let private unfilledParams (ctx: Context) (point: Props) : string list =
     [ for part in partsOf point do
-          let found = pathParam.Match(textOr "" part)
+          for found in placeholder.Matches(textOr "" part) do
+              let name = found.Value.Trim('{', '}')
 
-          if found.Success && isNull (paramValue ctx point found.Groups[1].Value) then
-              found.Groups[1].Value ]
+              if isNull (paramValue ctx point name) then
+                  name ]
 
 /// Whether the call, or the entity's state, holds what a point asks for: a
 /// parameter of its path wherever one is looked up, and any other name in the
