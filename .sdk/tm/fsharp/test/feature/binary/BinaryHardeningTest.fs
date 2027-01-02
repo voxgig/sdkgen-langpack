@@ -209,6 +209,15 @@ let private reading (move: Move) : Test list =
               (answers 200 [] file).On([]).Bytes(ctrl = [ "progress", progress ]) |> ignore
               check $"{seen} bytes were reported" (file.Length <= seen))
 
+      case "a transfer that a caller states for a plain call is not the feature's, and sets no header" (fun () ->
+          let own = props [ "direction", "read"; "ifMatch", "\"v1\""; "range", props [ "start", 0; "length", 4 ] ]
+          let served = answers 200 [] file
+          let entity = fst (move.On(served.Client [] []))
+          operateWith [ "transfer", own ] entity move.Op (pairs (dataOf move.Point)) |> ignore
+          let headers = held "headers" (snd served.Calls.Head)
+          equal [ null; null ] [ for name in [ "if-match"; "range" ] -> prop name headers ]
+          equal file (held "bytes" own :?> byte[]))
+
       case "a progress function that raises changes no read" (fun () ->
           let served = answers 200 [] file
           equal file ((served.On []).Bytes(ctrl = raising))
@@ -720,6 +729,14 @@ let private writing (move: Move) : Test list =
           let served = Served(move, (fun _ _ _ -> said 202 [ "retry-after", "0" ]))
           let handle = put served [] (fun _ -> file)
           equal (1, 202) (served.Count, toInt (held "status" (handle.Info()))))
+
+      case "a transfer that a caller states for a plain call gets no header and no record" (fun () ->
+          let own = props [ "direction", "write"; "ifMatch", "\"v1\"" ]
+          let served = taking (List())
+          let entity = fst (move.On(served.Client [] []))
+          operateWith [ "transfer", own ] entity move.Op (pairs (dataOf move.Point) @ [ RawBody, file ]) |> ignore
+          equal null (prop "if-match" (held "headers" (snd served.Calls.Head)))
+          equal null (held "info" own))
 
       case "a progress function that raises changes no Put, and Info has the bytes sent" (fun () ->
           let sent = List<byte[]>()

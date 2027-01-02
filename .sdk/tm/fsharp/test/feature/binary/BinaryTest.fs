@@ -38,7 +38,9 @@ let private reading (block: Block) (move: Move) : Test list =
           equal (has "digest") (propAt [ "digest"; "verified" ] info)
           equal "identity" (depot.Asked.Head.Header "accept-encoding")
           info.Clear()
-          equal depot.File.Length (held "size" (handle.Info())))
+          equal depot.File.Length (held "size" (handle.Info()))
+          (depot.Handle [ "identity", false ]).Bytes() |> ignore
+          check "the answer was asked for as it is" ("identity" <> (List.last depot.Asked).Header "accept-encoding"))
 
       case "Bytes reads a range { start, length }" (fun depot ->
           let handle = depot.Handle []
@@ -139,6 +141,7 @@ let private reading (block: Block) (move: Move) : Test list =
       case "read: false refuses before any request, by handle and by operation" (fun depot ->
           let entity, handle = depot.On [ "read", false ] []
           refused "binary_denied" handle.Bytes |> ignore
+          refused "binary_denied" (fun () -> handle.Bytes [ part 0 0 ]) |> ignore
           let reads: (string * obj) list = [ "transfer", props [ "direction", "read" ] ]
           refused "binary_denied" (fun () -> operateWith reads entity move.Op (pairs (dataOf move.Point))) |> ignore
 
@@ -146,6 +149,7 @@ let private reading (block: Block) (move: Move) : Test list =
               use folder = new Folder()
               let file = folder.With("kept.bin", latin.GetBytes "mine")
               refused "binary_denied" (fun () -> handle.Save file) |> ignore
+              refused "binary_denied" (fun () -> handle.SaveInto(folder.File "no-such")) |> ignore
               equal "mine" (File.ReadAllText file)
 
           equal 0 depot.Asked.Length)
@@ -167,7 +171,9 @@ let private reading (block: Block) (move: Move) : Test list =
 
       if has "stream" then
           case "Stream gives the file a chunk at a time" (fun depot ->
-              use stream = (depot.Handle []).Stream()
+              let handle = depot.Handle []
+              use stream = handle.Stream()
+              equal depot.File.Length (held "size" (handle.Info()))
               equal depot.File (contentIn stream)
               equal depot.File.Length (held "size" stream.Info)
               equal 0 (stream.Read(Array.zeroCreate<byte> 9, 0, 9)))
@@ -308,6 +314,16 @@ let private reading (block: Block) (move: Move) : Test list =
               depot.Names ".."
               (depot.Handle []).SaveInto(folder.Path, [ "overwrite", true; "name", "take.bin" ]) |> ignore
               equal depot.File (File.ReadAllBytes(folder.File "take.bin")))
+
+          case "SaveInto makes the caller's own name safe as well, and takes no token" (fun depot ->
+              depot.Names ".."
+              use folder = new Folder()
+              let save (name: string) (value: obj) () = (depot.Handle []).SaveInto(folder.Path, [ (name, value) ])
+              save "name" "../mine.bin" () |> ignore
+              equal [ "mine.bin" ] folder.Names
+              let asked = depot.Asked.Length
+              refused "binary_resume_invalid" (save "resume" (props [ "binary$", "resume" ])) |> ignore
+              equal asked depot.Asked.Length)
       else
           case "Save and SaveInto name the fs plugin" (fun depot ->
               let handle = depot.Handle []
