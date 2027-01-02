@@ -1032,29 +1032,27 @@ let waits =
 
               printfn $"secrets: {left.Length} cancelled call(s) left a refresh, which went on")
 
-          case "leaves it at the deadline of timeout too" (fun () ->
-              needs [ "timeout" ]
+          if carries "timeout" then
+              case "leaves it at the deadline of timeout too" (fun () ->
+                  for reason, make in reasons do
+                      let api, client = make [ "timeout", mapOf [ "active", true; "ms", 1000 ] ]
+                      let answer = direct client "/left"
+                      equal (reason, "timeout") (reason, codeOf (held "err" answer))
+                      api.Release.Set()
+                      isKept api client)
 
-              for reason, make in reasons do
-                  let api, client = make [ "timeout", mapOf [ "active", true; "ms", 1000 ] ]
-                  let answer = direct client "/left"
-                  equal (reason, "timeout") (reason, codeOf (held "err" answer))
+              case "has one deadline for its wait and its request" (fun () ->
+                  let api = Withheld()
+                  let client = api.Client (Props()) [ "timeout", mapOf [ "active", true; "ms", 900 ] ]
+                  let reply = api.Wire.Reply
                   api.Release.Set()
-                  isKept api client)
 
-          case "has one deadline for its wait and its request" (fun () ->
-              needs [ "timeout" ]
-              let api = Withheld()
-              let client = api.Client (Props()) [ "timeout", mapOf [ "active", true; "ms", 900 ] ]
-              let reply = api.Wire.Reply
-              api.Release.Set()
+                  api.Wire.Reply <-
+                      fun call given ->
+                          Thread.Sleep 600
+                          reply call given
 
-              api.Wire.Reply <-
-                  fun call given ->
-                      Thread.Sleep 600
-                      reply call given
-
-              equal "timeout" (codeOf (held "err" (direct client "/thing"))))
+                  equal "timeout" (codeOf (held "err" (direct client "/thing"))))
 
           case "leaves a lookup once it is cancelled, which goes on for the others" (fun () ->
               let entered, release = new ManualResetEventSlim(), new ManualResetEventSlim()

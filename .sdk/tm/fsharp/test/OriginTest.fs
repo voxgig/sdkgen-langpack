@@ -896,7 +896,7 @@ let private joined (asked: Asked) : Answer =
                 server.GetStream().CopyTo stream
             with
             | :? IOException
-            | :? ObjectDisposedException -> ()
+            | :? InvalidOperationException -> ()
 
         Thread(back, IsBackground = true).Start()
         stream.CopyTo(server.GetStream())

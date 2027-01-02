@@ -165,11 +165,12 @@ type Origin(answer: Asked -> Answer, ?certificate: X509Certificate2) =
             | None -> ()
         with
         // A client that leaves first, or refuses the certificate, is what some tests
-        // are about.
+        // are about. A stream that is closed during a read raises the last, of which
+        // ObjectDisposedException is a kind.
         | :? IOException
         | :? AuthenticationException
         | :? SocketException
-        | :? ObjectDisposedException -> ()
+        | :? InvalidOperationException -> ()
 
     // Not on the pool: an answer that waits would hold a thread that the client and its
     // timers need.
@@ -183,7 +184,6 @@ type Origin(answer: Asked -> Answer, ?certificate: X509Certificate2) =
                 apart (fun () -> serve connection)
         with
         | :? SocketException
-        | :? ObjectDisposedException
         | :? InvalidOperationException -> ()
 
     do
