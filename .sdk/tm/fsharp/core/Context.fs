@@ -57,6 +57,9 @@ type Context(ctxmap: Props, basectx: Context) =
     /// auth step leaves.
     member val Out = Props() with get, set
 
+    /// Whether PreUnexpected has fired, which it does once for each failed operation.
+    member val internal UnexpectedFired = false with get, set
+
     member val Ctrl: Control = ctrl with get, set
     member val Meta = meta with get, set
     member val Client = client with get, set

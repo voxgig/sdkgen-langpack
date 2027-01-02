@@ -626,17 +626,19 @@ let neededArgs (point: Props) : (string * obj) list =
         | "BOOLEAN" -> true
         | _ -> "x01"
 
-    [ for name in itemsIn (propAt [ "select"; "exist" ] point) do
-          if not (routed |> List.exists (fun arg -> name = held "name" arg)) then
-              textOf name, box "x01"
+    mapOf
+        [ for name in itemsIn (propAt [ "select"; "exist" ] point) do
+              if not (routed |> List.exists (fun arg -> name = held "name" arg)) then
+                  textOf name, box "x01"
 
-      for arg in args "params" @ routed do
-          if isTrue (held "reqd" arg) then
-              textOf (held "name" arg), sample arg
+          for arg in args "params" @ routed do
+              if isTrue (held "reqd" arg) then
+                  textOf (held "name" arg), sample arg
 
-      match propAt [ "select"; "$action" ] point with
-      | null -> ()
-      | action -> "$action", action ]
+          match propAt [ "select"; "$action" ] point with
+          | null -> ()
+          | action -> "$action", action ]
+    |> pairs
 
 let private memberOf (entity: ProjectNameEntityBase) (op: string) : MethodInfo =
     entity.GetType().GetMethod(upper (op.Substring(0, 1)) + op.Substring 1)

@@ -130,8 +130,13 @@ let selfSigned (name: string) : X509Certificate2 =
     new X509Certificate2(made.Export X509ContentType.Pfx)
 
 /// A server that answers each request as the function says, and keeps what it was
-/// asked; one of https where it is given a certificate.
+/// asked; one of https where it is given a certificate. A GET-only run refuses the
+/// writes that its tests send.
 type Origin(answer: Asked -> Answer, ?certificate: X509Certificate2) =
+    do
+        if isGetOnly () then
+            skip "GET-only live run: this test's requests go to a server of its own"
+
     let listener = new TcpListener(IPAddress.Loopback, 0)
     let arrived = ConcurrentQueue<Asked>()
 

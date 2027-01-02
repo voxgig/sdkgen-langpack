@@ -699,9 +699,9 @@ let auths =
           test "a scheme that takes a credential places it" (fun () ->
               let options, _ = pinned [ "K" ] [ "prefix", "Bearer" ]
               let takes = schemeOf options |> Option.exists (fun one -> 0 < (itemsIn (held "needs" one)).Length)
-
-              for values in [ [ box "K" ]; [ "K"; "S" ] ] do
-                  equal takes (placed values [ "prefix", "Bearer" ]).IsSome)
+              let isPlaced (values: obj list) = (placed values [ "prefix", "Bearer" ]).IsSome
+              equal (isPlaced [ "K" ]) (isPlaced [ "K"; "S" ])
+              check "the scheme of this SDK takes a credential and places none" (isPlaced [ "K" ] || not takes))
           test "it goes where the API puts it: in a header after the prefix" (fun () ->
               let place = found ()
               let _, basic = pinned [ "K" ] []

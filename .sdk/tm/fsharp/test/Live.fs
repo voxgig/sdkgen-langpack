@@ -25,11 +25,6 @@ let fileText (size: int) (seed: int) : string =
     |> Array.map (fun k -> if 95 = k then '\n' else char (32 + k))
     |> String
 
-let isSet (name: string) : bool =
-    "TRUE" = Environment.GetEnvironmentVariable name
-
-let isLive () : bool = isSet "PROJECTENV_TEST_LIVE"
-
 // A quoted value ends at its closing quote, and any other at the first #.
 let private setting (line: string) : (string * string) option =
     let line = line.Trim()
@@ -63,10 +58,18 @@ let private envLocal =
                  if isNull (Environment.GetEnvironmentVariable name) then
                      Environment.SetEnvironmentVariable(name, value))
 
+let isSet (name: string) : bool =
+    envLocal.Force()
+    "TRUE" = Environment.GetEnvironmentVariable name
+
+let isLive () : bool = isSet "PROJECTENV_TEST_LIVE"
+
+/// A live run that may send nothing but a GET.
+let isGetOnly () : bool = isLive () && isSet GetOnlyEnv
+
 /// Settings by variable name, each from the environment in a live run or with the
 /// override on. A value that starts a JSON map is read as one.
 let envOverride (settings: (string * obj) list) : Props =
-    envLocal.Force()
     let isRead = isLive () || isSet "PROJECTENV_TEST_OVERRIDE"
 
     let given (name: string) : string option =
@@ -122,7 +125,11 @@ let private reserved =
 /// The client options of a live run that the control file adds.
 let liveOptions () : Props =
     match propAt [ "test"; "client"; "options" ] control.Value with
-    | :? Props as options -> SdkOption.without reserved options
+    | :? Props as options ->
+        mapOf
+            [ for name, value in pairs options do
+                  if not (List.contains name reserved) then
+                      name, value ]
     | _ -> Props()
 
 /// Waits before a live request, half a second where the control file says nothing.
@@ -133,16 +140,17 @@ let livePace () : unit =
         | _ -> Thread.Sleep 500
 
 /// A live check that did not pass: a strict run fails, and another skips.
-let liveMiss (strict: bool) (reason: string) : 'T =
-    if strict then failwith reason else skip reason
+let liveMiss (reason: string) : 'T =
+    if LiveFacts.strict then failwith reason else skip reason
 
 /// A failure in a live run that is not strict skips the test with its reason.
-let liveObserved (strict: bool) (call: unit -> 'T) : 'T =
+let liveObserved (call: unit -> 'T) : 'T =
     try
         call ()
     with
     | Skipped _ -> reraise ()
-    | err when isLive () && not strict -> skip ("live run, main.kit.test.live.strict is false: " + err.Message)
+    | err when isLive () && not LiveFacts.strict ->
+        skip ("live run, main.kit.test.live.strict is false: " + err.Message)
 
 let liveOk (result: Props) : bool =
     let status = toInt (held "status" result)
@@ -177,12 +185,12 @@ let sameId (a: obj) (b: obj) : bool = textOf a = textOf b
 
 /// The record that a flow without a create reads in a live run: the first that the
 /// call lists. One with no identity takes the fallback.
-let liveExisting (strict: bool) (name: string) (field: string) (fallback: obj) (list: unit -> #IEntity list) : Props =
+let liveExisting (name: string) (field: string) (fallback: obj) (list: unit -> #IEntity list) : Props =
     let listed =
         try
             list ()
         with err ->
-            liveMiss strict ("Live list discovery failed: " + err.Message)
+            liveMiss ("Live list discovery failed: " + err.Message)
 
     match listed with
     | [] -> skip $"The account has no {name} record to load"
@@ -191,20 +199,20 @@ let liveExisting (strict: bool) (name: string) (field: string) (fallback: obj) (
 
         if isNull (held field record) then
             if isNull fallback then
-                liveMiss
-                    strict
-                    ($"Live entity test blocked: the listed {name} record has no {field}, and neither "
-                     + "*_ENTID nor the load route's example gives one")
+                liveMiss (
+                    $"Live entity test blocked: the listed {name} record has no {field}, and neither "
+                    + "*_ENTID nor the load route's example gives one"
+                )
 
             record[field] <- fallback
 
         record
 
-/// A live test without the ids that its request needs is blocked, rather than sent
-/// without them.
-let needIds (strict: bool) (ids: Props) (names: string list) : unit =
+/// A live test without the ids that its requests need is blocked, rather than sent
+/// without them: a variable of the environment gives them.
+let needIds (variable: string) (ids: Props) (names: string list) : unit =
     match (if isLive () then names |> List.filter (fun name -> isNull (held name ids)) else []) with
     | [] -> ()
     | missing ->
         let missing = String.concat ", " missing
-        liveMiss strict $"Live test blocked: needs {missing} via *_ENTID env var"
+        liveMiss $"Live test blocked: needs {missing} via {variable}"

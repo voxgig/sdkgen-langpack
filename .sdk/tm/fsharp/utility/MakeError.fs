@@ -72,6 +72,7 @@ let internal makeError (ctx: Context) (err: exn) : obj =
     // Closes the error paths that never reach PreDone, such as a PrePoint hook
     // that refuses the operation.
     if not (isNull ctx.Client || isNull ctx.Utility) then
+        ctx.UnexpectedFired <- true
         ctx.Utility.FeatureHook ctx "PreUnexpected"
 
     if Some false = ctx.Ctrl.Throw then

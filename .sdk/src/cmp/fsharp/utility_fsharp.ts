@@ -4,6 +4,9 @@ import { LANG } from './Language_fsharp'
 
 const fsString = LANG.string!.literal!
 
+// The columns that a line may fill.
+const WIDTH = 110
+
 const LONG_MIN = -9223372036854775808n
 const LONG_MAX = 9223372036854775807n
 
@@ -39,8 +42,39 @@ function fsValue(val: any, indent: number = 0): string {
   if (0 === entries.length) return open + ' []'
 
   const line = `${open} [ ${entries.join('; ')} ]`
-  return !line.includes('\n') && pad.length + line.length <= 110 ? line :
+  return fits(line, pad.length) ? line :
     `${open}\n${pad}[ ${entries.join('\n' + pad + '  ')} ]`
+}
+
+
+const fits = (line: string, column = 0) => !line.includes('\n') && column + line.length <= WIDTH
+
+
+// Lines further in, but for the empty ones.
+function indent(text: string, columns = 4): string {
+  return text.split('\n').map((line) => '' === line ? '' : ' '.repeat(columns) + line).join('\n')
+}
+
+
+// A list of expressions that starts at this column: on one line where that holds it.
+function fsList(items: string[], column = 0): string {
+  if (0 === items.length) return '[]'
+  const line = `[ ${items.join('; ')} ]`
+  return fits(line, column) ? line : `[ ${indent(items.join('\n'), column + 2).trim()} ]`
+}
+
+
+// A call with these arguments, each on a line of its own where one does not hold them.
+function fsCall(name: string, args: string[], column = 0): string {
+  const line = [name, ...args].join(' ')
+  return fits(line, column) ? line : `${name}\n${indent(args.join('\n'))}`
+}
+
+
+// The same of a method.
+function fsMethod(name: string, args: string[], column = 0): string {
+  const line = `${name}(${args.join(', ')})`
+  return fits(line, column) ? line : `${name}(\n${indent(args.join(',\n'))}\n)`
 }
 
 
@@ -51,7 +85,12 @@ function xmlText(text: string): string {
 
 
 export {
+  fits,
+  fsCall,
+  fsList,
+  fsMethod,
   fsString,
   fsValue,
+  indent,
   xmlText,
 }

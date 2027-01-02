@@ -35,23 +35,38 @@ type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name:
         | :? exn as clean -> clean
         | _ -> err
 
-    /// The way out of an error that a step did not raise through makeError: a
-    /// hook's own, which can quote the request. makeError fires PreUnexpected, and
-    /// what a hook raises there leaves cleaned, whatever the call says of raising.
-    let unexpected (ctx: Context) (err: exn) : obj =
-        try
-            utility.MakeError ctx err
-        with raised when not (same raised ctx.Ctrl.Err) ->
-            raise (cleaned ctx raised)
+    /// What a hook raises once the operation has failed. It can quote the request, so
+    /// it leaves cleaned, in place of the error on its way out, or stays on the control
+    /// where the call does not raise.
+    let replaced (ctx: Context) (err: exn) : unit =
+        let err = cleaned ctx err
+        ctx.Ctrl.Err <- err
 
-    /// PreDone, where a refusal, a failed step or a raise left before it. What the
-    /// hook raises leaves cleaned, in place of the error on its way out.
+        if not (isNull ctx.Ctrl.Explain) then
+            ctx.Ctrl.Explain["unexpected"] <- mapOf [ "message", err.Message ]
+
+        if ctx.Ctrl.Throw <> Some false then
+            raise err
+
+    /// The way out of an error that no step gave to makeError, such as a hook's.
+    /// makeError fires PreUnexpected, which an operation does once.
+    let unexpected (ctx: Context) (err: exn) : obj =
+        if ctx.UnexpectedFired then
+            replaced ctx err
+            null
+        else
+            try
+                utility.MakeError ctx err
+            with raised when not (same raised ctx.Ctrl.Err) ->
+                replaced ctx raised
+                null
+
+    /// PreDone, where a refusal, a failed step or a raise left before it.
     let lateDone (ctx: Context) : unit =
         try
             utility.FeatureHook ctx "PreDone"
         with err ->
-            if ctx.Ctrl.Throw <> Some false then
-                raise (cleaned ctx err)
+            replaced ctx err
 
     /// The steps before PreDone, each after its hook. One that fails leaves through
     /// makeError, and what that hands back stands for the result.
@@ -70,9 +85,9 @@ type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name:
             with err ->
                 Some(utility.MakeError ctx err))
 
-    /// Runs an operation, and absorbs its result into this entity where it is one
-    /// of this entity's own: the match, the record, or both.
-    let run (ctx: Context) (absorb: Result -> unit) : obj =
+    /// Runs an operation, absorbs its result into this entity where it is one of this
+    /// entity's own (the match, the record, or both), and gives what `finish` does.
+    let run (ctx: Context) (absorb: Result -> unit) (finish: unit -> obj) : obj =
         let mutable predone = false
 
         try
@@ -86,7 +101,7 @@ type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name:
                     if not (isNull ctx.Result) then
                         absorb ctx.Result
 
-                    utility.Done ctx
+                    finish ()
             with err when not (same err ctx.Ctrl.Err) ->
                 unexpected ctx err
         finally
@@ -179,13 +194,14 @@ type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name:
 
         let ctx = contextOf opname ctrl [ sends, given ]
 
-        let handed =
-            run ctx (fun result ->
-                if "create" <> opname then
-                    absorbMatch result
+        let absorb (result: Result) : unit =
+            if "create" <> opname then
+                absorbMatch result
 
-                if "list" <> opname then
-                    absorbData result)
+            if "list" <> opname then
+                absorbData result
+
+        let handed = run ctx absorb (fun () -> utility.Done ctx)
 
         if "list" <> opname && not (isNull ctx.Result) && ctx.Result.Ok then
             if "remove" = opname then
@@ -203,40 +219,52 @@ type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name:
     /// Runs an operation as its items are asked for: those that the streaming
     /// feature yields as they arrive, where it is active, else those of the whole
     /// result. `args` takes the operation's own `reqmatch` or `reqdata`, and
-    /// `callopts` a `ctrl`, and a `signal`, a CancellationToken that is read
-    /// between two items.
+    /// `callopts` a `ctrl`, and a `signal`, a CancellationToken that cancels the
+    /// request, and ends the items without an error whenever it is cancelled.
     member _.Stream(action: string, ?args: (string * obj) list, ?callopts: (string * obj) list) : obj seq =
         let callopts = mapOf (defaultArg callopts [])
-
-        let signal =
-            match held "signal" callopts with
-            | :? CancellationToken as signal -> signal
-            | _ -> CancellationToken.None
 
         seq {
             // A copy: the caller's own gains no key, and explain stays its own map.
             let ctrl = held "ctrl" callopts |> namesOf |> shallow
             ctrl["stream"] <- callopts
-            let ctx = contextOf action ctrl (defaultArg args [])
-            let handed = run ctx absorbMatch
 
-            let items: IEnumerable<obj> =
-                match (if isNull ctx.Result then None else ctx.Result.Stream), handed with
-                | Some stream, _ -> stream ()
-                | None, (:? Items as items) -> items
-                | None, null -> []
-                | None, item -> [ item ]
+            match held "signal" callopts with
+            | null -> ()
+            | signal -> ctrl["signal"] <- signal
+
+            let ctx = contextOf action ctrl (defaultArg args [])
+
+            // What a feature streams stands for the result, a failed one too.
+            let finish () : obj =
+                match (if isNull ctx.Result then None else ctx.Result.Stream) with
+                | Some stream ->
+                    cleanExplain ctx
+                    stream
+                | None -> utility.Done ctx
 
             // The caller iterates once the operation is over, so a source that fails
             // leaves here, as an error of the operation does.
             let guarded (step: unit -> 'T option) : 'T option =
                 try
-                    step ()
-                with err when not (same err ctx.Ctrl.Err) ->
-                    unexpected ctx err |> ignore
+                    try
+                        step ()
+                    with err when not (same err ctx.Ctrl.Err) ->
+                        unexpected ctx err |> ignore
+                        None
+                with _ when ctx.Ctrl.Cancelled ->
                     None
 
-            let source = guarded (fun () -> Some(items.GetEnumerator()))
+            let source: IEnumerator<obj> option =
+                guarded (fun () ->
+                    let items: obj seq =
+                        match run ctx absorbMatch finish with
+                        | :? (unit -> obj seq) as stream -> stream ()
+                        | :? Items as items -> items
+                        | null -> []
+                        | item -> [ item ]
+
+                    Some(items.GetEnumerator()))
 
             try
                 let mutable going = source.IsSome
@@ -245,7 +273,7 @@ type ProjectNameEntityBase(client: SdkClient, entarg: (string * obj) list, name:
                     let source = source.Value
 
                     match guarded (fun () -> if source.MoveNext() then Some source.Current else None) with
-                    | Some item when not signal.IsCancellationRequested -> yield item
+                    | Some item when not ctx.Ctrl.Cancelled -> yield item
                     | _ -> going <- false
             finally
                 guarded (fun () -> source |> Option.map _.Dispose()) |> ignore
