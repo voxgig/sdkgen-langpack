@@ -227,6 +227,36 @@ let private raising (hooks: string list) : BaseFeature =
 let private streaming (stream: obj -> obj seq) : BaseFeature =
     Hooked("stream", [ "PreDone", (fun ctx -> ctx.Result.Stream <- Some(fun () -> stream ctx.Result.Resdata)) ])
 
+/// Each feature of this SDK that tells of a call, on, with a function that keeps what
+/// it is given.
+let private observing (surfaces: List<Surface>) : Props =
+    let keep (name: string) : obj =
+        box (fun (record: Props) -> surfaces.AddRange(formsOf name record))
+
+    let all: (string * (string * obj) list) list =
+        [ "log", [ "logger", keep "log" ]
+          "debug", [ "trace", true; "sink", keep "debug" ]
+          "audit", [ "sink", keep "audit" ]
+          "telemetry", [ "exporter", keep "telemetry" ]
+          "cost", [ "sink", keep "cost" ]
+          "metrics", [ "sink", keep "metrics" ]
+          "clienttrack", []
+          "retry", [ "count", 1; "delay", mapOf [ "min", 0 ] ] ]
+
+    mapOf
+        [ for name, options in all do
+              if carries name then
+                  name, mapOf (("active", box true) :: options) ]
+
+/// A client as a program could write it, with what each of its features keeps.
+let private clientForms (client: ProjectNameSDK) : Surface list =
+    [ yield! formsOf "client" client
+
+      for feature in client.Features do
+          for property in feature.GetType().GetProperties() do
+              if property.DeclaringType = feature.GetType() then
+                  yield! formsOf $"{feature.GetName()}.{property.Name}" (property.GetValue feature) ]
+
 // ---- a server
 
 type private Scenario = Context -> string -> Props -> obj
@@ -324,6 +354,7 @@ let private swept (change: Change) (scenario: Scenario) (surfaces: List<Surface>
 
     given["headers"] <- mapOf [ "X-Custom-Token", header ]
     given["utility"] <- mapOf [ "fetcher", box scenario ]
+    given["feature"] <- observing surfaces
 
     match change.Clean with
     | Some clean -> given["clean"] <- mapOf (("values", box values) :: clean)
@@ -403,10 +434,11 @@ let private targetWith (isWanted: string -> Props -> bool) : Target option =
 let private recordTarget () : Target =
     target true |> Option.defaultWith (fun () -> skip noAnswer)
 
+/// The ways to call. Each names a secret as its actor, which a feature may record.
 let private variants: (string * (unit -> (string * obj) list)) list =
-    [ "raise", (fun () -> [])
-      "explain", (fun () -> [ "explain", Props() ])
-      "give", (fun () -> [ "throw", false; "explain", Props() ]) ]
+    [ "raise", (fun () -> [ "actor", listed ])
+      "explain", (fun () -> [ "actor", listed; "explain", Props() ])
+      "give", (fun () -> [ "actor", listed; "throw", false; "explain", Props() ]) ]
 
 let private explainOf (ctrl: (string * obj) list) : Props =
     ctrl |> List.tryFind (fst >> (=) "explain") |> Option.map (snd >> asProps) |> Option.toObj
@@ -460,7 +492,7 @@ let private outcomes
                   let client = swept unchanged scenario surfaces
                   let ctrl = ctrl ()
                   let err = drive client target ctrl surfaces
-                  surfaces.AddRange(formsOf "client" client)
+                  surfaces.AddRange(clientForms client)
                   $"{name}/{variant}", (err, explainOf ctrl) ]
 
 /// The words that the client masks in every call and that stand in the address.
@@ -526,7 +558,7 @@ let private sweptSecrets () : unit =
     for scenario in notFound :: (if keys.IsEmpty then [] else [ broken; timedOut ]) do
         let client = swept { unchanged with Clean = None } scenario surfaces
         drive client target [ "explain", Props() ] surfaces |> ignore
-        surfaces.AddRange(formsOf "bare" client)
+        surfaces.AddRange(clientForms client)
 
     // A direct call gives its failure, and does not raise it.
     for scenario in [ broken; timedOut ] do
@@ -557,6 +589,13 @@ let private sweptSecrets () : unit =
     let explain = snd outcomes["found/explain"]
     equal mask (Response.HeaderValue(propAt [ "result"; "headers" ] explain, "x-session-token"))
     equal $"denied_{mask}" (failure "a coded error" (fst outcomes["coded/raise"])).Code
+
+    if carries "retry" then
+        let client = swept unchanged broken (List())
+        drive client target [] (List()) |> ignore
+        let retries = shown client "retry" "retries" :?> Props list
+        contains $"?key={mask}" (string retries.Head["error"])
+
     contains $"timed out sending {mask}" (failure "a deadline" (fst outcomes["timedout/raise"])).Message
 
 let private cleaned (client: ProjectNameSDK) (value: obj) : obj =
@@ -806,7 +845,7 @@ let bodies =
                                 let client = swept unchanged (keeping scenario) surfaces
                                 let ctrl = ctrl ()
                                 let err = drive client (carrying target (make ())) ctrl surfaces
-                                surfaces.AddRange(formsOf "client" client)
+                                surfaces.AddRange(clientForms client)
                                 $"{carrier}/{name}/{variant}", (err, explainOf ctrl) ]
                   |> Map
 
@@ -1075,7 +1114,8 @@ let private moving
     given["base"] <- "https://api.example.test"
     given["clean"] <- mapOf (("values", box values) :: clean)
     given["system"] <- mapOf [ "fetch", box fetch ]
-    given["feature"] <- mapOf [ "binary", mapOf [ "active", box false; "hosts", items [ if isListed then farHost ] ] ]
+    let binary = mapOf [ "active", box false; "hosts", items [ if isListed then farHost ] ]
+    given["feature"] <- observing surfaces |> over (mapOf [ "binary", binary ])
 
     let asking =
         Hooked(
@@ -1115,7 +1155,7 @@ let private moved
     | null -> ()
     | explain -> surfaces.AddRange(formsOf "explain" explain)
 
-    surfaces.AddRange(formsOf "client" client)
+    surfaces.AddRange(clientForms client)
 
     match came with
     | Ok _ -> None
@@ -1138,7 +1178,7 @@ let addresses =
                             for _, ctrl in variants do
                                 let client = swept unchanged (handing target status) surfaces
                                 drive client target (ctrl ()) surfaces |> ignore
-                                surfaces.AddRange(formsOf "client" client)
+                                surfaces.AddRange(clientForms client)
                                 yield! keptOf client ]
 
                   search "link " capabilityIn (diagnostics surfaces)

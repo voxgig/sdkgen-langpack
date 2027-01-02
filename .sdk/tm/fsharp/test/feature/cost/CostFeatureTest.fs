@@ -85,6 +85,12 @@ let charges =
               let cost = costOf harness
               equal (0, 0, 0) (cost.Total.Calls, cost.Ops.Count, harness.Sent.Length))
 
+          test "one that fails before its request is a call at no cost" (fun () ->
+              let harness = costing [ "unit", 1 ] fine
+              let ran = harness.Run("load", at = "{id}", point = [ "params", items [ "id" ] ])
+              equal "url_param_missing" ran.Code
+              equal (1, 0.0, 0) ((costOf harness).Total.Calls, (costOf harness).Total.Amount, harness.Sent.Length))
+
           test "one that the cache answers is a call at no cost" (fun () ->
               let harness = Harness([ "cost", [ "unit", 1 ]; "cache", [] ], fine)
 
@@ -111,7 +117,11 @@ let charges =
 
               let actors = (costOf harness).Actors
               equal (1, 2) (actors["svc"].Calls, actors["token-bot"].Calls)
-              equal "token-bot" (costOf harness).Last["actor"])
+              equal "token-bot" (costOf harness).Last["actor"]
+
+              harness.Root.Utility.CleanAdd harness.Root "act0r-s3cret-canary"
+              harness.Run("list", ctrl = [ "actor", "act0r-s3cret-canary" ]) |> ignore
+              equal [ "[redacted]"; "svc"; "token-bot" ] (costOf harness).Actors.Keys)
 
           // Clean masks a value by the name of its field, and an operation is no field.
           test "the sink has a record of each operation, whatever its name" (fun () ->

@@ -37,6 +37,10 @@ let streams =
           test "or in chunks" (fun () ->
               equal [ [ 1; 2 ]; [ 3 ] ] (numbersOf ((streamed [ "chunkSize", 2 ]).Run "list")))
 
+          test "an empty list streams none" (fun () ->
+              let ran = Harness([ "streaming", [] ], always 200 [] (Items())).Run "list"
+              equal (true, []) (ran.Result.Streaming, numbersOf ran))
+
           test "with a wait before each" (fun () ->
               let waits = List<int>()
               let options = [ "chunkDelay", box 30; "sleep", box (fun (ms: int) -> waits.Add ms) ]

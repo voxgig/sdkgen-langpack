@@ -172,6 +172,9 @@ type CostFeature() =
             | "" -> foptStr options "actor" "anonymous"
             | actor -> actor
 
+        // A counter's name leaves the SDK as the record does.
+        let filedActor = fcleanStr ctx actor
+
         let record =
             lock gate (fun () ->
                 let filed = if isNull ended then pending else ended
@@ -190,7 +193,7 @@ type CostFeature() =
                         buckets
 
                 ops <- bump call.Key ops
-                actors <- bump actor actors
+                actors <- bump filedActor actors
                 seq <- seq + 1
 
                 last <-

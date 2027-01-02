@@ -71,7 +71,8 @@ let attempts =
 
           test "a transport that raises is tried again, and its failure stands at last" (fun () ->
               let harness = retrying [ "retries", 2 ] (fun _ _ _ -> raise (InvalidOperationException "boom"))
-              contains "boom" (harness.Run "load").Error.Message
+              let err = (harness.Run "load").Error
+              equal "ProjectNameSDK: load: boom" err.Message
               equal 3 harness.Sent.Length)
 
           test "no answer at all is tried again" (fun () ->

@@ -22,6 +22,25 @@ let needs (names: string list) : unit =
         let lacking = String.concat ", " lacking
         skip $"feature not present in this SDK: {lacking}"
 
+/// A member of a record by the name that every target has for it: a map's key, or the
+/// property of that name.
+let memberOf (value: obj) (name: string) : obj option =
+    match namesOf value, value with
+    | null, null -> None
+    | null, _ ->
+        match value.GetType().GetProperty(upper (name.Substring(0, 1)) + name.Substring 1) with
+        | null -> None
+        | property -> Some(property.GetValue value)
+    | map, _ ->
+        match map.TryGetValue name with
+        | true, value -> Some value
+        | _ -> None
+
+/// What a client's feature of this name shows by this one.
+let shown (client: ProjectNameSDK) (feature: string) (name: string) : obj =
+    let own = client.Features |> Seq.find (fun own -> feature = own.GetName())
+    memberOf own name |> Option.defaultWith (fun () -> failwith $"{feature} shows no {name}")
+
 /// A clock that only a sleep moves, as the two options of the features that wait.
 type Clock() =
     let mutable time = 0L
@@ -220,6 +239,24 @@ type Harness
 
         ran.Value
 
+/// A clock that stands still for a timeout that is set on this thread. Its caller looks
+/// a second time once it has started the attempt, and counts its wait from there: it
+/// goes on only once the attempt has come so far.
+let heldClock (reached: unit -> unit) : string * obj =
+    let caller = Environment.CurrentManagedThreadId
+    let looks = ref 0
+
+    let now () : int64 =
+        if caller = Environment.CurrentManagedThreadId then
+            looks.Value <- looks.Value + 1
+
+            if 2 = looks.Value then
+                reached ()
+
+        0L
+
+    "now", box now
+
 /// An operation whose attempt outlives its deadline. It is held until Land: before it
 /// is sent where it is early, and else once it is. As a wrapper does, it writes on its
 /// call last.
@@ -246,20 +283,7 @@ type Abandoned
     let written (ctx: Context) (headers: obj) : Props list =
         [ ctx.Out; ctx.Ctrl.Explain; asProps headers ]
 
-    // The caller looks a second time once it has started the attempt, and waits from
-    // there.
-    let now: unit -> int64 =
-        let caller = Environment.CurrentManagedThreadId
-        let looks = ref 0
-
-        fun () ->
-            if caller = Environment.CurrentManagedThreadId then
-                looks.Value <- looks.Value + 1
-
-                if 2 = looks.Value && not early then
-                    sent.Wait()
-
-            0L
+    let clock = heldClock (if early then ignore else sent.Wait)
 
     do
         let inner = harness.Root.Utility.Fetcher
@@ -278,7 +302,7 @@ type Abandoned
                     defaultArg late ignore ctx
                     ended.Set()
 
-        install harness.Client "timeout" [ "ms", ms; "now", box now ]
+        install harness.Client "timeout" [ "ms", ms; clock ]
 
     member _.Harness = harness
 

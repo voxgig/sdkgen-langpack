@@ -86,4 +86,13 @@ let actions =
               let ran = episode harness [ "$action", secret; "id", "e1" ]
               equal "rbac_denied" ran.Code
               lacks secret ran.Error.Message
-              equal "[redacted]" (rbacOf harness).Last["action"]) ]
+              equal "[redacted]" (rbacOf harness).Last["action"])
+
+          test "is masked where `action` is a sensitive name, and its rule still decides" (fun () ->
+              let rules = mapOf [ "episode.load:audio", "listen" ]
+              let options = [ "rules", box rules; "permissions", items [ "listen" ] ]
+              let clean = [ "clean", box (mapOf [ "keys", items [ "action" ] ]) ]
+              let harness = Harness([ "rbac", options ], fine, clean)
+              check "the action was refused" (episode harness audio).Ok
+              let last = (rbacOf harness).Last
+              equal ("listen", "[redacted]") (last["required"], last["action"])) ]
