@@ -36,13 +36,22 @@ let private reading (block: Block) (move: Move) : Test list =
           equal etag (held "etag" info)
           equal "take.bin" (held "name" info)
           equal (has "digest") (propAt [ "digest"; "verified" ] info)
-          equal "identity" (depot.Asked.Head.Header "accept-encoding"))
+          equal "identity" (depot.Asked.Head.Header "accept-encoding")
+          info.Clear()
+          equal depot.File.Length (held "size" (handle.Info())))
 
       case "Bytes reads a range { start, length }" (fun depot ->
           let handle = depot.Handle []
           equal depot.File[10..14] (handle.Bytes [ part 10 5 ])
           equal "bytes=10-14" (depot.Asked.Head.Header "range")
-          equal (mapOf [ "start", 10; "end", 14; "total", depot.File.Length ]) (held "range" (handle.Info())))
+          let info = handle.Info()
+          equal (mapOf [ "start", 10; "end", 14; "total", depot.File.Length ]) (held "range" info)
+          equal depot.File.Length (held "size" info))
+
+      case "a transfer's own headers stand in place of the client's, whatever their case" (fun depot ->
+          let handle = snd (depot.On [] [ "headers", props [ "Range", "bytes=0-1" ] ])
+          equal depot.File[10..14] (handle.Bytes [ part 10 5 ])
+          equal "bytes=10-14" (depot.Asked.Head.Header "range"))
 
       case "Bytes reads a range { last }" (fun depot ->
           equal depot.File[depot.File.Length - 4 ..] ((depot.Handle []).Bytes [ "range", props [ "last", 4 ] ])
@@ -59,7 +68,18 @@ let private reading (block: Block) (move: Move) : Test list =
           refused "binary_truncated" (fun () -> (depot.Handle []).Bytes [ part 0 4 ]) |> ignore)
 
       case "an invalid range is refused before any request" (fun depot ->
-          refused "binary_range_invalid" (fun () -> (depot.Handle []).Bytes [ part -1 4 ]) |> ignore
+          let ranges: (string * obj) list list =
+              [ [ "start", -1; "length", 4 ]
+                [ "start", -2; "length", 4 ]
+                [ "start", 0; "length", 0 ]
+                [ "start", 0; "length", 4; "last", 2 ]
+                [ "last", 0 ]
+                [ "last", 4; "start", 0 ]
+                [ "last", 4; "length", 2 ] ]
+
+          for range in ranges do
+              refused "binary_range_invalid" (fun () -> (depot.Handle []).Bytes [ "range", props range ]) |> ignore
+
           equal 0 depot.Asked.Length)
 
       for fault in [ OtherType; Gzip ] do
@@ -75,7 +95,20 @@ let private reading (block: Block) (move: Move) : Test list =
           case $"past limit.buffer is refused in memory: {fault}" (fun depot ->
               depot.Fails fault
               let handle = snd (depot.On [] [ "limit", mapOf [ "buffer", 100 ] ])
-              refused "binary_too_large" handle.Bytes |> ignore)
+              let bound = SdkOption.path "limit.buffer"
+
+              let says =
+                  if Sound = fault then
+                      $"body of {depot.File.Length} bytes exceeds {bound}"
+                  else
+                      $"body is longer than {bound}"
+
+              contains says (refused "binary_too_large" handle.Bytes).Message)
+
+      case "a file of limit.buffer bytes, whose length is undeclared, is read" (fun depot ->
+          depot.Fails Unsized
+          let handle = snd (depot.On [] [ "limit", mapOf [ "buffer", depot.File.Length ] ])
+          equal depot.File (handle.Bytes()))
 
       case "a digest that does not match fails closed" (fun depot ->
           depot.Fails Corrupt
@@ -98,9 +131,16 @@ let private reading (block: Block) (move: Move) : Test list =
           let handle = depot.Handle [ "digest", mapOf [ "required", true ] ]
           refused "binary_digest_required" handle.Bytes |> ignore)
 
-      case "read: false refuses before any request" (fun depot ->
-          let handle = depot.Handle [ "read", false ]
+      if not (has "digest") then
+          case "digest.required names the digest plugin where the file states one" (fun depot ->
+              let handle = depot.Handle [ "digest", mapOf [ "required", true ] ]
+              contains "digest plugin" (refused "binary_feature_inactive" handle.Bytes).Message)
+
+      case "read: false refuses before any request, by handle and by operation" (fun depot ->
+          let entity, handle = depot.On [ "read", false ] []
           refused "binary_denied" handle.Bytes |> ignore
+          let reads: (string * obj) list = [ "transfer", props [ "direction", "read" ] ]
+          refused "binary_denied" (fun () -> operateWith reads entity move.Op (pairs (dataOf move.Point))) |> ignore
 
           if has "fs" then
               use folder = new Folder()
@@ -110,9 +150,10 @@ let private reading (block: Block) (move: Move) : Test list =
 
           equal 0 depot.Asked.Length)
 
-      case "progress reports the count, and once at the end" (fun depot ->
+      case "progress reports the count as it grows, and once at the end" (fun depot ->
           let seen = List<Props>()
           (depot.Handle []).Bytes(ctrl = [ told seen ]) |> ignore
+          check "nothing was told before the end" (toInt (held "count" seen[0]) < depot.File.Length)
 
           equal
               (mapOf
@@ -322,8 +363,11 @@ let private writing (block: Block) (move: Move) : Test list =
       case "write: false refuses before any request, by handle and by operation" (fun depot ->
           let entity, handle = depot.On [ "write", false ] []
           refused "binary_denied" (fun () -> handle.Put given) |> ignore
-          let args = pairs (dataOf move.Point) @ [ RawBody, given ]
-          refused "binary_denied" (fun () -> operate entity move.Op args) |> ignore
+
+          for body in [ given; box content ] do
+              let args = pairs (dataOf move.Point) @ [ RawBody, body ]
+              refused "binary_denied" (fun () -> operate entity move.Op args) |> ignore
+
           equal 0 depot.Asked.Length)
 
       if has "digest" then
@@ -331,6 +375,17 @@ let private writing (block: Block) (move: Move) : Test list =
               for algorithm in [ "sha-256"; "sha-512" ] do
                   (depot.Handle []).Put(given, [ "digest", algorithm ]) |> ignore
                   equal (sha algorithm content) ((List.last depot.Asked).Header "repr-digest"))
+
+          case "a digest of another algorithm, or of a source that is read once, is refused" (fun depot ->
+              let client = depot.Client [] []
+              let put (source: obj) (algorithm: string) () = (move.Handle client).Put(source, [ "digest", algorithm ])
+              refused "binary_source_refused" (put given "md5") |> ignore
+
+              if has "stream" then
+                  refused "binary_source_refused" (put (BinarySource.Stream(client, seq [ content ])) "sha-256")
+                  |> ignore
+
+              equal 0 depot.Asked.Length)
       else
           case "Put with a digest names the digest plugin" (fun depot ->
               let put () = (depot.Handle []).Put(given, [ "digest", "sha-256" ])
@@ -444,7 +499,12 @@ let private multipart (block: Block) (name: string, op: string, point: Props, fi
         operate (entityOf client name).Value op (pairs (dataOf point) @ [ field, source ]) |> ignore
         let body = latin.GetString (List.exactlyOne origin.Asked).Body
         contains "filename=\"part.bin\"" body
-        contains (latin.GetString content) body)
+        contains (latin.GetString content) body
+
+        let held' = (entityOf (moving origin.Base [ "write", false ] []) name).Value
+        let args = pairs (dataOf point) @ [ field, BinarySource.Bytes content ]
+        refused "binary_denied" (fun () -> operate held' op args) |> ignore
+        equal 1 origin.Asked.Length)
 
 let private moved = Block("", noMove)
 

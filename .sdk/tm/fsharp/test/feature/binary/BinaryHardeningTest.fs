@@ -172,18 +172,20 @@ let private reading (move: Move) : Test list =
           refused "binary_redirect_refused" (Served(move, followed).On []).Bytes |> ignore)
 
       case "a coded answer's digest is never verified, and a coding of identity alone is none" (fun () ->
-          let coded (coding: string) =
-              answers 200 [ "content-encoding", coding; "repr-digest", sha "sha-256" file ] file
+          let coded (coding: string) (size: int) =
+              let digest = "repr-digest", box (sha "sha-256" file)
+              answers 200 [ "content-encoding", coding; "content-length", string size; digest ] file
 
-          let handle = (coded "gzip").On [ "identity", false ]
+          // A coded answer declares the length of what was sent, not of the file.
+          let handle = (coded "gzip" 20).On [ "identity", false ]
           equal file (handle.Bytes())
           let unverified = mapOf [ "algorithm", "sha-256"; "verified", false; "reason", "coded" ]
           equal unverified (held "digest" (handle.Info()))
           let strict = [ "identity", box false; "digest", mapOf [ "required", true ] ]
-          refused "binary_digest_required" ((coded "gzip").On strict).Bytes |> ignore
+          refused "binary_digest_required" ((coded "gzip" 20).On strict).Bytes |> ignore
 
           for coding in [ "identity, identity"; " IDENTITY ,identity" ] do
-              let handle = (coded coding).On []
+              let handle = (coded coding file.Length).On []
               equal file (handle.Bytes())
               equal (has "digest") (propAt [ "digest"; "verified" ] (handle.Info())))
 
@@ -242,6 +244,12 @@ let private reading (move: Move) : Test list =
                   Thread.Sleep 5
 
               check $"{tape.Taken} pieces were taken for 3 read" (tape.Taken <= 3 + 3))
+
+          case "Pipe into a function that raises is a failed call, and lets the body go" (fun () ->
+              let tape = new Tape(blank 4 100)
+              let pipe () = ((answers 200 [] tape).On []).Pipe(box (fun (_: byte[]) -> failwith "the sink's own": unit))
+              contains "the sink's own" (raised pipe).Message
+              soon (fun () -> 1 = tape.Released))
 
           case "Pipe into a stream whose last flush fails is the failure of a write" (fun () ->
               let piped (sink: Full) =
@@ -339,10 +347,16 @@ let private saving (move: Move) : Test list =
       for header, saved in
           [ "attachment; filename=\".bashrc\"", "bashrc"
             named "invoice\u202etxt.exe", "invoicetxt.exe"
-            named "a\u0085b\u2028c.bin", "abc.bin"
+            named "a\u0085b\u2028c\u2029d|e.bin", "abcde.bin"
             named "pay\u061cpal\u200b.exe", "paypal.exe"
             named "\ufeffreport.pdf", "report.pdf"
+            "attachment; filename=\"report.pdf. .\"", "report.pdf"
+            "attachment; filename=\"a\\\"b.bin\"", "ab.bin"
+            "attachment; filename=first.bin; filename=second.bin", "first.bin"
+            "attachment; inline; filename=\"a.bin\"", "a.bin"
+            "attachment; filename=\"plain.bin\"; filename*=UTF-8''wide.bin", "wide.bin"
             "attachment; filename=\"plain.bin\"; filename*=UTF-8''bad%ZZ.bin", "plain.bin"
+            "attachment; filename=\"plain.bin\"; filename*=UTF-8''bad%FF.bin", "plain.bin"
             "attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"", "safe.txt; filename=UTF-8''evil.exe"
             "attachment; filename=\"a.bin\"; xfilename*=UTF-8''b.bin", "a.bin"
             "attachment; xfilename=evil.bin", null
@@ -351,14 +365,17 @@ let private saving (move: Move) : Test list =
           let said = Voxgig.Struct.StructUtils.jsonify header
 
           case $"a name in {said} saves as {saved}" (fun folder ->
-              let save () = ((answers 200 [ "content-disposition", header ] file).On []).SaveInto folder.Path
+              let tape = new Tape(pieces [ file ])
+              let save () = ((answers 200 [ "content-disposition", header ] tape).On []).SaveInto folder.Path
 
               if isNull saved then
                   refused "binary_path_refused" save |> ignore
                   equal [] folder.Names
+                  soon (fun () -> 1 = tape.Released)
               else
                   save () |> ignore
-                  equal [ saved ] folder.Names)
+                  equal [ saved ] folder.Names
+                  equal file (File.ReadAllBytes(folder.File saved)))
 
       case "a progress function that raises changes no Save, and is told last once the record is kept" (fun folder ->
           let served = answers 200 [] file
@@ -713,6 +730,30 @@ let private writing (move: Move) : Test list =
               equal 400 (held "size" (handle.Info()))
 
           equal (if has "stream" then [ 300; 400 ] else [ 300 ]) [ for data in sent -> data.Length ])
+
+      if carries "retry" && has "fs" then
+          case "a file that is sent again is counted afresh, and told as restarted" (fun () ->
+              use folder = new Folder()
+              let retry = mapOf [ "active", box true; "delay", mapOf [ "min", 1; "max", 2 ] ]
+              let sent = List<byte[]>()
+
+              let served =
+                  Served(
+                      move,
+                      fun count _ fetchdef ->
+                          sent.Add(contentIn (held "body" fetchdef))
+                          said (if 1 = count then 503 else 200) []
+                  )
+
+              // By its key, a POST too may be sent again.
+              let headers = mapOf [ "idempotency-key", "k1" ]
+              let client = served.Client [] [ "headers", headers; "feature", mapOf [ "retry", retry ] ]
+              let source = BinarySource.Path(client, folder.With("again.bin", file))
+              let seen = List<Props>()
+              (move.Handle client).Put(source, ctrl = [ told seen ]) |> ignore
+              equal [ file; file ] (List.ofSeq sent)
+              let last = Seq.last seen
+              equal [ box file.Length; 2; true ] [ for name in [ "count"; "attempt"; "restarted" ] -> held name last ])
 
       if has "fs" then
           case "a file that is gone since it was named is refused, and no path is shown" (fun () ->
