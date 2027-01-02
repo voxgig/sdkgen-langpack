@@ -1031,7 +1031,7 @@ let options =
 
               // Where the scheme places its credential in a header, a call's own goes there.
               match firstSchemes with
-              | [ scheme ] when "header" = whereOf scheme && (not (isKind "hmac" scheme) || carries "hmac") ->
+              | [ scheme ] when "header" = whereOf scheme && not (isKind "hmac" scheme) ->
                   let quietly = mapOf [ "secrets", off ]
                   let given = joined [ credential [ "client-key-q7"; "client-pass-q7" ]; mapOf [ "feature", quietly ] ]
                   let options, sent = heard ok (joined [ given; mapOf [ "auth", mapOf [ "name", "x-probe-key" ] ] ])

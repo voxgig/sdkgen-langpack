@@ -39,10 +39,13 @@ type internal CleanLinks(held: string seq, alone: HashSet<string>) =
     member _.Alone = alone
 
 /// The registry of a client's secrets, beside the options rather than in them.
-/// Features register values later than the options are read, while requests on
-/// other threads clean, so a registration sets a new list.
+/// Features register values and names later than the options are read, while requests
+/// on other threads clean, so a registration sets a new list.
 [<AllowNullLiteral; Sealed>]
-type internal CleanConfig(rules: CleanRules) =
+type internal CleanConfig(given: CleanRules) =
+    [<VolatileField>]
+    let mutable rules = given
+
     [<VolatileField>]
     let mutable values: string list = []
 
@@ -53,3 +56,6 @@ type internal CleanConfig(rules: CleanRules) =
 
     member _.Register(add: string list -> string list) : unit =
         lock registering (fun () -> values <- add values)
+
+    member _.RegisterKey(key: string) : unit =
+        lock registering (fun () -> rules <- { rules with Keys = rules.Keys @ [ key ] })

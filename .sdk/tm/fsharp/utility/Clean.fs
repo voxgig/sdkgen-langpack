@@ -897,6 +897,13 @@ let internal clean (ctx: Context) (value: obj) : obj =
 /// Whether the name of a value says that it is a secret.
 let internal cleanKey (ctx: Context) (key: string) : bool = isSensitive (configOf ctx).Rules key
 
+/// Masks by a name as well, from now on.
+let internal cleanAddKey (ctx: Context) (key: string) : unit =
+    let config = configOf ctx
+
+    if not (isSensitive config.Rules key) then
+        config.RegisterKey(normal key)
+
 /// Whether a named value is a secret: by its name, or by what it holds. Answered
 /// where clean is off as well: a redirect asks, and not a diagnostic.
 let internal cleanSecret (ctx: Context) (key: obj) (value: obj) : bool =
