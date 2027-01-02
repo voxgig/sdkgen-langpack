@@ -88,9 +88,11 @@ let internal readError (ctx: Context) (status: int) (headers: obj) (err: exn) : 
         failed.Cause <- err
         failed
 
-/// What a transport's json raised, as a call reports it.
+/// What a transport's json raised, as a call reports it: a cancel before the status.
 let internal bodyError (ctx: Context) (status: int) (headers: obj) (sent: obj) (failed: exn) (err: exn) : exn =
     if isJsonFailure err then
         unreadableBody ctx status headers null sent failed
+    elif isNull failed || ctx.Ctrl.Cancelled then
+        readError ctx status headers err
     else
-        failed |> orElse (fun () -> readError ctx status headers err)
+        failed

@@ -15,7 +15,7 @@ open System.Security.Authentication
 open System.Security.Cryptography
 open System.Security.Cryptography.X509Certificates
 open System.Text
-open System.Threading.Tasks
+open System.Threading
 
 /// A request as it arrived: each header under its lower-case name, a repeated one
 /// joined by a comma.
@@ -165,21 +165,24 @@ type Origin(answer: Asked -> Answer, ?certificate: X509Certificate2) =
         | :? SocketException
         | :? ObjectDisposedException -> ()
 
-    let accept () =
-        backgroundTask {
-            try
-                while true do
-                    let! connection = listener.AcceptTcpClientAsync()
-                    Task.Run(fun () -> serve connection) |> ignore
-            with
-            | :? SocketException
-            | :? ObjectDisposedException
-            | :? InvalidOperationException -> ()
-        }
+    // Not on the pool: an answer that waits would hold a thread that the client and its
+    // timers need.
+    let apart (work: unit -> unit) : unit =
+        Thread((fun () -> work ()), IsBackground = true).Start()
+
+    let accept () : unit =
+        try
+            while true do
+                let connection = listener.AcceptTcpClient()
+                apart (fun () -> serve connection)
+        with
+        | :? SocketException
+        | :? ObjectDisposedException
+        | :? InvalidOperationException -> ()
 
     do
         listener.Start()
-        accept () |> ignore
+        apart accept
 
     member _.Base =
         (if certificate.IsSome then "https" else "http")

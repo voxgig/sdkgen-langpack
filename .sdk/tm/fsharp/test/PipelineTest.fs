@@ -6,6 +6,7 @@ module ProjectNameSdk.Test.PipelineTest
 open System
 open System.Collections.Concurrent
 open System.Collections.Generic
+open System.Diagnostics
 open System.IO
 open System.IO.Compression
 open System.Net.Sockets
@@ -933,6 +934,13 @@ let private ending (headers: (string * string) list) (sent: byte[]) : Answer =
         send stream (head 200 headers)
         stream.Write sent
 
+let private deflated (data: byte[]) : byte[] =
+    use held = new MemoryStream()
+    let deflate = new ZLibStream(held, CompressionMode.Compress)
+    deflate.Write(data, 0, data.Length)
+    deflate.Dispose()
+    held.ToArray()
+
 /// Each way that an answer with this text ends: what its headers say of its length,
 /// what is sent of its body, and whether that is all.
 let private endings (text: string) : (string * (string * string) list * byte[] * bool) list =
@@ -1182,11 +1190,13 @@ let private isLeft (stream: Stream) : bool =
         | _ -> true
 
 /// An answer that its server does not end, and whether its client left then.
-let private holding (left: TaskCompletionSource<bool>) (headers: (string * string) list) (sent: byte[]) : Answer =
+let private stalling (status: int) (left: TaskCompletionSource<bool>) headers (sent: byte[]) : Answer =
     fun stream ->
-        send stream (head 200 headers)
+        send stream (head status headers)
         stream.Write sent
         left.SetResult(isLeft stream)
+
+let private holding = stalling 200
 
 let private bound (origin: Origin) : ProjectNameSDK =
     once [ "base", origin.Base; "limit", mapOf [ "buffer", most ] ]
@@ -1205,15 +1215,8 @@ let bounds =
               let text = String('y', most)
               let data = Encoding.UTF8.GetBytes text
 
-              let deflated =
-                  use held = new MemoryStream()
-                  let deflate = new ZLibStream(held, CompressionMode.Compress)
-                  deflate.Write(data, 0, data.Length)
-                  deflate.Dispose()
-                  held.ToArray()
-
               for media, kind in texts do
-                  for coding, sent in [ "identity", data; "gzip", zip data; "deflate", deflated ] do
+                  for coding, sent in [ "identity", data; "gzip", zip data; "deflate", deflated data ] do
                       let length = "Content-Length", string sent.Length
                       let headers = [ "Content-Type", media; "Content-Encoding", coding; length ]
                       use origin = new Origin(fun _ -> ending headers sent)
@@ -1298,3 +1301,117 @@ let bounds =
                   check "the text is to be read again" (TextJson.IsUnread res)
                   equal (readJson text) ((held "json" res :?> (unit -> obj)) ())
                   check "a value that was taken may have changed" (not (TextJson.IsUnread res))) ]
+
+// ---- a cancel
+
+/// How a call fails whose signal is cancelled after so long.
+let private cancelledAt (ms: int) (call: (string * obj) list -> obj) : string =
+    use source = new CancellationTokenSource(ms)
+    let took = Stopwatch.StartNew()
+    let err = call [ "signal", source.Token ]
+    check $"it took {took.ElapsedMilliseconds} ms" (took.ElapsedMilliseconds < 2000L)
+    codeOf err
+
+let private loading (response: Props) (client: ProjectNameSDK) (ctrl: (string * obj) list) : obj =
+    (loadedWith ctrl client response).Err
+
+let private fetching (client: ProjectNameSDK) (ctrl: (string * obj) list) : obj =
+    held "err" (client.Direct [ "path", "a"; "ctrl", mapOf ctrl ])
+
+let private streaming (media: string) (body: Stream) : ProjectNameSDK =
+    answering (mapOf [ "status", 200; "headers", mapOf [ "content-type", media ]; "body", body ]) []
+
+let cancels =
+    suite
+        "pipeline: an answer whose call is cancelled"
+        [ test "is not asked for where it was cancelled before" (fun () ->
+              let sent = ref 0
+
+              let fetch (_: string) (_: Props) : obj =
+                  Interlocked.Increment sent |> ignore
+                  answer 200 [] null
+
+              let client = once [ transport fetch ]
+
+              for call in [ loading (kindOf "json") client; fetching client ] do
+                  equal "request_aborted" (codeOf (call [ "signal", CancellationToken true ]))
+
+              equal 0 sent.Value)
+          test "is given up while its server stalls, and its connection with it" (fun () ->
+              let data = Encoding.UTF8.GetBytes(StructUtils.jsonify (mapOf [ "id", String('y', 400) ], 0))
+              let file = mapOf [ "kind", "raw"; "binary", true ]
+
+              let calls =
+                  [ for status in [ 200; 500 ] do
+                        status, "application/json", loading (kindOf "json")
+                        status, "application/json", fetching
+
+                    500, "text/plain", loading file
+
+                    for media, kind in texts do
+                        200, media, loading (kindOf kind) ]
+
+              let cases =
+                  List.allPairs calls [ "identity", data; "gzip", zip data; "deflate", deflated data ]
+
+              let stalls ((status, media, call), (coding, sent: byte[])) =
+                  let left = TaskCompletionSource<bool>()
+
+                  let headers =
+                      [ "Content-Type", media; "Content-Encoding", coding; "Content-Length", string sent.Length ]
+
+                  let half = Array.truncate (sent.Length / 2) sent
+                  use origin = new Origin(fun _ -> stalling status left headers half)
+                  equal "request_aborted" (cancelledAt 200 (call (once [ "base", origin.Base ])))
+                  check $"{status} {media} {coding}: the connection stayed open" left.Task.Result
+
+              equal [] (crowd cases.Length (fun n -> stalls cases[n - 1])))
+          test "is given up though its body hears no signal, and let go once" (fun () ->
+              for media, kind in texts do
+                  let body = new Source("x", stalls = true)
+                  equal "request_aborted" (cancelledAt 50 (loading (kindOf kind) (streaming media body)))
+                  soon (fun () -> 0 < body.Released)
+                  Thread.Sleep 10
+                  equal 1 body.Released)
+          test "is not whole where its body ends because of it" (fun () ->
+              for media, kind in texts do
+                  use source = new CancellationTokenSource()
+                  let client = streaming media (new Source("x", ends = (fun _ -> source.Cancel())))
+                  equal "request_aborted" (codeOf (loading (kindOf kind) client [ "signal", source.Token ])))
+          // A decoder that is freed in use ends the program.
+          test "is let go only once no read is inside it" (fun () ->
+              for media, kind in texts do
+                  use source = new CancellationTokenSource()
+                  let released = TaskCompletionSource<int>()
+
+                  let busy (body: Source) =
+                      source.Cancel()
+                      Thread.Sleep 50
+                      released.SetResult body.Released
+
+                  let body = new Source("x", ends = busy)
+                  let client = streaming media body
+                  equal "request_aborted" (codeOf (loading (kindOf kind) client [ "signal", source.Token ]))
+                  equal 0 released.Task.Result
+                  soon (fun () -> 1 = body.Released))
+          test "ends at any moment of its decoding" (fun () ->
+              let data = Encoding.UTF8.GetBytes("\"" + String('x', 20000000) + "\"")
+              let packed = [ "gzip", zip data; "deflate", deflated data ]
+              let aborted = ref 0
+
+              let decode (n: int) =
+                  let coding, sent = packed[n % 2]
+                  let headers = [ "Content-Type", "application/json"; "Content-Encoding", coding ]
+                  use origin = new Origin(fun _ -> bytes 200 headers sent)
+                  let client = once [ "base", origin.Base ]
+
+                  for round in 1..12 do
+                      match cancelledAt (1 + (round * 7 + n) % 30) (fetching client) with
+                      | null -> ()
+                      | code ->
+                          equal "request_aborted" code
+                          Interlocked.Increment aborted |> ignore
+
+              equal [] (crowd 4 decode)
+              printfn $"decoding: {aborted.Value} of 48 answer(s) cancelled"
+              check "none was cancelled" (0 < aborted.Value)) ]

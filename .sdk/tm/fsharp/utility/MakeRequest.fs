@@ -8,6 +8,19 @@ open ProjectNameSdk
 
 let private failed (err: exn) : Response = Response(null, Err = err)
 
+/// The transport's answer, of a call that is not cancelled already. A request that
+/// failed once its signal was cancelled failed because of it, whatever was raised.
+let internal fetched (ctx: Context) (url: string) (fetchdef: Props) : obj =
+    let aborted () : exn = ctx.MakeError("request_aborted", "request aborted")
+
+    if ctx.Ctrl.Cancelled then
+        raise (aborted ())
+
+    try
+        ctx.Utility.Fetcher ctx url fetchdef
+    with _ when ctx.Ctrl.Cancelled ->
+        raise (aborted ())
+
 let private sent (ctx: Context) (fetchdef: Props) : Response =
     // A transfer's record comes to hold the bytes of a download.
     if not (isNull ctx.Ctrl.Explain) then
@@ -21,18 +34,12 @@ let private sent (ctx: Context) (fetchdef: Props) : Response =
     ctx.Spec.Step <- "prerequest"
 
     let url = textOr "" (held "url" fetchdef)
-    let aborted () : exn = ctx.MakeError("request_aborted", "request aborted")
 
     let answer =
         try
-            if ctx.Ctrl.Cancelled then
-                raise (aborted ())
-
-            Ok(ctx.Utility.Fetcher ctx url fetchdef)
+            Ok(fetched ctx url fetchdef)
         with err ->
-            // A request that failed once its signal was cancelled failed because
-            // of it, whatever the transport raised.
-            Error(if ctx.Ctrl.Cancelled then aborted () else err)
+            Error err
 
     match answer with
     | Error err -> failed err

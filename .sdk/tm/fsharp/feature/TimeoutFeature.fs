@@ -84,14 +84,7 @@ type TimeoutFeature() =
             finally
                 Volatile.Write(arrived, now ())
 
-        // On a thread of its own: a busy pool would use up the time of the attempt.
-        let sent =
-            Task.Factory.StartNew(
-                attempt,
-                CancellationToken.None,
-                TaskCreationOptions.LongRunning,
-                TaskScheduler.Default
-            )
+        let sent = beside attempt
 
         // Only now does nothing use the signal any more. A failure that no one waits
         // for is seen here, and an answer let go.

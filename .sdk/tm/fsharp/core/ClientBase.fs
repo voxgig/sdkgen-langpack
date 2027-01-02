@@ -163,7 +163,7 @@ type ProjectNameClientBase() =
             let fetchdef = prepare args
             ctx <- rawContext "direct" args
 
-            match utility.Fetcher ctx (textOr "" (held "url" fetchdef)) fetchdef with
+            match fetched ctx (textOr "" (held "url" fetchdef)) fetchdef with
             | null -> raise (ctx.MakeError("direct_no_response", "response: undefined"))
             | :? Props as answer -> answered ctx fetchdef answer
             | _ -> raise (ctx.MakeError("direct_invalid", "invalid response type"))

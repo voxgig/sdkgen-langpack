@@ -76,6 +76,36 @@ type Counted() =
 
         base.Dispose disposing
 
+/// A body that gives its text and then ends, fails, or stalls until it is let go. It
+/// says when it comes to its end, and hears no signal.
+type Source(text: string, ?fails: exn, ?stalls: bool, ?ends: Source -> unit) =
+    inherit MemoryStream(Encoding.UTF8.GetBytes text)
+    let shut = new ManualResetEventSlim()
+    let mutable released = 0
+    member _.Released = Volatile.Read &released
+    member val Taken = 0 with get, set
+
+    override this.Read(buffer: byte[], offset: int, count: int) : int =
+        let n = base.Read(buffer, offset, count)
+        this.Taken <- this.Taken + n
+
+        if 0 = n then
+            Option.iter (fun ends -> ends this) ends
+
+            if defaultArg stalls false then
+                shut.Wait 20000 |> ignore
+
+            Option.iter raise fails
+
+        n
+
+    override _.Dispose(disposing: bool) =
+        if disposing then
+            Interlocked.Increment &released |> ignore
+            shut.Set()
+
+        base.Dispose disposing
+
 /// Runs this on so many threads released together, and gives what it raised.
 let crowd (width: int) (body: int -> unit) : exn list =
     use start = new Barrier(width)
@@ -173,9 +203,11 @@ let writesOf (sdk: Driven) : string list =
     | [] -> skip "no entity of this SDK has such an operation"
     | ops -> ops
 
-/// The load step by step, of a client whose server or transport answers it.
-let loaded (client: ProjectNameSDK) (response: Props) : Result =
-    let ctx = client.GetUtility().MakeContext (mapOf [ "opname", "load" ]) (client.GetRootCtx())
+/// The load step by step under this control, of a client whose server or transport
+/// answers it.
+let loadedWith (ctrl: (string * obj) list) (client: ProjectNameSDK) (response: Props) : Result =
+    let given = mapOf [ "opname", "load"; "ctrl", mapOf ctrl ]
+    let ctx = client.GetUtility().MakeContext given (client.GetRootCtx())
     ctx.Point <- mapOf [ "response", response ]
     ctx.Spec <- Spec(mapOf [ "step", "s"; "base", textOf (SdkOption.option ctx "base"); "path", "a" ])
     ctx.Utility.MakeRequest ctx |> ignore
@@ -186,6 +218,8 @@ let loaded (client: ProjectNameSDK) (response: Props) : Result =
         ctx.Result.Err <- err
 
     ctx.Result
+
+let loaded: ProjectNameSDK -> Props -> Result = loadedWith []
 
 let kindOf (kind: string) : Props = mapOf [ "kind", kind ]
 

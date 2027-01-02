@@ -171,10 +171,10 @@ let abandoned =
 
                             let given = options @ [ "sleep", box sleep ]
                             let given = if "test" = name then [ "net", box (mapOf given) ] else given
-                            let harness = Harness([ name, given; "timeout", [ "ms", 5 ] ], always 503 [] null)
+                            let timeout = [ "ms", box 5; heldClock waiting.Wait ]
+                            let harness = Harness([ name, given; "timeout", timeout ], always 503 [] null)
                             let explain = Props()
                             equal (name, "timeout") (name, (harness.Run("load", ctrl = [ "explain", explain ])).Code)
-                            waiting.Wait()
                             let told = explain.Count
                             released.Set()
                             Thread.Sleep 20
@@ -243,33 +243,6 @@ let private inParts (kind: Kind) (parts: int) (ms: int) : Answer =
         for part in Seq.chunkBySize ((kind.Text.Length + parts - 1) / parts) kind.Text do
             send stream (String part)
             Thread.Sleep ms
-
-/// A body that gives its text, and then ends, fails, or stalls until it is let go.
-type private Source(text: string, ?fails: exn, ?stalls: bool) =
-    inherit MemoryStream(Encoding.UTF8.GetBytes text)
-    let shut = new ManualResetEventSlim()
-    let mutable released = 0
-    member _.Released = Volatile.Read &released
-    member val Taken = 0 with get, set
-
-    override this.Read(buffer: byte[], offset: int, count: int) : int =
-        let n = base.Read(buffer, offset, count)
-        this.Taken <- this.Taken + n
-
-        if 0 = n && defaultArg stalls false then
-            shut.Wait 3000 |> ignore
-
-        if 0 = n then
-            Option.iter raise fails
-
-        n
-
-    override _.Dispose(disposing: bool) =
-        if disposing then
-            Interlocked.Increment &released |> ignore
-            shut.Set()
-
-        base.Dispose disposing
 
 /// One request for an answer of this kind by the pipeline's own steps, since an
 /// operation that answers a file would first ask where it goes.
@@ -348,6 +321,14 @@ let bodies =
                           soon (fun () -> 0 < body.Released)
                           Thread.Sleep 10
                           equal (kind.Name, 1) (kind.Name, body.Released))
+
+          test "that ends because its call was cancelled is not whole" (fun () ->
+              for kind in kinds |> List.filter (fun kind -> kind.Name <> jsonBody.Name) do
+                  use source = new CancellationTokenSource()
+                  let body = new Source("x", ends = (fun _ -> source.Cancel()))
+                  let harness = limited 20000 (given kind [ "body", body; "stream", body ])
+                  equal (kind.Name, "request_aborted") (kind.Name, (ask kind harness [ "signal", source.Token ]).Code)
+                  soon (fun () -> 1 = body.Released))
 
           test "that breaks off keeps its error" (fun () ->
               let cut = IOException "cut"

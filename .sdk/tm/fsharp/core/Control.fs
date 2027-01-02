@@ -24,10 +24,10 @@ type Control() =
     /// body in flight end with it.
     member val Signal: CancellationToken option = None with get, set
 
-    member this.Cancelled =
-        match this.Signal with
-        | Some signal -> signal.IsCancellationRequested
-        | None -> false
+    /// The signal, or one that no one cancels.
+    member internal this.Token = defaultArg this.Signal CancellationToken.None
+
+    member this.Cancelled = this.Token.IsCancellationRequested
 
     /// One of the point's declared response types, sent as Accept.
     member val Accept: string = null with get, set

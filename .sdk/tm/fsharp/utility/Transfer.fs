@@ -222,6 +222,59 @@ let internal release (answer: obj) : unit =
     | :? Props as answer -> both (held "stream" answer) (held "body" answer)
     | _ -> ()
 
+// ---- bodies read
+
+/// Runs this beside its caller, on a thread of its own: a busy pool would use up the
+/// time that it has.
+let internal beside (work: unit -> 'T) : Task<'T> =
+    Task.Factory.StartNew(
+        work,
+        CancellationToken.None,
+        TaskCreationOptions.LongRunning,
+        TaskScheduler.Default
+    )
+
+/// A stream that is read until the signal is cancelled, and then let go.
+[<Sealed>]
+type internal Reading(source: Stream, signal: CancellationToken) =
+    let mutable under: Task = Task.CompletedTask
+
+    // A stream that was let go gives its end, as if it were whole.
+    let read (buffer: byte[]) (offset: int) (count: int) : int =
+        signal.ThrowIfCancellationRequested()
+        let n = source.Read(buffer, offset, count)
+        signal.ThrowIfCancellationRequested()
+        n
+
+    /// What `take` makes of the stream by the read that it is given. A cancel gives it
+    /// up at once, however long the stream stalls.
+    member _.Run(take: (byte[] -> int -> int -> int) -> 'T) : 'T =
+        if not signal.CanBeCanceled then
+            take read
+        else
+            let taking = beside (fun () -> take read)
+            under <- taking
+
+            try
+                taking.WaitAsync(signal).GetAwaiter().GetResult()
+            with _ when signal.IsCancellationRequested ->
+                // Seen here, for no one waits for it any more.
+                taking.ContinueWith(fun (late: Task<'T>) -> late.Exception |> ignore) |> ignore
+                raise (OperationCanceledException signal)
+
+    interface IDisposable with
+        member _.Dispose() =
+            if not signal.IsCancellationRequested then
+                letGo source
+            else
+                // A read that stalls ends with its stream, and may hold its lock. One that
+                // decodes is waited for: .NET's decoders end the program where another
+                // thread frees them in use.
+                Task.Run(fun () ->
+                    Task.WaitAny([| under |], 200) |> ignore
+                    letGo source)
+                |> ignore
+
 // ---- failures
 
 /// A failure while a body was read, as the SDK's own: one that it has coded
@@ -362,22 +415,23 @@ let internal isBinaryPoint (ctx: Context) : bool =
     && (let response = prop "response" ctx.Point
         isText "raw" (prop "kind" response) && isTrue (prop "binary" response))
 
-/// At most this many bytes of a body as text. The rest is never read.
-let internal boundedText (body: Stream) (most: int) : string =
+/// At most this many bytes of a body as text, or none where its read fails. The rest
+/// is never read.
+let internal boundedText (body: Stream) (most: int) (signal: CancellationToken) : string =
+    use reading = new Reading(body, signal)
+
     try
-        try
+        reading.Run(fun read ->
             let buffer = Array.zeroCreate<byte> most
 
             let rec fill got =
-                match (if got < most then body.Read(buffer, got, most - got) else 0) with
+                match (if got < most then read buffer got (most - got) else 0) with
                 | n when 0 < n -> fill (got + n)
                 | _ -> got
 
-            Encoding.UTF8.GetString(buffer, 0, fill 0)
-        with _ ->
-            ""
-    finally
-        letGo body
+            Encoding.UTF8.GetString(buffer, 0, fill 0))
+    with _ when not signal.IsCancellationRequested ->
+        ""
 
 /// The longest start of a text within this many bytes of UTF-8, never inside a
 /// character.
@@ -765,7 +819,7 @@ let internal timedTransfer (ctx: Context) (fetchdef: Props) (send: Context -> Pr
 
         let answer =
             try
-                let sent = Task.Run(fun () -> send own def)
+                let sent = beside (fun () -> send own def)
                 Task.WaitAny(sent, watch.Lapse) |> ignore
 
                 if not (isNull watch.Expired) then

@@ -9,7 +9,6 @@ open System.IO
 open System.Runtime.ExceptionServices
 open System.Text
 open System.Threading
-open System.Threading.Tasks
 open Voxgig.Struct
 open ProjectNameSdk
 
@@ -28,59 +27,55 @@ let internal readBounded (ctx: Context) (response: Response) (most: int64) (code
     let body = bodyOf response
     let bound = SdkOption.path "limit.buffer" + $" ({most} bytes)"
 
-    let refuse (text: string) =
-        letGo body
-        raise (ctx.MakeError(code, "response: body " + text))
+    let refuse (text: string) = raise (ctx.MakeError(code, "response: body " + text))
 
-    let declared =
+    let declared () =
         match headerNumber (if isNull response then null else response.Headers) "content-length" with
         | PastSafe -> refuse "declares a length that does not fit a safe integer"
         | Number declared when most < declared -> refuse $"of {declared} bytes exceeds {bound}"
         | Number declared -> Some declared
         | NoNumber -> None
 
-    let length = if file then declared else None
-
-    let check (count: int64) (ended: bool) =
+    let check (length: int64 option) (count: int64) (ended: bool) =
         lengthFailure ctx count length ended |> Option.iter raise
 
         if most < count then
             refuse $"is longer than {bound}"
 
-    let readAll (stream: Stream) =
+    let readAll (length: int64 option) (read: byte[] -> int -> int -> int) : byte[] =
         use all = new MemoryStream()
         let chunk = Array.zeroCreate<byte> 8192
 
         let rec fill (count: int64) =
             let n =
                 try
-                    stream.Read(chunk, 0, chunk.Length)
+                    read chunk 0 chunk.Length
                 with err when file ->
                     raise (bodyFailure ctx err count length)
 
             if 0 < n then
                 let count = count + int64 n
-                check count false
+                check length count false
                 all.Write(chunk, 0, n)
                 fill count
 
         fill 0L
         all.ToArray()
 
-    let data =
-        match body with
-        | null -> Array.empty
-        | :? Stream as stream ->
-            try
-                readAll stream
-            finally
-                letGo stream
-        | _ when isBytes body -> toBytes body
-        | _ when StructUtils.isnode body -> Encoding.UTF8.GetBytes(StructUtils.jsonify (body, 0))
-        | _ -> Encoding.UTF8.GetBytes(textOf body)
+    let whole (taken: int64 option -> byte[]) : byte[] =
+        let length = declared () |> Option.filter (fun _ -> file)
+        let data = taken length
+        check length data.LongLength true
+        data
 
-    check data.LongLength true
-    data
+    match body with
+    | :? Stream as stream ->
+        use reading = new Reading(stream, ctx.Ctrl.Token)
+        whole (fun length -> reading.Run(readAll length))
+    | null -> whole (fun _ -> Array.empty)
+    | _ when isBytes body -> whole (fun _ -> toBytes body)
+    | _ when StructUtils.isnode body -> whole (fun _ -> Encoding.UTF8.GetBytes(StructUtils.jsonify (body, 0)))
+    | _ -> whole (fun _ -> Encoding.UTF8.GetBytes(textOf body))
 
 /// The whole body as text, within the bound.
 let internal readText (ctx: Context) (response: Response) : string =
@@ -210,7 +205,12 @@ let internal resultBody (ctx: Context) : Result =
         | (Text | File), (:? (Context -> unit) as readRaw), _ when isNull result.Err && isNull response.Err ->
             readRaw ctx
         | Failed, _, (:? Stream as body) ->
-            let preview = boundedText body ErrorBodyMax
+            let preview =
+                try
+                    boundedText body ErrorBodyMax ctx.Ctrl.Token
+                with err ->
+                    raise (readError ctx response.Status response.Headers err)
+
             result.Text <- preview
             result.Body <- jsonOrNull preview
         | Events, _, body when isNull result.Err && not (isNull body) -> readEvents ctx response result
@@ -223,27 +223,30 @@ let internal resultBody (ctx: Context) : Result =
 /// What was read of a body, then the failure that came or what is still unread.
 /// Its source is let go once.
 [<Sealed>]
-type private HeldBody(source: Stream) =
+type private HeldBody(source: Stream, lapse: CancellationToken) =
     inherit ReadStream()
 
+    let reading = new Reading(source, lapse)
     let mutable ahead = new MemoryStream()
     let mutable failed: exn = null
     let mutable ended = false
-    let mutable released = 0
 
     member _.Fill(most: int64) : unit =
-        ahead <- new MemoryStream()
-        let chunk = Array.zeroCreate<byte> 8192
+        let taken = new MemoryStream()
 
         try
-            while not ended && ahead.Length < most do
-                let n = source.Read(chunk, 0, chunk.Length)
-                ended <- n <= 0
-                ahead.Write(chunk, 0, max 0 n)
+            reading.Run(fun read ->
+                let chunk = Array.zeroCreate<byte> 8192
+
+                while not ended && taken.Length < most do
+                    let n = read chunk 0 chunk.Length
+                    ended <- n <= 0
+                    taken.Write(chunk, 0, max 0 n))
         with err ->
             failed <- err
 
-        ahead.Position <- 0L
+        taken.Position <- 0L
+        ahead <- taken
 
     override this.Read(buffer: byte[], offset: int, count: int) : int =
         match ahead.Read(buffer, offset, count) with
@@ -256,14 +259,13 @@ type private HeldBody(source: Stream) =
         | n -> n
 
     override _.Dispose(disposing: bool) =
-        if disposing && 0 = Interlocked.Exchange(&released, 1) then
-            letGo source
+        if disposing then
+            (reading :> IDisposable).Dispose()
 
         base.Dispose disposing
 
-/// An answer whose body is read now, as far as its reader takes it, and read again
-/// by whoever comes next, the failure of this read included. The body is let go
-/// once: with the answer, or when `lapse` is cancelled.
+/// An answer whose body is read now, as far as its reader takes it and until `lapse` is
+/// cancelled, and read again by whoever comes next, the failure of this read included.
 let internal readAhead (ctx: Context) (answer: obj) (lapse: CancellationToken) : obj =
     let map = asProps answer
 
@@ -289,18 +291,11 @@ let internal readAhead (ctx: Context) (answer: obj) (lapse: CancellationToken) :
             answer
         else
             let again = shallow map
-            let body = if isNull source then None else Some(new HeldBody(source))
+            let body = if isNull source then None else Some(new HeldBody(source, lapse))
 
-            match body with
-            | Some body ->
-                // On its own task: a stream's dispose may wait for the read it
-                // would end.
-                lapse.Register(fun () -> Task.Run(fun () -> body.Dispose()) |> ignore) |> ignore
-
-                for name in [ "stream"; "body" ] do
-                    if same source (held name map) then
-                        again[name] <- body
-            | None -> ()
+            for name in [ "stream"; "body" ] do
+                if body.IsSome && same source (held name map) then
+                    again[name] <- body.Value
 
             match body, held "json" map with
             | Some body, _ when Json <> reader -> body.Fill most

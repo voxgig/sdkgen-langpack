@@ -141,7 +141,9 @@ type private Closed(source: Stream) =
         base.Dispose disposing
 
 /// Gzip data, decoded. .NET's own decoder takes data that stops early for whole, so
-/// what is left once its source has ended is given only after a look at the end.
+/// what is left once its source has ended is given only after a look at the end. It
+/// also ends the program where another thread frees it in use, as a cancelled request
+/// would, so whoever lets go of this lets go of the source alone.
 [<Sealed>]
 type private GzipBody(source: Stream) =
     inherit ReadStream()
@@ -156,6 +158,7 @@ type private GzipBody(source: Stream) =
             let last = new MemoryStream()
             last.Write(buffer, offset, n)
             decoder.CopyTo last
+            decoder.Dispose()
             let size = int last.Length - ending.Length
 
             if size < 0 || not (last.GetBuffer().AsSpan(size, ending.Length).SequenceEqual ending) then
@@ -169,7 +172,7 @@ type private GzipBody(source: Stream) =
 
     override _.Dispose(disposing: bool) =
         if disposing then
-            decoder.Dispose()
+            source.Dispose()
 
         base.Dispose disposing
 
@@ -581,6 +584,12 @@ let private sendOnce (ctx: Context) (trust: Trust option) (url: string) (fetchde
               Trust = trust
               File = not (isNull (held "transfer" fetchdef)) }
 
+    let ended (err: exn) : exn =
+        if signal.IsCancellationRequested then
+            errorFor ctx "request_aborted" "The request was aborted."
+        else
+            err
+
     let response =
         try
             let whole =
@@ -591,13 +600,7 @@ let private sendOnce (ctx: Context) (trust: Trust option) (url: string) (fetchde
 
             client.Send(request, whole, bound.Token)
         with
-        | :? OperationCanceledException as err ->
-            raise (
-                if signal.IsCancellationRequested then
-                    errorFor ctx "request_aborted" "The request was aborted." :> exn
-                else
-                    err
-            )
+        | :? OperationCanceledException as err -> raise (ended err)
         // Once the headers are here, only the read of the body can fail.
         | err when not (isNull arrived.Value) ->
             arrived.Value["json"] <- box (fun () -> (raise err: obj))
@@ -615,7 +618,10 @@ let private sendOnce (ctx: Context) (trust: Trust option) (url: string) (fetchde
 
         let text =
             if 400 <= status && isBinaryPoint ctx then
-                boundedText (response.Content.ReadAsStream()) ErrorBodyMax
+                try
+                    boundedText (response.Content.ReadAsStream()) ErrorBodyMax signal
+                with err ->
+                    raise (ended err)
             else
                 response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
 
